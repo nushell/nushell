@@ -5,17 +5,15 @@
 //! most once in a while (see [`Timed`]) and every request narrows the same list again.
 
 use crate::completions::{
-    Candidates, Context, Detail, ENV_VAR_SOURCE, Order, SemanticSuggestion,
+    Candidates, Context, ENV_VAR_SOURCE, Order,
     host::lock,
     quote::{Quote, Spelling, quote},
-    to_reedline_span,
 };
 use nu_protocol::{
     BuiltinTable, Filesize, FilesizeFormatter, SuggestionKind, Type,
     engine::{EngineState, Stack},
 };
 use nu_utils::time::Instant;
-use reedline::Suggestion;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -259,34 +257,8 @@ fn current_uid() -> Option<u32> {
     None
 }
 
-fn system_suggestion(
-    value: String,
-    display_override: Option<String>,
-    description: Option<String>,
-    span: reedline::Span,
-    ty: Type,
-    append_whitespace: bool,
-) -> SemanticSuggestion {
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value,
-            display_override,
-            description,
-            span,
-            append_whitespace,
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(SuggestionKind::Value(ty)),
-            ..Detail::default()
-        },
-        ..Default::default()
-    }
-}
-
 fn processes(ctx: &Context) -> Candidates {
     let numeric = !ctx.prefix.is_empty() && ctx.prefix.iter().all(u8::is_ascii_digit);
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let mut candidates = Candidates {
         order: Order::RankedThenGiven,
         ..Candidates::default()
@@ -313,21 +285,15 @@ fn processes(ctx: &Context) -> Candidates {
 
         candidates.push_as(
             shown.clone(),
-            system_suggestion(
-                process.pid.to_string(),
-                Some(shown),
-                (!desc.is_empty()).then_some(desc),
-                span,
-                Type::Int,
-                true,
-            ),
+            ctx.offer(process.pid.to_string(), SuggestionKind::Value(Type::Int))
+                .shown_as(shown)
+                .described(desc),
         );
     }
     candidates
 }
 
 fn process_names(ctx: &Context) -> Candidates {
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let spelling = Spelling {
         inside: Quote::opened_by(&ctx.prefix_str()),
         ..Spelling::default()
@@ -357,14 +323,8 @@ fn process_names(ctx: &Context) -> Candidates {
         };
         candidates.push_as(
             name,
-            system_suggestion(
-                quote(name, spelling).into_owned(),
-                None,
-                Some(desc),
-                span,
-                Type::String,
-                true,
-            ),
+            ctx.offer(quote(name, spelling), SuggestionKind::Value(Type::String))
+                .described(desc),
         );
     }
     candidates
@@ -493,7 +453,6 @@ fn full_name(_login: &str) -> Option<String> {
 }
 
 fn users(ctx: &Context) -> Candidates {
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let typed = ctx.prefix_str();
     let accounts = ACCOUNTS.get(read_accounts);
     let mut candidates = Candidates {
@@ -503,21 +462,14 @@ fn users(ctx: &Context) -> Candidates {
     for user in sorted_users(&accounts, Some(&typed)) {
         candidates.push_as(
             user.name.as_str(),
-            system_suggestion(
-                user.name.clone(),
-                None,
-                user.full_name.clone(),
-                span,
-                Type::String,
-                true,
-            ),
+            ctx.offer(user.name.as_str(), SuggestionKind::Value(Type::String))
+                .described(user.full_name.clone()),
         );
     }
     candidates
 }
 
 fn groups(ctx: &Context) -> Candidates {
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let typed = ctx.prefix_str();
     let accounts = ACCOUNTS.get(read_accounts);
 
@@ -541,7 +493,7 @@ fn groups(ctx: &Context) -> Candidates {
     for name in groups {
         candidates.push_as(
             name.as_str(),
-            system_suggestion(name.clone(), None, None, span, Type::String, true),
+            ctx.offer(name.as_str(), SuggestionKind::Value(Type::String)),
         );
     }
     candidates
@@ -576,18 +528,13 @@ fn owner(ctx: &Context) -> Candidates {
 }
 
 fn env_assignments(ctx: &Context) -> Candidates {
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let mut candidates = Candidates::default();
     for name in ctx.stack.get_env_var_names(ctx.working_set.permanent_state) {
         if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-            candidates.push(system_suggestion(
-                format!("{name}="),
-                None,
-                None,
-                span,
-                Type::String,
-                false,
-            ));
+            candidates.push(
+                ctx.offer(format!("{name}="), SuggestionKind::Value(Type::String))
+                    .ends_word(false),
+            );
         }
     }
     candidates

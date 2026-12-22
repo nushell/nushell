@@ -10,13 +10,12 @@ use nu_protocol::{
     engine::{DEFAULT_OVERLAY_NAME, OverlayFrame, StateWorkingSet},
 };
 use nu_utils::NuCow;
-use reedline::Suggestion;
 
 use crate::completions::{
-    Candidates, Context, Detail, SemanticSuggestion,
+    Candidates, Context,
     completion_common::surround_remove,
     quote::{Quote, Spelling, quote},
-    taking, to_reedline_span,
+    taking,
     usage::Used,
 };
 
@@ -185,29 +184,6 @@ pub(crate) fn config_doc(path: &str) -> Option<(String, String)> {
     Some((first.trim().to_owned(), rest.trim().to_owned()))
 }
 
-fn item_at(
-    value: String,
-    description: Option<String>,
-    span: reedline::Span,
-    kind: SuggestionKind,
-    append_whitespace: bool,
-) -> SemanticSuggestion {
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value,
-            description,
-            span,
-            append_whitespace,
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(kind),
-            ..Detail::default()
-        },
-        ..Default::default()
-    }
-}
-
 /// Active overlay frames in scope order (working-set delta innermost, then permanent state).
 pub(crate) fn active_overlay_frames<'a>(
     working_set: &'a StateWorkingSet<'a>,
@@ -224,7 +200,6 @@ pub(crate) fn active_overlay_frames<'a>(
 /// Environment variable names with `$env` doc summaries.
 pub(crate) fn env_vars(ctx: &Context) -> Candidates {
     let mut candidates = Candidates::default();
-    let span = to_reedline_span(ctx.span, ctx.offset);
     for name in ctx.stack.get_env_var_names(ctx.working_set.permanent_state) {
         let (description, help) = match config_doc(&name) {
             Some((first, rest)) => (
@@ -233,13 +208,9 @@ pub(crate) fn env_vars(ctx: &Context) -> Candidates {
             ),
             None => (None, None),
         };
-        let mut item = item_at(
-            name,
-            description,
-            span,
-            SuggestionKind::Value(Type::String),
-            true,
-        );
+        let mut item = ctx
+            .offer(name, SuggestionKind::Value(Type::String))
+            .described(description);
         item.detail.help = help;
         candidates.push(item);
     }
@@ -272,7 +243,6 @@ pub(crate) fn overlays(ctx: &Context) -> Candidates {
     if error.is_some() {
         return candidates;
     }
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let engine_state = ctx.working_set.permanent_state;
     for name in &ctx.stack.active_overlays {
         if name == DEFAULT_OVERLAY_NAME
@@ -282,14 +252,13 @@ pub(crate) fn overlays(ctx: &Context) -> Candidates {
         {
             continue;
         }
-        let (value, display_override) = if name.starts_with('-') || nu_utils::needs_quoting(name) {
-            (nu_utils::escape_quote_string(name), Some(name.clone()))
+        let value = if name.starts_with('-') || nu_utils::needs_quoting(name) {
+            nu_utils::escape_quote_string(name)
         } else {
-            (name.clone(), None)
+            name.clone()
         };
-        let mut item = item_at(value, None, span, SuggestionKind::Value(Type::String), true);
-        item.suggestion.display_override = display_override;
-        candidates.push_as(name.clone(), item);
+        let item = ctx.offer(value, SuggestionKind::Value(Type::String));
+        candidates.push_as(name.clone(), item.shown_as(name));
     }
     candidates
 }
@@ -329,15 +298,11 @@ pub(crate) fn list(
         used: Some(Used::Argument),
         ..Candidates::default()
     };
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let mut push = |v: &str| {
-        candidates.push(item_at(
-            v.to_owned(),
-            None,
-            span,
-            SuggestionKind::Value(Type::String),
-            taking::ends_an_argument(v, None),
-        ));
+        candidates.push(
+            ctx.offer(v, SuggestionKind::Value(Type::String))
+                .ends_word(taking::ends_an_argument(v, None)),
+        );
     };
     match values {
         NuCow::Borrowed(vs) => vs.iter().for_each(|v| push(v)),
@@ -349,7 +314,6 @@ pub(crate) fn list(
 /// Named flags of `decl_id`, preferring short spelling when the user is typing `-x`.
 pub(crate) fn flags(decl_id: DeclId, ctx: &Context) -> Candidates {
     let mut candidates = Candidates::default();
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let typed = ctx.prefix_str();
     let short_typed = typed.len() > 1 && typed.starts_with('-') && !typed.starts_with("--");
 
@@ -367,13 +331,9 @@ pub(crate) fn flags(decl_id: DeclId, ctx: &Context) -> Candidates {
             .into_iter()
             .filter_map(|(k, v)| Some((k.to_owned(), Value::string(v?, Span::unknown()))))
             .collect();
-        let mut item = item_at(
-            value,
-            Some(named.desc.clone()),
-            span,
-            SuggestionKind::Flag,
-            true,
-        );
+        let mut item = ctx
+            .offer(value, SuggestionKind::Flag)
+            .described(named.desc.clone());
         item.detail.fields = (!fields.is_empty()).then_some(fields);
         candidates.push(item);
     }
@@ -383,19 +343,16 @@ pub(crate) fn flags(decl_id: DeclId, ctx: &Context) -> Candidates {
 /// `attr` commands stripped of the leading `"attr "` prefix.
 pub(crate) fn attributes(ctx: &Context) -> Candidates {
     let mut candidates = Candidates::default();
-    let span = to_reedline_span(ctx.span, ctx.offset);
     for (decl_id, name, desc, ty) in ctx
         .working_set
         .find_commands_by_predicate(|s| s.starts_with(b"attr "), true)
     {
         let stripped = String::from_utf8_lossy(name.strip_prefix(b"attr ").unwrap_or(&name));
-        candidates.push(item_at(
-            stripped.into_owned(),
-            desc,
-            span,
-            SuggestionKind::Command(ty, Some(decl_id)),
-            false,
-        ));
+        candidates.push(
+            ctx.offer(stripped, SuggestionKind::Command(ty, Some(decl_id)))
+                .described(desc)
+                .ends_word(false),
+        );
     }
     candidates
 }
@@ -403,17 +360,14 @@ pub(crate) fn attributes(ctx: &Context) -> Candidates {
 /// Definitions an attribute block may precede (`def`, `extern`, `export def`, `export extern`).
 pub(crate) fn attributables(ctx: &Context) -> Candidates {
     let mut candidates = Candidates::default();
-    let span = to_reedline_span(ctx.span, ctx.offset);
     for name in ["def", "extern", "export def", "export extern"] {
         if let Some(decl_id) = ctx.working_set.find_decl(name.as_bytes()) {
             let cmd = ctx.working_set.get_decl(decl_id);
-            candidates.push(item_at(
-                cmd.name().into(),
-                Some(cmd.description().into()),
-                span,
-                SuggestionKind::Command(cmd.command_type(), Some(decl_id)),
-                true,
-            ));
+            let kind = SuggestionKind::Command(cmd.command_type(), Some(decl_id));
+            candidates.push(
+                ctx.offer(cmd.name(), kind)
+                    .described(cmd.description().to_owned()),
+            );
         }
     }
     candidates
@@ -421,9 +375,8 @@ pub(crate) fn attributables(ctx: &Context) -> Candidates {
 
 /// Variables visible in scope, plus `$nu`, `$env`, `$ans`, and (when input flows in) `$in`.
 pub(crate) fn variables(ctx: &Context) -> Candidates {
-    let (working_set, stack) = (ctx.working_set, ctx.stack);
+    let (working_set, stack) = (ctx.working_set, &ctx.stack);
     let mut candidates = Candidates::default();
-    let span = to_reedline_span(ctx.span, ctx.offset);
 
     let mut vars = HashMap::from([
         ("$nu".into(), &NU_VARIABLE_ID),
@@ -442,13 +395,11 @@ pub(crate) fn variables(ctx: &Context) -> Candidates {
     }
     for (name, var_id) in vars {
         let ty = &working_set.get_variable(*var_id).ty;
-        candidates.push(item_at(
-            name,
-            Some(ty.to_string()),
-            span,
-            SuggestionKind::Variable,
-            !taking::has_members(ty),
-        ));
+        candidates.push(
+            ctx.offer(name, SuggestionKind::Variable)
+                .described(ty.to_string())
+                .ends_word(!taking::has_members(ty)),
+        );
     }
     candidates
 }
@@ -464,13 +415,12 @@ pub(crate) fn exports(
         needle: Some(surround_remove(prefix.as_ref())),
         ..Candidates::default()
     };
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let spelling = Spelling {
         inside: Quote::opened_by(prefix.as_ref()),
         ..Spelling::default()
     };
     let mut push = |name: &str, desc: Option<String>, extra: Option<Vec<String>>, kind| {
-        let mut item = item_at(quote(name, spelling).into_owned(), desc, span, kind, true);
+        let mut item = ctx.offer(quote(name, spelling), kind).described(desc);
         item.suggestion.extra = extra;
         candidates.push_as(name, item);
     };

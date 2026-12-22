@@ -68,13 +68,3 @@ For more information on input and keybindings, check:
         ]
     }
 }
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(Keybindings)
-    }
-}

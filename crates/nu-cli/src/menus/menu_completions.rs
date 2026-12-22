@@ -1,8 +1,8 @@
 use crate::{
     completions::{
-        CompletionEngine, DeclaredInputs, Kinds, LegacyInputs, Returned, SpanClamp, TerminalTaken,
-        bind_declared_inputs, block_is_interactive, catch_completion_panic, map_menu_completions,
-        panic_to_shell_error, report,
+        CompletionEngine, DeclaredInputs, Kinds, LegacyInputs, Loaded, Returned, SpanClamp,
+        TerminalTaken, bind_declared_inputs, block_is_interactive, catch_completion_panic,
+        map_menu_completions, panic_to_shell_error, report,
     },
     menus::{MenuLine, sourced_menu::SourceMode},
 };
@@ -106,7 +106,9 @@ impl Completer for NuMenuCompleter {
             || !block.signature.optional_positional.is_empty();
         if declares_positional {
             let wanted = DeclaredInputs::from_signature(&block.signature);
-            let record = CompletionEngine::new(&self.engine_state, &self.stack).completer_input_at(
+            let typed = source_buffer.get(..cursor).unwrap_or_default();
+            let loaded = Loaded::over(&self.engine_state, &self.stack, typed);
+            let record = CompletionEngine::new(&loaded, &self.stack).completer_input_at(
                 source_buffer,
                 cursor,
                 wanted,

@@ -87,17 +87,17 @@ impl Command for BytesStartsWith {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Check that binary starts with a multi-byte pattern.",
+                description: "Checks if binary starts with `0x[1F FF AA]`.",
                 example: "0x[1F FF AA AA] | bytes starts-with 0x[1F FF AA]",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Check that binary starts with a single byte.",
+                description: "Checks if binary starts with `0x[1F]`.",
                 example: "0x[1F FF AA AA] | bytes starts-with 0x[1F]",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "A pattern that is not at the start reports false.",
+                description: "Checks if binary starts with `0x[1F]`.",
                 example: "0x[1F FF AA AA] | bytes starts-with 0x[11]",
                 result: Some(Value::test_bool(false)),
             },

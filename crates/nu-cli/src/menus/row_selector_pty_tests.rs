@@ -1,14 +1,15 @@
-//! A row of a custom numbered menu picked by its number, `!2`, on a real terminal
-//! (nushell/nushell#19477): both `ListMenu` (`layout: "list"`) and `PanelMenu` (`layout: "panel"`,
-//! `numbered: true`) number their rows and replace the query and selector on `<Enter>`.
+//! A row of a numbered menu picked by its number, `!2`, on a real terminal
+//! (nushell/nushell#19477): that of a menu with a `source`, and that of the completion menu, both
+//! with `layout: list`.
 
+use crate::NuCompleter;
 use crate::pty_harness::{Then, spawn_pty_test};
 use crossterm::event::{KeyCode, KeyModifiers};
 use nu_parser::parse;
 use nu_protocol::{
     Config, ParsedMenu, Value,
     ast::Expr,
-    engine::{Closure, EngineState, Stack, StateWorkingSet},
+    engine::{Closure, Stack, StateWorkingSet},
     record,
 };
 use reedline::{DefaultPrompt, Emacs, ReedlineEvent, Signal, default_emacs_keybindings};
@@ -18,6 +19,7 @@ const CHILD_SCENARIO: &str = "NU_ROW_SELECTOR_PTY_SCENARIO";
 const TEST_FILTER: &str =
     "menus::row_selector_pty_tests::a_list_menu_row_is_picked_by_its_number_pty";
 const SOURCE: &str = "{|| [alpha bravo charlie delta] | wrap value}";
+const PICK: &str = "def pick [fruit: string@[alpha bravo charlie delta]] {}";
 
 #[test]
 fn a_list_menu_row_is_picked_by_its_number_pty() {
@@ -25,44 +27,30 @@ fn a_list_menu_row_is_picked_by_its_number_pty() {
         run_child(&scenario);
         return;
     }
-    // Exercise both `ListMenu` (`0: >ALPHA` .. `3: delta`) and `PanelMenu` (`0 alpha` .. `3 delta`).
-    for (kind, line, wait_last, expected_rows, selector, taken) in [
+    for (menu, line, rows, selector, taken) in [
         (
-            "panel",
-            "",
-            "3 delta",
-            ["0 alpha", "1 bravo", "2 charlie"],
+            "completion_menu",
+            "pick ",
+            ["0 alpha", "1 bravo", "2 charlie", "3 delta"],
             "!2",
-            "charlie",
+            "pick charlie ",
         ),
         (
-            "panel",
-            "cd ",
-            "3 delta",
-            ["0 alpha", "1 bravo", "2 charlie"],
-            "!0",
-            "cd alpha",
-        ),
-        (
-            "list",
+            "fruit_menu",
             "",
-            "3: delta",
-            ["0: >ALPHA", "1: bravo", "2: charlie"],
+            ["0: >ALPHA", "1: bravo", "2: charlie", "3: delta"],
             "!2",
             "charlie",
         ),
     ] {
-        let encoded = format!("{kind}:{line}");
+        let encoded = format!("{menu}:{line}");
         let mut child = spawn_pty_test(TEST_FILTER, CHILD_SCENARIO, &encoded);
         child.wait_for(&format!("> {line}"), Then::Paint);
         child.write_keys(b"\t");
-        let shown = child.wait_for(wait_last, Then::Nothing);
+        let shown = child.wait_for(rows[3], Then::Nothing);
         let shown = String::from_utf8_lossy(&shown);
-        for row in expected_rows {
-            assert!(
-                shown.contains(row),
-                "{row:?} is not shown in {kind}: {shown}"
-            );
+        for row in rows {
+            assert!(shown.contains(row), "{row:?} is not in {menu}: {shown}");
         }
         // The painter writes only the cells that change, so each key is waited for on its own.
         for key in selector.chars() {
@@ -76,49 +64,31 @@ fn a_list_menu_row_is_picked_by_its_number_pty() {
     }
 }
 
-fn engine() -> EngineState {
-    nu_command::add_shell_command_context(nu_cmd_lang::create_default_context())
-}
-
-fn closure(engine_state: &mut EngineState, source: &str) -> Closure {
-    let (block_id, delta) = {
-        let mut working_set = StateWorkingSet::new(engine_state);
-        let block = parse(&mut working_set, None, source.as_bytes(), false);
-        assert!(working_set.parse_errors.is_empty(), "{source}");
-        let expression = &block.pipelines[0].elements[0].expr;
-        let Expr::Closure(block_id) = expression.expr else {
-            panic!("{source} is not a closure");
-        };
-        (block_id, working_set.render())
-    };
-    engine_state.merge_delta(delta).expect("the closure merges");
-    Closure {
-        block_id,
-        captures: Vec::new(),
-    }
-}
-
 fn run_child(scenario: &str) {
-    let (kind, line) = scenario.split_once(':').unwrap_or(("panel", scenario));
-    let mut engine_state = engine();
-    let source = closure(&mut engine_state, SOURCE);
-    let menu_type = if kind == "list" {
-        Value::test_record(record! { "layout" => Value::test_string("list") })
-    } else {
-        Value::test_record(record! {
-            "layout" => Value::test_string("panel"),
-            "numbered" => Value::test_bool(true),
-        })
+    let (name, line) = scenario.split_once(':').expect("a menu and a line");
+    let mut engine_state =
+        nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, PICK.as_bytes(), false);
+    let block = parse(&mut working_set, None, SOURCE.as_bytes(), false);
+    let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+        panic!("{SOURCE} is not a closure");
     };
+    assert!(working_set.parse_errors.is_empty());
+    let delta = working_set.render();
+    engine_state.merge_delta(delta).expect("the source merges");
     let menu = ParsedMenu {
-        name: Value::test_string("fruit_menu"),
+        name: Value::test_string(name),
         marker: Value::test_string("| "),
-        only_buffer_difference: Some(Value::test_bool(true)),
+        only_buffer_difference: Some(Value::test_bool(name == "fruit_menu")),
         input_mode: None,
         output_mode: None,
         style: Value::test_nothing(),
-        r#type: menu_type,
-        source: Some(source),
+        r#type: Value::test_record(record! { "layout" => Value::test_string("list") }),
+        source: (name == "fruit_menu").then(|| Closure {
+            block_id,
+            captures: Vec::new(),
+        }),
     };
     let config = Arc::new(Config {
         menus: vec![menu],
@@ -128,16 +98,18 @@ fn run_child(scenario: &str) {
     keybindings.add_binding(
         KeyModifiers::NONE,
         KeyCode::Tab,
-        ReedlineEvent::Menu("fruit_menu".into()),
+        ReedlineEvent::Menu(name.into()),
     );
     let editor = reedline::Reedline::create()
         .with_edit_mode(Box::new(Emacs::new(keybindings)))
         .with_frame_painter(true)
         .with_ansi_colors(false);
+    let (engine_state, stack) = (Arc::new(engine_state), Stack::new());
+    let completer = NuCompleter::new(Arc::clone(&engine_state), Arc::new(stack.clone()));
     let mut editor = crate::reedline_config::add_menus(
-        editor,
-        Arc::new(engine_state),
-        &Stack::new(),
+        editor.with_completer(Box::new(completer)),
+        engine_state,
+        &stack,
         Arc::clone(&config),
         &crate::completions::TerminalTaken::default(),
     )

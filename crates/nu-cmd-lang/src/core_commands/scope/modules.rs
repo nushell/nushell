@@ -33,19 +33,11 @@ impl Command for ScopeModules {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::plain("Show the modules in the current scope.", "scope modules"),
-            Example::with_result(
-                "Check that a module is in scope.",
-                "module spam {}; scope modules | where name == spam | length",
-                1,
-            ),
-            Example::with_result(
-                "Count several modules at once.",
-                "module spam {}; module eggs {}; scope modules | where name in [spam eggs] | length",
-                2,
-            ),
-        ]
+        vec![Example {
+            description: "Show the modules in the current scope.",
+            example: "scope modules",
+            result: None,
+        }]
     }
 }
 

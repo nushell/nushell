@@ -16,7 +16,6 @@ use std::{
 pub struct Ran {
     items: Vec<HistoryItem>,
     searches: AtomicUsize,
-    counts: AtomicUsize,
 }
 
 impl Ran {
@@ -57,10 +56,9 @@ impl Ran {
         self
     }
 
-    /// How many times the history was searched, and how many times what it holds was counted.
-    pub fn asked(&self) -> (usize, usize) {
-        let read = |times: &AtomicUsize| times.load(Ordering::Relaxed);
-        (read(&self.searches), read(&self.counts))
+    /// How many times the history was searched.
+    pub fn asked(&self) -> usize {
+        self.searches.load(Ordering::Relaxed)
     }
 }
 
@@ -89,7 +87,6 @@ impl History for Ran {
     }
 
     fn count(&self, query: SearchQuery) -> Fallible<i64> {
-        self.counts.fetch_add(1, Ordering::Relaxed);
         Ok(self.search(query)?.len() as i64)
     }
 

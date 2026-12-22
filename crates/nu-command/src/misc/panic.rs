@@ -41,16 +41,10 @@ impl Command for Panic {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::plain(
-                "Panic with a custom message",
-                "panic 'This is a custom panic message'",
-            ),
-            Example::plain("Panic with the default message", "panic"),
-            Example::plain(
-                "Panic from inside a closure",
-                "[1 2] | each { panic 'boom' }",
-            ),
-        ]
+        vec![Example {
+            description: "Panic with a custom message",
+            example: "panic 'This is a custom panic message'",
+            result: None,
+        }]
     }
 }

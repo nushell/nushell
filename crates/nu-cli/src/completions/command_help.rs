@@ -1,24 +1,24 @@
 //! The preview of a command: only what the hint line above the panel does not already say, which
-//! is its usage and the first line of what it is for. That leaves, in order, its examples (with
-//! the result as a table where one is known), the rest of its description, and extra prose.
+//! is its usage and the first line of what it is for. That leaves its examples, with the result
+//! as a table where one is known, and the rest of its description.
 //!
-//! The help for a place in a command, [`at`], is what a flag or an argument folds under its own
+//! The help for a place in a command, [`at`], is what a flag or an argument shows under its own
 //! preview: the examples of the command that use it.
 
 use super::{
     HelpAt, HelpFor, Slot,
-    preview::{Preview, after_first_line, draw, example_summary, quiet, wrap},
+    preview::{Canvas, add_block, after_first_line, wrap},
 };
 use crate::syntax_highlight::highlight_syntax;
 use nu_ansi_term::Style;
 use nu_parser::cursor;
 use nu_protocol::{
-    DeclId, Flag, ShellError, Signature, Type, Value,
+    DeclId, ExamplesMode, Flag, ShellError, Signature, Type, Value,
     ast::{Expr, Traverse},
-    engine::{EngineState, Stack, StateWorkingSet},
+    engine::{EngineState, StateWorkingSet},
 };
-use reedline::StyledText;
-use std::ops::{ControlFlow, Range};
+use reedline::{PanelPreview, StyledText};
+use std::ops::ControlFlow;
 
 const FOLDED_ROWS: usize = 12;
 const UNFOLDED_ROWS: usize = 80;
@@ -27,8 +27,6 @@ const PROSE_ROWS: usize = 12;
 const COMPOSED_EXAMPLES: usize = 6;
 const FOLDED_EXAMPLES: usize = 2;
 
-pub(super) type RowMap = Vec<(Range<usize>, String)>;
-
 struct Sample {
     description: String,
     code: String,
@@ -36,117 +34,117 @@ struct Sample {
     about: Vec<String>,
 }
 
-/// Accumulates spaced visual blocks and tracks row ranges of clickable examples.
-#[derive(Default)]
-struct BlockList {
-    rows: Vec<String>,
-    spans: Vec<(usize, usize, String)>,
+/// The examples of a command that use what is offered.
+pub(super) struct Examples {
+    samples: Vec<Sample>,
+    /// The flag or parameter they use, unless they are all there are.
+    using: Option<String>,
 }
 
-impl BlockList {
-    fn push(&mut self, block: Vec<String>, code: Option<&str>) {
-        if block.is_empty() {
-            return;
-        }
-        if !self.rows.is_empty() {
-            self.rows.push(String::new());
-        }
-        let (start, len) = (self.rows.len(), block.len());
-        self.rows.extend(block);
-        if let Some(c) = code {
-            self.spans.push((start, len, c.to_owned()));
+impl Examples {
+    pub(super) fn summary(&self) -> String {
+        let count = count_examples(self.samples.len(), "");
+        match &self.using {
+            Some(using) => format!("{count} using {using}"),
+            None => count,
         }
     }
 
-    fn into_parts(mut self, limit: usize, offset: usize, blank: bool) -> (Vec<String>, RowMap) {
-        if blank && !self.rows.is_empty() {
-            self.rows.insert(0, String::new());
+    pub(super) fn draw(&self, canvas: &Canvas) -> Result<Vec<String>, ShellError> {
+        let mut lines = Vec::new();
+        for sample in self.samples.iter().take(COMPOSED_EXAMPLES) {
+            add_block(&mut lines, sample.draw(canvas)?);
         }
-        self.rows.truncate(limit);
-        let (len, shift) = (self.rows.len(), usize::from(blank));
-        let map = self
-            .spans
-            .into_iter()
-            .filter_map(|(s, blen, code)| {
-                let s = s + shift;
-                (s < len).then(|| (offset + s..offset + (s + blen).min(len), code))
-            })
-            .collect();
-        (self.rows, map)
+        if let Some(left) = self.samples.len().checked_sub(COMPOSED_EXAMPLES + 1) {
+            let more = format!("+{} more", left + 1);
+            lines.push(canvas.quiet().paint(more).to_string());
+        }
+        Ok(lines)
     }
 }
 
-#[derive(Debug, Default)]
-pub(super) struct Typed<'a> {
-    pub(super) input: Option<&'a str>,
-    pub(super) args: Vec<&'a str>,
+fn count_examples(count: usize, more: &str) -> String {
+    let noun = if count == 1 { "example" } else { "examples" };
+    format!("{count} {more}{noun}")
 }
 
-pub(super) struct Composed {
-    pub(super) rows: Vec<String>,
-    pub(super) summary: String,
-    pub(super) map: RowMap,
-}
-
-enum Subject {
-    Flag(Vec<String>),
-    Positional(DeclId, usize, String),
-    Command,
-}
-
+/// The preview of the command `decl_id`, given `input`: its examples, the first of them and how
+/// many more there are unless `mode` shows them all, and its description where that leaves room.
 pub(super) fn command(
-    engine_state: &EngineState,
-    stack: &Stack,
+    canvas: &Canvas,
     decl_id: DeclId,
-    width: usize,
-    typed: &Typed,
-) -> Result<(Preview, RowMap), ShellError> {
-    let decl = engine_state.get_decl(decl_id);
-    let mut examples = samples(engine_state, decl_id);
-    rank(engine_state, &mut examples, decl.name(), typed);
-    layout(
-        engine_state,
-        stack,
-        width,
-        examples,
-        &prose(decl.description(), decl.extra_description()),
-    )
+    input: Option<&str>,
+    mode: ExamplesMode,
+) -> Result<PanelPreview, ShellError> {
+    let decl = canvas.engine_state.get_decl(decl_id);
+    let mut examples = match mode {
+        ExamplesMode::Off => Vec::new(),
+        _ => samples(canvas.engine_state, decl_id),
+    };
+    rank(canvas.engine_state, &mut examples, decl.name(), input);
+
+    let folded = mode == ExamplesMode::Folded;
+    let mut out = PanelPreview::default();
+    for (index, sample) in examples.iter().enumerate() {
+        let block = sample.draw(canvas)?;
+        let full = index == FOLDED_EXAMPLES || out.lines.len() + 1 + block.len() > FOLDED_ROWS;
+        if folded && index > 0 && full {
+            out.footer = Some(count_examples(examples.len() - index, "more "));
+            break;
+        }
+        add_block(&mut out.lines, block);
+        if out.lines.len() >= UNFOLDED_ROWS {
+            break;
+        }
+    }
+    if !folded || out.is_empty() {
+        let text = prose(decl.description(), decl.extra_description());
+        let mut prose = wrap(&text, canvas.width, None);
+        if prose.len() > PROSE_ROWS {
+            prose.truncate(PROSE_ROWS - 1);
+            prose.push(canvas.quiet().paint("…").to_string());
+        }
+        add_block(&mut out.lines, prose);
+    }
+    out.lines.truncate(if folded {
+        FOLDED_ROWS + 2
+    } else {
+        UNFOLDED_ROWS
+    });
+    Ok(out)
 }
 
-fn rank<S: std::borrow::Borrow<Sample>>(
-    engine_state: &EngineState,
-    samples: &mut [S],
-    name: &str,
-    typed: &Typed,
-) {
-    let name: Vec<&str> = name.split(' ').collect();
-    let (flags, words): (Vec<&str>, Vec<&str>) = typed
-        .args
-        .iter()
-        .copied()
-        .filter(|a| *a != "-")
-        .partition(|a| a.starts_with('-'));
-    let piped = typed.input.map(|inp| shape_of(engine_state, inp));
-    samples.sort_by_cached_key(|s| {
-        let s = s.borrow();
-        let args = arguments(&s.code, &name);
-        let written = flags
-            .iter()
-            .filter(|f| args.iter().any(|a| writes_flag(a, f)))
-            .count()
-            + words.iter().filter(|w| args.contains(w)).count();
-        let fits = match (
-            &piped,
-            super::examples::split_input(&s.code, name[0]).map(|(i, _)| i),
-        ) {
-            (Some(p), Some(inp)) => {
-                1 + usize::from(p.is_some() && *p == shape_of(engine_state, inp))
+/// Put the examples first that take the kind of input the line has, or none where it has none.
+fn rank(engine_state: &EngineState, samples: &mut [Sample], name: &str, input: Option<&str>) {
+    let head = name.split(' ').next().unwrap_or(name);
+    let piped = input.map(|input| shape_of(engine_state, input));
+    samples.sort_by_cached_key(|sample| {
+        let fits = match (&piped, input_of(&sample.code, head)) {
+            (Some(piped), Some(input)) => {
+                1 + usize::from(piped.is_some() && *piped == shape_of(engine_state, input))
             }
             (None, None) => 1,
             _ => 0,
         };
-        std::cmp::Reverse(2 * written + fits)
+        std::cmp::Reverse(fits)
     });
+}
+
+/// What the first line of `code` pipes into the command `head`, if it pipes anything.
+fn input_of<'a>(code: &'a str, head: &str) -> Option<&'a str> {
+    let line = code.lines().next()?;
+    let (pipe, _) = cursor::words(line.as_bytes())
+        .into_iter()
+        .find(|(pipe, word)| {
+            *word == b"|"
+                && line
+                    .get(pipe.end..)
+                    .and_then(|after| after.split_whitespace().next())
+                    == Some(head)
+        })?;
+    line.get(..pipe.start)
+        .map(str::trim)
+        .filter(|input| !input.is_empty())
 }
 
 fn shape_of(engine_state: &EngineState, text: &str) -> Option<&'static str> {
@@ -182,94 +180,81 @@ fn samples(engine_state: &EngineState, decl_id: DeclId) -> Vec<Sample> {
         .collect()
 }
 
+/// The examples of the command `at` names that use `value`, or what `value` is for. Where nothing
+/// else is shown, `alone`, and there is no telling them apart, all of them.
 pub(super) fn at(
     engine_state: &EngineState,
-    stack: &Stack,
     at: &HelpAt,
     value: &str,
-    width: usize,
+    input: Option<&str>,
     alone: bool,
-    typed: &Typed,
-) -> Result<Option<Composed>, ShellError> {
-    let (samples, sig, command) = match &at.command {
-        HelpFor::Decl(id) => {
-            let d = engine_state.get_decl(*id);
-            (
-                samples(engine_state, *id),
-                Some(d.signature()),
-                d.name().to_owned(),
-            )
-        }
-        HelpFor::External(name) => (Vec::new(), None, name.clone()),
+) -> Option<Examples> {
+    let HelpFor::Decl(id) = &at.command else {
+        return None;
     };
-    let find_flag = |n: &str| sig.as_ref().and_then(|s| flag_named(s, n));
-    let subject = match &at.slot {
-        Slot::FlagName if value.starts_with('-') => Subject::Flag(
-            find_flag(value).map_or_else(|| vec![value.to_owned()], |f| flag_forms(f, value)),
-        ),
-        Slot::FlagValue(n) => {
-            find_flag(n).map_or(Subject::Command, |f| Subject::Flag(flag_forms(f, n)))
-        }
-        Slot::Positional(idx) => match (
-            &at.command,
-            sig.as_ref().and_then(|s| s.get_positional(*idx)),
-        ) {
-            (HelpFor::Decl(id), Some(a)) => Subject::Positional(*id, *idx, a.name.clone()),
-            _ => Subject::Command,
-        },
-        Slot::FlagName => Subject::Command,
-    };
+    let decl = engine_state.get_decl(*id);
+    let signature = decl.signature();
+    let mut examples = samples(engine_state, *id);
 
-    let cmd_words: Vec<&str> = command.split(' ').collect();
-    let using: Vec<&Sample> = samples
-        .iter()
-        .filter(|s| match (!s.about.is_empty(), &subject) {
-            (true, Subject::Flag(forms)) => s.about.iter().any(|ab| {
-                forms
-                    .iter()
-                    .any(|f| ab == f || ab.trim_start_matches('-') == f.trim_start_matches('-'))
-            }),
-            (true, Subject::Positional(_, _, name)) => s.about.iter().any(|ab| ab == name),
-            (false, Subject::Flag(forms)) => arguments(&s.code, &cmd_words)
-                .iter()
-                .any(|arg| forms.iter().any(|f| writes_flag(arg, f))),
-            (false, Subject::Positional(id, idx, _)) => {
-                positionals_given(engine_state, &s.code, *id) > *idx
+    let flag = match &at.slot {
+        Slot::FlagName if value.starts_with('-') => {
+            Some(flag_forms(flag_named(&signature, value), value))
+        }
+        Slot::FlagValue(name) => {
+            flag_named(&signature, name).map(|flag| flag_forms(Some(flag), name))
+        }
+        _ => None,
+    };
+    let positional = match &at.slot {
+        Slot::Positional(index) => signature
+            .get_positional(*index)
+            .map(|arg| (*index, arg.name.clone())),
+        _ => None,
+    };
+    let using = match (flag, positional) {
+        (Some(forms), _) => {
+            let words: Vec<&str> = decl.name().split(' ').collect();
+            examples.retain(|sample| {
+                if sample.about.is_empty() {
+                    let args = arguments(&sample.code, &words);
+                    return args
+                        .iter()
+                        .any(|arg| forms.iter().any(|form| writes_flag(arg, form)));
+                }
+                sample.about.iter().any(|about| {
+                    let bare = about.trim_start_matches('-');
+                    forms
+                        .iter()
+                        .any(|form| form.trim_start_matches('-') == bare)
+                })
+            });
+            forms.into_iter().next()
+        }
+        (None, Some((index, name))) => {
+            let uses = |sample: &Sample| {
+                if sample.about.is_empty() {
+                    positionals_given(engine_state, &sample.code, *id) > index
+                } else {
+                    sample.about.contains(&name)
+                }
+            };
+            if examples.iter().all(uses) {
+                None
+            } else {
+                examples.retain(uses);
+                Some(name)
             }
-            (_, Subject::Command) => true,
-        })
-        .collect();
-
-    let (mut shown, label) = match &subject {
-        Subject::Flag(forms) => (using, Some(forms[0].as_str())),
-        Subject::Positional(_, _, name) if using.len() < samples.len() => {
-            (using, Some(name.as_str()))
         }
-        _ if alone => (samples.iter().collect(), None),
-        _ => (Vec::new(), None),
+        (None, None) => None,
     };
-    rank(engine_state, &mut shown, &command, typed);
-
-    let dim = quiet(engine_state, stack);
-    let mut list = BlockList::default();
-    for sample in shown.iter().take(COMPOSED_EXAMPLES) {
-        list.push(
-            render_sample(engine_state, stack, width, dim, sample)?,
-            Some(&sample.code),
-        );
+    if examples.is_empty() || (using.is_none() && !alone) {
+        return None;
     }
-    if shown.len() > COMPOSED_EXAMPLES {
-        list.rows.push(
-            dim.paint(format!("+{} more", shown.len() - COMPOSED_EXAMPLES))
-                .to_string(),
-        );
-    }
-    let (rows, map) = list.into_parts(usize::MAX, 0, false);
-    Ok((!rows.is_empty()).then(|| Composed {
-        rows,
-        summary: example_summary(shown.len(), false, label),
-        map,
-    }))
+    rank(engine_state, &mut examples, decl.name(), input);
+    Some(Examples {
+        samples: examples,
+        using,
+    })
 }
 
 fn flag_named<'a>(sig: &'a Signature, name: &str) -> Option<&'a Flag> {
@@ -280,27 +265,17 @@ fn flag_named<'a>(sig: &'a Signature, name: &str) -> Option<&'a Flag> {
     })
 }
 
-fn flag_forms(flag: &Flag, first: &str) -> Vec<String> {
-    let dashed = |s: &str| {
-        if s.starts_with('-') {
-            s.to_owned()
-        } else if s.chars().count() == 1 {
-            format!("-{s}")
-        } else {
-            format!("--{s}")
-        }
+/// The ways to write `flag`, as `first` writes it first.
+fn flag_forms(flag: Option<&Flag>, first: &str) -> Vec<String> {
+    let first = match first {
+        dashed if dashed.starts_with('-') => dashed.to_owned(),
+        short if short.chars().count() == 1 => format!("-{short}"),
+        long => format!("--{long}"),
     };
-    let mut forms = vec![dashed(first)];
-    for f in flag
-        .long_name()
-        .map(|l| format!("--{l}"))
-        .into_iter()
-        .chain(flag.short.map(|s| format!("-{s}")))
-    {
-        if !forms.contains(&f) {
-            forms.push(f);
-        }
-    }
+    let long = flag.and_then(Flag::long_name).map(|l| format!("--{l}"));
+    let short = flag.and_then(|flag| flag.short).map(|s| format!("-{s}"));
+    let mut forms = vec![first];
+    forms.extend(long.into_iter().chain(short));
     forms
 }
 
@@ -339,10 +314,6 @@ fn arguments<'a>(code: &'a str, name: &[&str]) -> Vec<&'a str> {
         .collect()
 }
 
-pub(super) fn args_of<'a>(element: &'a str, name: &str) -> Vec<&'a str> {
-    arguments(element, &name.split(' ').collect::<Vec<_>>())
-}
-
 fn positionals_given(engine_state: &EngineState, code: &str, decl_id: DeclId) -> usize {
     let mut ws = StateWorkingSet::new(engine_state);
     let block = nu_parser::parse(&mut ws, None, code.as_bytes(), false);
@@ -357,9 +328,6 @@ fn positionals_given(engine_state: &EngineState, code: &str, decl_id: DeclId) ->
                 while let Some(word) = words.next() {
                     if word == "--" {
                         return ControlFlow::Break(Some(count + words.count()));
-                    }
-                    if word == "-" {
-                        continue;
                     }
                     let (name, attached) = word
                         .split_once('=')
@@ -393,80 +361,27 @@ fn prose(description: &str, extra: &str) -> String {
         .join("\n\n")
 }
 
-fn layout(
-    engine_state: &EngineState,
-    stack: &Stack,
-    width: usize,
-    examples: Vec<Sample>,
-    prose_text: &str,
-) -> Result<(Preview, RowMap), ShellError> {
-    let dim = quiet(engine_state, stack);
-    let (mut top, mut rest) = (BlockList::default(), BlockList::default());
-    let mut hidden = 0;
-    for (i, sample) in examples.iter().enumerate() {
-        let block = render_sample(engine_state, stack, width, dim, sample)?;
-        let room = top.rows.len() + usize::from(!top.rows.is_empty()) + block.len() <= FOLDED_ROWS;
-        if i < FOLDED_EXAMPLES && hidden == 0 && (i == 0 || room) {
-            top.push(block, Some(&sample.code));
-        } else {
-            hidden += 1;
-            rest.push(block, Some(&sample.code));
+impl Sample {
+    fn draw(&self, canvas: &Canvas) -> Result<Vec<String>, ShellError> {
+        let mut lines = wrap(&self.description, canvas.width, Some(canvas.quiet()));
+        for line in self.code.lines() {
+            let mut text = highlight_syntax(canvas.engine_state, canvas.stack, line, 0).text;
+            for found in cursor::placeholders(line) {
+                let style = style_at(&text, found.start).underline();
+                text.style_range(found.start, found.end, style);
+            }
+            lines.extend(wrap(&text.render_simple(), canvas.width, None));
         }
-    }
-    let mut prose_rows = wrap(prose_text, width, None);
-    if prose_rows.len() > PROSE_ROWS {
-        prose_rows.truncate(PROSE_ROWS - 1);
-        prose_rows.push(dim.paint("…").to_string());
-    }
-    if top.rows.is_empty() {
-        top.push(prose_rows, None);
-    } else {
-        rest.push(prose_rows, None);
-    }
-
-    let (rows, mut map) = top.into_parts(FOLDED_ROWS + 2, 0, false);
-    let blank = !rows.is_empty() && !rest.rows.is_empty();
-    let (more, more_map) =
-        rest.into_parts(UNFOLDED_ROWS.saturating_sub(rows.len()), rows.len(), blank);
-    map.extend(more_map);
-    Ok((
-        Preview {
-            rows,
-            more,
-            summary: example_summary(hidden, true, None),
-            ..Preview::default()
-        },
-        map,
-    ))
-}
-
-fn render_sample(
-    engine_state: &EngineState,
-    stack: &Stack,
-    width: usize,
-    dim: Style,
-    sample: &Sample,
-) -> Result<Vec<String>, ShellError> {
-    let mut rows = wrap(&sample.description, width, Some(dim));
-    for line in sample.code.lines() {
-        let mut text = highlight_syntax(engine_state, stack, line, 0).text;
-        for found in cursor::placeholders(line) {
-            let s = style_at(&text, found.start).underline();
-            text.style_range(found.start, found.end, s);
+        if let Some(result) = &self.result {
+            let indented = Canvas {
+                width: canvas.width.saturating_sub(2),
+                ..*canvas
+            };
+            let drawn = indented.draw(result.clone(), RESULT_ROWS)?;
+            lines.extend(drawn.into_iter().map(|line| format!("  {line}")));
         }
-        rows.extend(wrap(&text.render_simple(), width, None));
+        Ok(lines)
     }
-    if let Some(res) = &sample.result {
-        let drawn = draw(
-            engine_state,
-            stack,
-            res.clone(),
-            width.saturating_sub(2),
-            RESULT_ROWS,
-        )?;
-        rows.extend(drawn.into_iter().map(|r| format!("  {r}")));
-    }
-    Ok(rows)
 }
 
 fn style_at(text: &StyledText, at: usize) -> Style {
@@ -482,80 +397,32 @@ fn style_at(text: &StyledText, at: usize) -> Style {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::preview::test_engine, *};
 
     #[test]
-    fn ranking_deduping_prose_and_fold_summaries() {
-        let (engine, _, _) = super::super::preview::test_engine("");
-        let mk = |code: &str| Sample {
-            description: String::new(),
-            code: code.into(),
-            result: None,
-            about: Vec::new(),
+    fn examples_that_take_the_input_of_the_line_come_first() {
+        let (engine, _, _) = test_engine("");
+        let ranked = |input: Option<&str>| {
+            let codes = ["sort-by a", "'a b' | sort-by a", "[[a]; [1]] | sort-by b"];
+            let mut samples = codes.map(|code| Sample {
+                description: String::new(),
+                code: code.into(),
+                result: None,
+                about: Vec::new(),
+            });
+            rank(&engine, &mut samples, "sort-by", input);
+            samples.map(|sample| sample.code)[0].clone()
         };
-        let all = || {
-            vec![
-                mk("'a b' | split row ' '"),
-                mk("[[a]; [1]] | sort-by a"),
-                mk("[[a]; [1]] | sort-by a --reverse"),
-            ]
-        };
+        assert_eq!(ranked(Some("ls")), "[[a]; [1]] | sort-by b");
+        assert_eq!(ranked(Some("'x'")), "'a b' | sort-by a");
+        assert_eq!(ranked(None), "sort-by a");
+    }
 
-        let mut s1 = all();
-        rank(
-            &engine,
-            &mut s1,
-            "sort-by",
-            &Typed {
-                input: Some("ls"),
-                args: vec![],
-            },
-        );
-        assert_eq!(s1[2].code, "'a b' | split row ' '");
-
-        let mut s2 = all();
-        rank(
-            &engine,
-            &mut s2,
-            "sort-by",
-            &Typed {
-                input: Some("ls"),
-                args: vec!["--reverse"],
-            },
-        );
-        assert_eq!(s2[0].code, "[[a]; [1]] | sort-by a --reverse");
-
-        let mut s3 = vec![
-            mk("[{a: 1}] | where a > 1"),
-            mk("ls | where type == file"),
-            mk("ls | where name =~ 'Car'"),
-        ];
-        rank(
-            &engine,
-            &mut s3,
-            "where",
-            &Typed {
-                input: Some("ls"),
-                args: vec!["name", "=~", "'.*_test'"],
-            },
-        );
-        assert_eq!(s3[0].code, "ls | where name =~ 'Car'");
-
-        assert!(same_words(
-            "Filter rows of a table.",
-            "Filter rows of a table.\nMore."
-        ));
-        assert!(same_words(
-            "filter rows of a table",
-            "Filter rows of a table."
-        ));
-        assert!(!same_words("Filter rows", "Filter rows of a table.") && !same_words("", ""));
-        assert_eq!(
-            (prose("First.", ""), prose("First.\nSecond.", "More.")),
-            ("".into(), "Second.\n\nMore.".into())
-        );
-        assert_eq!(example_summary(4, true, None), "4 more examples");
-        assert_eq!(example_summary(1, true, None), "1 more example");
-        assert_eq!(example_summary(0, true, None), "");
+    #[test]
+    fn an_example_that_repeats_the_description_says_it_once() {
+        let description = "Filter rows of a table.\nMore.";
+        assert!(same_words("filter rows of a table", description));
+        assert!(!same_words("Filter rows", description) && !same_words("", ""));
+        assert_eq!(prose("First.\nSecond.", "More."), "Second.\n\nMore.");
     }
 }

@@ -8,14 +8,12 @@
 //! * the executables on `PATH`, keyed by the `PATH` directories and their modification times;
 //! * the entries of a directory, keyed by its path and modification time;
 //! * what a custom completer returned, for a completer that the typed token cannot change (see
-//!   [`AnswerKey`]), keyed by the completer and the line before the token;
-//! * what a source closure of a delegated line listed (see [`SourceKey`]), keyed by the closure
-//!   and what it was asked.
+//!   [`AnswerKey`]), keyed by the completer and the line before the token.
 //!
 //! `completions.cache.answers` is the number of custom answers kept, and `0` keeps nothing of
-//! the four. A command in `completions.cache.live` has no answer kept. The rows of the providers externs name and of the pipelines value
-//! completions read are kept apart from these, in the engine state's table cache, as their
-//! refresh policies say (see [`super::tables`]).
+//! the three. A command in `completions.cache.live` has no answer kept. The rows of providers,
+//! source closures and the pipelines value completions read are kept apart from these, in the
+//! engine state's table cache, as their refresh policies say (see [`super::tables`]).
 
 use super::{
     host::{self, lock},
@@ -223,16 +221,10 @@ pub(crate) struct AnswerKey {
     pub(crate) before: Arc<str>,
 }
 
-/// A value kept in an LRU with the instant it was stored.
-struct TimedEntry<T> {
-    value: T,
-    at: Instant,
-}
-
-/// The custom answers, valid for one environment.
+/// The custom answers, valid for one environment, each with when it was given.
 struct Answers {
     env: Option<CacheEnv>,
-    entries: LruCache<AnswerKey, TimedEntry<Value>>,
+    entries: LruCache<AnswerKey, (Instant, Value)>,
 }
 
 impl Answers {
@@ -385,30 +377,6 @@ fn note(trace: Option<&Trace>, lookup: Lookup) {
     }
 }
 
-fn get_timed<K: Hash + Eq, T: Clone>(
-    entries: &mut LruCache<K, TimedEntry<T>>,
-    key: &K,
-    trace: Option<&Trace>,
-    ttl: impl FnOnce(&T) -> Duration,
-) -> Option<T> {
-    let fresh = entries
-        .get(key)
-        .filter(|entry| entry.at.elapsed() < ttl(&entry.value))
-        .map(|entry| entry.value.clone());
-    if fresh.is_none() {
-        entries.pop(key);
-    }
-    note(
-        trace,
-        if fresh.is_some() {
-            Lookup::Hit
-        } else {
-            Lookup::Miss
-        },
-    );
-    fresh
-}
-
 /// The cache as one completer sees it: with the fingerprint of the environment it runs in, which
 /// decides what of the custom answers it may use.
 #[derive(Clone)]
@@ -509,7 +477,13 @@ impl CacheView {
         }
         let mut answers = lock(&self.cache.inner.answers);
         answers.live(self.env);
-        get_timed(&mut answers.entries, key, trace, |_| ANSWER_LIFETIME)
+        let fresh = answers
+            .entries
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < ANSWER_LIFETIME)
+            .map(|(_, value)| value.clone());
+        note(trace, fresh.as_ref().map_or(Lookup::Miss, |_| Lookup::Hit));
+        fresh
     }
 
     /// Keeps `value` as the answer for `key` in this environment.
@@ -517,22 +491,8 @@ impl CacheView {
         if self.cache.enabled() {
             let mut answers = lock(&self.cache.inner.answers);
             answers.live(self.env);
-            answers.entries.put(
-                key,
-                TimedEntry {
-                    value,
-                    at: Instant::now(),
-                },
-            );
+            answers.entries.put(key, (Instant::now(), value));
         }
-    }
-
-    /// How many custom answers are kept for this environment, for tests.
-    #[cfg(test)]
-    pub(crate) fn answers_kept(&self) -> usize {
-        let mut answers = lock(&self.cache.inner.answers);
-        answers.live(self.env);
-        answers.entries.len()
     }
 }
 
@@ -551,12 +511,6 @@ mod tests {
             .expect("set mtime");
     }
 
-    fn names(entries: &[Entry]) -> Vec<&str> {
-        let mut names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
-        names.sort_unstable();
-        names
-    }
-
     fn history(lines: &[&str]) -> FileBackedHistory {
         let mut history = FileBackedHistory::default();
         for line in lines {
@@ -567,126 +521,71 @@ mod tests {
         history
     }
 
+    /// A directory is read again once it changed, and each time while it was modified too short
+    /// a time before it was read for a change to show, or where nothing is kept.
     #[test]
-    fn directory_listings_path_scans_and_disabled_cache() {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn a_directory_is_read_again_once_it_changed() {
         let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-        fs::write(dir.path().join("one"), "").unwrap();
-        touch(dir.path(), hour_ago);
-        let cached = view(10);
-
-        let first = cached.listing(dir.path(), None).expect("listing");
-        assert_eq!(names(&first), ["one"]);
-        fs::write(dir.path().join("two"), "").unwrap();
-        touch(dir.path(), hour_ago);
-        assert!(Arc::ptr_eq(
-            &first,
-            &cached.listing(dir.path(), None).unwrap()
-        ));
-        touch(dir.path(), hour_ago + Duration::from_secs(60));
-        assert_eq!(
-            names(&cached.listing(dir.path(), None).unwrap()),
-            ["one", "two"]
-        );
-
-        let fresh_dir = tempfile::tempdir().unwrap();
-        fs::write(fresh_dir.path().join("one"), "").unwrap();
-        assert_eq!(
-            names(&cached.listing(fresh_dir.path(), None).unwrap()),
-            ["one"]
-        );
-        fs::write(fresh_dir.path().join("two"), "").unwrap();
-        assert_eq!(
-            names(&cached.listing(fresh_dir.path(), None).unwrap()),
-            ["one", "two"]
-        );
-        assert!(
-            cached
-                .listing(&fresh_dir.path().join("missing"), None)
-                .is_none()
-        );
-
-        let off_dir = tempfile::tempdir().unwrap();
-        touch(off_dir.path(), hour_ago);
-        let off = CacheView::disabled();
-        let off_first = off.listing(off_dir.path(), None).unwrap();
-        assert!(!Arc::ptr_eq(
-            &off_first,
-            &off.listing(off_dir.path(), None).unwrap()
-        ));
-        let key = AnswerKey {
-            block: BlockId::new(1),
-            before: Arc::from(""),
-        };
-        off.remember(key.clone(), Value::test_int(1));
-        assert_eq!(off.answer(&key, None), None);
-
-        let bin = tempfile::tempdir().unwrap();
-        fs::write(bin.path().join("tool"), "").unwrap();
-        touch(bin.path(), hour_ago);
-        let dirs = vec![bin.path().to_path_buf(), PathBuf::from("/does/not/exist")];
-        let p_first = cached.path_entries(&dirs, None);
-        assert_eq!(
-            p_first.iter().map(|(name, _)| name).collect::<Vec<_>>(),
-            ["tool"]
-        );
-        assert!(Arc::ptr_eq(&p_first, &cached.path_entries(&dirs, None)));
-
-        fs::write(bin.path().join("other"), "").unwrap();
-        touch(bin.path(), hour_ago + Duration::from_secs(60));
-        let mut again: Vec<_> = cached
-            .path_entries(&dirs, None)
-            .iter()
-            .map(|(n, p)| (n.to_owned(), p))
-            .collect();
-        again.sort();
-        assert_eq!(
-            again,
-            [
-                ("other".into(), bin.path().join("other")),
-                ("tool".into(), bin.path().join("tool"))
-            ],
-        );
-        assert!(!Arc::ptr_eq(
-            &p_first,
-            &cached.path_entries(&dirs[..1], None)
-        ));
+        for (kept, first, then, read_again) in [
+            (10, Some(hour_ago), Some(hour_ago), false),
+            (10, Some(hour_ago), Some(hour_ago + SETTLE), true),
+            (10, None, None, true),
+            (0, Some(hour_ago), Some(hour_ago), true),
+        ] {
+            let (view, dir) = (view(kept), tempfile::tempdir().expect("tempdir"));
+            let dirs = [dir.path().to_path_buf(), dir.path().join("missing")];
+            let read = |file: &str, modified: Option<SystemTime>| {
+                fs::write(dir.path().join(file), "").expect("a file");
+                if let Some(time) = modified {
+                    touch(dir.path(), time);
+                }
+                let listed = view.listing(&dirs[0], None).expect("a directory");
+                let programs = view.path_entries(&dirs, None);
+                (listed.len(), programs.iter().count())
+            };
+            assert_eq!(read("one", first), (1, 1));
+            let found = if read_again { (2, 2) } else { (1, 1) };
+            assert_eq!(read("two", then), found, "{kept} {first:?} {then:?}");
+            assert!(view.listing(&dirs[1], None).is_none());
+        }
     }
 
+    /// As many answers are kept as there is room for, those of one environment at a time.
     #[test]
-    fn answers_sources_history_thread_and_config_hash() {
+    fn answers_are_kept_for_one_environment() {
         let cache = CompletionCache::new(2);
-        let here = CacheView::new(cache.clone(), CacheEnv::default());
-        let akey = |before: &str| AnswerKey {
+        let [here, elsewhere] = [0, 1].map(|env| CacheView::new(cache.clone(), CacheEnv(env)));
+        let key = |before: &str| AnswerKey {
             block: BlockId::new(1),
             before: Arc::from(before),
         };
-        here.remember(akey("a"), Value::test_int(1));
-        here.remember(akey("b"), Value::test_int(2));
-        assert_eq!(here.answer(&akey("a"), None), Some(Value::test_int(1)));
-        here.remember(akey("c"), Value::test_int(3));
-        assert_eq!(here.answer(&akey("b"), None), None);
-        assert_eq!(here.answer(&akey("c"), None), Some(Value::test_int(3)));
-        let elsewhere = CacheView::new(cache, CacheEnv(1));
-        assert_eq!(elsewhere.answer(&akey("a"), None), None);
-        assert_eq!(here.answer(&akey("c"), None), None);
+        let kept = |view: &CacheView| ["a", "b", "c"].map(|k| view.answer(&key(k), None).is_some());
+        for k in ["a", "b", "c"] {
+            here.remember(key(k), Value::test_int(1));
+        }
+        assert_eq!(kept(&here), [false, true, true]);
+        assert_eq!(kept(&elsewhere), [false; 3]);
+        assert_eq!(kept(&here), [false; 3]);
+    }
 
-        let hcache = CompletionCache::new(10);
+    /// The history is read again when it stands elsewhere, by a thread or here.
+    #[test]
+    fn a_history_is_read_again_once_it_moved_on() {
+        let cache = CompletionCache::new(10);
         let reader: HistoryReader =
             Arc::new(|| Some(Box::new(history(&["ls", "cd", "ls"])) as Box<dyn History>));
-        assert!(hcache.usage().is_none());
-        hcache.learn_usage(Some(&reader), |_| false);
+        cache.learn_usage(Some(&reader), |_| false);
         let landed = (0..500).find_map(|_| {
             std::thread::sleep(Duration::from_millis(10));
-            hcache.usage()
+            cache.usage()
         });
         assert_eq!(landed.map(|u| u.mark().len), Some(3));
-        hcache.learn_usage_from(&history(&["ls", "cd", "ls", "pwd"]), |_| false);
-        assert_eq!(hcache.usage().map(|u| u.mark().len), Some(4));
+        cache.learn_usage_from(&history(&["ls", "cd", "ls", "pwd"]), |_| false);
+        assert_eq!(cache.usage().map(|u| u.mark().len), Some(4));
         // A history that keeps four lines drops the oldest as it takes a new one: the count is
         // as it was, and the newest line says the history moved on.
-        hcache.learn_usage_from(&history(&["cd", "ls", "pwd", "du"]), |_| false);
-        let newest = hcache.usage().and_then(|u| u.mark().newest.clone());
+        cache.learn_usage_from(&history(&["cd", "ls", "pwd", "du"]), |_| false);
+        let newest = cache.usage().and_then(|u| u.mark().newest.clone());
         assert_eq!(newest.map(|(_, line)| line).as_deref(), Some("du"));
     }
 }

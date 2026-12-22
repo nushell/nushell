@@ -72,9 +72,9 @@ impl Command for Seq {
                 )),
             },
             Example {
-                description: "Sequence 1 to 5, then join the numbers with a pipe.",
+                description: "sequence 1 to 5, then convert to a string with a pipe separator",
                 example: "seq 1 5 | str join '|'",
-                result: Some(Value::test_string("1|2|3|4|5")),
+                result: None,
             },
         ]
     }

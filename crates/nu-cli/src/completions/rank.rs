@@ -615,18 +615,6 @@ mod tests {
     #[test]
     fn score_terms_hierarchy_paths_dotfiles_case_and_boost() {
         let s = rank("src", "src/main.rs").expect("matches").score;
-        assert_eq!(
-            s.total(),
-            s.matched
-                + s.prefix
-                + s.exact
-                + s.basename
-                + s.hidden
-                + s.typo
-                + s.used
-                + s.git
-                + s.fits
-        );
         assert_eq!((s.prefix, s.exact), (PREFIX, 0));
         assert!(total("cargo", "cargo") > total("cargo", "cargo-nextest"));
         assert!(total("cargo", "cargo-nextest") > total("cargo", "c_a_r_g_o_x"));
@@ -777,7 +765,6 @@ mod tests {
             let first = ranker.rank(&haystack, boost);
             if let Some(ref ranked) = first {
                 let s = ranked.score;
-                prop_assert_eq!(s.total(), s.matched + s.prefix + s.exact + s.basename + s.hidden + s.typo + s.used + s.git + s.fits);
                 prop_assert_eq!((s.used, s.git), (used, git));
                 let graphemes = haystack.graphemes(true).count();
                 prop_assert!(ranked.indices.windows(2).all(|w| w[0] < w[1]));

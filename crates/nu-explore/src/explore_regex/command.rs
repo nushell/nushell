@@ -95,12 +95,7 @@ Supports AltGr key combinations for international keyboard layouts."
             },
             Example {
                 description: "Explore a regular expression interactively with sample text",
-                example: "'abc123def' | explore regex",
-                result: None,
-            },
-            Example {
-                description: "Start from the current regex pattern and edit it interactively",
-                example: "'^[a-z]+\\d+$' | explore regex",
+                example: "open -r Cargo.toml | explore regex",
                 result: None,
             },
         ]

@@ -1,7 +1,8 @@
+use nu_completion::{is_version_like, natural_version_cmp};
 use nu_protocol::{CompletionAlgorithm, CompletionSort};
 use nu_utils::IgnoreCaseExt;
 use std::{
-    borrow::Cow, cmp::Ordering, collections::HashSet, fmt::Display, path::PathBuf, sync::Arc,
+    borrow::Cow, cmp::Ordering, collections::HashSet, fmt::Display, ops::Range, path::PathBuf,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -9,7 +10,7 @@ use super::{
     Context, SemanticSuggestion, Trace,
     quote::QUOTES,
     rank::{Boost, FITS, Ranked, Ranker, Score, tie_break},
-    usage::{Asking, UsageIndex, Used, unix_now},
+    usage::{Asking, Used, unix_now},
 };
 
 /// Describes how suggestions should be matched.
@@ -36,16 +37,14 @@ pub(crate) enum Order {
     Given,
 }
 
-pub struct NuMatcher<'a, T> {
-    options: &'a CompletionOptions,
-    order: Order,
+/// Reads names for what was typed: whether one matches, where, and how well.
+pub(crate) struct NuMatcher<'a> {
+    options: CompletionOptions,
     strip_quotes: bool,
     mode: Mode,
     boost: Option<BoostFn<'a>>,
     fits: Option<&'a HashSet<String>>,
     typos: bool,
-    matches: Vec<Matched<T>>,
-    slips: Vec<Matched<T>>,
 }
 
 enum Mode {
@@ -53,39 +52,65 @@ enum Mode {
     Fuzzy(Box<Ranker>),
 }
 
-/// A candidate that matched: what was matched (`haystack`) and how well.
-pub struct Matched<T> {
-    pub item: T,
+/// How far a match can be taken to be what was meant, which decides whether it is offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// What was typed begins it, or stands close together in it.
+    Strong,
+    Weak,
+    /// It is what was typed but for a typo. Beside a strong match a correction is a line more
+    /// to read past, and one that appears as the name is typed out.
+    Slip,
+    /// Every letter typed is somewhere in it, which is no match.
+    Scattered,
+}
+
+/// How a name matched.
+pub(crate) struct Found {
+    /// The part of the name that was matched: all of it, or what its quotes hold.
+    bare: Range<usize>,
+    pub(crate) indices: Vec<usize>,
+    pub(crate) score: Option<Score>,
+    standing: Standing,
+}
+
+/// An item that matched, by the text it was matched by.
+pub(crate) struct Matched<T> {
+    pub(crate) item: T,
     haystack: String,
-    pub indices: Vec<usize>,
-    pub score: Option<Score>,
+    pub(crate) indices: Vec<usize>,
+    pub(crate) score: Option<Score>,
+    standing: Standing,
 }
 
 impl<T> Matched<T> {
+    fn new(item: T, mut haystack: String, found: Found) -> Self {
+        haystack.truncate(found.bare.end);
+        haystack.drain(..found.bare.start);
+        Self {
+            item,
+            haystack,
+            indices: found.indices,
+            score: found.score,
+            standing: found.standing,
+        }
+    }
+
     fn total(&self) -> i32 {
         self.score.map_or(0, |s| s.total())
     }
 }
 
-/// Filters and sorts suggestions
-impl<'a, T> NuMatcher<'a, T> {
-    pub fn new(
-        needle: impl AsRef<str>,
-        options: &CompletionOptions,
-        order: Order,
-    ) -> NuMatcher<'_, T> {
-        let mut matcher = Self::literal(needle.as_ref().trim_matches(QUOTES), options, order);
-        matcher.strip_quotes = true;
-        matcher
+impl NuMatcher<'_> {
+    pub(crate) fn new(needle: &str, options: CompletionOptions) -> Self {
+        Self {
+            strip_quotes: true,
+            ..Self::literal(needle.trim_matches(QUOTES), options)
+        }
     }
 
-    /// Match already-decoded text, keeping literal quotes in the needle and the candidates.
-    pub fn literal(
-        needle: impl AsRef<str>,
-        options: &CompletionOptions,
-        order: Order,
-    ) -> NuMatcher<'_, T> {
-        let needle = needle.as_ref();
+    /// Match already-decoded text, keeping literal quotes in the needle and the names.
+    pub(crate) fn literal(needle: &str, options: CompletionOptions) -> Self {
         let mode = match options.match_algorithm {
             MatchAlgorithm::Prefix if options.case_sensitive => Mode::Prefix(needle.to_owned()),
             MatchAlgorithm::Prefix => Mode::Prefix(needle.to_folded_case()),
@@ -93,235 +118,138 @@ impl<'a, T> NuMatcher<'a, T> {
                 Mode::Fuzzy(Box::new(Ranker::new(needle, options.case_sensitive)))
             }
         };
-        NuMatcher {
+        Self {
             options,
-            order,
             strip_quotes: false,
             mode,
             boost: None,
             fits: None,
             typos: true,
-            matches: Vec::new(),
-            slips: Vec::new(),
         }
     }
 
-    pub(crate) fn with_typos(mut self, typos: bool) -> Self {
-        self.typos = typos;
-        self
+    pub(crate) fn matches(&mut self, name: &str) -> bool {
+        self.find(name).is_some()
     }
 
-    pub fn with_boost(mut self, boost: impl Fn(&str) -> Boost + 'a) -> Self {
-        self.boost = Some(Box::new(boost));
-        self
-    }
-
-    pub(crate) fn with_fits(mut self, fits: &'a HashSet<String>) -> Self {
-        self.fits = Some(fits);
-        self
-    }
-
-    pub(crate) fn with_usage(
-        self,
-        usage: Option<&'a Arc<UsageIndex>>,
-        kind: Used,
-        asking: Asking<'a>,
-    ) -> Self {
-        match usage {
-            Some(usage) => self.with_boost(move |name| usage.boost(kind, name, &asking)),
-            None => self,
-        }
-    }
-
-    fn matches_aux(&mut self, quoted: &str, item: Option<T>) -> Option<Vec<usize>> {
-        let haystack = if self.strip_quotes {
-            quoted.trim_start_matches(QUOTES)
+    /// How `name` matches what was typed, or `None` where it does not.
+    pub(crate) fn find(&mut self, name: &str) -> Option<Found> {
+        let bare = if self.strip_quotes {
+            let start = name.len() - name.trim_start_matches(QUOTES).len();
+            start..start + name[start..].trim_end_matches(QUOTES).len()
         } else {
-            quoted
+            0..name.len()
         };
-        let offset = quoted.len() - haystack.len();
-        let offset = if offset == 0 || quoted.is_ascii() {
-            offset
-        } else {
-            quoted
-                .grapheme_indices(true)
-                .take_while(|(start, _)| *start <= offset)
-                .count()
-                .saturating_sub(1)
-        };
-        let haystack = if self.strip_quotes {
-            haystack.trim_end_matches(QUOTES)
-        } else {
-            haystack
-        };
-        let (score, indices, slip) = match &mut self.mode {
+        let text = &name[bare.clone()];
+        let (score, mut indices, standing) = match &mut self.mode {
             Mode::Prefix(needle) => (
                 None,
-                prefix_indices(haystack, needle, self.options.case_sensitive)?,
-                false,
+                prefix_indices(text, needle, self.options.case_sensitive)?,
+                Standing::Strong,
             ),
             Mode::Fuzzy(ranker) => {
-                let boost = self.boost.as_ref().map_or_default(|f| f(haystack));
+                let boost = self.boost.as_ref().map_or_default(|f| f(text));
                 // A name is a slip of what was typed only when it does not match as typed.
-                let (Ranked { mut score, indices }, slip) = match ranker.rank(haystack, boost) {
-                    Some(ranked) => (ranked, false),
-                    None => (ranker.typo(haystack, boost).filter(|_| self.typos)?, true),
+                let (Ranked { mut score, indices }, standing) = match ranker.rank(text, boost) {
+                    Some(ranked) => {
+                        let standing = if ranker.is_unranked() {
+                            Standing::Strong
+                        } else if jumps(text, ranker.needle()) > 1 {
+                            Standing::Scattered
+                        } else if ranker.is_strong(&ranked.score, &ranked.indices) {
+                            Standing::Strong
+                        } else {
+                            Standing::Weak
+                        };
+                        (ranked, standing)
+                    }
+                    None if self.typos => (ranker.typo(text, boost)?, Standing::Slip),
+                    None => return None,
                 };
-                if self.fits.is_some_and(|fits| fits.contains(haystack)) {
+                if self.fits.is_some_and(|fits| fits.contains(text)) {
                     score.fits = FITS;
                 }
-                (Some(score), indices, slip)
+                (Some(score), indices, standing)
             }
         };
-        let indices: Vec<usize> = indices.into_iter().map(|i| offset + i).collect();
-        if let Some(item) = item {
-            let found = Matched {
-                item,
-                haystack: haystack.to_owned(),
-                score,
-                indices: indices.clone(),
-            };
-            if slip {
-                self.slips.push(found);
+        if bare.start > 0 {
+            let before = if name.is_ascii() {
+                bare.start
             } else {
-                self.matches.push(found);
+                name.grapheme_indices(true)
+                    .take_while(|(start, _)| *start <= bare.start)
+                    .count()
+                    .saturating_sub(1)
+            };
+            indices.iter_mut().for_each(|index| *index += before);
+        }
+        Some(Found {
+            bare,
+            indices,
+            score,
+            standing,
+        })
+    }
+
+    /// What is offered of `found`, in the order it is offered in, and what matched and is not
+    /// offered, each with why.
+    ///
+    /// What is offered is settled before its order is, so every list is ordered once, by
+    /// [`sort`](Self::sort).
+    fn finish<T>(
+        &self,
+        found: Vec<Matched<T>>,
+        order: Order,
+    ) -> (Vec<Matched<T>>, Vec<(String, &'static str)>) {
+        let strong = found.iter().any(|m| m.standing == Standing::Strong);
+        let mut left_out = Vec::new();
+        let mut shown = Vec::with_capacity(found.len());
+        for matched in found {
+            match matched.standing {
+                Standing::Scattered => left_out.push((matched.haystack, SCATTERED)),
+                Standing::Slip if strong => left_out.push((matched.haystack, CORRECTION)),
+                Standing::Strong | Standing::Weak | Standing::Slip => shown.push(matched),
             }
         }
-        Some(indices)
+        self.sort(&mut shown, order);
+        (shown, left_out)
     }
 
-    /// Add the given item if the given haystack matches the needle.
-    pub fn add(&mut self, haystack: impl AsRef<str>, item: T) -> bool {
-        self.matches_aux(haystack.as_ref(), Some(item)).is_some()
-    }
-
-    /// Check if the given haystack matches the needle without adding it as a result.
-    pub fn check_match(&mut self, haystack: &str) -> Option<Vec<usize>> {
-        self.matches_aux(haystack, None)
-    }
-
-    fn sort(&mut self) {
-        let keep_order = self.order == Order::RankedThenGiven;
+    /// Put `found`, which is in the order given, in `order`. Every sort here is stable.
+    fn sort<T>(&self, found: &mut [Matched<T>], order: Order) {
+        let smart = self.options.sort == CompletionSort::Smart;
+        let as_given = order == Order::RankedThenGiven && smart;
         match &self.mode {
-            Mode::Prefix(needle) if keep_order && needle.is_empty() => {}
-            Mode::Prefix(needle)
-                if self.options.sort == CompletionSort::Smart
-                    && !self.matches.is_empty()
-                    && if needle.is_empty() {
-                        self.matches
-                            .iter()
-                            .all(|m| nu_completion::is_version_like(&m.haystack))
-                    } else {
-                        self.matches
-                            .iter()
-                            .any(|m| nu_completion::is_version_like(&m.haystack))
-                    } =>
-            {
-                let cs = self.options.case_sensitive;
-                self.matches.sort_by(|a, b| {
-                    match (
-                        nu_completion::is_version_like(&a.haystack),
-                        nu_completion::is_version_like(&b.haystack),
-                    ) {
-                        (true, true) => {
-                            nu_completion::natural_version_cmp(&a.haystack, &b.haystack)
-                        }
-                        (true, false) => Ordering::Less,
-                        (false, true) => Ordering::Greater,
-                        (false, false) if cs => a.haystack.cmp(&b.haystack),
-                        (false, false) => a
-                            .haystack
-                            .to_folded_case()
-                            .cmp(&b.haystack.to_folded_case())
-                            .then_with(|| a.haystack.cmp(&b.haystack)),
-                    }
-                });
-            }
-            Mode::Prefix(_) if self.options.case_sensitive => {
-                self.matches.sort_by(|a, b| a.haystack.cmp(&b.haystack));
-            }
-            Mode::Prefix(_) => self.matches.sort_by_cached_key(|found| {
-                (found.haystack.to_folded_case(), found.haystack.clone())
-            }),
-            Mode::Fuzzy(ranker) => {
-                let nothing_typed = ranker.is_unranked();
-                let sort = self.options.sort;
-                for found in [&mut self.matches, &mut self.slips] {
-                    match sort {
-                        CompletionSort::Alphabetical => {
-                            found.sort_by(|a, b| a.haystack.cmp(&b.haystack))
-                        }
-                        CompletionSort::Smart => found.sort_by(|a, b| {
-                            b.total().cmp(&a.total()).then_with(|| {
-                                match (nothing_typed, keep_order) {
-                                    (true, true) => Ordering::Equal,
-                                    (true, false) => a.haystack.cmp(&b.haystack),
-                                    (false, _) => tie_break(&a.haystack, &b.haystack),
-                                }
-                            })
-                        }),
-                    }
+            _ if order == Order::Given => {}
+            Mode::Prefix(needle) if as_given && needle.is_empty() => {}
+            Mode::Prefix(needle) => {
+                if self.options.case_sensitive {
+                    found.sort_by(|a, b| a.haystack.cmp(&b.haystack));
+                } else {
+                    found.sort_by_cached_key(|m| (m.haystack.to_folded_case(), m.haystack.clone()));
+                }
+                let is_version = |m: &Matched<T>| is_version_like(&m.haystack);
+                // While nothing is typed a version among names is a name.
+                if smart && (!needle.is_empty() || found.iter().all(is_version)) {
+                    found.sort_by(|a, b| match (is_version(a), is_version(b)) {
+                        (true, true) => natural_version_cmp(&a.haystack, &b.haystack),
+                        (a, b) => b.cmp(&a),
+                    });
                 }
             }
+            Mode::Fuzzy(_) if !smart => found.sort_by(|a, b| a.haystack.cmp(&b.haystack)),
+            Mode::Fuzzy(ranker) => found.sort_by(|a, b| {
+                b.total().cmp(&a.total()).then_with(|| {
+                    if !ranker.is_unranked() {
+                        tie_break(&a.haystack, &b.haystack)
+                    } else if as_given {
+                        Ordering::Equal
+                    } else {
+                        a.haystack.cmp(&b.haystack)
+                    }
+                })
+            }),
         }
-    }
-
-    /// Sort and return all the matches, along with their match indices
-    #[cfg(test)]
-    pub fn results(self) -> Vec<(T, Vec<usize>)> {
-        self.results_ranked()
-            .into_iter()
-            .map(|found| (found.item, found.indices))
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub fn results_ranked(self) -> Vec<Matched<T>> {
-        self.finish().0
-    }
-
-    /// What is offered, best first, and what matched and is not offered, each with why.
-    ///
-    /// A name whose letters are only scattered through it is no match. A name that is a typo
-    /// away is offered when nothing was typed well enough to be meant: beside a name that
-    /// begins with what was typed, or is it, a correction is a line more to read past, and one
-    /// that appears as the name is typed out.
-    fn finish(mut self) -> (Vec<Matched<T>>, Vec<(String, &'static str)>) {
-        if self.order != Order::Given {
-            self.sort();
-        }
-        let Self {
-            mode,
-            matches,
-            slips,
-            ..
-        } = self;
-        let Mode::Fuzzy(ranker) = mode else {
-            return (matches, Vec::new());
-        };
-        let unranked = ranker.is_unranked();
-        let (matches, scattered): (Vec<_>, Vec<_>) = matches
-            .into_iter()
-            .partition(|found| unranked || jumps(&found.haystack, ranker.needle()) <= 1);
-        let left = |found: Vec<Matched<T>>, why| found.into_iter().map(move |f| (f.haystack, why));
-        let mut left_out: Vec<_> = left(scattered, SCATTERED).collect();
-        let strong = unranked
-            || matches
-                .iter()
-                .any(|f| f.score.is_some_and(|s| ranker.is_strong(&s, &f.indices)));
-        let shown = if strong {
-            left_out.extend(left(slips, CORRECTION));
-            matches
-        } else {
-            let mut all: Vec<_> = slips.into_iter().chain(matches).collect();
-            all.sort_by(|a, b| {
-                b.total()
-                    .cmp(&a.total())
-                    .then_with(|| tie_break(&a.haystack, &b.haystack))
-            });
-            all
-        };
-        (shown, left_out)
     }
 }
 
@@ -437,108 +365,77 @@ impl<T> Candidates<T> {
         self.items.push((haystack.into(), item));
     }
 
+    /// The items that match what was typed, in the order they are offered in. An item whose own
+    /// text does not match is read by what `describe` says of it where the options ask for that,
+    /// and has no matched letters to show.
     fn matched(
         self,
         ctx: &Context,
         describe: impl Fn(&T) -> Option<String>,
         trace: Option<&Trace>,
     ) -> Vec<Matched<T>> {
-        let Self {
-            items,
-            needle,
-            options,
-            used,
-            beneath,
-            order,
-            fits,
-            typos,
-            literal,
-            ..
-        } = self;
-        let own_options = options.as_ref().is_some_and(|own| {
-            own.case_sensitive != ctx.options.case_sensitive
-                || own.match_algorithm != ctx.options.match_algorithm
-                || own.match_description != ctx.options.match_description
-        });
-        let options = options.as_ref().unwrap_or(ctx.options);
-        let needle = needle.unwrap_or_else(|| ctx.prefix_str().into_owned());
-        let ranked_by_use = used.is_some() && ctx.usage.is_some();
-        let head = ranked_by_use.then(|| ctx.command_head()).flatten();
-        let cwd = ranked_by_use
-            .then(|| {
-                ctx.working_set
-                    .permanent_state
-                    .cwd_as_string(Some(ctx.stack))
-                    .ok()
-            })
-            .flatten();
-        let matcher = if literal {
-            NuMatcher::literal(&needle, options, order)
+        let options = self.options.unwrap_or(ctx.options);
+        let needle = self.needle.unwrap_or_else(|| ctx.prefix_str().into_owned());
+        // What a boost reads outlives the matcher that asks for it.
+        let (head, cwd);
+        let mut matcher = if self.literal {
+            NuMatcher::literal(&needle, options)
         } else {
-            NuMatcher::new(&needle, options, order)
+            NuMatcher::new(&needle, options)
         };
-        let mut matcher = matcher.with_typos(typos);
-        if let Some(kind) = used {
-            matcher = matcher.with_usage(
-                ctx.usage,
-                kind,
-                Asking {
-                    head: head.as_deref(),
-                    cwd: cwd.as_deref(),
-                    beneath: beneath.as_deref(),
-                    nothing_typed: needle.trim_matches(QUOTES).is_empty(),
-                    now: unix_now(),
-                },
-            );
-        }
-        if !fits.is_empty() {
-            matcher = matcher.with_fits(&fits);
+        matcher.typos = self.typos;
+        matcher.fits = Some(&self.fits);
+        if let (Some(kind), Some(usage)) = (self.used, &ctx.usage) {
+            head = ctx.command_head();
+            cwd = (ctx.working_set.permanent_state)
+                .cwd_as_string(Some(&ctx.stack))
+                .ok();
+            let asking = Asking {
+                head: head.as_deref(),
+                cwd: cwd.as_deref(),
+                beneath: self.beneath.as_deref(),
+                nothing_typed: needle.trim_matches(QUOTES).is_empty(),
+                now: unix_now(),
+            };
+            matcher.boost = Some(Box::new(move |name| usage.boost(kind, name, &asking)));
         }
 
-        // Each item says whether it was found by its description, which shows nothing of its
-        // value as found.
-        for (haystack, item) in items {
-            let text = trace.map(|_| haystack.clone());
-            let added = if !options.match_description || matcher.check_match(&haystack).is_some() {
-                matcher.add(haystack, (false, item))
-            } else if let Some(desc) = describe(&item)
-                && matcher.check_match(&desc).is_some()
+        let mut matched = Vec::new();
+        for (haystack, item) in self.items {
+            if let Some(found) = matcher.find(&haystack) {
+                matched.push(Matched::new(item, haystack, found));
+                continue;
+            }
+            if options.match_description
+                && let Some(description) = describe(&item)
+                && let Some(found) = matcher.find(&description)
             {
-                matcher.add(desc, (true, item))
-            } else {
-                false
-            };
-            if let (false, Some(trace), Some(text)) = (added, trace, text) {
-                let reason = if own_options {
+                matched.push(Matched {
+                    indices: Vec::new(),
+                    ..Matched::new(item, description, found)
+                });
+                continue;
+            }
+            if let Some(trace) = trace {
+                let narrowed = CompletionOptions {
+                    sort: ctx.options.sort,
+                    ..options
+                };
+                let reason = if narrowed != ctx.options {
                     "filtered by the completer's options".to_owned()
                 } else {
                     format!("no match for {:?}", needle.trim_matches(QUOTES))
                 };
-                trace.dropped(None, text, reason);
+                trace.dropped(None, haystack, reason);
             }
         }
-        let (matched, left_out) = matcher.finish();
+        let (matched, left_out) = matcher.finish(matched, self.order);
         if let Some(trace) = trace {
             for (text, why) in left_out {
                 trace.dropped(None, text, why);
             }
         }
         matched
-            .into_iter()
-            .map(
-                |Matched {
-                     item: (by_description, item),
-                     haystack,
-                     indices,
-                     score,
-                 }| Matched {
-                    item,
-                    haystack,
-                    indices: if by_description { Vec::new() } else { indices },
-                    score,
-                },
-            )
-            .collect()
     }
 
     pub(crate) fn ranked(self, ctx: &Context) -> Vec<Matched<T>> {
@@ -572,7 +469,11 @@ impl Candidates<SemanticSuggestion> {
             .unwrap_or_else(|| ctx.prefix_str().into_owned());
         let split = self.split(&needle);
         let mut found: Vec<SemanticSuggestion> = self
-            .matched(ctx, |item| item.suggestion.description.clone(), ctx.trace)
+            .matched(
+                ctx,
+                |item| item.suggestion.description.clone(),
+                ctx.trace.as_ref(),
+            )
             .into_iter()
             .map(|found| {
                 let mut s = found.item;
@@ -654,7 +555,7 @@ impl Display for InvalidMatchAlgorithm {
 
 impl std::error::Error for InvalidMatchAlgorithm {}
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompletionOptions {
     pub case_sensitive: bool,
     pub match_algorithm: MatchAlgorithm,
@@ -677,232 +578,148 @@ impl Default for CompletionOptions {
 mod test {
     use rstest::rstest;
 
-    use super::{Boost, CompletionOptions, MatchAlgorithm, Matched, NuMatcher, Order, jumps};
+    use super::{
+        Boost, CompletionOptions, CompletionSort, MatchAlgorithm, Matched, NuMatcher, Order, jumps,
+    };
+
+    const FUZZY: CompletionOptions = CompletionOptions {
+        case_sensitive: false,
+        match_algorithm: MatchAlgorithm::Fuzzy,
+        sort: CompletionSort::Smart,
+        match_description: false,
+    };
+    const PREFIX: CompletionOptions = CompletionOptions {
+        match_algorithm: MatchAlgorithm::Prefix,
+        ..FUZZY
+    };
+
+    fn offered<'n>(
+        mut matcher: NuMatcher,
+        order: Order,
+        names: &[&'n str],
+    ) -> Vec<Matched<&'n str>> {
+        let found = names
+            .iter()
+            .filter_map(|&name| Some(Matched::new(name, name.into(), matcher.find(name)?)))
+            .collect();
+        matcher.finish(found, order).0
+    }
+
+    fn names<'n>(
+        needle: &str,
+        options: CompletionOptions,
+        order: Order,
+        names: &[&'n str],
+    ) -> Vec<&'n str> {
+        let found = offered(NuMatcher::new(needle, options), order, names);
+        found.into_iter().map(|m| m.item).collect()
+    }
+
+    /// Each order holds whether what was typed matches well (`fi`), only by scattered letters
+    /// or a typo of `group`, or is nothing. The two lists are given in no order of their own.
+    #[rstest]
+    #[case::given(FUZZY, Order::Given, ["file10 file1", "group-by group", "b a"])]
+    #[case::given_by_prefix(PREFIX, Order::Given, ["file10 file1", "", "b a"])]
+    #[case::ranked(FUZZY, Order::Ranked, ["file1 file10", "group group-by", "a b"])]
+    #[case::ranked_then_given(FUZZY, Order::RankedThenGiven, ["file1 file10", "group group-by", "b a"])]
+    #[case::alphabetical(
+        CompletionOptions { sort: CompletionSort::Alphabetical, ..FUZZY },
+        Order::Ranked,
+        ["file1 file10", "group group-by", "a b"]
+    )]
+    fn an_order_holds_however_what_was_typed_matches(
+        #[case] options: CompletionOptions,
+        #[case] order: Order,
+        #[case] expected: [&str; 3],
+    ) {
+        let asked = [
+            ("fi", ["file10", "file1"]),
+            ("gruop", ["group-by", "group"]), // spellchecker:disable-line
+            ("", ["b", "a"]),
+        ];
+        for ((needle, given), expected) in asked.into_iter().zip(expected) {
+            let found = names(needle, options, order, &given).join(" ");
+            assert_eq!(found, expected, "{needle:?}");
+        }
+    }
 
     #[rstest]
-    #[case(MatchAlgorithm::Prefix, "example text", "", true)]
-    #[case(MatchAlgorithm::Prefix, "example text", "examp", true)]
-    #[case(MatchAlgorithm::Prefix, "example text", "text", false)]
-    #[case(MatchAlgorithm::Fuzzy, "example text", "", true)]
-    #[case(MatchAlgorithm::Fuzzy, "example text", "examp", true)]
-    #[case(MatchAlgorithm::Fuzzy, "example text", "ext", true)]
-    // Letters scattered through the words, as these are, do not read as meant.
-    #[case(MatchAlgorithm::Fuzzy, "example text", "mplxt", false)]
-    #[case(MatchAlgorithm::Fuzzy, "example text", "mpp", false)]
-    fn match_algorithm_simple(
-        #[case] match_algorithm: MatchAlgorithm,
-        #[case] haystack: &str,
+    #[case("ab", &["abcd", "abc", "abcde"], &["abc", "abcd", "abcde"])]
+    #[case("-", &["-h", "--mod", "--help"], &["--help", "--mod", "-h"])]
+    #[case("a", &["a1", "A1"], &["a1", "A1"])]
+    // Letters scattered through a name, as these are, do not read as meant.
+    #[case("cd cr", &["commandline get-cursor", "commandline set-cursor", "cd"], &[])]
+    #[case("mplxt", &["example text"], &[])]
+    #[case("ext", &["example text"], &["example text"])]
+    #[case(
+        "git ch",
+        &["git add", "git branch", "git checkout", "git cherry", "git cherry-pick", "git commit"],
+        &["git cherry", "git checkout", "git cherry-pick", "git branch"]
+    )]
+    // A correction is offered where nothing matches well, and only there.
+    #[case("gruop", &["grxuxoxp", "group-by", "grep"], &["group-by"])] // spellchecker:disable-line
+    #[case("grou", &["group", "gruo"], &["group"])] // spellchecker:disable-line
+    fn the_best_match_is_offered_first(
         #[case] needle: &str,
-        #[case] should_match: bool,
+        #[case] given: &[&str],
+        #[case] expected: &[&str],
     ) {
-        let options = CompletionOptions {
-            match_algorithm,
-            ..Default::default()
-        };
-        let mut matcher = NuMatcher::new(needle, &options, Order::Ranked);
-        matcher.add(haystack, haystack);
-        let results: Vec<_> = matcher.results().iter().map(|r| r.0).collect();
-        if should_match {
-            assert_eq!(vec![haystack], results);
-        } else {
-            assert_ne!(vec![haystack], results);
-        }
+        assert_eq!(names(needle, FUZZY, Order::Ranked, given), expected);
     }
 
     #[test]
-    fn match_algorithm_fuzzy_sort_score() {
-        let options = CompletionOptions {
-            match_algorithm: MatchAlgorithm::Fuzzy,
-            ..Default::default()
+    fn what_was_used_is_offered_before_a_shorter_name() {
+        let matcher = NuMatcher {
+            boost: Some(Box::new(|name| Boost {
+                used: if name == "build" { 50 } else { 0 },
+                git: 0,
+            })),
+            ..NuMatcher::new("b", FUZZY)
         };
-        let mut matcher = NuMatcher::new("fob", &options, Order::Ranked);
-        for item in ["foo/bar", "fob", "foo bar"] {
-            matcher.add(item, item);
-        }
-        // Sort by score, then in alphabetical order
-        assert_eq!(
-            vec![
-                ("fob", vec![0, 1, 2]),
-                ("foo bar", vec![0, 1, 4]),
-                ("foo/bar", vec![0, 1, 4])
-            ],
-            matcher.results()
-        );
+        let found = offered(matcher, Order::Ranked, &["bench", "build", "bin"]);
+        let found: Vec<_> = found.into_iter().map(|m| m.item).collect();
+        assert_eq!(found, ["build", "bin", "bench"]);
     }
 
-    #[test]
-    fn match_algorithm_fuzzy_sort_strip() {
-        let options = CompletionOptions {
-            match_algorithm: MatchAlgorithm::Fuzzy,
-            ..Default::default()
-        };
-        let mut matcher = NuMatcher::new("'love spaces' ", &options, Order::Ranked);
-        for item in [
-            "'i love spaces'",
-            "'i love spaces' so much",
-            "'lovespaces' ",
-        ] {
-            matcher.add(item, item);
-        }
-        // Make sure the spaces are respected
-        assert_eq!(
-            vec![(
-                "'i love spaces' so much",
-                vec![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-            )],
-            matcher.results()
-        );
+    /// The letters a menu marks are counted in graphemes of the name as it is written, with
+    /// its quotes.
+    #[rstest]
+    #[case(PREFIX, "STRASSE", "Straße", &[0, 1, 2, 3, 4, 5])]
+    #[case(PREFIX, "ss", "ß", &[0])]
+    #[case(PREFIX, "i", "İx", &[0])]
+    #[case(PREFIX, "a\r\nb", "a\r\nb", &[0, 1, 2])]
+    #[case(PREFIX, "A\r\nB", "'a\r\nb'", &[1, 2, 3])]
+    #[case(PREFIX, "k", "Kx", &[0])]
+    #[case(PREFIX, "ι", "ΐx", &[0])]
+    #[case(FUZZY, "z", "e\u{301}z", &[1])]
+    #[case(FUZZY, "z", "\"e\u{301}z\"", &[2])]
+    #[case(FUZZY, "x", "\"\u{301}x\"", &[1])]
+    #[case(FUZZY, "b", "\"a\r\nb\"", &[3])]
+    #[case(FUZZY, "fob", "foo bar", &[0, 1, 4])]
+    #[case(FUZZY, "'love it' ", "'i love it' so", &[3, 4, 5, 6, 7, 8, 9, 10, 11])]
+    fn matched_letters_are_graphemes_of_the_name_as_written(
+        #[case] options: CompletionOptions,
+        #[case] needle: &str,
+        #[case] name: &str,
+        #[case] expected: &[usize],
+    ) {
+        let found = NuMatcher::new(needle, options).find(name).expect(name);
+        assert_eq!(found.indices, expected);
     }
 
-    #[test]
-    fn grapheme_indices_tie_breaks_multiword_typos_boost_and_jumps() {
-        for (match_algorithm, case_sensitive, needle, haystack, expected) in [
-            (
-                MatchAlgorithm::Prefix,
-                false,
-                "STRASSE",
-                "Straße",
-                vec![0, 1, 2, 3, 4, 5],
-            ),
-            (MatchAlgorithm::Prefix, false, "ss", "ß", vec![0]),
-            (MatchAlgorithm::Prefix, false, "i", "İx", vec![0]),
-            (MatchAlgorithm::Fuzzy, false, "z", "e\u{301}z", vec![1]),
-            (MatchAlgorithm::Fuzzy, true, "z", "\"e\u{301}z\"", vec![2]),
-            (MatchAlgorithm::Fuzzy, true, "x", "\"\u{301}x\"", vec![1]),
-            (
-                MatchAlgorithm::Prefix,
-                true,
-                "a\r\nb",
-                "a\r\nb",
-                vec![0, 1, 2],
-            ),
-            (
-                MatchAlgorithm::Prefix,
-                false,
-                "A\r\nB",
-                "'a\r\nb'",
-                vec![1, 2, 3],
-            ),
-            (MatchAlgorithm::Fuzzy, false, "b", "a\r\nb", vec![2]),
-            (MatchAlgorithm::Fuzzy, true, "b", "\"a\r\nb\"", vec![3]),
-            (MatchAlgorithm::Prefix, false, "k", "Kx", vec![0]),
-            (MatchAlgorithm::Prefix, false, "ι", "ΐx", vec![0]),
-        ] {
-            let options = CompletionOptions {
-                match_algorithm,
-                case_sensitive,
-                ..Default::default()
-            };
-            let mut matcher = NuMatcher::new(needle, &options, Order::Ranked);
-            assert_eq!(matcher.check_match(haystack), Some(expected.clone()));
-            assert!(matcher.add(haystack, haystack));
-            assert_eq!(matcher.results(), vec![(haystack, expected)]);
-        }
-
-        let fuzzy = CompletionOptions {
-            case_sensitive: false,
-            match_algorithm: MatchAlgorithm::Fuzzy,
-            ..Default::default()
-        };
-        let offered = |needle: &str, items: &[&'static str]| -> Vec<&'static str> {
-            let mut m = NuMatcher::new(needle, &fuzzy, Order::Ranked);
-            for &it in items {
-                m.add(it, it);
-            }
-            m.results().into_iter().map(|(item, _)| item).collect()
-        };
-
-        assert_eq!(
-            offered("fi", &["file10", "file2", "file1"]),
-            vec!["file1", "file2", "file10"]
-        );
-        assert_eq!(
-            offered("ab", &["abcd", "abc", "abcde"]),
-            vec!["abc", "abcd", "abcde"]
-        );
-        assert_eq!(offered("", &["b", "aa", "c"]), vec!["aa", "b", "c"]);
-        assert_eq!(
-            offered("-", &["-h", "--mod", "--help"]),
-            vec!["--help", "--mod", "-h"]
-        );
-        assert_eq!(offered("a", &["a1", "A1"]), vec!["a1", "A1"]);
-        let cmds = [
-            "commandline get-cursor",
-            "commandline set-cursor",
-            "cd",
-            "str title-case",
-        ];
-        assert!(offered("cd cr", &cmds).is_empty());
-        assert_eq!(offered("str tit", &cmds), vec!["str title-case"]);
-        let git = [
-            "git add",
-            "git branch",
-            "git checkout",
-            "git cherry",
-            "git cherry-pick",
-            "git commit",
-        ];
-        assert_eq!(
-            offered("git ch", &git),
-            vec![
-                "git cherry",
-                "git checkout",
-                "git cherry-pick",
-                "git branch"
-            ]
-        );
-
-        let is_typo = |found: &Matched<&str>| found.score.is_some_and(|s| s.typo != 0);
-        let mut typo_matcher = NuMatcher::new("gruop", &fuzzy, Order::Ranked); // spellchecker:disable-line
-        for item in ["group-by", "grep", "glob"] {
-            typo_matcher.add(item, item);
-        }
-        assert_eq!(
-            typo_matcher
-                .results_ranked()
-                .into_iter()
-                .map(|f| (is_typo(&f), f.item, f.indices))
-                .collect::<Vec<_>>(),
-            vec![(true, "group-by", vec![])]
-        );
-        let mut scattered = NuMatcher::new("gruop", &fuzzy, Order::Ranked); // spellchecker:disable-line
-        scattered.add("grxuxoxp", "scattered");
-        scattered.add("group-by", "group-by");
-        assert_eq!(
-            scattered
-                .results_ranked()
-                .into_iter()
-                .map(|f| (is_typo(&f), f.item))
-                .collect::<Vec<_>>(),
-            vec![(true, "group-by")]
-        );
-
-        let mut boosted = NuMatcher::new("b", &fuzzy, Order::Ranked).with_boost(|name| Boost {
-            used: if name == "build" { 50 } else { 0 },
-            git: 0,
-        });
-        for item in ["bench", "build", "bin"] {
-            boosted.add(item, item);
-        }
-        assert_eq!(
-            boosted
-                .results()
-                .into_iter()
-                .map(|(item, _)| item)
-                .collect::<Vec<_>>(),
-            vec!["build", "bin", "bench"]
-        );
-
-        assert_eq!(
-            (
-                jumps("select", "sel"),
-                jumps("git-commit-msg", "gcm"),
-                jumps("tui select", "selec") // spellchecker:disable-line
-            ),
-            (0, 0, 0)
-        );
-        assert_eq!(jumps("scselect", "selec"), 1); // spellchecker:disable-line
-        assert!(jumps("swift-package-collection", "selec") >= 2); // spellchecker:disable-line
-        assert!(jumps("math product", "apr") >= jumps("math product", "ap"));
+    // spellchecker:off
+    #[rstest]
+    #[case("select", "sel", 0)]
+    #[case("git-commit-msg", "gcm", 0)]
+    #[case("tui select", "selec", 0)]
+    #[case("scselect", "selec", 1)]
+    #[case("swift-package-collection", "selec", 2)]
+    // spellchecker:on
+    fn a_jump_is_a_letter_found_inside_a_word(
+        #[case] name: &str,
+        #[case] needle: &str,
+        #[case] expected: usize,
+    ) {
+        assert_eq!(jumps(name, needle), expected);
     }
 }

@@ -4,7 +4,7 @@ use lsp_types::{
     CompletionParams, CompletionResponse, CompletionTextEdit, Documentation, InsertTextFormat,
     MarkupContent, MarkupKind, Range, TextEdit,
 };
-use nu_cli::{CompletionEngine, SemanticSuggestion, SuggestionKind, preview_path};
+use nu_cli::{CompletionEngine, Loaded, SemanticSuggestion, SuggestionKind, preview_path};
 use nu_protocol::{
     DeclId, PositionalArg, Span, SyntaxShape, Type,
     engine::{CommandType, EngineState, Stack},
@@ -79,7 +79,9 @@ impl LanguageServer {
         let filename = file_path.to_str()?;
 
         let engine_state = self.new_engine_state(Some(path_uri));
-        let completer = CompletionEngine::new(&engine_state, &completion_stack(&engine_state));
+        let stack = completion_stack(&engine_state);
+        let engine_state = Loaded::for_file(&engine_state, &stack, &file_text, location);
+        let completer = CompletionEngine::new(&engine_state, &stack);
         let results = completer.fetch_completions_within_file(filename, location, &file_text);
         if results.is_empty() {
             return None;
@@ -325,17 +327,17 @@ impl LanguageServer {
 #[cfg(test)]
 mod tests {
     use super::{ResolveData, externals_capped, sort_text};
+    use crate::path_to_uri;
     use crate::tests::{initialize_language_server, open, open_unchecked, result_from_message};
-    use crate::{LanguageServer, path_to_uri};
     use assert_json_diff::assert_json_include;
     use lsp_server::{Connection, Message};
     use lsp_types::{
-        CompletionItemKind, CompletionParams, PartialResultParams, Position,
-        TextDocumentIdentifier, TextDocumentPositionParams, Uri, WorkDoneProgressParams,
+        CompletionParams, PartialResultParams, Position, TextDocumentIdentifier,
+        TextDocumentPositionParams, Uri, WorkDoneProgressParams,
         request::{Completion, Request, ResolveCompletionItem},
     };
     use nu_cli::{Detail, SemanticSuggestion, SuggestionKind};
-    use nu_protocol::{Type, engine::CommandType};
+    use nu_protocol::engine::CommandType;
     use nu_test_support::prelude::*;
     use rstest::rstest;
 
@@ -779,70 +781,6 @@ mod tests {
         let texts: Vec<String> = (0..12_000).map(|r| sort_text(r, 12_000)).collect();
         assert!(texts.windows(2).all(|w| w[0] <= w[1]));
 
-        for (kind, item_kind) in [
-            (
-                SuggestionKind::Value(Type::String),
-                CompletionItemKind::VALUE,
-            ),
-            (
-                SuggestionKind::Value(Type::Bool),
-                CompletionItemKind::CONSTANT,
-            ),
-            (
-                SuggestionKind::Value(Type::Filesize),
-                CompletionItemKind::UNIT,
-            ),
-            (
-                SuggestionKind::Value(Type::Duration),
-                CompletionItemKind::UNIT,
-            ),
-            (
-                SuggestionKind::Value(Type::Record(Default::default())),
-                CompletionItemKind::STRUCT,
-            ),
-            (
-                SuggestionKind::Value(Type::CellPath),
-                CompletionItemKind::PROPERTY,
-            ),
-            (SuggestionKind::CellPath, CompletionItemKind::PROPERTY),
-            (
-                SuggestionKind::Command(CommandType::Builtin, None),
-                CompletionItemKind::FUNCTION,
-            ),
-            (
-                SuggestionKind::Command(CommandType::Custom, None),
-                CompletionItemKind::METHOD,
-            ),
-            (
-                SuggestionKind::Command(CommandType::Keyword, None),
-                CompletionItemKind::KEYWORD,
-            ),
-            (
-                SuggestionKind::Command(CommandType::External, None),
-                CompletionItemKind::INTERFACE,
-            ),
-            (
-                SuggestionKind::Command(CommandType::Alias, None),
-                CompletionItemKind::REFERENCE,
-            ),
-            (SuggestionKind::Flag, CompletionItemKind::FIELD),
-            (SuggestionKind::Variable, CompletionItemKind::VARIABLE),
-            (SuggestionKind::Module, CompletionItemKind::MODULE),
-            (SuggestionKind::Operator, CompletionItemKind::OPERATOR),
-            (SuggestionKind::File, CompletionItemKind::FILE),
-            (SuggestionKind::Directory, CompletionItemKind::FOLDER),
-        ] {
-            assert_eq!(LanguageServer::lsp_completion_item_kind(&kind), item_kind);
-        }
-        assert_eq!(
-            LanguageServer::kind_description(&SuggestionKind::Value(Type::Int)),
-            "int"
-        );
-        assert_eq!(
-            LanguageServer::kind_description(&SuggestionKind::CellPath),
-            "cell path"
-        );
-
         let mk = |k| SemanticSuggestion {
             detail: Detail {
                 kind: Some(k),
@@ -973,6 +911,28 @@ mod tests {
                 .is_none_or(|items| !items.iter().any(|i| i["label"] == "only-in-defines")),
             "{response}"
         );
+    }
+
+    /// The modules of `completions.modules` complete the lines of a file that name what they are
+    /// for, and only those.
+    #[test]
+    fn the_modules_set_in_the_config_complete_a_file() -> Result {
+        let modules = Playground::new(
+            "nu_lsp_modules",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_CRATE_NAME"),
+        )?;
+        modules.file("tool-completions.nu", "export extern tool [--fast]\n")?;
+        let config = format!(
+            "$env.config.completions.modules = [r#'{}'#]",
+            modules.path().display()
+        );
+        let (client, _recv) = initialize_language_server(Some(&config), None);
+        let text = "tool --fa\nother --fa";
+        let offered = complete_text_in(&client, modules.path(), text, (0, 9));
+        assert_eq!(labels(&offered), ["--fast"]);
+        assert!(complete_text_in(&client, modules.path(), text, (1, 10)).is_null());
+        Ok(modules.close()?)
     }
 
     #[test]

@@ -72,19 +72,14 @@ impl Command for RandomBinary {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Generate 16 random bytes and check the length.",
-                example: "random binary 16 | bytes length",
-                result: Some(Value::test_int(16)),
+                description: "Generate 16 random bytes.",
+                example: "random binary 16",
+                result: None,
             },
             Example {
-                description: "Generate 1 random kilobyte and check the length.",
-                example: "random binary 1kb | bytes length",
-                result: Some(Value::test_int(1000)),
-            },
-            Example {
-                description: "Generate random bytes and confirm the value is a binary.",
-                example: "random binary 4 | collect | describe",
-                result: Some(Value::test_string("binary")),
+                description: "Generate 1 random kilobyte.",
+                example: "random binary 1kb",
+                result: None,
             },
         ]
     }

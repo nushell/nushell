@@ -1,13 +1,12 @@
 use crate::completions::{
-    Candidates, Context, Detail, SemanticSuggestion, completion_common::complete_item,
-    completion_common::surround_remove, to_reedline_span,
+    Candidates, Context,
+    completion_common::{complete_item, surround_remove},
 };
 use nu_path::expand_tilde;
 use nu_protocol::{
     NuFile, SuggestionKind, VirtualPathId,
     engine::{StateWorkingSet, VirtualPath},
 };
-use reedline::Suggestion;
 use std::collections::{HashMap, HashSet};
 
 /// The children of the virtual directory `prefix` names up to its last `/`, such as `std` for
@@ -26,7 +25,6 @@ pub(crate) fn modules(file: NuFile, ctx: &Context) -> Candidates {
     let std_virtual_path = file == NuFile::Module;
     let working_set = ctx.working_set;
     let prefix = ctx.prefix_str();
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let mut candidates = Candidates {
         partial: true,
         ..Candidates::default()
@@ -50,38 +48,19 @@ pub(crate) fn modules(file: NuFile, ctx: &Context) -> Candidates {
             .get_module_comments(*module_id)
             .map(|spans| working_set.build_desc(spans).0);
 
-        candidates.push(SemanticSuggestion {
-            suggestion: Suggestion {
-                value: String::from_utf8_lossy(module_name_bytes).into_owned(),
-                description,
-                span,
-                append_whitespace: true,
-                ..Suggestion::default()
-            },
-            detail: Detail {
-                kind: Some(SuggestionKind::Module),
-                ..Detail::default()
-            },
-            ..Default::default()
-        });
+        candidates.push(
+            ctx.offer(
+                String::from_utf8_lossy(module_name_bytes),
+                SuggestionKind::Module,
+            )
+            .described(description),
+        );
     }
 
     // Add std virtual paths first
     if std_virtual_path {
-        let mut push = |value: String, append_whitespace: bool| {
-            candidates.push(SemanticSuggestion {
-                suggestion: Suggestion {
-                    value,
-                    span,
-                    append_whitespace,
-                    ..Suggestion::default()
-                },
-                detail: Detail {
-                    kind: Some(SuggestionKind::Module),
-                    ..Detail::default()
-                },
-                ..Default::default()
-            });
+        let mut push = |path: &str, ends: bool| {
+            candidates.push(ctx.offer(path, SuggestionKind::Module).ends_word(ends));
         };
         // Where we have '/' in the prefix, e.g. use std/l
         if prefix.contains('/') {
@@ -95,11 +74,11 @@ pub(crate) fn modules(file: NuFile, ctx: &Context) -> Candidates {
                         .any(|entry| !working_set.get_virtual_path(*entry).0.ends_with("mod.nu")),
                     _ => false,
                 };
-                push(path.into(), !goes_on);
+                push(path, !goes_on);
             }
         } else {
             for path in ["std", "std-rfc"] {
-                push(path.into(), false);
+                push(path, false);
             }
         }
     }
@@ -137,7 +116,7 @@ pub(crate) fn module_files(file: NuFile, ctx: &Context) -> Candidates {
     // virtual `std` (find_in_dirs prefers the VFS). Still search NU_LIB_DIRS
     // so a real `std/` overlay in lib dirs can appear.
     let resolved_virtual_dir = std_virtual_path && virtual_dir(working_set, &prefix).is_some();
-    if !resolved_virtual_dir && let Ok(cwd) = working_set.permanent_state.cwd(Some(ctx.stack)) {
+    if !resolved_virtual_dir && let Ok(cwd) = working_set.permanent_state.cwd(Some(&ctx.stack)) {
         search_dirs.insert(cwd.into_std_path_buf());
     }
 

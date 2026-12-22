@@ -13,12 +13,11 @@ mod data;
 pub(crate) mod declared;
 mod delegation;
 mod dotnu_completions;
-mod examples;
 pub(crate) mod host;
 mod language;
 pub(crate) mod on_demand;
 mod operator_completions;
-pub(crate) mod preview;
+mod preview;
 pub mod quote;
 pub mod rank;
 mod records;
@@ -49,8 +48,8 @@ pub(crate) fn refresh_kept(engine_state: &nu_protocol::engine::EngineState) {
     CompletionCache::of_session(engine_state).forget_answers();
 }
 pub use command_completions::CommandScope;
+pub(crate) use completer::Context;
 pub use completer::{CompletionEngine, NuCompleter};
-pub(crate) use completer::{Context, Request};
 pub(crate) use completer::{TerminalTaken, block_is_interactive};
 pub(crate) use completion_options::{Candidates, Order};
 pub use completion_options::{CompletionOptions, MatchAlgorithm};
@@ -61,11 +60,10 @@ pub(crate) use custom_completions::{
     map_menu_completions, panic_to_shell_error, report,
 };
 pub(crate) use data::evaluate_text;
-pub(crate) use examples::{Index as ExampleIndex, preview as example_preview};
 pub use nu_protocol::SuggestionKind;
+pub use on_demand::Loaded;
 pub use preview::preview_path;
-#[allow(unused_imports)]
-pub(crate) use preview::{Preview, cut};
+pub(crate) use preview::{Late, Previews};
 pub(crate) use system::System;
 pub(crate) use trace::{Fault, Trace};
 pub(crate) use usage::history_reader;

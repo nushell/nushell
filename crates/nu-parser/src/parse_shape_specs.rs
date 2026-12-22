@@ -3,29 +3,28 @@
 //! Parsing of type specifications (`SyntaxShape`) and completion `@source`s, shared across `def`,
 //! `type`, `let`/`mut`/`const`, and `extern`.
 
-use std::{any::Any, borrow::Cow, collections::HashSet, sync::Arc};
+use std::{borrow::Cow, collections::HashSet};
 
 use crate::{
-    TokenContents,
-    known_external::{KnownExternal, project_extern_signature},
-    lex::lex_signature,
+    known_external::KnownExternal,
+    literal::{Quoted, bracket_end, closer, code},
     parse_sequence::{
         check_declaration, collect_type_alias_spread_errors, ends_word, is_name_byte, is_separator,
         lists_parameters, non_sequence_spread_error, parameters_in_word, report_unique_errors,
-        sequence_of_type_alias, spread_kind_error,
+        sequence_of_type_alias, spread_kind_error, type_spread_only,
     },
     parser::parse_value,
 };
 use nu_protocol::{
     AttachedCompletion, BuiltinTable, CollectionColumns, Completion, DeclId, Delegation, Element,
-    ElementKind, FixedColumn, Hole, IntoSpanned, ParseError, Sequence, SequenceBuiltin, ShellError,
-    SourceToken, Span, Spanned, SyntaxShape, TableRef, TableSource, Type, TypeAliasId, Value,
-    engine::{Command, StateWorkingSet, TypeUse},
+    ElementKind, FixedColumn, Hole, IntoSpanned, ParseError, Sequence, ShellError, SourceToken,
+    Span, Spanned, SyntaxShape, TableRef, TableSource, Type, TypeAliasId, Value,
+    engine::{StateWorkingSet, TypeUse},
     eval_const::eval_constant,
 };
 use nu_utils::NuCow;
 
-/// The words [`parse_shape_name`] reads as built-in types, which a type alias can't be named.
+/// The words that are built-in types, which a type alias can't be named.
 pub const BUILTIN_TYPE_NAMES: &[&[u8]] = &[
     b"any",
     b"binary",
@@ -53,13 +52,69 @@ pub const BUILTIN_TYPE_NAMES: &[&[u8]] = &[
     b"table",
 ];
 
-/// [`parse_shape_name`] then convert to [`Type`].
-pub fn parse_type(working_set: &mut StateWorkingSet, bytes: &[u8], span: Span) -> Type {
-    parse_shape_name(working_set, bytes, span).to_type()
+/// Where a type is written, which decides what it may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// On a value: a parameter of a `def`, a `let`, an input or output. The completion language's
+    /// sequences are none of its types, and a type alias is what it expands to.
+    Value,
+    /// The body of a `type`.
+    Alias,
+    /// A hole or a flag's value, in an `extern` or a sequence.
+    Hole,
 }
 
-/// Map a built-in non-generic type name to its [`SyntaxShape`], reporting the `block` error.
-fn builtin_primitive_shape(
+/// Parse the [`Type`] written at `span`, on a value.
+pub fn parse_type(working_set: &mut StateWorkingSet, span: Span) -> Type {
+    let source = working_set.get_span_contents(span).to_vec();
+    let mut reader = Reader::new(working_set, &source, span.start);
+    let shape = reader.parse_type(Place::Value).item;
+    reader.expect_end();
+    shape.to_type()
+}
+
+/// Parse the type of a `def`'s parameter, written at `span`, with its completion: the `@completer`
+/// after it, or the one its type alias has (`type color = string@[red green]`).
+pub(crate) fn parse_parameter_type(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+) -> (SyntaxShape, Option<Completion>) {
+    let source = working_set.get_span_contents(span).to_vec();
+    let mut reader = Reader::new(working_set, &source, span.start);
+    let extern_only = match source.as_slice() {
+        [b'[', ..] => Some("Sequence types (`[ … ]`)"),
+        [b'.', b'.', b'.', ..] => Some("Variadic flag values (`--files: ...path`)"),
+        _ => None,
+    };
+    if let Some(what) = extern_only {
+        (reader.working_set).error(ParseError::ExternOnlySyntax { what, span });
+        return (SyntaxShape::Any, None);
+    }
+    let shape = reader.parse_name_or_generic(Place::Value);
+    if reader.peek() != Some(b'@') {
+        reader.expect_end();
+        let alias = working_set.find_type_alias(&source);
+        let completion = alias
+            .and_then(|id| shape_completion(working_set, &working_set.get_type_alias(id).shape));
+        return (shape, completion);
+    }
+    reader.pos += 1;
+    let at = reader.pos;
+    if !reader.read_name().item.is_empty() && matches!(reader.peek(), Some(b'.' | b'(')) {
+        let what = "Table sources (`@source.column`)";
+        (reader.working_set).error(ParseError::ExternOnlySyntax { what, span });
+        return (shape, None);
+    }
+    let span = reader.span(at, source.len());
+    (shape, parse_completer(working_set, span))
+}
+
+/// The type `bytes` names when it is built in, without type parameters. Reports `block`.
+///
+/// A new one also goes in [`BUILTIN_TYPE_NAMES`], so that no alias can take the name.
+///
+/// NOTE: Does not provide a mapping to every [`SyntaxShape`].
+fn builtin_shape(
     working_set: &mut StateWorkingSet,
     bytes: &[u8],
     span: Span,
@@ -78,7 +133,7 @@ fn builtin_primitive_shape(
         }
         b"bool" => SyntaxShape::Boolean,
         b"cell-path" => SyntaxShape::CellPath,
-        b"closure" => SyntaxShape::Closure(None),
+        b"closure" => SyntaxShape::Closure(None), //FIXME: Blocks should have known output types
         b"datetime" => SyntaxShape::DateTime,
         b"directory" => SyntaxShape::Directory,
         b"duration" => SyntaxShape::Duration,
@@ -88,73 +143,17 @@ fn builtin_primitive_shape(
         b"filesize" => SyntaxShape::Filesize,
         b"glob" => SyntaxShape::GlobPattern,
         b"int" => SyntaxShape::Int,
+        b"list" => SyntaxShape::List(Box::new(SyntaxShape::Any)),
         b"nothing" => SyntaxShape::Nothing,
         b"number" => SyntaxShape::Number,
+        b"oneof" => SyntaxShape::OneOf(vec![]),
         b"path" => SyntaxShape::Filepath,
         b"range" => SyntaxShape::Range,
+        b"record" => SyntaxShape::Record(CollectionColumns::default()),
         b"string" => SyntaxShape::String,
+        b"table" => SyntaxShape::Table(CollectionColumns::default()),
         _ => return None,
     })
-}
-
-/// Parse the literals of [`Type`]-like [`SyntaxShape`]s including inner types.
-///
-/// A word that isn't a built-in type is looked up as a type alias and normalized for Nushell
-/// value/signature positions (resolving `TypeRef`, unwrapping `WithCompletion`, and erasing
-/// completion-language sequences to `string`). A new built-in type word also goes in
-/// [`BUILTIN_TYPE_NAMES`], so that no alias can take the name.
-///
-/// NOTE: Does not provide a mapping to every [`SyntaxShape`].
-pub fn parse_shape_name(
-    working_set: &mut StateWorkingSet,
-    bytes: &[u8],
-    span: Span,
-) -> SyntaxShape {
-    if let Some(shape) = builtin_primitive_shape(working_set, bytes, span) {
-        return shape;
-    }
-
-    if completer_position(bytes).is_some() {
-        working_set.error(ParseError::LabeledErrorWithHelp {
-            error: "Unexpected custom completer in type spec".into(),
-            label: "Type specifications do not support custom completers".into(),
-            help: "A custom completer goes after the whole parameter type, as in \
-                   `bar: oneof<string>@baz`"
-                .into(),
-            span,
-        });
-        working_set.error(ParseError::UnknownType(span));
-        return SyntaxShape::Any;
-    }
-    if matches!(type_name(bytes), b"oneof" | b"list" | b"record" | b"table") {
-        return parse_generic_shape(working_set, bytes, span);
-    }
-
-    expand_type_alias(working_set, bytes, span)
-}
-
-/// Returns where the custom completer starts in a parameter's type, as in `string@completer`.
-///
-/// An `@` inside the type parameters of a generic type (`oneof<string@completer>`), or in quotes
-/// or a comment, doesn't count, so that the whole type is parsed and a misplaced completer is
-/// reported there.
-pub(crate) fn completer_position(contents: &[u8]) -> Option<usize> {
-    if !contents.contains(&b'@') {
-        return None;
-    }
-    let (tokens, _) = lex_signature(contents, 0, &[], &[b'@'], false);
-    tokens
-        .iter()
-        .find(|token| contents[token.span.start..token.span.end] == *b"@")
-        .map(|token| token.span.start)
-}
-
-/// The part of a type before its type parameters: `list` for `list<int>`.
-fn type_name(bytes: &[u8]) -> &[u8] {
-    bytes
-        .iter()
-        .position(|b| *b == b'<')
-        .map_or(bytes, |idx| &bytes[..idx])
 }
 
 /// Resolve `shape` for Nushell signatures and value annotations: follows `TypeRef`, unwraps
@@ -194,7 +193,7 @@ fn resolve_shape_inner(
             res
         }
         SyntaxShape::WithCompletion(inner, _) => resolve_shape_inner(working_set, inner, seen),
-        SyntaxShape::Sequence(_) | SyntaxShape::SequenceBuiltin(_) => SyntaxShape::String,
+        SyntaxShape::Sequence(_) | SyntaxShape::Text => SyntaxShape::String,
         SyntaxShape::List(inner) => {
             SyntaxShape::List(Box::new(resolve_shape_inner(working_set, inner, seen)))
         }
@@ -227,16 +226,6 @@ pub(crate) fn shape_completion<'a>(
     }
 }
 
-/// The completion a parameter annotated with the type alias `bytes` gets when it writes none
-/// of its own: the alias's `@source` (`type color = string@[red green]`).
-pub(crate) fn type_alias_completion(
-    working_set: &StateWorkingSet,
-    bytes: &[u8],
-) -> Option<Completion> {
-    let id = working_set.find_type_alias(bytes)?;
-    shape_completion(working_set, &working_set.get_type_alias(id).shape)
-}
-
 /// Whether `shape` is or resolves to a completion-language [`Sequence`].
 pub(crate) fn resolves_to_sequence(working_set: &StateWorkingSet, shape: &SyntaxShape) -> bool {
     fn check(ws: &StateWorkingSet, s: &SyntaxShape, seen: &mut HashSet<TypeAliasId>) -> bool {
@@ -255,61 +244,15 @@ pub(crate) fn resolves_to_sequence(working_set: &StateWorkingSet, shape: &Syntax
     check(working_set, shape, &mut HashSet::new())
 }
 
-/// Return what the type alias `bytes` expands to in a Nushell value/signature position, or report
-/// why `bytes` names no type.
-fn expand_type_alias(working_set: &mut StateWorkingSet, bytes: &[u8], span: Span) -> SyntaxShape {
-    let name = type_name(bytes);
-
-    if let Some(type_alias_id) = working_set.find_type_alias(name) {
-        if name.len() < bytes.len() {
-            working_set.error(ParseError::TypeAliasWithParams(
-                String::from_utf8_lossy(name).into_owned(),
-                Span::new(span.start + name.len(), span.end),
-            ));
-        }
-        let shape = working_set.get_type_alias(type_alias_id).shape.clone();
-        return resolve_for_signature(working_set, &shape);
-    }
-
-    // Plugin-defined custom value types, such as `polars_dataframe`, take no type parameters.
-    if name.len() == bytes.len() && working_set.find_custom_type(name) {
-        return SyntaxShape::Custom(String::from_utf8_lossy(name).into());
-    }
-
-    // A `type` statement for this name further on, recorded with the predeclarations, makes this
-    // a use before the definition, or a use inside it.
-    let definition = working_set
-        .find_type_predecls(name)
-        .find(|(_, definition)| definition.end > span.start)
-        .map(|(_, definition)| definition);
-    let error = match definition {
-        Some(definition) if definition.contains_span(span) => {
-            ParseError::TypeAliasSelfReference(String::from_utf8_lossy(name).into_owned(), span)
-        }
-        Some(definition) => ParseError::TypeAliasUsedBeforeDefinition(
-            String::from_utf8_lossy(name).into_owned(),
-            span,
-            definition,
-        ),
-        None => ParseError::UnknownType(span),
-    };
-    working_set.error(error);
-
-    SyntaxShape::Any
-}
-
 /// Handles the specification of custom completions with `type@completer`.
 ///
 /// Plain word lists (`@[true false null]`, no `{`, `(`, `$`) offer their words as written;
 /// lists with records/variables/expressions and command names evaluate as Nushell constants.
-pub fn parse_completer(
-    working_set: &mut StateWorkingSet,
-    bytes: &[u8],
-    span: Span,
-) -> Option<Completion> {
-    if is_plain_word_list_bytes(bytes) {
-        let mut reader = Reader::new(working_set, span);
-        return Some(Completion::List(NuCow::Owned(reader.read_word_list())));
+fn parse_completer(working_set: &mut StateWorkingSet, span: Span) -> Option<Completion> {
+    let source = working_set.get_span_contents(span).to_vec();
+    if is_word_list(&source) {
+        let (words, _) = Reader::new(working_set, &source, span.start).read_word_list();
+        return Some(Completion::List(NuCow::Owned(words)));
     }
 
     let error_count = working_set.parse_errors.len();
@@ -342,6 +285,13 @@ pub fn parse_completer(
             .map(|val| {
                 let span = val.span();
                 match val {
+                    // TODO: currently `Completion::List` only supports simple string suggestions,
+                    // but it will likely support description and style properties as well.
+                    //
+                    // For that reason records with a "value" field are accepted. So one can use
+                    // choose to use "full"/record suggestions even if they get no benefit from
+                    // that *not*, and when support for the other properties land their completions
+                    // will improve without any extra intervention.
                     Value::Record { val, .. } => val
                         .get("value")
                         .ok_or(ShellError::CantFindColumn {
@@ -388,269 +338,83 @@ pub fn parse_completer(
     }
 }
 
-/// Whether `bytes` is a bracketed plain word list (`@[true false null]`) with no Nushell
-/// expressions (`{`, `(`, `$`).
-fn is_plain_word_list_bytes(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"[")
-        && bytes.ends_with(b"]")
-        && !bytes.iter().any(|b| matches!(b, b'{' | b'(' | b'$'))
+/// Whether `source` is a list of plain words, `[true false "a b"]`, with nothing outside its
+/// strings to evaluate (`{`, `(`, `$`).
+fn is_word_list(source: &[u8]) -> bool {
+    source.starts_with(b"[")
+        && bracket_end(source) == Some(source.len())
+        && !code(source).any(|(_, byte)| matches!(byte, b'{' | b'(' | b'$'))
 }
 
-fn parse_generic_shape(
-    working_set: &mut StateWorkingSet<'_>,
-    bytes: &[u8],
-    span: Span,
-) -> SyntaxShape {
-    let (type_name, type_params) = split_generic_params(working_set, bytes, span);
-    match type_name {
-        b"oneof" => SyntaxShape::OneOf(match type_params {
-            Some(params) => parse_type_params(working_set, params),
-            None => vec![],
-        }),
-        b"list" => SyntaxShape::List(Box::new(match type_params {
-            Some(params) => {
-                let mut parsed_params = parse_type_params(working_set, params);
-                if parsed_params.len() > 1 {
-                    working_set.error(ParseError::LabeledError(
-                        "expected a single type parameter".into(),
-                        "only one parameter allowed".into(),
-                        params.span,
-                    ));
-                    SyntaxShape::Any
-                } else {
-                    parsed_params.pop().unwrap_or(SyntaxShape::Any)
-                }
-            }
-            None => SyntaxShape::Any,
-        })),
-        b"record" => SyntaxShape::Record(
-            type_params
-                .map(|params| parse_named_type_params(working_set, params))
-                .unwrap_or_default(),
-        ),
-        b"table" => SyntaxShape::Table(
-            type_params
-                .map(|params| parse_named_type_params(working_set, params))
-                .unwrap_or_default(),
-        ),
-        _ => {
-            working_set.error(ParseError::UnknownType(span));
-            SyntaxShape::Any
-        }
-    }
-}
-
-fn split_generic_params<'a>(
-    working_set: &mut StateWorkingSet,
-    bytes: &'a [u8],
-    span: Span,
-) -> (&'a [u8], Option<Spanned<&'a [u8]>>) {
-    let Some(open_delim_pos) = bytes.iter().position(|&c| c == b'<') else {
-        return (bytes, None);
-    };
-
-    let type_name = &bytes[..open_delim_pos];
-    let params = &bytes[(open_delim_pos + 1)..];
-    let start = span.start + type_name.len() + 1;
-
-    if params.ends_with(b">") {
-        let end = span.end - 1;
-        (
-            type_name,
-            Some((&params[..(params.len() - 1)]).into_spanned(Span::new(start, end))),
-        )
-    } else if let Some(close_delim_pos) = params.iter().position(|it| *it == b'>') {
-        let span = Span::new(start + close_delim_pos, span.end);
-
-        working_set.error(ParseError::LabeledError(
-            "Extra characters in the parameter name".into(),
-            "extra characters".into(),
-            span,
-        ));
-
-        (bytes, None)
-    } else {
-        let open = ParseError::opener_span(span, 1);
-        working_set.error(ParseError::unclosed(">", open, span));
-        (bytes, None)
-    }
-}
-
-fn parse_named_type_params(
-    working_set: &mut StateWorkingSet,
-    Spanned { item: source, span }: Spanned<&[u8]>,
-) -> CollectionColumns<SyntaxShape> {
-    let (tokens, err) = lex_signature(source, span.start, &[b'\n', b'\r'], &[b':', b','], true);
-
-    if let Some(err) = err {
-        working_set.error(err);
-        return CollectionColumns::default();
-    }
-
-    let mut sig = Vec::new();
-    let mut idx = 0;
-
-    let key_error = |span| {
-        ParseError::LabeledError(
-            "annotation key not string".into(),
-            "must be a string".into(),
-            span,
-        )
-    };
-
-    while idx < tokens.len() {
-        let TokenContents::Item = tokens[idx].contents else {
-            working_set.error(key_error(tokens[idx].span));
-            return CollectionColumns::default();
-        };
-
-        if working_set
-            .get_span_contents(tokens[idx].span)
-            .starts_with(b",")
-        {
-            idx += 1;
-            continue;
-        }
-
-        let Some(key) =
-            parse_value(working_set, tokens[idx].span, &SyntaxShape::String, None).as_string()
-        else {
-            working_set.error(key_error(tokens[idx].span));
-            return CollectionColumns::default();
-        };
-
-        // Allow `record<name>` where the user leaves out the type.
-        if idx + 1 == tokens.len() {
-            sig.push((key, SyntaxShape::Any));
-            break;
-        } else {
-            idx += 1;
-        }
-
-        let maybe_colon = working_set.get_span_contents(tokens[idx].span);
-        match maybe_colon {
-            b":" => {
-                if idx + 1 == tokens.len() {
-                    working_set.error(ParseError::Expected("type after colon", tokens[idx].span));
-                    break;
-                } else {
-                    idx += 1;
-                }
-            }
-            b"," => {
-                idx += 1;
-                sig.push((key, SyntaxShape::Any));
-                continue;
-            }
-            _ => {
-                sig.push((key, SyntaxShape::Any));
-                continue;
-            }
-        }
-
-        let shape_bytes = working_set.get_span_contents(tokens[idx].span).to_vec();
-        let shape = parse_shape_name(working_set, &shape_bytes, tokens[idx].span);
-        sig.push((key, shape));
-        idx += 1;
-    }
-
-    sig.into()
-}
-
-fn parse_type_params(
-    working_set: &mut StateWorkingSet,
-    Spanned { item: source, span }: Spanned<&[u8]>,
-) -> Vec<SyntaxShape> {
-    let (tokens, err) = lex_signature(source, span.start, &[b'\n', b'\r'], &[b':', b','], true);
-
-    if let Some(err) = err {
-        working_set.error(err);
-        return Vec::new();
-    }
-
-    let mut sig = vec![];
-    let mut idx = 0;
-
-    while idx < tokens.len() {
-        if working_set
-            .get_span_contents(tokens[idx].span)
-            .starts_with(b",")
-        {
-            idx += 1;
-            continue;
-        }
-
-        let shape_bytes = working_set.get_span_contents(tokens[idx].span).to_vec();
-        let shape = parse_shape_name(working_set, &shape_bytes, tokens[idx].span);
-        sig.push(shape);
-        idx += 1;
-    }
-
-    sig
-}
-// --- Unified byte reader for types, `@source`s, sequences, and extern signatures ---
-
-/// Reads types, `@source`s, sequences, and extern bodies byte by byte from one source span.
-pub(crate) struct Reader<'a, 'b> {
+/// Reads types, `@source`s, sequences, and extern bodies byte by byte from one text.
+pub(crate) struct Reader<'t, 'a, 'b> {
     pub(crate) working_set: &'a mut StateWorkingSet<'b>,
-    pub(crate) span: Span,
+    pub(crate) src: &'t [u8],
+    /// Where `src` starts among the sources of `working_set`.
     pub(crate) base: usize,
     pub(crate) pos: usize,
 }
 
 type SourceTokens = Vec<(Span, SourceToken)>;
 
-struct SourceWord {
-    text: String,
+struct SourceWord<'t> {
+    text: Cow<'t, str>,
     span: Span,
     is_flag: bool,
     list: Option<(Vec<String>, SourceTokens)>,
 }
 
-impl<'a, 'b> Reader<'a, 'b> {
-    pub(crate) fn new(working_set: &'a mut StateWorkingSet<'b>, span: Span) -> Self {
-        let len = working_set.get_span_contents(span).len();
-        let span = Span::new(span.start, span.start + len);
+impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
+    pub(crate) fn new(
+        working_set: &'a mut StateWorkingSet<'b>,
+        src: &'t [u8],
+        base: usize,
+    ) -> Self {
         Self {
             working_set,
-            span,
-            base: span.start,
+            src,
+            base,
             pos: 0,
         }
     }
-    #[inline]
-    pub(crate) fn src(&self) -> &[u8] {
-        self.working_set.get_span_contents(self.span)
-    }
 
     pub(crate) fn peek(&self) -> Option<u8> {
-        self.src().get(self.pos).copied()
+        self.peek_at(self.pos)
     }
 
     pub(crate) fn peek_at(&self, at: usize) -> Option<u8> {
-        self.src().get(at).copied()
+        self.src.get(at).copied()
     }
 
-    pub(crate) fn rest(&self) -> &[u8] {
-        let src = self.src();
-        &src[self.pos.min(src.len())..]
+    pub(crate) fn rest(&self) -> &'t [u8] {
+        &self.src[self.pos.min(self.src.len())..]
+    }
+
+    /// The string that begins here, if one does.
+    pub(crate) fn quoted(&self) -> Option<Quoted<'t>> {
+        Quoted::read(self.rest())
     }
 
     pub(crate) fn span(&self, start: usize, end: usize) -> Span {
         Span::new(self.base + start, self.base + end)
     }
 
-    pub(crate) fn text(&self, start: usize, end: usize) -> String {
-        let src = self.src();
-        let end = end.min(src.len());
-        String::from_utf8_lossy(&src[start.min(end)..end]).into_owned()
+    pub(crate) fn text(&self, start: usize, end: usize) -> Cow<'t, str> {
+        let end = end.min(self.src.len());
+        String::from_utf8_lossy(&self.src[start.min(end)..end])
     }
 
     pub(crate) fn spanned(&self, start: usize, end: usize) -> Spanned<String> {
         Spanned {
-            item: self.text(start, end),
+            item: self.text(start, end).into_owned(),
             span: self.span(start, end),
         }
+    }
+
+    /// Report that `what` was expected where the reader is.
+    fn expected(&mut self, what: &'static str) {
+        let span = self.span(self.pos, self.pos);
+        self.working_set.error(ParseError::Expected(what, span));
     }
 
     pub(crate) fn invalid(
@@ -685,7 +449,7 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     /// Skip whitespace, commas and comments, returning `(comment, standalone_line)` pairs for
     /// the comments that describe what came before them: those up to a blank line.
-    pub(crate) fn skip_trivia(&mut self) -> Vec<(String, bool)> {
+    pub(crate) fn skip_trivia(&mut self) -> Vec<(Cow<'t, str>, bool)> {
         let (mut comments, mut newlines) = (vec![], 0);
         loop {
             match self.peek() {
@@ -695,7 +459,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 Some(b'#') => {
                     let start = self.pos;
-                    let standalone = self.src()[..start]
+                    let standalone = self.src[..start]
                         .rsplit(|b| *b == b'\n')
                         .next()
                         .is_some_and(|line| line.iter().all(u8::is_ascii_whitespace));
@@ -703,10 +467,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                         self.pos += 1;
                     }
                     if newlines < 2 {
-                        comments.push((
-                            self.text(start + 1, self.pos).trim().to_string(),
-                            standalone,
-                        ));
+                        let comment = self.src[start + 1..self.pos].trim_ascii();
+                        comments.push((String::from_utf8_lossy(comment), standalone));
                         newlines = 0;
                     }
                 }
@@ -715,98 +477,71 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
-    pub(crate) fn read_name(&mut self) -> (usize, usize) {
+    /// Report anything but whitespace, commas and comments that is left.
+    fn expect_end(&mut self) {
+        self.skip_whitespace();
+        if self.pos < self.src.len() {
+            let extra = self.span(self.pos, self.src.len());
+            self.working_set.error(ParseError::ExtraTokens(extra));
+        }
+    }
+
+    pub(crate) fn read_name(&mut self) -> Spanned<&'t [u8]> {
+        let (start, rest) = (self.pos, self.rest());
+        let len = rest.iter().take_while(|b| is_name_byte(**b)).count();
+        self.pos += len;
+        Spanned {
+            item: &rest[..len],
+            span: self.span(start, self.pos),
+        }
+    }
+
+    /// The name of a column or a field, which ends before `end`: a string, or any word up to
+    /// `:`. Empty when none is here.
+    fn read_key(&mut self, end: usize) -> Option<Spanned<Cow<'t, str>>> {
+        if let Some(quoted) = self.quoted() {
+            return self.read_quoted(quoted);
+        }
         let start = self.pos;
-        while self.peek().is_some_and(is_name_byte) {
+        while self.pos < end && !matches!(self.peek(), Some(b':')) && !ends_word(self.peek()) {
             self.pos += 1;
         }
-        (start, self.pos)
+        let span = self.span(start, self.pos);
+        if matches!(self.src.get(start), Some(b'$' | b'(' | b'[' | b'{')) {
+            self.working_set.error(ParseError::LabeledError(
+                "annotation key not string".into(),
+                "must be a string".into(),
+                span,
+            ));
+            return None;
+        }
+        Some(self.text(start, self.pos).into_spanned(span))
     }
 
-    /// Advance `self.pos` by one UTF-8 character (or to the next character boundary on invalid
-    /// bytes), guaranteeing progress without landing mid-codepoint.
+    /// Advance by one character, or by one byte that is none.
     pub(crate) fn advance_char(&mut self) {
-        let rest = self.rest();
-        if rest.is_empty() {
-            return;
-        }
-        let step = match std::str::from_utf8(rest) {
-            Ok(s) => s.chars().next().map_or(1, char::len_utf8),
-            Err(err) if err.valid_up_to() > 0 => std::str::from_utf8(&rest[..err.valid_up_to()])
-                .ok()
-                .and_then(|s| s.chars().next())
-                .map_or(1, char::len_utf8),
-            Err(err) => {
-                let mut step = err.error_len().unwrap_or(rest.len()).max(1);
-                while step < rest.len() && (rest[step] & 0b1100_0000) == 0b1000_0000 {
-                    step += 1;
-                }
-                step
-            }
-        };
-        self.pos = (self.pos + step).min(self.src().len());
+        let continues = |b: &&u8| **b & 0b1100_0000 == 0b1000_0000;
+        let rest = self.rest().iter().skip(1);
+        self.pos += usize::from(self.peek().is_some()) + rest.take_while(continues).count();
     }
 
-    /// The index just past the quote that closes the one at `open`.
-    pub(crate) fn quote_end(&self, open: usize) -> Option<usize> {
-        let src = self.src();
-        let quote = *src.get(open)?;
-        let mut at = open + 1;
-        while at < src.len() {
-            match src[at] {
-                b'\\' if quote == b'"' => at += 2,
-                b if b == quote => return Some(at + 1),
-                _ => at += 1,
-            }
-        }
-        None
-    }
-
-    /// The index just past the bracket that closes `open`, skipping quotes and `#` comments.
+    /// The index just past the quote or bracket that closes the one at `open`.
     pub(crate) fn closing(&self, open: usize) -> Option<usize> {
-        let src = self.src();
-        let (opener, closer) = match *src.get(open)? {
-            b'(' => (b'(', b')'),
-            b'[' => (b'[', b']'),
-            b'<' => (b'<', b'>'),
-            b'{' => (b'{', b'}'),
-            _ => return None,
+        let text = &self.src[open.min(self.src.len())..];
+        let len = match Quoted::read(text) {
+            Some(quoted) => quoted.closed.then(|| quoted.len()),
+            None => bracket_end(text),
         };
-        let (mut depth, mut at) = (0usize, open);
-        while at < src.len() {
-            match src[at] {
-                b'"' | b'\'' | b'`' => {
-                    at = self.quote_end(at)?;
-                    continue;
-                }
-                b'#' if at == open
-                    || src[at - 1].is_ascii_whitespace()
-                    || matches!(src[at - 1], b',' | b'(' | b'[' | b'{' | b'|') =>
-                {
-                    while at < src.len() && src[at] != b'\n' {
-                        at += 1;
-                    }
-                    continue;
-                }
-                b if b == opener => depth += 1,
-                b if b == closer => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(at + 1);
-                    }
-                }
-                _ => {}
-            }
-            at += 1;
-        }
-        None
+        len.map(|len| open + len)
     }
+
     pub(crate) fn skip_completer_token(&mut self) {
         if self.peek() == Some(b'@') {
             self.pos += 1;
-            self.skip_word();
+            self.skip_to_type_end();
         }
     }
+
     pub(crate) fn reject_trailing_completer(&mut self, target: &str, help: &str) {
         if self.peek() == Some(b'@') {
             let start = self.pos;
@@ -820,27 +555,25 @@ impl<'a, 'b> Reader<'a, 'b> {
             );
         }
     }
+
     /// The index just past the quote or bracket that closes the one at `open`. When none does,
     /// the end of the text, and the opening is reported unclosed.
     pub(crate) fn end_or_report(&mut self, open: usize) -> usize {
-        let (end, closer) = match self.src().get(open) {
-            Some(b'"') => (self.quote_end(open), "\""),
-            Some(b'\'') => (self.quote_end(open), "'"),
-            Some(b'`') => (self.quote_end(open), "`"),
-            Some(b'(') => (self.closing(open), ")"),
-            Some(b'[') => (self.closing(open), "]"),
-            Some(b'{') => (self.closing(open), "}"),
-            Some(b'<') => (self.closing(open), ">"),
-            _ => return open + 1,
+        if let Some(end) = self.closing(open) {
+            return end;
+        }
+        let closer = match (Quoted::read(&self.src[open..]), closer(self.src[open])) {
+            (Some(quoted), _) => quoted.closer(),
+            (None, Some(closer)) => char::from(closer).to_string(),
+            (None, None) => return open + 1,
         };
-        end.unwrap_or_else(|| {
-            let len = self.src().len();
-            let (open_span, end) = (self.span(open, open + 1), self.span(len, len));
-            self.working_set
-                .error(ParseError::unclosed(closer, open_span, end));
-            len
-        })
+        let len = self.src.len();
+        let (open_span, end) = (self.span(open, open + 1), self.span(len, len));
+        self.working_set
+            .error(ParseError::unclosed(closer, open_span, end));
+        len
     }
+
     /// The inside's end and the outside's end of the bracket opened at `open`; both are the end
     /// of the text when it is not closed (and reported).
     pub(crate) fn bracket_bounds(&mut self, open: usize) -> (usize, usize) {
@@ -852,31 +585,24 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
     }
-    /// Read the quoted string at the current position, returning `(text, content_start, content_end)`.
-    pub(crate) fn read_quoted(&mut self) -> Option<(String, usize, usize)> {
-        let open = self.pos;
-        let Some(end) = self.quote_end(open) else {
-            let len = self.src().len();
-            let quote = char::from(*self.src().get(open)?).to_string();
-            let (open_span, end_span) = (self.span(open, open + 1), self.span(len, len));
-            self.working_set
-                .error(ParseError::unclosed(quote, open_span, end_span));
-            self.pos = len;
+
+    /// Read `quoted`, the string here, as what it says and where its contents are.
+    pub(crate) fn read_quoted(&mut self, quoted: Quoted<'t>) -> Option<Spanned<Cow<'t, str>>> {
+        let (open, body) = (self.pos, quoted.body_range());
+        self.pos = self.end_or_report(open);
+        if !quoted.closed {
             return None;
-        };
-        let src = self.src();
-        let contents = &src[open + 1..end - 1];
-        let text = if src[open] == b'"' {
-            unescape_double_quoted(contents)
-        } else {
-            String::from_utf8_lossy(contents).into_owned()
-        };
-        self.pos = end;
-        Some((text, open + 1, end - 1))
+        }
+        let span = self.span(open + body.start, open + body.end);
+        let (item, error) = quoted.text(span);
+        if let Some(error) = error {
+            self.working_set.error(error);
+        }
+        Some(Spanned { item, span })
     }
 
     /// Read `[ … ]` as plain words (unquoting quoted items) alongside highlighting token spans.
-    pub(crate) fn read_word_list_spanned(&mut self) -> (Vec<String>, SourceTokens) {
+    pub(crate) fn read_word_list(&mut self) -> (Vec<String>, SourceTokens) {
         let open = self.pos;
         let (inner_end, end) = self.bracket_bounds(open);
         let mut tokens = vec![(self.span(open, open + 1), SourceToken::List)];
@@ -888,19 +614,19 @@ impl<'a, 'b> Reader<'a, 'b> {
                 break;
             }
             let start = self.pos;
-            if matches!(self.peek(), Some(b'"' | b'\'' | b'`')) {
-                let Some((text, _, _)) = self.read_quoted() else {
+            let word = if let Some(quoted) = self.quoted() {
+                let Some(text) = self.read_quoted(quoted) else {
                     break;
                 };
-                tokens.push((self.span(start, self.pos), SourceToken::String));
-                items.push(text);
+                text.item
             } else {
                 while self.pos < inner_end && !self.peek().is_some_and(is_separator) {
                     self.pos += 1;
                 }
-                tokens.push((self.span(start, self.pos), SourceToken::String));
-                items.push(self.text(start, self.pos));
-            }
+                self.text(start, self.pos)
+            };
+            tokens.push((self.span(start, self.pos), SourceToken::String));
+            items.push(word.into_owned());
         }
         if inner_end < end {
             tokens.push((self.span(inner_end, end), SourceToken::List));
@@ -909,15 +635,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         (items, tokens)
     }
 
-    pub(crate) fn read_word_list(&mut self) -> Vec<String> {
-        self.read_word_list_spanned().0
-    }
-
     /// A type, with the types a `|` joins to it: `string@$FORMATS | string` offers the constant's
     /// values and takes any other word. Wherever a type is written, a `|` and another type go on
     /// with it; between parameters, or the parts of a sequence, a `|` separates alternatives.
-    pub(crate) fn parse_type(&mut self, in_sequence: bool) -> Spanned<SyntaxShape> {
-        self.parse_union(|reader| reader.parse_shape(in_sequence))
+    pub(crate) fn parse_type(&mut self, place: Place) -> Spanned<SyntaxShape> {
+        self.parse_union(|reader| reader.parse_shape(place))
     }
 
     /// The types `member` reads, joined by `|`: one is itself, sequences are one sequence of
@@ -982,44 +704,47 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// (`name:`, `name?:`), so that `(--quiet | --level: string | count: int)` reads `count` as
     /// the third alternative.
     fn at_type(&mut self) -> bool {
-        match self.peek() {
-            Some(b'[') => true,
-            Some(byte) if is_name_byte(byte) => {
-                let len = self.rest().iter().take_while(|b| is_name_byte(**b)).count();
-                let name = self.rest()[..len].to_vec();
-                !matches!(self.peek_at(self.pos + len), Some(b':' | b'?'))
-                    && (BUILTIN_TYPE_NAMES.contains(&name.as_slice())
-                        || SequenceBuiltin::from_name(&name).is_some()
-                        || self.working_set.find_type_alias(&name).is_some()
-                        || self.working_set.find_type_predecls(&name).next().is_some()
-                        || self.working_set.find_custom_type(&name))
-            }
-            _ => false,
+        if self.peek() == Some(b'[') {
+            return true;
         }
+        let start = self.pos;
+        let name = self.read_name().item;
+        let names_parameter = matches!(self.peek(), Some(b':' | b'?'));
+        self.pos = start;
+        !names_parameter
+            && (BUILTIN_TYPE_NAMES.contains(&name)
+                || name == b"text"
+                || self.working_set.find_type_alias(name).is_some()
+                || self.working_set.find_type_predecls(name).next().is_some()
+                || self.working_set.find_custom_type(name))
     }
 
-    /// Parse a type shape and any trailing `@source`.
-    pub(crate) fn parse_shape(&mut self, in_sequence: bool) -> Spanned<SyntaxShape> {
+    /// Parse a type and any trailing `@source`, which one on a value has after the whole of it.
+    pub(crate) fn parse_shape(&mut self, place: Place) -> Spanned<SyntaxShape> {
         let start = self.pos;
-        let mut shape = match self.peek() {
-            Some(b'[') => SyntaxShape::Sequence(Box::new(self.parse_bracketed())),
-            Some(b) if is_name_byte(b) => {
-                let (ns, ne) = self.read_name();
-                if self.peek() == Some(b'<') {
-                    self.parse_generic(ns, ne, in_sequence)
-                } else {
-                    self.resolve_shape_name(ns, ne, in_sequence)
-                }
+        let shape = match self.peek() {
+            Some(b'[') if place != Place::Value => {
+                SyntaxShape::Sequence(Box::new(self.parse_bracketed()))
             }
-            _ => {
-                let span = self.span(self.pos, self.pos);
-                self.working_set.error(ParseError::Expected("type", span));
-                SyntaxShape::Any
-            }
+            _ => self.parse_name_or_generic(place),
         };
-        let shape_span = self.span(start, self.pos);
-        if self.peek() == Some(b'@') && matches!(shape, SyntaxShape::OneOf(_)) {
-            let at = self.pos;
+        let (at, span) = (self.pos, self.span(start, self.pos));
+        let item = if self.peek() != Some(b'@') {
+            shape
+        } else if place == Place::Value {
+            self.skip_completer_token();
+            let span = self.span(start, self.pos);
+            self.working_set.error(ParseError::LabeledErrorWithHelp {
+                error: "Unexpected custom completer in type spec".into(),
+                label: "Type specifications do not support custom completers".into(),
+                help: "A custom completer goes after the whole parameter type, as in \
+                       `bar: oneof<string>@baz`"
+                    .into(),
+                span,
+            });
+            self.working_set.error(ParseError::UnknownType(span));
+            SyntaxShape::Any
+        } else if matches!(shape, SyntaxShape::OneOf(_)) {
             self.skip_completer_token();
             self.invalid(
                 "A source after a whole union",
@@ -1029,41 +754,85 @@ impl<'a, 'b> Reader<'a, 'b> {
                 "write it on that type, `int | string@[auto max]`; `string@[auto max] | string` \
                  also takes any other word",
             );
-        } else if self.peek() == Some(b'@') {
-            let at = self.pos;
-            if let Some((item, tokens)) = self.parse_source() {
-                let attached = AttachedCompletion {
-                    item,
-                    span: self.span(at, self.pos),
-                    tokens,
-                };
-                shape = SyntaxShape::WithCompletion(Box::new(shape), Box::new(attached));
-            }
-        }
-        Spanned {
-            item: shape,
-            span: shape_span,
+            shape
+        } else if let Some((item, tokens)) = self.parse_source() {
+            let attached = AttachedCompletion {
+                item,
+                span: self.span(at, self.pos),
+                tokens,
+            };
+            SyntaxShape::WithCompletion(Box::new(shape), Box::new(attached))
+        } else {
+            shape
+        };
+        Spanned { item, span }
+    }
+
+    /// Whether a type ends here.
+    fn ends_type(&self) -> bool {
+        self.peek()
+            .is_none_or(|b| is_separator(b) || matches!(b, b'>' | b'@' | b'|'))
+    }
+
+    fn skip_to_type_end(&mut self) {
+        while !self.ends_type() {
+            self.pos = self.end_or_report(self.pos);
         }
     }
 
-    fn resolve_shape_name(&mut self, start: usize, end: usize, in_sequence: bool) -> SyntaxShape {
-        let name = self.src()[start..end].to_vec();
-        let span = self.span(start, end);
-        if let Some(builtin) = SequenceBuiltin::from_name(&name) {
-            return SyntaxShape::SequenceBuiltin(builtin);
+    /// `int`, `list<int>`: a type without the `@source` after it.
+    fn parse_name_or_generic(&mut self, place: Place) -> SyntaxShape {
+        let start = self.pos;
+        let name = self.read_name();
+        let generic = self.peek() == Some(b'<');
+        // A value's type is a whole word, which a `,` alone is too; a hole's ends where the next
+        // part of its word begins.
+        let stray = name.item.is_empty() && self.peek() == Some(b',');
+        if place == Place::Value && !generic && (stray || !self.ends_type()) {
+            self.pos += usize::from(stray);
+            self.skip_to_type_end();
+            let span = self.span(start, self.pos);
+            self.working_set.error(ParseError::UnknownType(span));
+            return SyntaxShape::Any;
         }
-        if let Some(shape) = builtin_primitive_shape(self.working_set, &name, span) {
+        if name.item.is_empty() {
+            self.expected("type");
+            return SyntaxShape::Any;
+        }
+        if !generic {
+            return self.resolve_name(name, place);
+        }
+        let shape = self.parse_generic(name, place);
+        if place == Place::Value && !self.ends_type() {
+            let extra = self.pos;
+            self.skip_to_type_end();
+            let span = self.span(extra, self.pos);
+            self.working_set.error(ParseError::LabeledError(
+                "Extra characters in the parameter name".into(),
+                "extra characters".into(),
+                span,
+            ));
+        }
+        shape
+    }
+
+    fn resolve_name(&mut self, name: Spanned<&[u8]>, place: Place) -> SyntaxShape {
+        let Spanned { item: name, span } = name;
+        if place != Place::Value && name == b"text" {
+            return SyntaxShape::Text;
+        }
+        if let Some(shape) = builtin_shape(self.working_set, name, span) {
             return shape;
         }
-        match name.as_slice() {
-            b"list" => return SyntaxShape::List(Box::new(SyntaxShape::Any)),
-            b"record" => return SyntaxShape::Record(CollectionColumns::default()),
-            b"table" => return SyntaxShape::Table(CollectionColumns::default()),
-            b"oneof" => return SyntaxShape::OneOf(vec![]),
-            _ => {}
-        }
-        if let Some(id) = self.working_set.find_type_alias(&name) {
-            if crate::parse_sequence::type_spread_only(self.working_set, id) {
+        if let Some(id) = self.working_set.find_type_alias(name) {
+            let shape = &self.working_set.get_type_alias(id).shape;
+            if place == Place::Value {
+                return resolve_for_signature(self.working_set, shape);
+            }
+            if place == Place::Alias && !shape.has_completion_syntax() {
+                return shape.clone();
+            }
+            if type_spread_only(self.working_set, id) {
                 self.working_set.error(ParseError::InvalidSequence(
                     "A list of parameters as a type".into(),
                     span,
@@ -1074,195 +843,149 @@ impl<'a, 'b> Reader<'a, 'b> {
                     ),
                 ));
             }
-            let shape = &self.working_set.get_type_alias(id).shape;
-            return if in_sequence || shape.has_completion_syntax() {
-                SyntaxShape::TypeRef(id)
-            } else {
-                shape.clone()
-            };
-        }
-        if self.working_set.find_custom_type(&name) {
-            return SyntaxShape::Custom(String::from_utf8_lossy(&name).into());
-        }
-        let predecl = self
-            .working_set
-            .find_type_predecls(&name)
-            .find(|(_, def_span)| def_span.end > span.start);
-        if let Some((id, def_span)) = predecl {
-            if !in_sequence {
-                self.working_set
-                    .record_forward_type_ref(id, TypeUse::Shape, span, def_span);
-            }
             return SyntaxShape::TypeRef(id);
         }
-        self.working_set.error(ParseError::UnknownType(span));
+        // Plugin-defined custom value types, such as `polars_dataframe`, take no type parameters.
+        if self.working_set.find_custom_type(name) {
+            return SyntaxShape::Custom(String::from_utf8_lossy(name).into());
+        }
+        // A `type` statement for this name further on, recorded with the predeclarations, makes
+        // this a use before the definition, or a use inside it.
+        let predecl = (self.working_set.find_type_predecls(name))
+            .find(|(_, definition)| definition.end > span.start);
+        let text = || String::from_utf8_lossy(name).into_owned();
+        let error = match (predecl, place) {
+            (Some((id, _)), Place::Hole) => return SyntaxShape::TypeRef(id),
+            (Some((id, definition)), Place::Alias) => {
+                (self.working_set).record_forward_type_ref(id, TypeUse::Shape, span, definition);
+                return SyntaxShape::TypeRef(id);
+            }
+            (Some((_, definition)), Place::Value) if definition.contains_span(span) => {
+                ParseError::TypeAliasSelfReference(text(), span)
+            }
+            (Some((_, definition)), Place::Value) => {
+                ParseError::TypeAliasUsedBeforeDefinition(text(), span, definition)
+            }
+            (None, _) => ParseError::UnknownType(span),
+        };
+        self.working_set.error(error);
         SyntaxShape::Any
     }
 
     /// `list<T>`, `record<k: T, …>`, `table<k: T, …>`, `oneof<…>`, or an error.
-    fn parse_generic(
-        &mut self,
-        name_start: usize,
-        name_end: usize,
-        in_sequence: bool,
-    ) -> SyntaxShape {
+    fn parse_generic(&mut self, name: Spanned<&[u8]>, place: Place) -> SyntaxShape {
         let open = self.pos;
         let (inner_end, end) = self.bracket_bounds(open);
-        let name = self.src()[name_start..name_end].to_vec();
-        match name.as_slice() {
+        self.pos += 1;
+        let shape = match name.item {
             b"list" => {
-                self.pos = open + 1;
-                self.skip_whitespace();
-                if self.pos >= inner_end {
-                    self.pos = end;
-                    return SyntaxShape::List(Box::new(SyntaxShape::Any));
+                let mut items = self.parse_types(inner_end, place);
+                if items.len() > 1 {
+                    let span = self.span(open + 1, inner_end);
+                    self.working_set.error(ParseError::LabeledError(
+                        "expected a single type parameter".into(),
+                        "only one parameter allowed".into(),
+                        span,
+                    ));
+                    items.clear();
                 }
-                let mut inner = self.parse_type(in_sequence).item;
-                self.skip_whitespace();
-                if self.pos < inner_end {
-                    if self.peek() == Some(b',') {
-                        let params_span = self.span(open + 1, inner_end);
-                        self.working_set.error(ParseError::LabeledError(
-                            "expected a single type parameter".into(),
-                            "only one parameter allowed".into(),
-                            params_span,
-                        ));
-                        inner = SyntaxShape::Any;
-                    } else {
-                        let extra = self.span(self.pos, inner_end);
-                        self.working_set.error(ParseError::ExtraTokens(extra));
-                    }
-                }
-                self.pos = end;
-                SyntaxShape::List(Box::new(inner))
+                SyntaxShape::List(Box::new(items.pop().unwrap_or(SyntaxShape::Any)))
             }
-            b"record" | b"table" => {
-                let cols = self.parse_columns_generic(open, inner_end, end, in_sequence);
-                if name.as_slice() == b"record" {
-                    SyntaxShape::Record(cols)
+            b"oneof" => SyntaxShape::OneOf(self.parse_types(inner_end, place)),
+            b"record" => SyntaxShape::Record(self.parse_columns(inner_end, place)),
+            b"table" => SyntaxShape::Table(self.parse_columns(inner_end, place)),
+            name_bytes => {
+                let known = self.working_set.find_type_alias(name_bytes).is_some()
+                    || (self.working_set.find_type_predecls(name_bytes).next()).is_some();
+                let params = self.span(open, end);
+                self.working_set.error(if known {
+                    let name = String::from_utf8_lossy(name_bytes).into_owned();
+                    ParseError::TypeAliasWithParams(name, params)
                 } else {
-                    SyntaxShape::Table(cols)
-                }
-            }
-            b"oneof" => {
-                self.pos = open + 1;
-                let mut items = vec![];
-                loop {
-                    self.skip_trivia();
-                    if self.pos >= inner_end {
-                        break;
-                    }
-                    let before = self.pos;
-                    items.push(self.parse_type(in_sequence).item);
-                    if self.pos == before {
-                        break;
-                    }
-                }
-                self.pos = end;
-                SyntaxShape::OneOf(items)
-            }
-            _ => {
-                self.pos = end;
-                let known = self.working_set.find_type_alias(&name).is_some()
-                    || self.working_set.find_type_predecls(&name).next().is_some();
-                let err = if known {
-                    ParseError::TypeAliasWithParams(
-                        String::from_utf8_lossy(&name).into_owned(),
-                        self.span(open, end),
-                    )
-                } else {
-                    ParseError::UnknownType(self.span(name_start, end))
-                };
-                self.working_set.error(err);
+                    ParseError::UnknownType(name.span.merge(params))
+                });
                 SyntaxShape::Any
+            }
+        };
+        self.pos = end;
+        shape
+    }
+
+    /// The types up to `end`, those of a `list<…>` or a `oneof<…>`.
+    fn parse_types(&mut self, end: usize, place: Place) -> Vec<SyntaxShape> {
+        let mut types = vec![];
+        loop {
+            self.skip_trivia();
+            let start = self.pos;
+            if start >= end {
+                return types;
+            }
+            types.push(self.parse_type(place).item);
+            if self.pos == start {
+                return types;
             }
         }
     }
 
-    fn parse_columns_generic(
-        &mut self,
-        open: usize,
-        inner_end: usize,
-        end: usize,
-        in_sequence: bool,
-    ) -> CollectionColumns<SyntaxShape> {
-        self.pos = open + 1;
-        let mut fields = vec![];
+    /// The `name: TYPE` pairs up to `end`, those of a `record<…>` or a `table<…>`. A name without
+    /// a type is of any.
+    fn parse_columns(&mut self, end: usize, place: Place) -> CollectionColumns<SyntaxShape> {
+        let mut columns = vec![];
         loop {
             self.skip_trivia();
-            if self.pos >= inner_end {
+            if self.pos >= end {
                 break;
             }
-            let key = if matches!(self.peek(), Some(b'"' | b'\'' | b'`')) {
-                let Some((text, _, _)) = self.read_quoted() else {
-                    break;
-                };
-                text
-            } else {
-                let (ks, ke) = self.read_name();
-                self.text(ks, ke)
+            let Some(key) = self.read_key(end) else {
+                break;
             };
-            self.skip_spaces();
-            if key.is_empty() {
-                let span = self.span(self.pos, self.pos);
-                self.working_set
-                    .error(ParseError::Expected("`key: type` in record<…>", span));
-                break;
-            }
-            if self.peek() != Some(b':') {
-                if self.pos >= inner_end || self.peek().is_some_and(is_separator) {
-                    fields.push((key, SyntaxShape::Any));
-                    continue;
-                }
-                let span = self.span(self.pos, self.pos);
-                self.working_set
-                    .error(ParseError::Expected("`key: type` in record<…>", span));
-                break;
-            }
-            let colon = self.pos;
-            self.pos += 1;
+            let key_end = self.pos;
             self.skip_whitespace();
-            if self.pos >= inner_end {
-                let span = self.span(colon, colon + 1);
-                self.working_set
-                    .error(ParseError::Expected("type after colon", span));
+            let typed = self.pos < end && self.peek() == Some(b':');
+            let apart = self.pos >= end || self.pos > key_end || self.peek() == Some(b',');
+            if key.item.is_empty() || !(typed || apart) {
+                self.expected("`key: type` in record<…>");
                 break;
             }
-            fields.push((key, self.parse_type(in_sequence).item));
+            let shape = if typed {
+                let colon = self.span(self.pos, self.pos + 1);
+                self.pos += 1;
+                self.skip_whitespace();
+                if self.pos >= end {
+                    self.working_set
+                        .error(ParseError::Expected("type after colon", colon));
+                    break;
+                }
+                self.parse_type(place).item
+            } else {
+                SyntaxShape::Any
+            };
+            columns.push((key.item.into_owned(), shape));
         }
-        self.pos = end;
-        fields.into()
+        columns.into()
     }
 
     // --- `@source` parsing ---
 
+    /// Parse the `@source` here into what it offers, and how its parts are highlighted.
     pub(crate) fn parse_source(&mut self) -> Option<(Completion, SourceTokens)> {
         let at = self.pos;
         self.pos += 1;
+        let start = self.pos;
         match self.peek() {
-            Some(b'[') => {
-                if let Some(end) = self.closing(self.pos)
-                    && is_plain_word_list_bytes(&self.src()[self.pos..end])
-                {
-                    let (words, tokens) = self.read_word_list_spanned();
-                    return Some((Completion::List(NuCow::Owned(words)), tokens));
-                }
-                let end = self.end_or_report(self.pos);
-                let (bytes, span) = (self.src()[self.pos..end].to_vec(), self.span(self.pos, end));
-                self.pos = end;
-                parse_completer(self.working_set, &bytes, span).map(|c| (c, vec![]))
-            }
-            Some(b'"' | b'\'' | b'`') => {
-                let start = self.pos;
-                self.read_quoted()?;
-                let (bytes, span) = (
-                    self.src()[start..self.pos].to_vec(),
-                    self.span(start, self.pos),
-                );
-                parse_completer(self.working_set, &bytes, span).map(|c| (c, vec![]))
-            }
             Some(b'$') => self.parse_const_source(),
             Some(b'(') => self.parse_delegation(),
+            _ if self.peek() == Some(b'[') || self.quoted().is_some() => {
+                let closed = self.closing(start);
+                if closed.is_some_and(|end| is_word_list(&self.src[start..end])) {
+                    let (words, tokens) = self.read_word_list();
+                    return Some((Completion::List(NuCow::Owned(words)), tokens));
+                }
+                self.pos = self.end_or_report(start);
+                closed?;
+                let span = self.span(start, self.pos);
+                parse_completer(self.working_set, span).map(|c| (c, vec![]))
+            }
             Some(b) if is_name_byte(b) => self.parse_named_source().map(|c| (c, vec![])),
             _ => {
                 let span = self.span(at, self.pos);
@@ -1273,21 +996,22 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
+    /// `.column` and `(column: value, …)`, after the name of a table.
     fn parse_projection(&mut self) -> (Option<Spanned<String>>, Vec<FixedColumn>) {
-        let column = if self.peek() == Some(b'.') {
+        let mut column = None;
+        if self.peek() == Some(b'.') {
             self.pos += 1;
-            let (start, end) = self.read_name();
-            if start == end {
-                let span = self.span(start, end);
-                self.working_set
-                    .error(ParseError::Expected("column name after `.`", span));
-                None
-            } else {
-                Some(self.spanned(start, end))
+            column = match self.quoted() {
+                Some(quoted) => self
+                    .read_quoted(quoted)
+                    .map(|name| name.map(Cow::into_owned)),
+                None => Some(self.read_name().map(lossy)),
             }
-        } else {
-            None
-        };
+            .filter(|name| !name.item.is_empty());
+            if column.is_none() {
+                self.expected("column name after `.`");
+            }
+        }
         let fixed = if self.peek() == Some(b'(') {
             self.parse_fixed()
         } else {
@@ -1305,24 +1029,21 @@ impl<'a, 'b> Reader<'a, 'b> {
             if self.pos >= inner_end {
                 break;
             }
-            let (ks, ke) = self.read_name();
+            let Some(column) = self.read_key(inner_end) else {
+                break;
+            };
             self.skip_spaces();
-            if ks == ke || self.peek() != Some(b':') {
-                let span = self.span(self.pos, self.pos);
-                self.working_set
-                    .error(ParseError::Expected("`column: value`", span));
+            if column.item.is_empty() || self.peek() != Some(b':') {
+                self.expected("`column: value`");
                 break;
             }
             self.pos += 1;
             self.skip_spaces();
-            let value = if matches!(self.peek(), Some(b'"' | b'\'' | b'`')) {
-                let Some((text, s, e)) = self.read_quoted() else {
+            let value = if let Some(quoted) = self.quoted() {
+                let Some(text) = self.read_quoted(quoted) else {
                     break;
                 };
-                Spanned {
-                    item: text,
-                    span: self.span(s, e),
-                }
+                text.map(Cow::into_owned)
             } else {
                 let start = self.pos;
                 while self.pos < inner_end && !ends_word(self.peek()) {
@@ -1336,7 +1057,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 break;
             }
             fixed.push(FixedColumn {
-                column: self.spanned(ks, ke),
+                column: column.map(Cow::into_owned),
                 value,
             });
         }
@@ -1345,12 +1066,14 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn parse_named_source(&mut self) -> Option<Completion> {
-        let (ns, ne) = self.read_name();
-        let (name, name_span) = (self.src()[ns..ne].to_vec(), self.span(ns, ne));
+        let Spanned {
+            item: name,
+            span: name_span,
+        } = self.read_name();
         let (column, fixed) = self.parse_projection();
         let plain = column.is_none() && fixed.is_empty();
         if plain {
-            match name.as_slice() {
+            match name {
                 b"command" => {
                     return Some(Completion::Delegation(Delegation::Command {
                         until: vec![],
@@ -1366,9 +1089,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                 _ => {}
             }
         }
-        let provider = self.working_set.find_decl(&name).filter(|&id| {
+        let provider = self.working_set.find_decl(name).filter(|&id| {
             !self.working_set.get_decl(id).is_known_external()
-                || BuiltinTable::from_name(&name).is_none()
+                || BuiltinTable::from_name(name).is_none()
         });
         let table = if let Some(decl_id) = provider {
             // A command is asked as a completer is, unless it is a provider, whose rows are kept:
@@ -1378,7 +1101,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 return Some(Completion::Command(decl_id));
             }
             TableRef::Provider(decl_id)
-        } else if let Some(builtin) = BuiltinTable::from_name(&name) {
+        } else if let Some(builtin) = BuiltinTable::from_name(name) {
             TableRef::Builtin(builtin)
         } else {
             self.working_set
@@ -1399,10 +1122,11 @@ impl<'a, 'b> Reader<'a, 'b> {
     fn parse_const_source(&mut self) -> Option<(Completion, SourceTokens)> {
         let start = self.pos;
         self.pos += 1;
-        let (_, ne) = self.read_name();
-        let (name, name_span) = (self.src()[start..ne].to_vec(), self.span(start, ne));
+        self.read_name();
+        let name_end = self.pos;
+        let (name, name_span) = (&self.src[start..name_end], self.span(start, name_end));
         let (column, fixed) = self.parse_projection();
-        let binding = self.working_set.find_variable(&name).and_then(|var_id| {
+        let binding = self.working_set.find_variable(name).and_then(|var_id| {
             self.working_set
                 .get_variable(var_id)
                 .const_val
@@ -1414,7 +1138,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 "Not a constant",
                 "a table source must be known when the declaration is parsed",
                 start,
-                ne,
+                name_end,
                 "declare it with `const`",
             );
             return None;
@@ -1447,7 +1171,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         Some((Completion::Table(Box::new(source)), vec![]))
     }
 
-    fn read_source_words(&mut self, inner_end: usize, end: usize) -> Vec<SourceWord> {
+    fn read_source_words(&mut self, inner_end: usize, end: usize) -> Vec<SourceWord<'t>> {
         let mut words = vec![];
         self.pos += 1;
         loop {
@@ -1456,24 +1180,22 @@ impl<'a, 'b> Reader<'a, 'b> {
                 break;
             }
             let start = self.pos;
-            let (text, is_flag, list) = match self.peek() {
-                Some(b'"' | b'\'' | b'`') => match self.read_quoted() {
-                    Some((text, _, _)) => (text, false, None),
-                    None => break,
-                },
-                Some(b'[') => {
-                    let (items, tokens) = self.read_word_list_spanned();
-                    (self.text(start, self.pos), false, Some((items, tokens)))
+            let (mut is_flag, mut list) = (false, None);
+            let text = if let Some(quoted) = self.quoted() {
+                let Some(text) = self.read_quoted(quoted) else {
+                    break;
+                };
+                text.item
+            } else if self.peek() == Some(b'[') {
+                list = Some(self.read_word_list());
+                self.text(start, self.pos)
+            } else {
+                is_flag = self.peek() == Some(b'-');
+                while self.pos < inner_end && !self.peek().is_some_and(|b| b.is_ascii_whitespace())
+                {
+                    self.pos += 1;
                 }
-                _ => {
-                    let starts_dash = self.peek() == Some(b'-');
-                    while self.pos < inner_end
-                        && !self.peek().is_some_and(|b| b.is_ascii_whitespace())
-                    {
-                        self.pos += 1;
-                    }
-                    (self.text(start, self.pos), starts_dash, None)
-                }
+                self.text(start, self.pos)
             };
             words.push(SourceWord {
                 text,
@@ -1511,7 +1233,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         let spanned = |w: &SourceWord| Spanned {
-            item: w.text.clone(),
+            item: w.text.to_string(),
             span: w.span,
         };
         let unexpected = |reader: &mut Self, w: &SourceWord| {
@@ -1522,23 +1244,23 @@ impl<'a, 'b> Reader<'a, 'b> {
                 None,
             ));
         };
-        let completion = match head.text.as_str() {
+        let completion = match &*head.text {
             "command" => {
                 let (mut until, mut repeat, mut placeholder) = (vec![], false, None);
                 let mut iter = args.iter();
                 while let Some(w) = iter.next() {
-                    match w.text.as_str() {
+                    match &*w.text {
                         "--until" => match iter.next() {
                             Some(val) => {
                                 until = val.list.as_ref().map_or_else(
-                                    || vec![val.text.clone()],
+                                    || vec![val.text.to_string()],
                                     |(items, _)| items.clone(),
                                 )
                             }
                             None => unexpected(self, w),
                         },
                         "--placeholder" => match iter.next() {
-                            Some(val) => placeholder = Some(val.text.clone()),
+                            Some(val) => placeholder = Some(val.text.to_string()),
                             None => unexpected(self, w),
                         },
                         "--repeat" => repeat = true,
@@ -1568,8 +1290,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                 let mut rest = args[1..].iter();
                 // Only `--split` takes the word after it: another word is unexpected alone.
                 while let Some(w) = rest.next() {
-                    match (w.text.as_str() == "--split").then(|| rest.next()) {
-                        Some(Some(by)) => split = Some(by.text.clone()),
+                    match (w.text == "--split").then(|| rest.next()) {
+                        Some(Some(by)) => split = Some(by.text.to_string()),
                         _ => unexpected(self, w),
                     }
                 }
@@ -1615,26 +1337,8 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 }
 
-/// Unescape a double-quoted string literal (`\n`, `\r`, `\t`, `\"`, `\\`).
-pub(crate) fn unescape_double_quoted(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\'
-            && let Some(escaped) = chars.next()
-        {
-            out.push(match escaped {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                other => other,
-            });
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+pub(crate) fn lossy(text: &[u8]) -> String {
+    String::from_utf8_lossy(text).into_owned()
 }
 
 /// Parse the right-hand side of `type Name = <rhs>`: a type, or a list of parameters `( … )`.
@@ -1643,7 +1347,8 @@ pub(crate) fn parse_type_alias_rhs(
     span: Span,
 ) -> Option<SyntaxShape> {
     let starting_errors = working_set.parse_errors.len();
-    let mut reader = Reader::new(working_set, span);
+    let source = working_set.get_span_contents(span).to_vec();
+    let mut reader = Reader::new(working_set, &source, span.start);
     reader.skip_trivia();
     if reader.peek().is_none() {
         reader.working_set.error(ParseError::MissingType(span));
@@ -1672,14 +1377,10 @@ pub(crate) fn parse_type_alias_rhs(
     } else {
         reader.parse_union(|reader| match reader.peek() {
             Some(b'[') => enclosed(reader, b'['),
-            _ => reader.parse_shape(false),
+            _ => reader.parse_shape(Place::Alias),
         })
     };
-    reader.skip_trivia();
-    if reader.peek().is_some() {
-        let extra = reader.span(reader.pos, reader.src().len());
-        reader.working_set.error(ParseError::ExtraTokens(extra));
-    }
+    reader.expect_end();
     let shape = parsed.item;
     if !resolves_to_sequence(working_set, &shape) {
         return (working_set.parse_errors.len() == starting_errors).then_some(shape);
@@ -1768,35 +1469,20 @@ pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
     if had_forward_spread {
         for raw_id in working_set.permanent_state.num_decls()..working_set.num_decls() {
             let decl_id = DeclId::new(raw_id);
-            let snapshot = {
-                let cmd: &dyn Command = working_set.get_decl(decl_id);
-                (cmd as &dyn Any)
-                    .downcast_ref::<KnownExternal>()
-                    .filter(|ke| {
-                        ke.decl
-                            .readings
-                            .iter()
-                            .any(|r| elements_have_spread(&r.elements))
-                    })
-                    .map(|ke| {
-                        (
-                            Arc::clone(&ke.decl),
-                            ke.search_terms.clone(),
-                            ke.category.clone(),
-                        )
-                    })
-            };
-            let Some((decl, terms, cat)) = snapshot else {
+            let Some(mut known) = KnownExternal::find(working_set, decl_id)
+                .filter(|known| {
+                    (known.decl.readings.iter())
+                        .any(|reading| elements_have_spread(&reading.elements))
+                })
+                .cloned()
+            else {
                 continue;
             };
-            for reading in &decl.readings {
-                check_declaration(working_set, &reading.elements, Some(&decl.route));
+            for reading in &known.decl.readings {
+                check_declaration(working_set, &reading.elements, Some(&known.decl.route));
             }
-            let projected = project_extern_signature(working_set, &decl, &terms, cat);
-            let cmd_mut: &mut dyn Command = &mut **working_set.get_decl_mut(decl_id);
-            if let Some(ke) = (cmd_mut as &mut dyn Any).downcast_mut::<KnownExternal>() {
-                ke.projected_signature = projected;
-            }
+            known.project(working_set);
+            *working_set.get_decl_mut(decl_id) = Box::new(known);
         }
     }
 }
@@ -1879,10 +1565,7 @@ pub fn table_columns(
                 _ => vec![],
             })
             .collect(),
-        TableRef::Const(value) => match match &**value {
-            Value::Record { val, .. } => val.get("completions").unwrap_or(value),
-            other => other,
-        } {
+        TableRef::Const(value) => match nu_completion::offered(value) {
             Value::List { vals, .. } => {
                 let mut cols: Vec<(String, Type)> = vec![];
                 for val in vals {
@@ -1930,5 +1613,156 @@ pub(crate) fn check_columns(working_set: &mut StateWorkingSet, source: &TableSou
         .collect();
     for error in errors {
         working_set.error(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cursor::tests::test_engine;
+    use nu_protocol::{FlagValue, Signature};
+
+    /// What `src`, one statement, declares as read by `read`, and the errors it has.
+    fn declared<T>(src: &str, read: impl Fn(&StateWorkingSet) -> T) -> (T, Vec<ParseError>) {
+        let engine = test_engine();
+        let mut ws = StateWorkingSet::new(&engine);
+        crate::parse(&mut ws, None, src.as_bytes(), false);
+        (read(&ws), std::mem::take(&mut ws.parse_errors))
+    }
+
+    fn signature(ws: &StateWorkingSet) -> Signature {
+        let id = ws.find_decl(b"f").expect("`f` is declared");
+        ws.get_decl(id).signature()
+    }
+
+    fn alias(ws: &StateWorkingSet) -> SyntaxShape {
+        let id = ws.find_type_alias(b"t").expect("`t` is a type");
+        ws.get_type_alias(id).shape.clone()
+    }
+
+    fn extern_hole(ws: &StateWorkingSet) -> SyntaxShape {
+        let id = ws.find_decl(b"f").expect("`f` is declared");
+        match &ws.get_decl(id).as_extern().expect("an extern").readings[0].elements[0].kind {
+            ElementKind::Hole(hole) => hole.shape.clone(),
+            ElementKind::Flag(flag) => match &flag.value {
+                FlagValue::Value(shape) => shape.item.clone(),
+                other => panic!("not a value: {other:?}"),
+            },
+            other => panic!("not a hole: {other:?}"),
+        }
+    }
+
+    /// The names, keys and strings of a type are the same ones wherever it is written, and what is
+    /// an error in one place is an error in all.
+    #[test]
+    fn a_type_is_read_alike_wherever_it_is_written() {
+        type Read = fn(&StateWorkingSet) -> Type;
+        let places: [(&str, Read); 6] = [
+            ("def f [x: TYPE] {}", |ws| {
+                signature(ws).required_positional[0].shape.to_type()
+            }),
+            ("def f []: TYPE -> any {}", |ws| {
+                signature(ws).input_output_types[0].0.clone()
+            }),
+            ("let x: TYPE = $in", |ws| {
+                let id = ws.find_variable(b"$x").expect("`x` is bound");
+                ws.get_variable(id).ty.clone()
+            }),
+            ("type t = TYPE", |ws| alias(ws).to_type()),
+            ("extern f [x: TYPE]", |ws| extern_hole(ws).to_type()),
+            ("extern f [--x: TYPE]", |ws| extern_hole(ws).to_type()),
+        ];
+        let types = [
+            ("int", Some("int")),
+            ("cell-path", Some("cell-path")),
+            ("list", Some("list<any>")),
+            ("list<>", Some("list<any>")),
+            ("list< int >", Some("list<int>")),
+            (
+                "record<a: int b: string>",
+                Some("record<a: int, b: string>"),
+            ),
+            ("record<a: int, b>", Some("record<a: int, b: any>")),
+            (
+                "record<@timestamp: string>",
+                Some("record<@timestamp: string>"),
+            ),
+            (
+                "table<a.b: string, @ts: int>",
+                Some("table<a.b: string, @ts: int>"),
+            ),
+            ("record<r#'a b'#: int>", Some("record<a b: int>")),
+            (r#"record<"a\tb": int>"#, Some("record<a\tb: int>")),
+            (
+                "record<'a>b': int, `c]d`: int>",
+                Some("record<a>b: int, c]d: int>"),
+            ),
+            (
+                "list<record<é: oneof<int, string>>>",
+                Some("list<record<é: oneof<int, string>>>"),
+            ),
+            ("nope", None),
+            ("list<nope>", None),
+            ("list<int, int>", None),
+            ("record<a: >", None),
+            ("record<$a: int>", None),
+            ("int<int>", None),
+        ];
+        for (ty, expected) in types {
+            for (place, read) in places {
+                let src = place.replace("TYPE", ty);
+                let (read, errors) = declared(&src, read);
+                match expected {
+                    Some(expected) => {
+                        assert!(errors.is_empty(), "{src}: {errors:?}");
+                        assert_eq!(read.to_string(), expected, "{src}");
+                    }
+                    None => assert!(!errors.is_empty(), "{src} is read as {read}"),
+                }
+            }
+        }
+    }
+
+    /// The words of a list are the same ones after the parameter of a `def`, in a `type` and in an
+    /// `extern`.
+    #[test]
+    fn a_word_list_is_read_alike_wherever_it_is_written() {
+        let words = r##"[a, r#'b c'# "d\te" 'f g' `h` @i j.k # a comment
+            -l]"##;
+        let expected = ["a", "b c", "d\te", "f g", "h", "@i", "j.k", "-l"];
+        type Read = fn(&StateWorkingSet) -> Option<Completion>;
+        let places: [(&str, Read); 3] = [
+            ("def f [x: string@WORDS] {}", |ws| {
+                signature(ws).required_positional[0].completion.clone()
+            }),
+            ("type t = string@WORDS", |ws| {
+                shape_completion(ws, &alias(ws))
+            }),
+            ("extern f [x: string@WORDS]", |ws| {
+                shape_completion(ws, &extern_hole(ws))
+            }),
+        ];
+        for (place, read) in places {
+            let (completion, errors) = declared(&place.replace("WORDS", words), read);
+            assert!(errors.is_empty(), "{place}: {errors:?}");
+            match completion {
+                Some(Completion::List(NuCow::Owned(read))) => assert_eq!(read, expected, "{place}"),
+                other => panic!("{place}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_flag_is_any_letter() {
+        for place in [
+            "def f [--long (-é)] {}",
+            "def f [--long(-é)] {}",
+            "extern f [--long (-é)]",
+        ] {
+            let (signature, errors) = declared(place, signature);
+            assert!(errors.is_empty(), "{place}: {errors:?}");
+            let flag = signature.get_long_flag("long").expect("`--long`");
+            assert_eq!(flag.short, Some('é'), "{place}");
+        }
     }
 }

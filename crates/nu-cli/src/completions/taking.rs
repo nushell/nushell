@@ -189,21 +189,6 @@ fn braces_for(params: usize, decl_id: DeclId, engine_state: &EngineState) -> (St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reedline::Suggestion;
-
-    fn item(value: &str, kind: SuggestionKind) -> SemanticSuggestion {
-        SemanticSuggestion {
-            suggestion: Suggestion {
-                value: value.to_owned(),
-                ..Suggestion::default()
-            },
-            detail: Detail {
-                kind: Some(kind),
-                ..Detail::default()
-            },
-            ..SemanticSuggestion::default()
-        }
-    }
 
     #[test]
     fn rest_of_word_and_argument_ending() {
@@ -242,7 +227,11 @@ mod tests {
             ("size", SuggestionKind::CellPath, "", "", 0),
         ] {
             assert_eq!(
-                rest_of_word(after, replaced, &item(val, kind)),
+                rest_of_word(
+                    after,
+                    replaced,
+                    &SemanticSuggestion::new(val, kind, reedline::Span::default())
+                ),
                 expected,
                 "{val} / {after}"
             );

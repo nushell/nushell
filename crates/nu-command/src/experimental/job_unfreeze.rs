@@ -21,7 +21,7 @@ impl Command for JobUnfreeze {
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("job unfreeze")
             .category(Category::Experimental)
-            .optional("id", SyntaxShape::Int, "The process id to unfreeze.")
+            .optional("id", SyntaxShape::Int, "The id of the job to unfreeze.")
             .input_output_types(vec![(Type::Nothing, Type::Nothing)])
             .allow_variants_without_examples(true)
     }
@@ -74,13 +74,9 @@ impl Command for JobUnfreeze {
             },
             Example {
                 example: "job unfreeze 4",
-                description: "Unfreeze a specific frozen job by its PID.",
+                description: "Unfreeze a specific frozen job by its id.",
                 result: None,
             },
-            Example::plain(
-                "Unfreeze every job that is currently frozen.",
-                "job list | where type == frozen | each {|job| job unfreeze $job.pids.0 }",
-            ),
         ]
     }
 

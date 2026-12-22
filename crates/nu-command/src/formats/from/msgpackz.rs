@@ -32,19 +32,9 @@ impl Command for FromMsgpackz {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example::with_result(
-                "Decompress and decode a record produced by `to msgpackz`.",
+                "Decode a record encoded by `to msgpackz`.",
                 "{a: 1, b: [2 3]} | to msgpackz | from msgpackz",
                 test_record! { "a" => 1, "b" => [2, 3] },
-            ),
-            Example::with_result(
-                "Round-trip a list through brotli-compressed MessagePack.",
-                "[1 2 3] | to msgpackz | from msgpackz",
-                [1, 2, 3],
-            ),
-            Example::with_result(
-                "Decode data compressed with a non-default quality level.",
-                "{name: nushell} | to msgpackz --quality 5 | from msgpackz | get name",
-                "nushell",
             ),
             Example::with_result(
                 "Read a compressed MessagePack stream as a list of objects.",

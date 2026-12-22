@@ -8,6 +8,7 @@ mod known_external;
 mod lex;
 mod lex_once;
 mod lite_parser;
+mod literal;
 mod parse_alias;
 mod parse_bindings;
 mod parse_calls;
@@ -45,8 +46,8 @@ pub use parse_sequence::{WorkingSetCatalog, head_stem};
 pub use parse_shape_specs::{BUILTIN_TYPE_NAMES, table_columns, table_named};
 
 pub use parser::{
-    DURATION_UNIT_GROUPS, is_math_expression_like, parse, parse_block, parse_expression,
-    parse_external_call, parse_fresh, parse_shorter_head_reading, parse_unit_value, trim_quotes,
-    trim_quotes_str, unescape_unquote_string,
+    DURATION_UNIT_GROUPS, is_math_expression_like, operator_from_bytes, parse, parse_block,
+    parse_expression, parse_external_call, parse_fresh, parse_shorter_head_reading,
+    parse_unit_value, trim_quotes, trim_quotes_str, unescape_unquote_string,
 };
 pub use type_check::math_result_type;

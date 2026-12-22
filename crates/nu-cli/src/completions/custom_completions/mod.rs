@@ -10,7 +10,9 @@ use crate::completions::{
     Candidates, Context, Origin, SemanticSuggestion,
     cache::{AnswerKey, is_live},
     completer::{closure_is_interactive, decl_is_interactive},
-    completion_common, to_reedline_span,
+    completion_common,
+    quote::unquote,
+    to_reedline_span,
 };
 pub use input::DeclaredInputs;
 pub(crate) use input::{
@@ -321,7 +323,7 @@ impl UserCompletion {
         let Some(key) = self.answer_key(ctx) else {
             return Ok((self.eval(ctx)?, Origin::Live));
         };
-        if let Some(value) = ctx.cache.answer(&key, ctx.trace) {
+        if let Some(value) = ctx.cache.answer(&key, ctx.trace.as_ref()) {
             return Ok((value, Origin::Cached));
         }
         let value = self.eval(ctx)?;
@@ -352,10 +354,11 @@ impl UserCompletion {
 
         // A completer opts into what it receives through the positional parameters it
         // declares: the input record is overloaded on them, carrying exactly the recognized
-        // fields (`token`, `place`, `buffer`) it names, bound by name. Order is free. The
-        // compatibility bridge retains old positional inputs for one migration cycle.
+        // fields (`token`, `place`, `buffer`) it names, bound by name. Order is free. Any other
+        // name in the first two places is given what completers always were: see
+        // [`LegacyInputs`].
         let wanted = DeclaredInputs::from_signature(&block.signature);
-        if let Some(trace) = ctx.trace {
+        if let Some(trace) = &ctx.trace {
             trace.handed(wanted);
         }
         let legacy = match self.narrowing {
@@ -436,20 +439,20 @@ impl UserCompletion {
             return found;
         }
         // A trailing space (carapace leaves one after a file) and a quote are not of the name.
-        fn name(item: &SemanticSuggestion) -> &str {
-            item.suggestion.value.trim().trim_matches(['"', '\'', '`'])
+        fn name(item: &SemanticSuggestion) -> Cow<'_, str> {
+            unquote(item.suggestion.value.trim())
         }
         let mut listed: HashMap<String, SemanticSuggestion> = completion_common::paths(ctx, false)
             .items
             .into_iter()
-            .map(|(_, file)| (name(&file).to_owned(), file))
+            .map(|(_, file)| (name(&file).into_owned(), file))
             .collect();
         for (_, item) in &mut found.items {
             if item.suggestion.description.is_none()
                 && listed
-                    .get(name(item))
+                    .get(name(item).as_ref())
                     .is_some_and(|file| file.suggestion.span == item.suggestion.span)
-                && let Some(file) = listed.remove(name(item))
+                && let Some(file) = listed.remove(name(item).as_ref())
             {
                 *item = file;
             }
@@ -467,14 +470,14 @@ impl UserCompletion {
             Err(err) => {
                 report(format!("failed to eval completer block: {err}"));
                 ctx.notice.fail(format!("the completer failed: {err}"));
-                if let Some(trace) = ctx.trace {
+                if let Some(trace) = &ctx.trace {
                     trace.fail(err);
                 }
                 (true, None)
             }
             Ok((value, answered)) => {
                 origin = answered;
-                match ctx.trace {
+                match &ctx.trace {
                     // A traced answer keeps what came back and the faults found reading it.
                     Some(trace) => {
                         trace.raw(value.clone());

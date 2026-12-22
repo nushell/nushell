@@ -3,27 +3,38 @@
 //! to already holds, and the rows that flow in. What a key already has beside it says what its
 //! value can be.
 
-use super::{Context, Detail, SemanticSuggestion, Source, ask, evaluate_text, sources};
+use super::{
+    Context, SemanticSuggestion, Source, ask, evaluate_text,
+    quote::{Spelling, quote, unquote},
+    sources,
+};
 use crate::signature_help::find_active_call;
 use nu_parser::{TokenContents, ending, lex};
 use nu_protocol::{
     Span, SuggestionKind, SyntaxShape, Type, Value,
     ast::{Assignment, Block, Expr, Expression, Operator, Traverse},
 };
-use reedline::Suggestion;
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 /// Where the cursor is in a record.
 #[derive(Debug, PartialEq, Eq)]
 enum Place<'a> {
-    Key { typed: Range<usize> },
-    Value { key: &'a str, typed: Range<usize> },
+    Key {
+        typed: Range<usize>,
+    },
+    Value {
+        key: Cow<'a, str>,
+        typed: Range<usize>,
+    },
 }
+
+/// The keys of a record, each as it reads, with the values as they are written.
+type Pairs<'a> = Vec<(Cow<'a, str>, Option<&'a str>)>;
 
 /// A record as far as it is written.
 #[derive(Debug, PartialEq, Eq)]
 struct Written<'a> {
-    pairs: Vec<(&'a str, Option<&'a str>)>,
+    pairs: Pairs<'a>,
     place: Place<'a>,
 }
 
@@ -75,9 +86,9 @@ fn read(text: &str) -> Option<Written<'_>> {
         if !is_colon(colon) {
             return None;
         }
-        let name = spelt(key)?.trim_matches(['\'', '"', '`']);
+        let name = unquote(spelt(key)?);
         let Some(value) = items.get(at + 2) else {
-            pairs.push((name, None));
+            pairs.push((name.clone(), None));
             return Some(Written {
                 pairs,
                 place: Place::Value {
@@ -86,8 +97,8 @@ fn read(text: &str) -> Option<Written<'_>> {
                 },
             });
         };
-        pairs.push((name, spelt(value)));
         if value.end == text.len() && items.len() == at + 3 {
+            pairs.push((name.clone(), spelt(value)));
             return Some(Written {
                 pairs,
                 place: Place::Value {
@@ -96,82 +107,33 @@ fn read(text: &str) -> Option<Written<'_>> {
                 },
             });
         }
+        pairs.push((name, spelt(value)));
         at += 3;
     }
 }
 
 /// The records finished before the one at `start` in the list that is open at `list`.
-fn siblings(text: &str, list: usize, start: usize) -> Vec<Vec<(&str, Option<&str>)>> {
+fn siblings(text: &str, list: usize, start: usize) -> Vec<Pairs<'_>> {
     let body = &text[list + 1..start];
-    let (mut found, mut open, mut quote, mut depth) = (Vec::new(), None, None, 0usize);
-    for (at, c) in body.char_indices() {
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '\'' | '"' | '`' => quote = Some(c),
-            '{' | '[' | '(' => {
-                if depth == 0 && c == '{' {
-                    open = Some(at);
-                }
-                depth += 1;
-            }
-            '}' | ']' | ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0
-                    && c == '}'
-                    && let Some(from) = open.take()
-                    && let Some(written) = read(&body[from + 1..at])
-                {
-                    found.push(written.pairs);
-                }
-            }
-            _ => {}
-        }
-    }
-    found
+    let (items, _) = lex(body.as_bytes(), 0, b"\n\r,", b"", true);
+    (items.iter())
+        .filter_map(|item| body.get(item.span.start..item.span.end))
+        .filter_map(|item| item.strip_prefix('{')?.strip_suffix('}'))
+        .filter_map(|written| Some(read(written)?.pairs))
+        .collect()
 }
 
-fn key_suggestion(name: &str, description: Option<String>) -> SemanticSuggestion {
-    let needs_quotes = name
-        .chars()
-        .any(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-')));
-    let written = if needs_quotes {
-        format!("\"{name}\"")
-    } else {
-        name.to_owned()
-    };
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value: format!("{written}: "),
-            display_override: Some(written),
-            description,
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(SuggestionKind::CellPath),
-            ..Detail::default()
-        },
-        ..SemanticSuggestion::default()
-    }
+fn key_suggestion(name: &str, description: Option<String>, ctx: &Context) -> SemanticSuggestion {
+    let written = quote(name, Spelling::MEMBER);
+    ctx.offer(format!("{written}: "), SuggestionKind::CellPath)
+        .described(description)
+        .shown_as(written)
+        .ends_word(false)
 }
 
-fn value_suggestion(text: &str, description: Option<String>) -> SemanticSuggestion {
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value: text.to_owned(),
-            description,
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(SuggestionKind::Value(Type::Any)),
-            ..Detail::default()
-        },
-        ..SemanticSuggestion::default()
-    }
+fn value_suggestion(text: &str, ctx: &Context) -> SemanticSuggestion {
+    ctx.offer(text, SuggestionKind::Value(Type::Any))
+        .ends_word(false)
 }
 
 fn columns_of(ty: &Type) -> Vec<(String, Type)> {
@@ -221,7 +183,7 @@ fn assigned_to(block: &Block, start: usize, ctx: &Context) -> Option<(String, Va
     };
     let value = super::cell_path_completions::eval_cell_path(
         working_set,
-        ctx.stack,
+        &ctx.stack,
         &path.head,
         &path.tail,
         path.head.span,
@@ -236,7 +198,7 @@ fn assigned_to(block: &Block, start: usize, ctx: &Context) -> Option<(String, Va
 fn row_of_closure(before: &str, ctx: &Context) -> Option<Type> {
     let (input, command) = before.rsplit_once('|')?;
     matches!(command.trim(), "each" | "par-each" | "each while")
-        .then(|| evaluate_text(ctx.working_set.permanent_state, ctx.stack, input.trim()))
+        .then(|| evaluate_text(ctx.working_set.permanent_state, &ctx.stack, input.trim()))
         .flatten()
         .map(|rows| rows.get_type())
 }
@@ -282,7 +244,7 @@ pub(crate) fn help(
                     && !offered.iter().any(|s| s == name)
                 {
                     offered.push(name.to_owned());
-                    offers.push(key_suggestion(name, desc));
+                    offers.push(key_suggestion(name, desc, ctx));
                 }
             };
             for (name, _) in beside.iter().flatten() {
@@ -319,17 +281,14 @@ pub(crate) fn help(
                 .into_iter()
                 .find(|(name, _)| name == key)
             {
-                offers.push(value_suggestion(
-                    &format!("$in.{key}"),
-                    Some(ty.to_string()),
-                ));
+                offers.push(value_suggestion(&format!("$in.{key}"), ctx).described(ty.to_string()));
             }
             for (_, held) in beside.iter().flatten().filter(|(name, _)| name == key) {
                 if let Some(held) = *held
                     && !offered.contains(&held)
                 {
                     offered.push(held);
-                    offers.push(value_suggestion(held, None));
+                    offers.push(value_suggestion(held, ctx));
                 }
             }
             (range.clone(), offers)
@@ -355,25 +314,25 @@ mod tests {
         let w = read("a: 1, ").expect("record");
         assert_eq!(
             (w.pairs.as_slice(), w.place),
-            (&[("a", Some("1"))][..], Place::Key { typed: 6..6 })
+            (&[("a".into(), Some("1"))][..], Place::Key { typed: 6..6 })
         );
         assert_eq!(
             read("a: 1, b").expect("record").place,
             Place::Key { typed: 6..7 }
         );
         let w = read("a: 1, b: ").expect("record");
-        assert_eq!(w.pairs, [("a", Some("1")), ("b", None)]);
+        assert_eq!(w.pairs, [("a".into(), Some("1")), ("b".into(), None)]);
         assert_eq!(
             w.place,
             Place::Value {
-                key: "b",
+                key: "b".into(),
                 typed: 9..9
             }
         );
         assert_eq!(
             read("a: 1 b: fo").expect("record").place, // spellchecker:disable-line
             Place::Value {
-                key: "b",
+                key: "b".into(),
                 typed: 8..10
             }
         );
@@ -388,11 +347,15 @@ mod tests {
 
     #[test]
     fn the_records_beside_one_are_found_and_comments_ignore_brackets() {
-        let text = "[{a: 1, b: 2}, {a: 3}, {";
-        assert_eq!(open_brackets(text), [('[', 0), ('{', 23)]);
-        let beside = siblings(text, 0, 23);
+        let text = r#"[{a: 1, "b\"{": 2}, {a: 3}, {"#;
+        let last = text.len() - 1;
+        assert_eq!(open_brackets(text), [('[', 0), ('{', last)]);
+        let beside = siblings(text, 0, last);
         assert_eq!(beside.len(), 2);
-        assert_eq!(beside[0], [("a", Some("1")), ("b", Some("2"))]);
+        assert_eq!(
+            beside[0],
+            [("a".into(), Some("1")), ("b\"{".into(), Some("2"))]
+        );
 
         assert!(open_brackets("ls # TODO {").is_empty());
         assert!(open_brackets("ls # }").is_empty());

@@ -1,7 +1,4 @@
 //! Off-thread execution primitives for completion, hints, and the status line:
-//! - [`patiently`] / [`budget`]: script vs. interactive foreground wait budgets;
-//! - [`kickoff`] / [`record_kickoff`]: non-blocking source discovery so all cold or invalidated
-//!   sources dispatch at `t = 0` before a single shared barrier;
 //! - [`EvalPool`] / [`spawn_eval`]: bounded pool of 32 MiB workers replacing per-miss OS thread
 //!   spawning, each of which ends once it has been idle for [`IDLE`];
 //! - [`stopped_by`]: an engine whose evaluation ends, with the programs it started, when its run
@@ -10,13 +7,12 @@
 //!   tasks (status line probes, const previews, and history hint validation).
 
 use crate::completions::EVALUATION_STACK_SIZE;
-use nu_completion::{SourceKey, Stop};
+use nu_completion::Stop;
 use nu_protocol::{
     Signals,
     engine::{EngineState, ThreadJob},
 };
 use std::{
-    cell::{Cell, RefCell},
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -28,11 +24,6 @@ use std::{
     time::Duration,
 };
 
-/// How long a script that asks for completions waits for an evaluation, where the line editor
-/// waits only `budget`: a script asked for the answer and takes it whenever it comes, so what it
-/// gets doesn't depend on how loaded the machine is.
-const PATIENT_BUDGET: Duration = Duration::from_secs(10);
-
 /// Maximum concurrent evaluation workers kept in the global [`EvalPool`].
 const EVAL_WORKERS: usize = 4;
 /// How long a worker of an [`EvalPool`] waits for a task before it ends, giving back what its
@@ -40,11 +31,6 @@ const EVAL_WORKERS: usize = 4;
 const IDLE: Duration = Duration::from_secs(60);
 
 type BgTask = Box<dyn FnOnce() + Send>;
-
-thread_local! {
-    static PATIENT: Cell<bool> = const { Cell::new(false) };
-    static KICKOFF: RefCell<Option<Vec<SourceKey>>> = const { RefCell::new(None) };
-}
 
 /// A lock that a panic elsewhere has not made unusable: completion never fails for a cache.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -79,57 +65,6 @@ impl Drop for Slot<'_> {
     fn drop(&mut self) {
         self.0.taken.fetch_sub(1, Ordering::Relaxed);
     }
-}
-
-/// Run `f` with evaluations on this thread waiting [`PATIENT_BUDGET`] rather than their own.
-pub(crate) fn patiently<T>(f: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PATIENT.with(|patient| patient.set(self.0));
-        }
-    }
-    let _restore = Restore(PATIENT.with(|patient| patient.replace(true)));
-    f()
-}
-
-/// How long an evaluation whose own limit is `budget` is waited for on this thread.
-pub(crate) fn budget(budget: Duration) -> Duration {
-    if PATIENT.with(Cell::get) {
-        budget.max(PATIENT_BUDGET)
-    } else {
-        budget
-    }
-}
-
-/// Run `f` in a non-blocking source-discovery pass, returning `(out, kicked_keys)` so every cold
-/// or invalidated table starts concurrently at `t = 0` before a single shared wait.
-pub(crate) fn kickoff<T>(f: impl FnOnce() -> T) -> (T, Vec<SourceKey>) {
-    struct Guard(Option<Vec<SourceKey>>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            KICKOFF.with(|slot| *slot.borrow_mut() = self.0.take());
-        }
-    }
-    let _guard = Guard(KICKOFF.with(|slot| slot.borrow_mut().replace(Vec::new())));
-    let out = f();
-    let kicked = KICKOFF.with(|slot| slot.borrow_mut().take().unwrap_or_default());
-    (out, kicked)
-}
-
-/// If this thread is inside [`kickoff`], record `key` for the shared barrier and return `true` so
-/// the caller skips inline per-source waiting.
-pub(crate) fn record_kickoff(key: &SourceKey) -> bool {
-    KICKOFF.with(|slot| {
-        let mut active = slot.borrow_mut();
-        let Some(keys) = active.as_mut() else {
-            return false;
-        };
-        if !keys.contains(key) {
-            keys.push(key.clone());
-        }
-        true
-    })
 }
 
 #[derive(Default)]
@@ -393,15 +328,6 @@ mod tests {
         mpsc,
     };
 
-    fn sample_key(name: &str) -> SourceKey {
-        SourceKey {
-            source: name.to_owned(),
-            params: Vec::new(),
-            cwd: None,
-            env: 0,
-        }
-    }
-
     /// What a run evaluates reads the signals of its engine, which are those of the run: what
     /// is stopped is interrupted, whoever stops it.
     #[test]
@@ -411,20 +337,6 @@ mod tests {
         assert!(!engine.signals().interrupted());
         stop.clone().stop();
         assert!(engine.signals().interrupted());
-    }
-
-    #[test]
-    fn kickoff_deduplicates_keys_and_restores_outer_scope() {
-        assert!(!record_kickoff(&sample_key("outside")));
-        let (val, keys) = kickoff(|| {
-            assert!(record_kickoff(&sample_key("branches")));
-            assert!(record_kickoff(&sample_key("tags")));
-            assert!(record_kickoff(&sample_key("branches")));
-            42
-        });
-        assert_eq!(val, 42);
-        assert_eq!(keys, vec![sample_key("branches"), sample_key("tags")]);
-        assert!(!record_kickoff(&sample_key("after")));
     }
 
     #[test]

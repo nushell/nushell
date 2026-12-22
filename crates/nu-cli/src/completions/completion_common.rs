@@ -4,7 +4,7 @@ use super::{
     rank::Score,
 };
 use crate::completions::{
-    Candidates, Context, Detail, SemanticSuggestion,
+    Candidates, Context, SemanticSuggestion,
     delegation::{Delegation, Listed},
     to_reedline_span,
     usage::Used,
@@ -15,7 +15,6 @@ use nu_path::{expand_to_real_path, home_dir};
 use nu_protocol::{Span, SuggestionKind, engine::StateWorkingSet};
 use nu_utils::IgnoreCaseExt;
 use nu_utils::get_ls_colors;
-use reedline::Suggestion;
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::{Component, MAIN_SEPARATOR as SEP, Path, PathBuf, is_separator};
@@ -102,7 +101,7 @@ fn complete_rec(
             path.push(part.text.as_str());
         }
 
-        let Some(listing) = ctx.cache.listing(&path, ctx.trace) else {
+        let Some(listing) = ctx.cache.listing(&path, ctx.trace.as_ref()) else {
             continue;
         };
         if let [_] = built_paths {
@@ -218,7 +217,7 @@ pub(crate) fn paths(ctx: &Context, directories_only: bool) -> Candidates {
     } = adjust_if_intermediate(ctx.prefix_str().as_ref(), ctx.working_set, ctx.span);
     let directories_only = directories_only || readjusted;
 
-    let mut items = match ctx.delegation {
+    let mut items = match &ctx.delegation {
         Some(delegation) if delegation.sources.paths.is_some() => {
             remote_paths(ctx, delegation, &prefix, span, directories_only)
         }
@@ -226,7 +225,7 @@ pub(crate) fn paths(ctx: &Context, directories_only: bool) -> Candidates {
             let cwd = ctx
                 .working_set
                 .permanent_state
-                .cwd_as_string(Some(ctx.stack))
+                .cwd_as_string(Some(&ctx.stack))
                 .unwrap_or_default();
             complete_item(directories_only, span, &prefix, &[&cwd], ctx)
         }
@@ -349,7 +348,7 @@ pub fn complete_item(
     cwds: &[impl AsRef<str>],
     ctx: &Context,
 ) -> Vec<SemanticSuggestion> {
-    let (engine_state, stack) = (ctx.working_set.permanent_state, ctx.stack);
+    let (engine_state, stack) = (ctx.working_set.permanent_state, &ctx.stack);
     // The user may be typing inside a quote: stay in it.
     let inside = Quote::opened_by(partial);
     let cleaned_partial = surround_remove(partial);
@@ -505,29 +504,14 @@ fn path_suggestion(
     is_dir: bool,
     span: reedline::Span,
 ) -> SemanticSuggestion {
-    let (value, display_override) = if spelled == path {
-        (path, None)
+    let kind = if is_dir {
+        SuggestionKind::Directory
     } else {
-        (spelled, Some(path))
+        SuggestionKind::File
     };
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value,
-            span,
-            display_override,
-            append_whitespace: !is_dir,
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(if is_dir {
-                SuggestionKind::Directory
-            } else {
-                SuggestionKind::File
-            }),
-            ..Detail::default()
-        },
-        ..Default::default()
-    }
+    SemanticSuggestion::new(spelled, kind, span)
+        .shown_as(path)
+        .ends_word(!is_dir)
 }
 
 pub struct AdjustView {

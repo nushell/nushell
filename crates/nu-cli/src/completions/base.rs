@@ -222,13 +222,13 @@ fn ask_as<'a>(
     let mut role = first;
     let mut open = true;
     for source in sources.by_ref() {
-        let traced = ctx.trace.map(|trace| {
+        let traced = ctx.trace.as_ref().map(|trace| {
             trace.open(&source.label(), role);
             Instant::now()
         });
         role = Role::Fallback;
         let close = |outcome, cands, kept| {
-            if let (Some(trace), Some(started)) = (ctx.trace, traced) {
+            if let (Some(trace), Some(started)) = (&ctx.trace, traced) {
                 trace.close(outcome, cands, kept, started.elapsed());
             }
         };
@@ -266,7 +266,7 @@ fn ask_as<'a>(
             break;
         }
     }
-    if let Some(trace) = ctx.trace {
+    if let Some(trace) = &ctx.trace {
         for source in sources {
             trace.skipped(&source.label(), Role::Fallback);
         }
@@ -338,6 +338,48 @@ pub struct SemanticSuggestion {
 }
 
 impl SemanticSuggestion {
+    /// An offer of `value`, a `kind`, in place of `span`, that ends the word it is put in: a
+    /// space follows it. [`Context::offer`] is one in place of the word that is completed.
+    pub(crate) fn new(
+        value: impl Into<String>,
+        kind: SuggestionKind,
+        span: reedline::Span,
+    ) -> Self {
+        Self {
+            suggestion: Suggestion {
+                value: value.into(),
+                span,
+                append_whitespace: true,
+                ..Suggestion::default()
+            },
+            detail: Detail {
+                kind: Some(kind),
+                ..Detail::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// Said to be `description`. An empty one is kept, as `commandline complete --detailed` has
+    /// always shown a command's.
+    pub(crate) fn described(mut self, description: impl Into<Option<String>>) -> Self {
+        self.suggestion.description = description.into();
+        self
+    }
+
+    /// Shown as `name` where it is written another way.
+    pub(crate) fn shown_as(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.suggestion.display_override = (name != self.suggestion.value).then_some(name);
+        self
+    }
+
+    /// Whether it ends the word, or the word goes on after it.
+    pub(crate) fn ends_word(mut self, ends: bool) -> Self {
+        self.suggestion.append_whitespace = ends;
+        self
+    }
+
     /// The suggestion as reedline shows it, carrying its [`Detail`], with what a panel shows of
     /// it read from that detail once: its group, its detail columns written with `config`, why
     /// it is blocked, and the style of its kind in `kinds` where it has no style of its own.
@@ -657,11 +699,12 @@ impl From<Suggestion> for SemanticSuggestion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::completions::CompletionEngine;
+    use crate::completions::{CompletionEngine, Loaded};
     use nu_protocol::engine::{EngineState, Stack};
 
     fn offered(typed: &str, f: impl FnOnce(&Context) -> Vec<SemanticSuggestion>) -> Vec<String> {
         let engine_state = EngineState::new();
+        let engine_state = Loaded::for_line(&engine_state, &Stack::new(), typed);
         let engine = CompletionEngine::new(&engine_state, &Stack::new());
         let working_set = StateWorkingSet::new(&engine_state);
         let request = engine.request(&working_set, typed, 0);

@@ -49,8 +49,7 @@ they represent."#
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("each")
-            .handed(Handed::Row)
-            .follows(Follows::Each)
+            .hands_rows()
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

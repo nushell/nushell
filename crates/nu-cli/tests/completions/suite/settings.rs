@@ -57,7 +57,7 @@ fn what_is_set_in_the_session_holds() {
 
 /// The modules of `completions.modules` are loaded for the line `debug complete` is given, in a
 /// script as at the prompt: a module that adds a subcommand to another's command, and one of a
-/// program that is named as a command of the shell.
+/// program that is named as a command of the shell. `commandline complete` loads them too.
 #[test]
 fn the_modules_set_in_a_script_complete_its_lines() {
     let shell = Shell::new();
@@ -85,6 +85,12 @@ fn the_modules_set_in_a_script_complete_its_lines() {
     assert_eq!(offered("tool ex"), ["extra"]);
     assert!(offered("tool extra --").contains(&"--more".to_owned()));
     assert_eq!(offered("^find --na"), ["--name"]);
+    let words = shell.eval(&format!(
+        "$env.config.completions.modules = [r#'{}'#]
+         'tool ex' | commandline complete | str join ' '",
+        modules.display()
+    ));
+    assert_eq!(words, "extra");
 }
 
 /// A module may hand words to another's extern, which is loaded with it: `pager` completes

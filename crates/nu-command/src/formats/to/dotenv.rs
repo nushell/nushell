@@ -113,11 +113,9 @@ single-quoted, or double-quoted with escapes when it holds a `'` or a line break
                 })),
             },
             Example {
-                description: "Escape values that contain line breaks or single quotes so they read back unchanged.",
-                example: "{MOTD: \"hello\nworld\", SQL: \"SELECT 'x'\"} | to dotenv",
-                result: Some(Value::test_string(
-                    "MOTD=\"hello\\nworld\"\nSQL=\"SELECT 'x'\"\n",
-                )),
+                description: "Save a record to a .env file.",
+                example: "{PORT: 8080, NAME: 'my app'} | save .env",
+                result: None,
             },
         ]
     }

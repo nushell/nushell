@@ -18,7 +18,9 @@
 //!   verbatim and cannot hold their own delimiter; a raw control character is only reliably
 //!   written as an escape.
 
+use nu_parser::unescape_unquote_string;
 use nu_path::expand_tilde;
+use nu_protocol::Span;
 use std::{borrow::Cow, fmt::Write as _, path::is_separator};
 
 /// The three quote characters Nushell strings use.
@@ -54,6 +56,25 @@ pub struct Spelling {
     pub inside: Option<Quote>,
     pub home: bool,
     pub member: bool,
+}
+
+impl Spelling {
+    /// The name of a column, in a cell path or as the key of a record.
+    pub(crate) const MEMBER: Self = Self {
+        glob: false,
+        inside: None,
+        home: false,
+        member: true,
+    };
+}
+
+/// What `word` says, as the parser reads a string: without its quotes and escapes.
+pub fn unquote(word: &str) -> Cow<'_, str> {
+    if Quote::opened_by(word).is_none() {
+        return word.into();
+    }
+    let (text, _) = unescape_unquote_string(word.as_bytes(), Span::unknown());
+    text.into()
 }
 
 /// Spells `text` as a Nushell token that parses back to exactly `text`.
@@ -360,10 +381,6 @@ mod tests {
             assert_eq!(quote(text, home), expected);
         }
 
-        let member_how = Spelling {
-            member: true,
-            ..Spelling::default()
-        };
         for (m, expected) in [
             ("name", "name"),
             ("my-key_2", "my-key_2"),
@@ -374,7 +391,7 @@ mod tests {
             ("a?", "\"a?\""),
             ("", "\"\""),
         ] {
-            assert_eq!(quote(m, member_how), expected);
+            assert_eq!(quote(m, Spelling::MEMBER), expected);
         }
 
         for sample in [

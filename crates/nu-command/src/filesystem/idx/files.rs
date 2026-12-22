@@ -36,10 +36,6 @@ impl Command for IdxFiles {
                 example: "idx files main",
                 result: None,
             },
-            Example::plain(
-                "Filter indexed files by extension.",
-                "idx init . --wait; idx files | where ext == rs",
-            ),
         ]
     }
 

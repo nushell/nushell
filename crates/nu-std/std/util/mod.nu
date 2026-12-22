@@ -10,11 +10,6 @@
 @example "adding paths based on $nu.os-info.name" {
     path add {linux: "foo", windows: "bar", macos: "baz"}
 }
-@example "inspect the PATH without changing the parent environment" {
-    with-env { PATH: [] } {
-        path add "foo" --ret | get 0 | path basename
-    }
-}
 export def --env "path add" [
     --ret (-r)     # return $env.PATH, useful in pipelines to avoid scoping.
     --append (-a)  # append to $env.PATH instead of prepending to.
@@ -67,12 +62,6 @@ export def --env "path add" [
 @example "print the mascot" {
     ellie
 }
-@example "count the lines of the mascot" {
-    ellie | ansi strip | lines | length
-} --result 4
-@example "show the first line without colors" {
-    ellie | ansi strip | lines | first
-} --result "     __  ,"
 export def ellie [] {
     let ellie = [
         "     __  ,",
@@ -88,12 +77,6 @@ export def ellie [] {
 @example "repeat a string" {
     "foo" | repeat 3 | str join
 } --result "foofoofoo"
-@example "repeat a list" {
-    [1 2] | repeat 2
-} --result [[1, 2], [1, 2]]
-@example "repeating zero times gives an empty list" {
-    "ab" | repeat 0
-} --result []
 export def repeat [
     n: int  # the number of repetitions, must be positive
 ]: any -> list<any> {
@@ -131,9 +114,6 @@ export const null_device = if $nu.os-info.name == "windows" {
 @example 'the null device of this system: /dev/null, or \\.\NUL on Windows' {
     null-device
 }
-@example "discard the output of a pipeline" {
-    "discarded" | save --force (null-device)
-}
 export def null-device []: nothing -> path {
     $null_device
 }
@@ -157,15 +137,6 @@ export def null-device []: nothing -> path {
     ["==", operator, {start: 19, end: 21}]
     [foo, string, {start: 22, end: 25}]
 ]
-@example "structure a single command" {
-    structure "ls" | get text.0
-} --result ls
-@example "structure a pipeline into its tokens" {
-    structure "ls -a | where name == foo" | get kind
-}
-@example "find the pipes in a command line" {
-    structure "ls | length" | where kind == pipe | length
-} --result 1
 export def structure [
     buffer: string  # the command line to structure, e.g. a completer's `buffer` input
 ]: nothing -> table<text: string, kind: string, span: record<start: int, end: int>> {

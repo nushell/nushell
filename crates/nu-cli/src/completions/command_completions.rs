@@ -1,16 +1,15 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
-use crate::completions::{Candidates, Context, Order, delegation::Listed, to_reedline_span};
+use crate::completions::{Candidates, Context, delegation::Listed, to_reedline_span};
 use nu_protocol::{
     Category, CompareTypes, DeclId, Record, Span, SuggestionKind, Type, Value,
     ast::Expr,
     engine::{Command, CommandType, StateWorkingSet},
 };
 use nu_utils::IgnoreCaseExt;
-use reedline::Suggestion;
 
 use super::{
-    Detail, SemanticSuggestion,
+    SemanticSuggestion,
     cache::PathEntries,
     completion_options::NuMatcher,
     quote::{Quote, Spelling, quote},
@@ -18,28 +17,6 @@ use super::{
 };
 
 pub use nu_parser::cursor::CommandScope;
-
-fn command_suggestion(
-    value: String,
-    description: Option<String>,
-    kind: SuggestionKind,
-    span: reedline::Span,
-) -> SemanticSuggestion {
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value,
-            description,
-            span,
-            append_whitespace: true,
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(kind),
-            ..Detail::default()
-        },
-        ..Default::default()
-    }
-}
 
 /// The offer of the command `decl_id`, by the `name` it is called.
 fn declared(
@@ -50,13 +27,13 @@ fn declared(
 ) -> SemanticSuggestion {
     let command = working_set.get_decl(decl_id);
     let kind = SuggestionKind::Command(command.command_type(), Some(decl_id));
-    command_suggestion(name, Some(command.description().to_owned()), kind, span)
+    SemanticSuggestion::new(name, kind, span).described(command.description().to_owned())
 }
 
 /// The offer of a program named `name`.
 fn program(name: String, span: reedline::Span) -> SemanticSuggestion {
     let kind = SuggestionKind::Command(CommandType::External, None);
-    command_suggestion(name, None, kind, span)
+    SemanticSuggestion::new(name, kind, span)
 }
 
 pub(crate) fn scan_path_executables(
@@ -77,9 +54,9 @@ pub(crate) fn scan_path_executables(
 pub(crate) fn executable_files(context: &Context) -> Arc<PathEntries> {
     scan_path_executables(
         context.working_set.permanent_state,
-        context.stack,
-        Some(context.cache),
-        context.trace,
+        &context.stack,
+        Some(&context.cache),
+        context.trace.as_ref(),
     )
 }
 
@@ -107,7 +84,7 @@ pub(crate) fn is_executable_command(path: impl AsRef<std::path::Path>) -> bool {
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1")))
 }
 
-fn builtins(probe: &mut NuMatcher<()>, context: &Context) -> Vec<SemanticSuggestion> {
+fn builtins(probe: &mut NuMatcher, context: &Context) -> Vec<SemanticSuggestion> {
     let working_set = context.working_set;
     let span = to_reedline_span(context.span, context.offset);
     let mut seen_names: HashSet<&str> = HashSet::new();
@@ -120,7 +97,7 @@ fn builtins(probe: &mut NuMatcher<()>, context: &Context) -> Vec<SemanticSuggest
             command.signature().category != Category::Removed
                 && command.command_type() == CommandType::Builtin
                 && seen_names.insert(command.name())
-                && probe.check_match(command.name()).is_some()
+                && probe.matches(command.name())
         })
         .map(|(declaration_id, command)| {
             declared(command.name().to_owned(), working_set, declaration_id, span)
@@ -142,7 +119,7 @@ fn extends(name: &str, parent: &str, case_sensitive: bool) -> bool {
 }
 
 fn visible_internals(
-    probe: &mut NuMatcher<()>,
+    probe: &mut NuMatcher,
     context: &Context,
     quoted: bool,
     parents: &[&str],
@@ -182,7 +159,7 @@ fn visible_internals(
             return;
         }
         let name = spell(&raw_name);
-        let matched = probe.check_match(&name).is_some();
+        let matched = probe.matches(&name);
         if let Some(target) = renamed(command) {
             renames.push((name, target, matched));
         } else if matched {
@@ -294,7 +271,7 @@ fn renamed(command: &dyn Command) -> Option<DeclId> {
 /// The programs that match what is typed, each with what it is matched by: a program of the
 /// `PATH` by the name it is run by, until what is typed goes on into the extension of its file.
 fn external_commands(
-    probe: &mut NuMatcher<()>,
+    probe: &mut NuMatcher,
     context: &Context,
     internals: &[(String, SemanticSuggestion)],
 ) -> Vec<(String, SemanticSuggestion)> {
@@ -306,13 +283,13 @@ fn external_commands(
     let mut out = Vec::new();
 
     if let Some(Listed { names, origin }) =
-        context.delegation.and_then(|d| d.command_names(context))
+        (context.delegation.as_ref()).and_then(|d| d.command_names(context))
     {
         for name in names.iter() {
             if seen.len() >= maximum_results {
                 break;
             }
-            if probe.check_match(name).is_some() && seen.insert(name.as_str()) {
+            if probe.matches(name) && seen.insert(name.as_str()) {
                 let mut s = program(name.clone(), span);
                 s.detail.origin = origin;
                 out.push((name.clone(), s));
@@ -336,7 +313,7 @@ fn external_commands(
         if seen.len() >= maximum_results
             || internal_names.contains(file_name)
             || seen.contains(file_name)
-            || probe.check_match(matched_by).is_none()
+            || !probe.matches(matched_by)
             || !is_executable_command(&file_path)
         {
             continue;
@@ -383,7 +360,7 @@ pub(crate) fn commands(
         }
         scope => scope,
     };
-    let mut probe = NuMatcher::<()>::new(context.prefix_str(), context.options, Order::Given);
+    let mut probe = NuMatcher::new(&context.prefix_str(), context.options);
 
     let internals = match scope {
         CommandScope::ExternalsOnly => Vec::new(),
@@ -448,11 +425,6 @@ fn run_on(context: &Context, externals: bool) -> Option<SemanticSuggestion> {
         }
         None => SuggestionKind::Command(CommandType::External, None),
     };
-    let base = command_suggestion(
-        String::new(),
-        None,
-        kind,
-        to_reedline_span(context.span, context.offset),
-    );
+    let base = context.offer("", kind);
     super::taking::space_between(&base, name, rest, &typed)
 }

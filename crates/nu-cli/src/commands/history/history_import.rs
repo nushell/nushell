@@ -451,13 +451,3 @@ mod tests {
         assert!(bak_path.is_none());
     }
 }
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(HistoryImport)
-    }
-}

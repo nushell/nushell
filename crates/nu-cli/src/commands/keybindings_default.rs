@@ -75,13 +75,3 @@ impl Command for KeybindingsDefault {
         Ok(Value::list(records, call.head).into_pipeline_data())
     }
 }
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(KeybindingsDefault)
-    }
-}

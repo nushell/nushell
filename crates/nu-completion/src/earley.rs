@@ -10,13 +10,14 @@ use crate::{
     call_view::{
         SplicedElement, SplicedKind, SplicedSeq, is_sequence_shape, is_union, is_word_level_shape,
         list_words, shape_and_completion, shape_is_inline, shape_join_keys_with, splice_sequence,
+        words_are_inline, written,
     },
     router::{Declarations, TypeDef, command_delegation},
     table::Table,
 };
 use nu_protocol::{
-    Completion, FlagSpec, FlagValue, Hole as ProtoHole, OptionalValue, Repeat, SequenceBuiltin,
-    SpellingPart, SyntaxShape, TableRef, TypeAliasId,
+    Completion, FlagSpec, FlagValue, Hole as ProtoHole, OptionalValue, Repeat, SpellingPart,
+    SyntaxShape, TableRef, TypeAliasId,
 };
 use std::{
     cmp::Reverse,
@@ -60,7 +61,16 @@ pub enum Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    fn len(self) -> usize {
+    /// The text that `binding` binds.
+    pub(crate) fn read(self, binding: &Binding) -> Option<&'a str> {
+        match self {
+            Self::Chars(s) => s,
+            Self::Words(ws) => (*ws.get(binding.atom)?)?,
+        }
+        .get(binding.range.clone())
+    }
+
+    pub(crate) fn len(self) -> usize {
         match self {
             Self::Chars(s) => s.len(),
             Self::Words(ws) => ws.len(),
@@ -234,6 +244,17 @@ pub struct Cursor<'f> {
     pub fits: &'f dyn Fn(&str, &str) -> bool,
 }
 
+impl Cursor<'_> {
+    /// A cursor at which what begins with the typed text fits.
+    pub fn new(at: usize, offset: usize) -> Self {
+        Self {
+            at,
+            offset,
+            fits: &|typed, candidate| candidate.starts_with(typed),
+        }
+    }
+}
+
 impl fmt::Debug for Cursor<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cursor")
@@ -353,10 +374,7 @@ fn number_len(s: &str, fraction: bool) -> usize {
 
 /// Whether `shape` is `text`, the part of a word nushell has no type for.
 fn is_text(shape: &SyntaxShape) -> bool {
-    matches!(
-        shape.strip_completion(),
-        SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text)
-    )
+    matches!(shape.strip_completion(), SyntaxShape::Text)
 }
 
 /// Whether `typed` may begin a number: digits after an optional `-`, and one `.` among them when
@@ -387,14 +405,17 @@ struct Prod {
     capture: Option<HoleId>,
 }
 
-const F_DIGIT: u8 = 1;
-const F_ANY: u8 = 8;
+/// The place of a symbol in the rules of a table: which rule, and where in it.
+type Place = (u32, u16);
 
-/// The literals and character classes a free hole stops before.
-#[derive(Clone, Default, PartialEq, Eq)]
+/// What may come first at a place, which a free hole before it stops at.
+#[derive(Clone, Default)]
 struct First {
     toks: BTreeSet<Tok>,
-    mask: u8,
+    /// Whether a number may come first.
+    number: bool,
+    /// Whether anything may: free text, or a value that says nothing of how it starts.
+    any: bool,
 }
 
 /// A word that may come next: a literal, or one of the words a hole reads, in any case when it
@@ -421,10 +442,12 @@ impl Tok {
 
 impl First {
     fn absorb(&mut self, other: &Self) -> bool {
-        let before = (self.toks.len(), self.mask);
+        let size = |first: &Self| (first.toks.len(), first.number, first.any);
+        let before = size(self);
         self.toks.extend(other.toks.iter().cloned());
-        self.mask |= other.mask;
-        (self.toks.len(), self.mask) != before
+        self.number |= other.number;
+        self.any |= other.any;
+        size(self) != before
     }
 }
 
@@ -437,17 +460,22 @@ struct TableProds {
     /// written in two parts (`[git-rev ".." git-rev]`) is two parts to a parse.
     type_nts: HashMap<(Option<u32>, TypeAliasId), u32>,
     start: u32,
-    stops: HashMap<(u32, u16), First>,
+    stops: HashMap<Place, First>,
     /// For free text at a place in a rule, what may come right after each literal that may
     /// follow it there: text reads on past a literal that what follows it doesn't follow (`size
     /// > 1` of `[text (" " k: string@[limit] " " n: int)?]`).
-    then: HashMap<((u32, u16), Tok), First>,
+    then: HashMap<(Place, Tok), First>,
     /// The literals after which no name can follow, as jj's postfix `-` in `x-`: where one
     /// joins two parts of a name (`sub-main`), it may be inside the hole before it instead.
     joining: BTreeSet<String>,
     leading_literal: Option<String>,
     attached_prefix: Option<String>,
-    inline: bool,
+}
+
+impl Sym {
+    fn lit(text: impl Into<String>) -> Self {
+        Self::T(Term::Lit(text.into()))
+    }
 }
 
 impl TableProds {
@@ -518,47 +546,37 @@ impl Compiled {
         lower: impl FnOnce(&mut Lower<'_, '_>) -> Vec<Sym>,
     ) -> Self {
         let mut c = Self::default();
-        c.compile_table(catalog, mode, scope, inline, inline, lower);
+        c.compile_table(catalog, mode, scope, inline, lower);
         c
     }
 
-    pub fn for_shape(
-        catalog: &dyn Declarations,
-        shape: &SyntaxShape,
-        name: Option<&str>,
-        scope_keys: &[String],
-        inline: bool,
-        mode: Granularity,
-    ) -> Self {
-        Self::build(catalog, mode, scope_keys, inline, |l| l.shape(name, shape))
-    }
-
+    /// The grammar of a word of `shape`.
     pub(crate) fn chars(
         catalog: &dyn Declarations,
         shape: &SyntaxShape,
         name: Option<&str>,
         scope_keys: &[String],
     ) -> Self {
-        Self::for_shape(catalog, shape, name, scope_keys, true, Granularity::Chars)
+        let inline = shape_is_inline(catalog, shape);
+        Self::build(catalog, Granularity::Chars, scope_keys, inline, |l| {
+            l.shape(name, shape)
+        })
     }
 
-    pub fn for_glued(
-        catalog: &dyn Declarations,
-        flag: &FlagSpec,
-        scope_keys: &[String],
-        inline: bool,
-    ) -> Self {
-        Self::build(catalog, Granularity::Chars, scope_keys, inline, |l| {
+    /// The grammar of a word that `flag` reads its value out of.
+    pub fn for_glued(catalog: &dyn Declarations, flag: &FlagSpec, scope_keys: &[String]) -> Self {
+        Self::build(catalog, Granularity::Chars, scope_keys, true, |l| {
             l.spelling(flag)
         })
     }
 
+    /// The grammar of the words `holes` read.
     pub fn for_words(
         catalog: &dyn Declarations,
         holes: &[ProtoHole],
         scope_keys: &[String],
-        inline: bool,
     ) -> Self {
+        let inline = words_are_inline(holes);
         Self::build(catalog, Granularity::Words, scope_keys, inline, |l| {
             holes
                 .iter()
@@ -567,7 +585,7 @@ impl Compiled {
                         if h.rest {
                             l.rest_hole(h)
                         } else {
-                            l.word_hole(h.name.as_ref().map(|n| n.item.as_str()), &h.shape)
+                            l.word_hole(h.name(), &h.shape)
                         }
                     });
                     // A word that may be left out, as a flag's `(depth: int)?`.
@@ -585,15 +603,13 @@ impl Compiled {
         catalog: &dyn Declarations,
         mode: Granularity,
         scope: &[String],
-        table_inline: bool,
-        hole_inline: bool,
+        inline: bool,
         lower: impl FnOnce(&mut Lower<'_, '_>) -> Vec<Sym>,
     ) -> SubId {
         let idx = self.tables.len();
         self.tables.push(TableProds::default());
         let mut t = TableProds {
             mode,
-            inline: table_inline,
             ..TableProds::default()
         };
         t.start = t.nt();
@@ -602,7 +618,7 @@ impl Compiled {
             catalog,
             t: &mut t,
             scope,
-            inline: hole_inline,
+            inline,
         });
         t.prod(t.start, rhs, None);
         t.leading_literal = compute_leading_literal(&t);
@@ -623,9 +639,6 @@ impl Compiled {
     }
     pub fn sub_leading_literal(&self, id: SubId) -> Option<&str> {
         self.tables[id.index()].leading_literal.as_deref()
-    }
-    pub fn sub_is_inline(&self, id: SubId) -> bool {
-        self.tables[id.index()].inline
     }
     /// The description written on the literal `text`.
     pub fn literal_description(&self, text: &str) -> Option<&str> {
@@ -668,15 +681,12 @@ impl Compiled {
         cur: Option<Cursor<'_>>,
     ) -> Result<Parse, Overflow> {
         let table = &self.tables[sub.index()];
-        let read = |lenient, claims| {
-            self.run_chart(table, input, cur, MAX_ITEMS, lenient, claims)?
-                .finish()
-        };
-        let parse = read(false, true)?;
+        let read = |fit| self.run_chart(table, input, cur, MAX_ITEMS, fit)?.finish();
+        let parse = read(Fit::Claimed)?;
         // Where a literal claims the start of a word and its alternative doesn't read it
         // (`["//" p: string ":" t: string] | string` of `//x`), it is read again unclaimed.
         if cur.is_none() && !parse.complete {
-            let unclaimed = read(false, false)?;
+            let unclaimed = read(Fit::Unclaimed)?;
             if unclaimed.complete {
                 return Ok(unclaimed);
             }
@@ -685,7 +695,7 @@ impl Compiled {
         // nothing reaches the cursor, the words are read again with each word before it that no
         // value fits taken as its hole's anyway (`f -perm b -` offers the flags after `b`).
         if cur.is_some() && parse.candidates.is_empty() {
-            let lenient = read(true, true)?;
+            let lenient = read(Fit::Lenient)?;
             if !lenient.candidates.is_empty() {
                 return Ok(lenient);
             }
@@ -705,7 +715,7 @@ impl Compiled {
         input: Input<'_>,
         work: &mut Work,
     ) -> Result<Derivation, Overflow> {
-        self.derive_claimed(sub, input, work, true)
+        self.derive_fit(sub, input, work, Fit::Claimed)
     }
 
     /// How `input`, a whole word or the words of a whole call, is read: as [`Self::derive`]
@@ -713,11 +723,11 @@ impl Compiled {
     /// word being typed may yet read as the alternative that claims it; a whole one that
     /// doesn't is left to the others (`["//" p: string ":" t: string] | string` of `//x`).
     pub fn derive_whole(&self, input: Input<'_>, work: &mut Work) -> Result<Derivation, Overflow> {
-        let derivation = self.derive_claimed(SubId(0), input, work, true)?;
+        let derivation = self.derive_fit(SubId(0), input, work, Fit::Claimed)?;
         if derivation.complete {
             return Ok(derivation);
         }
-        let unclaimed = self.derive_claimed(SubId(0), input, work, false)?;
+        let unclaimed = self.derive_fit(SubId(0), input, work, Fit::Unclaimed)?;
         Ok(if unclaimed.complete {
             unclaimed
         } else {
@@ -725,17 +735,17 @@ impl Compiled {
         })
     }
 
-    fn derive_claimed(
+    fn derive_fit(
         &self,
         sub: SubId,
         input: Input<'_>,
         work: &mut Work,
-        claims: bool,
+        fit: Fit,
     ) -> Result<Derivation, Overflow> {
         let table = &self.tables[sub.index()];
         let mut done = 0;
         let chart = self
-            .run_chart(table, input, None, work.0, false, claims)
+            .run_chart(table, input, None, work.0, fit)
             .inspect(|chart| done = chart.items);
         // A parse that overflows has done all it was let to, and one more.
         work.spend(if chart.is_ok() { done } else { work.0 });
@@ -749,8 +759,7 @@ impl Compiled {
         input: Input<'i>,
         cursor: Option<Cursor<'i>>,
         room: usize,
-        lenient: bool,
-        claims: bool,
+        fit: Fit,
     ) -> Result<Chart<'g, 'i>, Overflow> {
         if input.len() > MAX_INPUT {
             return Err(Overflow);
@@ -781,8 +790,7 @@ impl Compiled {
             wilds: Vec::new(),
             wild_ids: HashMap::new(),
             room: room.min(MAX_ITEMS),
-            lenient,
-            claims,
+            fit,
         };
         chart.run()?;
         Ok(chart)
@@ -816,16 +824,16 @@ impl Compiled {
                         Term::Flag(f) => {
                             _ = out.toks.insert(Tok::exact(&self.flags[f.index()].spelling))
                         }
-                        Term::Text => out.mask |= F_ANY,
+                        Term::Text => out.any = true,
                         Term::Hole(h) => match &self.holes[h.index()].lexeme {
-                            Lexeme::Number { .. } => out.mask |= F_DIGIT,
+                            Lexeme::Number { .. } => out.number = true,
                             Lexeme::OneOf { words, folds } => {
                                 out.toks.extend(words.iter().map(|text| Tok {
                                     text: text.clone(),
                                     folds: *folds,
                                 }))
                             }
-                            Lexeme::Free | Lexeme::Seq(_) => out.mask |= F_ANY,
+                            Lexeme::Free | Lexeme::Seq(_) => out.any = true,
                         },
                     }
                     return (out, false);
@@ -862,24 +870,29 @@ impl Compiled {
         };
         // The places of the terminals that may come first in each rule, and right after it.
         let (mut begins, mut next) = (vec![BTreeSet::new(); n], vec![BTreeSet::new(); n]);
+        let extend = |places: &mut BTreeSet<Place>, more: BTreeSet<Place>| {
+            let before = places.len();
+            places.extend(more);
+            places.len() != before
+        };
         while t.prods.iter().enumerate().fold(false, |ch, (p, prod)| {
             let (places, _) = places_from(p, &prod.rhs, 0, &begins, &nullable);
-            let before = begins[prod.lhs as usize].len();
-            begins[prod.lhs as usize].extend(places);
-            ch | (begins[prod.lhs as usize].len() != before)
+            ch | extend(&mut begins[prod.lhs as usize], places)
         }) {}
+        let places_after = |p: usize, prod: &Prod, pos: usize, next: &[BTreeSet<Place>]| {
+            let (mut places, null) = places_from(p, &prod.rhs, pos + 1, &begins, &nullable);
+            if null {
+                places.extend(&next[prod.lhs as usize]);
+            }
+            places
+        };
         while t.prods.iter().enumerate().fold(false, |mut ch, (p, prod)| {
             for (i, sym) in prod.rhs.iter().enumerate() {
                 if let Sym::Nt(nt) = sym {
                     let af = after(prod, i, &follows);
                     ch |= follows[*nt as usize].absorb(&af);
-                    let (mut places, null) = places_from(p, &prod.rhs, i + 1, &begins, &nullable);
-                    if null {
-                        places.extend(next[prod.lhs as usize].iter().copied());
-                    }
-                    let before = next[*nt as usize].len();
-                    next[*nt as usize].extend(places);
-                    ch |= next[*nt as usize].len() != before;
+                    let places = places_after(p, prod, i, &next);
+                    ch |= extend(&mut next[*nt as usize], places);
                 }
             }
             ch
@@ -891,11 +904,7 @@ impl Compiled {
                 if free {
                     let at = (p as u32, i as u16);
                     t.stops.insert(at, after(prod, i, &follows));
-                    let (mut places, null) = places_from(p, &prod.rhs, i + 1, &begins, &nullable);
-                    if null {
-                        places.extend(next[prod.lhs as usize].iter().copied());
-                    }
-                    for (q, k) in places {
+                    for (q, k) in places_after(p, prod, i, &next) {
                         let (rule, k) = (&t.prods[q as usize], k as usize);
                         let (toks, _) = self.first_of(&rule.rhs[k..=k], &firsts, &nullable);
                         for tok in toks.toks {
@@ -907,7 +916,8 @@ impl Compiled {
                 if let Sym::T(Term::Lit(lit)) = sym {
                     literals.insert(lit);
                     let next = after(prod, i, &follows);
-                    if next.mask & (F_ANY | F_DIGIT) != 0
+                    if next.any
+                        || next.number
                         || next.toks.iter().any(|tok| tok.text.starts_with(is_ident))
                     {
                         named.insert(lit);
@@ -928,9 +938,9 @@ fn places_from(
     p: usize,
     rhs: &[Sym],
     from: usize,
-    begins: &[BTreeSet<(u32, u16)>],
+    begins: &[BTreeSet<Place>],
     nullable: &[bool],
-) -> (BTreeSet<(u32, u16)>, bool) {
+) -> (BTreeSet<Place>, bool) {
     let mut out = BTreeSet::new();
     for (k, sym) in rhs.iter().enumerate().skip(from) {
         match sym {
@@ -997,17 +1007,11 @@ impl<'c> Lower<'_, 'c> {
 
     fn compile_sub(
         &mut self,
-        table_inline: bool,
+        inline: bool,
         lower: impl FnOnce(&mut Lower<'_, '_>) -> Vec<Sym>,
     ) -> SubId {
-        self.c.compile_table(
-            self.catalog,
-            Granularity::Chars,
-            self.scope,
-            table_inline,
-            self.inline,
-            lower,
-        )
+        self.c
+            .compile_table(self.catalog, Granularity::Chars, self.scope, inline, lower)
     }
 
     fn spelling(&mut self, flag: &FlagSpec) -> Vec<Sym> {
@@ -1021,26 +1025,20 @@ impl<'c> Lower<'_, 'c> {
                     let joiner = &t.item[t.item.trim_end_matches(['=', ':']).len()..];
                     let leads = std::iter::once(t.item.clone())
                         .chain(flag.aliases.iter().map(|a| format!("{}{joiner}", a.item)));
-                    let branches: Vec<_> =
-                        leads.map(|lead| vec![Sym::T(Term::Lit(lead))]).collect();
+                    let branches: Vec<_> = leads.map(|lead| vec![Sym::lit(lead)]).collect();
                     self.t.one_or_alt(branches)
                 }
                 SpellingPart::Text(t) if !t.item.is_empty() => {
-                    vec![Sym::T(Term::Lit(t.item.clone()))]
+                    vec![Sym::lit(t.item.as_str())]
                 }
-                SpellingPart::Hole(h) => {
-                    self.shape(h.name.as_ref().map(|n| n.item.as_str()), &h.shape)
-                }
+                SpellingPart::Hole(h) => self.shape(h.name(), &h.shape),
                 _ => Vec::new(),
             })
             .collect()
     }
 
     fn rest_hole(&mut self, hole: &ProtoHole) -> Vec<Sym> {
-        let (name, is_words) = (
-            hole.name.as_ref().map(|n| n.item.as_str()),
-            is_word_level_shape(self.catalog, &hole.shape),
-        );
+        let is_words = is_word_level_shape(self.catalog, &hole.shape);
         let item = match hole.shape.strip_completion() {
             SyntaxShape::TypeRef(id)
                 if is_sequence_shape(self.catalog, &hole.shape) && is_words =>
@@ -1050,7 +1048,7 @@ impl<'c> Lower<'_, 'c> {
             SyntaxShape::Sequence(seq) if is_words => {
                 self.spliced_seq(&splice_sequence(self.catalog, seq))
             }
-            _ => self.word_hole(name, &hole.shape),
+            _ => self.word_hole(hole.name(), &hole.shape),
         };
         vec![Sym::Nt(self.t.make_star(item))]
     }
@@ -1062,12 +1060,7 @@ impl<'c> Lower<'_, 'c> {
         let sub = self.compile_sub(self.inline && shape_is_inline(self.catalog, shape), |l| {
             l.shape(name, shape)
         });
-        vec![Sym::T(Term::Hole(self.hole_id(
-            name,
-            Lexeme::Seq(sub),
-            shape,
-            false,
-        )))]
+        self.hole(name, Lexeme::Seq(sub), shape, false)
     }
 
     fn type_alias(&mut self, id: TypeAliasId) -> u32 {
@@ -1087,14 +1080,11 @@ impl<'c> Lower<'_, 'c> {
         };
         self.c.within.push(id);
         let mut sub = self.with_scope(&type_scope, type_inline);
-        let SyntaxShape::Sequence(seq) = shape.strip_completion() else {
-            let rhs = sub.shape(None, shape.strip_completion());
-            sub.t.prod(nt, rhs, None);
-            sub.c.within.pop();
-            return nt;
+        let branches = match shape.strip_completion() {
+            SyntaxShape::Sequence(seq) => sub.branches(&splice_sequence(sub.catalog, seq)),
+            shape => vec![sub.shape(None, shape)],
         };
-        for branch in &splice_sequence(sub.catalog, seq).branches {
-            let rhs = sub.spliced_elements(branch);
+        for rhs in branches {
             sub.t.prod(nt, rhs, None);
         }
         sub.c.within.pop();
@@ -1102,12 +1092,14 @@ impl<'c> Lower<'_, 'c> {
     }
 
     fn spliced_seq(&mut self, seq: &SplicedSeq) -> Vec<Sym> {
-        let branches: Vec<_> = seq
-            .branches
-            .iter()
-            .map(|b| self.spliced_elements(b))
-            .collect();
+        let branches = self.branches(seq);
         self.t.one_or_alt(branches)
+    }
+
+    fn branches(&mut self, seq: &SplicedSeq) -> Vec<Vec<Sym>> {
+        (seq.branches.iter())
+            .map(|branch| self.spliced_elements(branch))
+            .collect()
     }
 
     /// Lower a spliced branch, rewriting unnamed `text "."` before a trailing element as `(text ".")+`.
@@ -1128,11 +1120,8 @@ impl<'c> Lower<'_, 'c> {
                 // The `text` hole is a part of the form, though nothing is compiled for it.
                 self.part(|_| ());
                 let stem_nt = self.t.nt();
-                self.t.prod(
-                    stem_nt,
-                    vec![Sym::T(Term::Text), Sym::T(Term::Lit(".".into()))],
-                    None,
-                );
+                let stem = vec![Sym::T(Term::Text), Sym::lit(".")];
+                self.t.prod(stem_nt, stem, None);
                 let star_nt = self.t.make_star(vec![Sym::Nt(stem_nt)]);
                 out.extend([Sym::Nt(stem_nt), Sym::Nt(star_nt)]);
                 i += 2;
@@ -1151,18 +1140,17 @@ impl<'c> Lower<'_, 'c> {
                 if !el.description.is_empty() && self.c.literal_description(t).is_none() {
                     (self.c.literals).push((t.clone(), el.description.clone()));
                 }
-                vec![Sym::T(Term::Lit(t.clone()))]
+                vec![Sym::lit(t.as_str())]
             }
             SplicedKind::Hole(h) if h.rest => self.part(|l| l.rest_hole(h)),
             SplicedKind::Hole(h) => self.part(|l| {
-                let name = h.name.as_ref().map(|n| n.item.as_str());
                 if l.t.mode == Granularity::Words
                     && is_sequence_shape(l.catalog, &h.shape)
                     && !is_word_level_shape(l.catalog, &h.shape)
                 {
-                    l.word_hole(name, &h.shape)
+                    l.word_hole(h.name(), &h.shape)
                 } else {
-                    l.shape(name, &h.shape)
+                    l.shape(h.name(), &h.shape)
                 }
             }),
             SplicedKind::Flag(f) => self.seq_flag(f, &el.description, el.group_title.as_deref()),
@@ -1178,13 +1166,19 @@ impl<'c> Lower<'_, 'c> {
                     }
                 }
             }
-            SplicedKind::Terminator => vec![Sym::T(Term::Lit("--".into()))],
+            SplicedKind::Terminator => vec![Sym::lit("--")],
         }
     }
 
     fn seq_flag(&mut self, flag: &FlagSpec, desc: &str, group_title: Option<&str>) -> Vec<Sym> {
-        let description = (!desc.is_empty()).then(|| desc.to_owned());
-        let group_title = group_title.map(str::to_owned);
+        // Every spelling is a flag of its own, with the description and title of the flag.
+        let compiled = |spelling: String, value: Option<HoleId>| CompiledFlag {
+            spelling,
+            value,
+            description: written(desc),
+            group_title: group_title.map(str::to_owned),
+            part: None,
+        };
         let key = flag.name();
 
         if self.t.mode == Granularity::Words
@@ -1194,26 +1188,17 @@ impl<'c> Lower<'_, 'c> {
                 .filter(|c| !c.until.is_empty())
                 .is_none()
         {
-            let mut val_tail = Vec::new();
-            let mut value_hole = None;
-            if flag.optional.is_none_or(|o| o.item == OptionalValue::Next) {
-                match self.word_hole(Some(&key), &ty.item).as_slice() {
-                    [Sym::T(Term::Hole(hid))] => {
-                        value_hole = Some(*hid);
-                        val_tail.push(Sym::T(Term::Hole(*hid)));
-                    }
-                    syms => val_tail.extend_from_slice(syms),
-                }
-            }
+            let val_tail = match flag.optional {
+                Some(optional) if optional.item == OptionalValue::Attached => Vec::new(),
+                _ => self.word_hole(Some(&key), &ty.item),
+            };
+            let value_hole = match val_tail.as_slice() {
+                [Sym::T(Term::Hole(hole))] => Some(*hole),
+                _ => None,
+            };
             let mut branches = Vec::new();
             for spelling in flag.spellings() {
-                let fid = self.c.add_flag(CompiledFlag {
-                    spelling: spelling.clone(),
-                    value: value_hole,
-                    description: description.clone(),
-                    group_title: group_title.clone(),
-                    part: None,
-                });
+                let fid = (self.c).add_flag(compiled(spelling.clone(), value_hole));
                 let mut separate = vec![Sym::T(Term::Flag(fid))];
                 // A value the next word may give is also one the flag may go without.
                 if flag.optional.is_some() && !val_tail.is_empty() {
@@ -1226,15 +1211,10 @@ impl<'c> Lower<'_, 'c> {
                 let sub = self.compile_sub(self.inline, |l| {
                     let val = l.shape(Some(&key), &ty.item);
                     let opt_val = l.t.make_opt(val);
-                    vec![
-                        Sym::T(Term::Lit(spelling)),
-                        Sym::T(Term::Lit("=".into())),
-                        Sym::Nt(opt_val),
-                    ]
+                    vec![Sym::lit(spelling), Sym::lit("="), Sym::Nt(opt_val)]
                 });
                 self.c.tables[sub.index()].attached_prefix = Some(pfx);
-                let hid = self.hole_id(None, Lexeme::Seq(sub), &SyntaxShape::String, false);
-                branches.push(vec![Sym::T(Term::Hole(hid))]);
+                branches.push(self.hole(None, Lexeme::Seq(sub), &SyntaxShape::String, false));
             }
             return self.t.one_or_alt(branches);
         }
@@ -1249,10 +1229,7 @@ impl<'c> Lower<'_, 'c> {
                 let hid = self.hole_id(Some(&key), Lexeme::Free, &ty.item, false);
                 let more_nt = self.t.make_star(vec![Sym::T(Term::Hole(hid))]);
                 let ends = cmd.until.iter().filter_map(|raw| {
-                    let parts: Vec<_> = raw
-                        .split_whitespace()
-                        .map(|w| Sym::T(Term::Lit(w.into())))
-                        .collect();
+                    let parts: Vec<_> = raw.split_whitespace().map(Sym::lit).collect();
                     (!parts.is_empty()).then_some(parts)
                 });
                 let end_nt = self.t.alt(ends);
@@ -1268,8 +1245,7 @@ impl<'c> Lower<'_, 'c> {
             }
             FlagValue::Words(holes) => {
                 for h in holes {
-                    let h_name = h.name.as_ref().map(|n| n.item.as_str());
-                    after.extend(self.word_hole(h_name, &h.shape));
+                    after.extend(self.word_hole(h.name(), &h.shape));
                 }
             }
         }
@@ -1278,18 +1254,11 @@ impl<'c> Lower<'_, 'c> {
         {
             // Nothing matches this flag by its spelling, which has a part of its own, but its
             // value is said to be its value.
-            self.c.add_flag(CompiledFlag {
-                spelling: flag.text(),
-                value: Some(value),
-                description: description.clone(),
-                group_title: group_title.clone(),
-                part: None,
-            });
+            (self.c).add_flag(compiled(flag.text(), Some(value)));
         }
         let mut head = if flag.is_glued() && self.t.mode == Granularity::Words {
             let sub = self.compile_sub(self.inline, |l| l.spelling(flag));
-            let hid = self.hole_id(None, Lexeme::Seq(sub), &SyntaxShape::String, false);
-            vec![Sym::T(Term::Hole(hid))]
+            self.hole(None, Lexeme::Seq(sub), &SyntaxShape::String, false)
         } else if flag.is_glued() {
             self.spelling(flag)
         } else {
@@ -1297,13 +1266,7 @@ impl<'c> Lower<'_, 'c> {
                 .spellings()
                 .into_iter()
                 .map(|spelling| {
-                    let fid = self.c.add_flag(CompiledFlag {
-                        spelling,
-                        value: value_hole,
-                        description: description.clone(),
-                        group_title: group_title.clone(),
-                        part: None,
-                    });
+                    let fid = (self.c).add_flag(compiled(spelling, value_hole));
                     vec![Sym::T(Term::Flag(fid))]
                 })
                 .collect();
@@ -1334,14 +1297,9 @@ impl<'c> Lower<'_, 'c> {
 
     fn shape(&mut self, name: Option<&str>, shape: &SyntaxShape) -> Vec<Sym> {
         match shape.strip_completion() {
-            SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text) => match name {
+            SyntaxShape::Text => match name {
                 None => vec![Sym::T(Term::Text)],
-                Some(_) => vec![Sym::T(Term::Hole(self.hole_id(
-                    name,
-                    Lexeme::Free,
-                    shape,
-                    false,
-                )))],
+                Some(_) => self.hole(name, Lexeme::Free, shape, false),
             },
             SyntaxShape::TypeRef(id) if is_sequence_shape(self.catalog, shape) => {
                 let target_nt = self.type_alias(*id);
@@ -1356,7 +1314,7 @@ impl<'c> Lower<'_, 'c> {
             }
             SyntaxShape::List(inner) if !matches!(inner.as_ref(), SyntaxShape::Any) => {
                 let mut item = self.list_item(name, inner);
-                let more = std::iter::once(Sym::T(Term::Lit(",".into())))
+                let more = std::iter::once(Sym::lit(","))
                     .chain(item.iter().cloned())
                     .collect();
                 item.push(Sym::Nt(self.t.make_star(more)));
@@ -1368,7 +1326,7 @@ impl<'c> Lower<'_, 'c> {
             }
             _ => {
                 let lexeme = leaf_lexeme(self.catalog, shape, name);
-                vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, shape, false)))]
+                self.hole(name, lexeme, shape, false)
             }
         }
     }
@@ -1389,13 +1347,25 @@ impl<'c> Lower<'_, 'c> {
             self.wrap_capture(name, inner, true, raw)
         } else if !matches!(
             inner.strip_completion(),
-            SyntaxShape::SequenceBuiltin(_) | SyntaxShape::List(_)
+            SyntaxShape::Text | SyntaxShape::List(_)
         ) {
             let lexeme = leaf_lexeme(self.catalog, inner, name);
-            vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, inner, true)))]
+            self.hole(name, lexeme, inner, true)
         } else {
             self.shape(name, inner)
         }
+    }
+
+    /// The symbols of a hole that is one terminal.
+    fn hole(
+        &mut self,
+        name: Option<&str>,
+        lexeme: Lexeme,
+        shape: &SyntaxShape,
+        instance: bool,
+    ) -> Vec<Sym> {
+        let id = self.hole_id(name, lexeme, shape, instance);
+        vec![Sym::T(Term::Hole(id))]
     }
 
     fn hole_id(
@@ -1663,11 +1633,20 @@ struct Chart<'g, 'i> {
     wild_ids: HashMap<(usize, Expect, usize), u32>,
     /// How many items the chart may hold.
     room: usize,
-    /// Whether a word before the cursor that no value fits is taken as its hole's anyway.
-    lenient: bool,
-    /// Whether a literal that matches where a hole would start claims the place, so that the
-    /// hole doesn't start there (`text` yields to `#{` in a tmux format).
-    claims: bool,
+    fit: Fit,
+}
+
+/// How closely what is read is held to the grammar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    /// A literal that matches where a hole would start claims the place, so that the hole
+    /// doesn't start there (`text` yields to `#{` in a tmux format).
+    Claimed,
+    /// A hole starts there too.
+    Unclaimed,
+    /// As [`Claimed`](Self::Claimed), but a word before the cursor that no value fits is taken
+    /// as its hole's anyway.
+    Lenient,
 }
 
 impl<'g, 'i> Chart<'g, 'i> {
@@ -1862,7 +1841,7 @@ impl<'g, 'i> Chart<'g, 'i> {
     }
 
     fn structure_at(&self, at: usize) -> bool {
-        self.claims
+        self.fit != Fit::Unclaimed
             && self
                 .structure(at)
                 .any(|lit| self.input.match_lit(at, lit, true, false).is_some())
@@ -1903,24 +1882,15 @@ impl<'g, 'i> Chart<'g, 'i> {
         let mut ends = Vec::new();
         for end in steps {
             let may_end = end == self.len()
-                || (stop.mask & F_ANY) != 0
                 || match self.input {
                     Input::Chars(s) => {
-                        let (rest, typed) = (
-                            &s[end..],
-                            self.cursor.and_then(|c| self.input.typed_at(end, c)),
-                        );
-                        (stop.toks.iter()).any(|tok| {
-                            (tok.starts(rest)
-                                || typed.is_some_and(|t| begins(&tok.text, t, tok.folds)))
-                                && !inside_run(s, end, &tok.text)
-                        }) || ((stop.mask & F_DIGIT) != 0
-                            && rest
-                                .starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.'))
+                        self.may_start(stop, s, end, |tok| !inside_run(s, end, &tok.text))
                     }
                     Input::Words(ws) => ws[end].is_none_or(|w| {
-                        (stop.toks.iter()).any(|tok| tok.text.len() == w.len() && tok.starts(w))
-                            || ((stop.mask & F_DIGIT) != 0 && is_number_word(w, true))
+                        stop.any
+                            || (stop.toks.iter())
+                                .any(|tok| tok.text.len() == w.len() && tok.starts(w))
+                            || (stop.number && is_number_word(w, true))
                     }),
                 };
             if may_end {
@@ -1940,138 +1910,112 @@ impl<'g, 'i> Chart<'g, 'i> {
         let (Some(then), Input::Chars(s)) = (self.t.then.get(&key), self.input) else {
             return true;
         };
+        at == s.len() || self.may_start(then, s, at, |_| true)
+    }
+
+    /// Whether one of `first` starts at `at` of `s`, or may once the word typed there is whole;
+    /// a word only where it `fits`.
+    fn may_start(&self, first: &First, s: &str, at: usize, fits: impl Fn(&Tok) -> bool) -> bool {
         let (rest, typed) = (
             &s[at..],
             self.cursor.and_then(|c| self.input.typed_at(at, c)),
         );
-        rest.is_empty()
-            || (then.mask & F_ANY) != 0
-            || (then.toks.iter())
-                .any(|t| t.starts(rest) || typed.is_some_and(|ty| begins(&t.text, ty, t.folds)))
-            || ((then.mask & F_DIGIT) != 0
+        first.any
+            || (first.number
                 && rest.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.'))
+            || (first.toks.iter()).any(|tok| {
+                (tok.starts(rest) || typed.is_some_and(|t| begins(&tok.text, t, tok.folds)))
+                    && fits(tok)
+            })
     }
 
-    fn bind_hole(&self, hole: Option<HoleId>, at: usize, end: usize) -> Vec<Bind> {
-        match (hole.filter(|&h| self.c.hole(h).binds()), self.input) {
-            (None, _) => Vec::new(),
-            (Some(h), Input::Chars(_)) => vec![Bind::new(h, 0, at, end)],
-            (Some(h), Input::Words(ws)) => vec![Bind::new(h, at, 0, ws[at].map_or(0, str::len))],
-        }
+    fn bind_hole(&self, hole: HoleId, at: usize, end: usize) -> Option<Bind> {
+        self.c.hole(hole).binds().then(|| match self.input {
+            Input::Chars(_) => Bind::new(hole, 0, at, end),
+            Input::Words(ws) => Bind::new(hole, at, 0, ws[at].map_or(0, str::len)),
+        })
     }
 
+    /// Whether the word at `at`, which no value of a hole fits, is the hole's anyway, so that
+    /// the words after it go on being read: one before the cursor that is no part of the
+    /// grammar either. `--strict` checks the value.
+    fn takes_anyway(&self, at: usize) -> bool {
+        self.fit == Fit::Lenient && self.cursor.is_none_or(|c| c.at != at) && !self.structure_at(at)
+    }
+
+    /// Where `term` may end when it starts at `at`, and what it binds.
     fn matches(&self, at: usize, item: &Item, term: &Term) -> Vec<(usize, Vec<Bind>)> {
-        let one = |h, end: Option<usize>| {
-            end.map(|e| (e, self.bind_hole(h, at, e)))
-                .into_iter()
+        let ends = |hole: Option<HoleId>, ends: Vec<usize>| -> Vec<(usize, Vec<Bind>)> {
+            let binds = |end| hole.and_then(|h| self.bind_hole(h, at, end));
+            (ends.into_iter())
+                .map(|end| (end, binds(end).into_iter().collect()))
                 .collect()
         };
-        match term {
-            Term::Lit(s) => one(None, self.input.match_lit(at, s, true, false)),
-            Term::Flag(f) => one(
-                None,
-                self.input
-                    .match_lit(at, &self.c.flag(*f).spelling, true, false),
-            ),
-            Term::Text => self
-                .free_ends(at, item, true)
-                .into_iter()
-                .map(|e| (e, Vec::new()))
-                .collect(),
-            Term::Hole(h) => {
-                if let Input::Words(ws) = self.input
-                    && ws[at].is_none()
-                {
-                    return one(Some(*h), Some(at + 1));
+        let one = |hole, end: Option<usize>| ends(hole, end.into_iter().collect());
+        let hole = match term {
+            Term::Lit(s) => return one(None, self.input.match_lit(at, s, true, false)),
+            Term::Flag(f) => {
+                let spelling = &self.c.flag(*f).spelling;
+                return one(None, self.input.match_lit(at, spelling, true, false));
+            }
+            Term::Text => return ends(None, self.free_ends(at, item, true)),
+            Term::Hole(hole) => *hole,
+        };
+        let next_word = Some(at + 1);
+        let word = match self.input {
+            Input::Chars(_) => None,
+            Input::Words(ws) => match ws[at] {
+                None => return one(Some(hole), next_word),
+                word => word,
+            },
+        };
+        let def = self.c.hole(hole);
+        match (&def.lexeme, self.input) {
+            (&Lexeme::Number { fraction }, Input::Chars(s)) => {
+                let len = number_len(&s[at..], fraction);
+                one(Some(hole), (len > 0).then_some(at + len))
+            }
+            (&Lexeme::Number { fraction }, Input::Words(_)) => {
+                let number = word.is_some_and(|w| is_number_word(w, fraction));
+                one(Some(hole), next_word.filter(|_| number))
+            }
+            (Lexeme::OneOf { words, folds }, _) => {
+                let matched: Vec<usize> = (words.iter())
+                    .filter(|word| !word.is_empty())
+                    .filter_map(|word| self.input.match_lit(at, word, false, *folds))
+                    .collect();
+                if word.is_some() && matched.is_empty() && self.takes_anyway(at) {
+                    return one(Some(hole), next_word);
                 }
-                match &self.c.hole(*h).lexeme {
-                    &Lexeme::Number { fraction } => one(
-                        Some(*h),
-                        match self.input {
-                            Input::Chars(s) => Some(number_len(&s[at..], fraction))
-                                .filter(|&len| len > 0)
-                                .map(|len| at + len),
-                            Input::Words(ws) => ws
-                                .get(at)
-                                .copied()
-                                .flatten()
-                                .filter(|w| is_number_word(w, fraction))
-                                .map(|_| at + 1),
-                        },
-                    ),
-                    Lexeme::OneOf { words, folds } => {
-                        let matched: Vec<_> = (words.iter())
-                            .filter_map(|o| {
-                                (!o.is_empty())
-                                    .then(|| self.input.match_lit(at, o, false, *folds))
-                                    .flatten()
-                            })
-                            .map(|e| (e, self.bind_hole(Some(*h), at, e)))
+                ends(Some(hole), matched)
+            }
+            (Lexeme::Free, Input::Chars(_)) => {
+                ends(Some(hole), self.free_ends(at, item, is_text(&def.shape)))
+            }
+            (Lexeme::Free, Input::Words(_)) => {
+                one(Some(hole), next_word.filter(|_| !self.structure_at(at)))
+            }
+            (Lexeme::Seq(sub), _) => {
+                let claimed = self.c.free_kind(self.t.mode, term) == Some(Granularity::Words)
+                    && self.structure_at(at);
+                let Some(inner) = word
+                    .filter(|_| !claimed)
+                    .and_then(|w| self.c.parse_table(*sub, Input::Chars(w), None).ok())
+                else {
+                    return Vec::new();
+                };
+                if inner.readings.is_empty() && self.takes_anyway(at) {
+                    return one(Some(hole), next_word);
+                }
+                (inner.readings.into_iter())
+                    .map(|reading| {
+                        let binds = (reading.bindings.into_iter())
+                            .map(|b| Bind::new(b.hole, at, b.range.start, b.range.end))
+                            .chain(self.bind_hole(hole, at, at + 1))
                             .collect();
-                        // A whole word before the cursor that none of the values is, and no part
-                        // of the grammar either, is still the hole's: the words after it go on
-                        // being read. `--strict` checks the value against the set.
-                        match self.input {
-                            Input::Words(ws)
-                                if self.lenient
-                                    && matched.is_empty()
-                                    && ws[at].is_some()
-                                    && self.cursor.is_none_or(|c| c.at != at)
-                                    && !self.structure_at(at) =>
-                            {
-                                one(Some(*h), Some(at + 1))
-                            }
-                            _ => matched,
-                        }
-                    }
-                    Lexeme::Free => match self.input {
-                        Input::Chars(_) => self
-                            .free_ends(at, item, is_text(&self.c.hole(*h).shape))
-                            .into_iter()
-                            .map(|e| (e, self.bind_hole(Some(*h), at, e)))
-                            .collect(),
-                        Input::Words(_) => {
-                            one(Some(*h), (!self.structure_at(at)).then_some(at + 1))
-                        }
-                    },
-                    Lexeme::Seq(sub) => {
-                        let Input::Words(ws) = self.input else {
-                            return Vec::new();
-                        };
-                        if self.c.free_kind(self.t.mode, term) == Some(Granularity::Words)
-                            && self.structure_at(at)
-                        {
-                            return Vec::new();
-                        }
-                        let Some(inner) = ws[at]
-                            .and_then(|w| self.c.parse_table(*sub, Input::Chars(w), None).ok())
-                        else {
-                            return Vec::new();
-                        };
-                        // A word before the cursor that doesn't read as its sequence is still the
-                        // hole's, as one that is no value of a choice is: what follows is read.
-                        if self.lenient
-                            && inner.readings.is_empty()
-                            && self.cursor.is_none_or(|c| c.at != at)
-                            && !self.structure_at(at)
-                        {
-                            return one(Some(*h), Some(at + 1));
-                        }
-                        inner
-                            .readings
-                            .into_iter()
-                            .map(|r| {
-                                let mut env: Vec<Bind> = r
-                                    .bindings
-                                    .into_iter()
-                                    .map(|b| Bind::new(b.hole, at, b.range.start, b.range.end))
-                                    .collect();
-                                env.extend(self.bind_hole(Some(*h), at, at + 1));
-                                (at + 1, env)
-                            })
-                            .collect()
-                    }
-                }
+                        (at + 1, binds)
+                    })
+                    .collect()
             }
         }
     }
@@ -2376,373 +2320,5 @@ impl<'g, 'i> Chart<'g, 'i> {
             readings: self.collect_readings(wholes),
             candidates,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{
-        TestCatalog, alt_shape, el, grp_el, hole_el, list_shape, lit_el, opt_el, opt_grp, params,
-        prefix_fits, rest_hole, seq_shape, sp, spread_el, star_grp, str_hole, switch_el,
-        table_shape, tref_el,
-    };
-    use nu_protocol::{ElementKind, Span, Spanned};
-
-    fn parse_chars(c: &Compiled, text: &str) -> Parse {
-        match text.split_once('⌶') {
-            Some((b, a)) => c
-                .parse(
-                    Input::Chars(&format!("{b}{a}")),
-                    Some(Cursor {
-                        at: b.len(),
-                        offset: 0,
-                        fits: &prefix_fits,
-                    }),
-                )
-                .expect("ok"),
-            None => c.parse(Input::Chars(text), None).expect("ok"),
-        }
-    }
-
-    fn offered(c: &Compiled, parse: &Parse) -> Vec<String> {
-        let mut out: Vec<String> = parse
-            .candidates
-            .iter()
-            .map(|cand| match &cand.expect {
-                Expect::Literal(t) => format!("{t:?}@{}..{}", cand.replace.start, cand.replace.end),
-                Expect::Flag(flag) => c.flag(*flag).spelling.clone(),
-                Expect::Hole(h) => format!(
-                    "{}@{}..{}",
-                    c.hole(*h).name.as_deref().unwrap_or("_"),
-                    cand.replace.start,
-                    cand.replace.end
-                ),
-            })
-            .collect();
-        out.sort();
-        out
-    }
-
-    /// The values `r` binds, by the names of their holes. Where a `type` is written binds no name.
-    fn bound(c: &Compiled, r: &Reading, text: &[&str]) -> Vec<String> {
-        r.bindings
-            .iter()
-            .filter(|b| c.hole(b.hole).of_type.is_none() || c.hole(b.hole).name.is_some())
-            .map(|b| {
-                format!(
-                    "{}={}",
-                    c.hole(b.hole).name.as_deref().unwrap_or("_"),
-                    &text[b.atom][b.range.clone()]
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn table_driven_char_and_word_grammars_cover_all_earley_invariants() {
-        let mut cat = TestCatalog::default();
-        let user_p = cat.add_type(
-            1,
-            "u",
-            seq_shape(vec![opt_grp(vec![str_hole("user"), lit_el("@")])]),
-        );
-        let port_p = cat.add_type(
-            2,
-            "p",
-            seq_shape(vec![opt_grp(vec![
-                lit_el(":"),
-                hole_el(Some("port"), SyntaxShape::Int),
-            ])]),
-        );
-        let text_shape = SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text);
-        let opt_text = || opt_grp(vec![hole_el(None, text_shape.clone())]);
-        let val = nu_protocol::Value::list(
-            vec![
-                nu_protocol::Value::test_string("http"),
-                nu_protocol::Value::test_string("sftp"),
-            ],
-            Span::unknown(),
-        );
-        let ssh_s = seq_shape(vec![
-            opt_grp(vec![str_hole("user"), lit_el("@")]),
-            str_hole("host"),
-            opt_grp(vec![lit_el(":"), hole_el(Some("port"), SyntaxShape::Int)]),
-        ]);
-        let sed_s = seq_shape(vec![
-            lit_el("s/"),
-            hole_el(None, text_shape.clone()),
-            lit_el("/"),
-            opt_text(),
-            lit_el("/"),
-            hole_el(Some("flags"), list_shape(&["g", "i", "p"])),
-        ]);
-        let url_s = seq_shape(vec![
-            hole_el(Some("proto"), table_shape(TableRef::Const(Box::new(val)))),
-            lit_el("://"),
-            str_hole("host"),
-        ]);
-        let tgt_s = seq_shape(vec![spread_el(user_p), str_hole("host"), spread_el(port_p)]);
-        for (shape, ok, bad, cur, exp_offers, exp_binds) in [
-            (
-                ssh_s,
-                "alice@example:22",
-                "alice@example:x",
-                "alice@ex⌶",
-                &["\":\"@8..8", "host@0..8", "host@6..8"][..],
-                &["user=alice", "host=example", "port=22"][..],
-            ),
-            (
-                sed_s,
-                "s/a/b/g",
-                "s/a/b/x",
-                "s/a/b/⌶",
-                &["\"/\"@5..6", "flags@6..6"][..],
-                &["flags=g"][..],
-            ),
-            (
-                url_s,
-                "sftp://box",
-                "bogus://box",
-                "sf⌶",
-                &["proto@0..2"][..],
-                &["proto=sftp", "host=box"][..],
-            ),
-            (
-                tgt_s.clone(),
-                "user@héllo:8080",
-                "user@héllo:xx",
-                "al⌶",
-                &["\":\"@2..2", "\"@\"@2..2", "host@0..2", "user@0..2"][..],
-                &["user=user", "host=héllo", "port=8080"][..],
-            ),
-        ] {
-            let g = Compiled::chars(&cat, &shape, None, &[]);
-            let parsed = parse_chars(&g, ok);
-            assert!(parsed.complete && !parse_chars(&g, bad).complete);
-            assert_eq!(bound(&g, &parsed.readings[0], &[ok]), exp_binds);
-            assert_eq!(offered(&g, &parse_chars(&g, cur)), exp_offers);
-        }
-
-        let target = Compiled::chars(&cat, &tgt_s, None, &[]);
-        let mid = target
-            .parse(
-                Input::Chars("user@héllo:8080"),
-                Some(Cursor {
-                    at: 7,
-                    offset: 0,
-                    fits: &prefix_fits,
-                }),
-            )
-            .expect("mid");
-        assert!(offered(&target, &mid).iter().any(|o| o == "host@5..11"));
-
-        let (fmt_id, expr_id) = (TypeAliasId::new(3), TypeAliasId::new(4));
-        let text_el = hole_el(None, SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text));
-        cat.add_type(
-            3,
-            "tmux-format",
-            seq_shape(vec![star_grp(vec![
-                vec![text_el],
-                vec![lit_el("#{"), tref_el(expr_id), lit_el("}")],
-            ])]),
-        );
-        let cmp_op = grp_el(Repeat::Once, vec![vec![lit_el("==")], vec![lit_el("!=")]]);
-        cat.add_type(
-            4,
-            "tmux-expr",
-            alt_shape(vec![
-                vec![str_hole("variable")],
-                vec![lit_el("#{"), tref_el(expr_id), lit_el("}")],
-                vec![
-                    lit_el("?"),
-                    tref_el(expr_id),
-                    lit_el(","),
-                    tref_el(fmt_id),
-                    lit_el(","),
-                    tref_el(fmt_id),
-                ],
-                vec![
-                    cmp_op,
-                    lit_el(":"),
-                    tref_el(expr_id),
-                    lit_el(","),
-                    tref_el(expr_id),
-                ],
-            ]),
-        );
-        let tmux = Compiled::for_shape(
-            &cat,
-            &SyntaxShape::TypeRef(fmt_id),
-            None,
-            &[],
-            false,
-            Granularity::Chars,
-        );
-        let t_in = "#{?#{==:#{pane_current_command},vim},a,b}";
-        assert_eq!(
-            bound(&tmux, &parse_chars(&tmux, t_in).readings[0], &[t_in]),
-            ["variable=pane_current_command", "variable=vim"]
-        );
-        assert!(
-            offered(&tmux, &parse_chars(&tmux, "#{?#{==:#{pane_cur⌶"))
-                .contains(&"variable@10..18".into())
-        );
-        // What a parse does is counted, and is the same each time: one that is let to do as
-        // much is read, and one that is let to do less is not, and leaves nothing to be done.
-        let mut work = Work::of(MAX_ITEMS);
-        let derived = tmux.derive(Input::Chars(t_in), &mut work).expect("derive");
-        assert_eq!(derived.brackets.len(), 3);
-        let done = MAX_ITEMS - work.0;
-        let (mut enough, mut short) = (Work::of(done), Work::of(done - 1));
-        assert!(tmux.derive(Input::Chars(t_in), &mut enough).is_ok() && enough.is_spent());
-        assert!(tmux.derive(Input::Chars(t_in), &mut short).is_err() && short.is_spent());
-
-        let base = cat.add_type(
-            10,
-            "base-flags",
-            params(seq_shape(vec![switch_el("--shared", None)])),
-        );
-        let left = cat.add_type(
-            11,
-            "left-flags",
-            params(alt_shape(vec![
-                vec![spread_el(base)],
-                vec![switch_el("--left", None)],
-            ])),
-        );
-        let right = cat.add_type(
-            12,
-            "right-flags",
-            params(alt_shape(vec![
-                vec![spread_el(base)],
-                vec![switch_el("--right", None)],
-            ])),
-        );
-        let (cyc_a, cyc_b) = (TypeAliasId::new(13), TypeAliasId::new(14));
-        cat.add_type(
-            13,
-            "cyc-a",
-            params(seq_shape(vec![
-                spread_el(cyc_b),
-                switch_el("--cyc-a", None),
-            ])),
-        );
-        cat.add_type(
-            14,
-            "cyc-b",
-            params(seq_shape(vec![
-                spread_el(cyc_a),
-                switch_el("--cyc-b", None),
-            ])),
-        );
-        let root = cat.add_type(
-            15,
-            "diamond",
-            params(seq_shape(vec![star_grp(vec![
-                vec![spread_el(left)],
-                vec![spread_el(right)],
-                vec![spread_el(cyc_a)],
-            ])])),
-        );
-        let cw = Compiled::for_words(
-            &cat,
-            &[rest_hole("expr", SyntaxShape::TypeRef(root))],
-            &[],
-            false,
-        );
-        let wp = cw
-            .parse(
-                Input::Words(&[Some("--left"), Some("--")]),
-                Some(Cursor {
-                    at: 1,
-                    offset: 2,
-                    fits: &prefix_fits,
-                }),
-            )
-            .expect("words");
-        assert_eq!(
-            offered(&cw, &wp),
-            ["--cyc-b", "--left", "--right", "--shared"]
-        );
-        let lf = wp
-            .candidates
-            .iter()
-            .find_map(|c| match c.expect {
-                Expect::Flag(f) if cw.flag(f).spelling == "--left" => Some(cw.flag(f)),
-                _ => None,
-            })
-            .expect("left");
-        assert_eq!(lf.group_title.as_deref(), Some("left flags"));
-        assert!(
-            cw.parse(Input::Words(&[Some("--cyc-b"), Some("--cyc-a")]), None)
-                .expect("cycle")
-                .complete
-        );
-
-        // Word-level `--flag=val`, `--flag=` (empty), and `--color[=]: T` optional-attached.
-        let opt_att_spec = FlagSpec {
-            spelling: vec![SpellingPart::Text(sp("--color".into()))],
-            span: Span::unknown(),
-            quoted: false,
-            short: None,
-            aliases: Vec::new(),
-            negation: None,
-            optional: Some(Spanned {
-                item: OptionalValue::Attached,
-                span: Span::unknown(),
-            }),
-            repeatable: None,
-            value: FlagValue::Value(sp(list_shape(&["auto", "always", "never"]))),
-            ends_options: None,
-        };
-        let expr_tid = cat.add_type(
-            20,
-            "find-expr",
-            params(seq_shape(vec![star_grp(vec![
-                vec![opt_el("--type", Some('t'), list_shape(&["f", "d"]))],
-                vec![el(ElementKind::Flag(Box::new(opt_att_spec)))],
-                vec![switch_el("--print", None)],
-            ])])),
-        );
-        let holes = [rest_hole("e", SyntaxShape::TypeRef(expr_tid))];
-        let gw = Compiled::for_words(&cat, &holes, &[], false);
-        for ok_words in [
-            &[Some("--type=f"), Some("--print")][..],
-            &[Some("-t=d"), Some("--print")],
-            &[Some("--type="), Some("--print")],
-            &[Some("--color"), Some("--print")],
-            &[Some("--color=always"), Some("--print")],
-        ] {
-            let parsed = gw.parse(Input::Words(ok_words), None).expect("parse");
-            assert!(parsed.complete, "{ok_words:?}");
-        }
-        assert!(
-            !gw.parse(Input::Words(&[Some("--type=bad")]), None)
-                .expect("bad")
-                .complete
-        );
-        let cur_eq = gw
-            .parse(
-                Input::Words(&[Some("--type=")]),
-                Some(Cursor {
-                    at: 0,
-                    offset: 7,
-                    fits: &prefix_fits,
-                }),
-            )
-            .expect("cur_eq");
-        assert!(cur_eq.candidates.iter().any(|c| c.nested.is_some()));
-        let cur_flag = gw
-            .parse(
-                Input::Words(&[Some("--ty")]),
-                Some(Cursor {
-                    at: 0,
-                    offset: 4,
-                    fits: &prefix_fits,
-                }),
-            )
-            .expect("cur_flag");
-        assert_eq!(offered(&gw, &cur_flag), ["--type"]);
     }
 }

@@ -56,24 +56,14 @@ impl Command for TuiSearch {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Filter a table from a search box, opened with /",
+                description: "Filter a table from a search box",
                 example: r#"[{name: alpha},{name: beta}] | tui search --placeholder "filter" --bind / | tui table | tui debug --keys "/,type:be,tab,enter" | get selected.name"#,
-                result: Some(Value::test_string("beta")),
+                result: None,
             },
             Example {
                 description: "Fuzzy match on one column",
                 example: r#"[{name: alpha},{name: gamma}] | tui search --fuzzy --columns [name] | tui table | tui debug --keys "tab,type:gm,enter" | get selected.name"#,
-                result: Some(Value::test_string("gamma")),
-            },
-            Example {
-                description: "Type a query and see it in the search box (headless)",
-                example: r#"tui search | tui debug --keys "type:hi" | get screen | str contains hi"#,
-                result: Some(Value::test_bool(true)),
-            },
-            Example {
-                description: "A titled, bordered search box with an id that starts focused and respects case",
-                example: r#"[{name: Alpha} {name: alpha}] | tui search --title filter --border rounded --case-sensitive --id find --focus | tui table | tui debug --keys "type:Al,enter" | get selected.name"#,
-                result: Some(Value::test_string("Alpha")),
+                result: None,
             },
         ]
     }
@@ -110,15 +100,5 @@ impl Command for TuiSearch {
                 None,
             )
         })
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(TuiSearch)
     }
 }

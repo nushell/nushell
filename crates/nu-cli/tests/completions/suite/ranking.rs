@@ -403,12 +403,16 @@ fn a_command_is_found_by_how_it_is_typed(
 #[case::as_it_was_given("keep ⌶", &["beta", "alpha", "gamma"])]
 #[case::sorted_when_it_asks("sorted ⌶", &["alpha", "beta", "gamma"])]
 #[case::by_what_is_typed("keep a⌶", &["alpha", "beta", "gamma"])]
+#[case::as_it_was_given_whatever_is_typed("fixed a⌶", &["beta", "alpha", "gamma"])]
+#[case::sorted_whatever_is_typed("sorted a⌶", &["alpha", "beta", "gamma"])]
 fn a_completer_decides_the_order_of_its_answer(#[case] line: &str, #[case] listed: &[&str]) {
     Shell::new()
         .with_source(
             "def as-given [] { [beta alpha gamma] }
              def by-name [] { {options: {sort: true}, completions: [beta alpha gamma]} }
+             def in-place [] { {options: {sort: false}, completions: [beta alpha gamma]} }
              def keep [word?: string@as-given] {}
+             def fixed [word?: string@in-place] {}
              def sorted [word?: string@by-name] {}",
         )
         .at(line)

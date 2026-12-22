@@ -201,13 +201,13 @@ fn the_history_is_read_again_only_for_what_does_not_go_on() {
     let ran = ran_in(&here, ["open file.txt", "open old.zip", "ls", "open dir"]);
     let mut hinter = shell.hinter();
     assert_eq!(hint(&mut hinter, &ran, "o", &here), "pen dir");
-    let (searches, _) = ran.asked();
+    let searches = ran.asked();
     for (typed, hinted) in [("open ", "dir"), ("open f", "ile.txt"), ("open x", "")] {
         assert_eq!(hint(&mut hinter, &ran, typed, &here), hinted);
     }
-    assert_eq!(ran.asked(), (searches, 1));
+    assert_eq!(ran.asked(), searches);
     assert_eq!(hint(&mut hinter, &ran, "l", &here), "s");
-    assert!(ran.asked().0 > searches);
+    assert!(ran.asked() > searches);
 
     let there = shell.here().with_file_name("there");
     fs::create_dir(&there).expect("a directory");
@@ -218,14 +218,13 @@ fn the_history_is_read_again_only_for_what_does_not_go_on() {
     let ran = ran_in(&here, ["open file.txt"]);
     let mut hinter = shell.hinter();
     assert_eq!(hint(&mut hinter, &ran, "open ", &here), "file.txt");
-    let (searches, _) = ran.asked();
+    let searches = ran.asked();
     assert_eq!(hint(&mut hinter, &ran, "open ", &there), "file.txt");
-    assert!(ran.asked().0 > searches);
+    assert!(ran.asked() > searches);
     let ran = ran.then_ended(&there, Some(0), "open old.zip");
     for (typed, hinted) in [("open o", ""), ("", ""), ("open o", "ld.zip")] {
         assert_eq!(hint(&mut hinter, &ran, typed, &there), hinted, "{typed}");
     }
-    assert_eq!(ran.asked().1, 2);
 }
 
 /// What is hinted for a line that was typed on from a shorter one is what is hinted for the

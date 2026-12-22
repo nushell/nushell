@@ -6,12 +6,12 @@
 //! command or a program is not read (see [`nu_parser::flow::runs_something`]).
 
 use super::{
-    Candidates, Context, Detail, Order, Origin, SemanticSuggestion, Trace,
+    Candidates, Context, Order, Origin, SemanticSuggestion, Trace,
     quote::{Quote, Spelling, quote},
     tables::{Given, LeftOut},
-    to_reedline_span,
     trace::{Outcome, Role},
 };
+use nu_completion::offered;
 use nu_engine::eval_block;
 use nu_protocol::{
     DateTime, PipelineData, ShellError, Span, SuggestionKind, Type, Value,
@@ -20,8 +20,7 @@ use nu_protocol::{
     engine::{EngineState, Stack, StateWorkingSet},
 };
 use nu_utils::time::Instant;
-use reedline::Suggestion;
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 const ROWS: usize = 2_000;
 const CELLS: usize = 100_000;
@@ -42,7 +41,7 @@ const SPANS_OF_TIME: &[(&str, i64)] = &[
 /// The values `span` before the cursor holds, recording what came of reading them in `ctx.trace`.
 pub(crate) fn evaluate(ctx: &Context, span: Span) -> Option<Arc<Value>> {
     let started = Instant::now();
-    if let Some(trace) = ctx.trace {
+    if let Some(trace) = &ctx.trace {
         trace.open("evaluation", Role::Fallback);
     }
     let text = String::from_utf8_lossy(ctx.working_set.get_span_contents(span));
@@ -57,11 +56,11 @@ pub(crate) fn evaluate(ctx: &Context, span: Span) -> Option<Arc<Value>> {
     };
     let (outcome, data) = read_text(
         ctx.working_set.permanent_state,
-        ctx.stack,
-        ctx.trace,
+        &ctx.stack,
+        ctx.trace.as_ref(),
         &with_prelude(ctx, &text),
     );
-    if let Some(trace) = ctx.trace {
+    if let Some(trace) = &ctx.trace {
         let count = data.as_deref().map_or(0, |d| rows(d).len());
         trace.close(outcome, count, count, started.elapsed());
     }
@@ -187,10 +186,10 @@ pub(crate) fn bounded(data: PipelineData) -> Result<Given, ShellError> {
         }
         data => (data.into_value(span)?, false),
     };
-    let given = rows(&value).len();
+    let given = rows(offered(&value)).len();
     let mut budget = CELLS;
     let value = clip(value, &mut budget);
-    let left_out = match given - rows(&value).len() {
+    let left_out = match given - rows(offered(&value)).len() {
         _ if unread => LeftOut::Unread,
         0 => LeftOut::Nothing,
         more => LeftOut::Rows(more),
@@ -284,34 +283,17 @@ impl Operand {
 }
 
 fn value_suggestion(
-    value: String,
-    span: reedline::Span,
+    value: &str,
     ty: Type,
     rows_count: Option<usize>,
-    origin: Origin,
+    ctx: &Context,
 ) -> SemanticSuggestion {
-    let description = rows_count.map(|n| {
-        if n == 1 {
-            "1 row".into()
-        } else {
-            format!("{n} rows")
-        }
-    });
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value,
-            span,
-            description,
-            append_whitespace: true,
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(SuggestionKind::Value(ty)),
-            origin,
-            ..Detail::default()
-        },
-        ..SemanticSuggestion::default()
+    let mut item = ctx.offer(value, SuggestionKind::Value(ty));
+    if let Some(n) = rows_count {
+        item.detail.origin = Origin::Derived;
+        item = item.described(format!("{n} row{}", if n == 1 { "" } else { "s" }));
     }
+    item
 }
 
 /// Distinct values in column `members` compatible with `operator`, most frequent first.
@@ -374,13 +356,12 @@ pub(crate) fn operands(members: &[PathMember], operator: Comparison, ctx: &Conte
         inside: inside.or(Some(Quote::Single)),
         ..Spelling::default()
     };
-    let span = to_reedline_span(ctx.span, ctx.offset);
     for (operand, ty, count) in counted.into_iter().take(shown) {
         let value = match &operand {
-            Operand::Text(t) => quote(t, spelling).into_owned(),
-            Operand::Literal(l) => l.clone(),
+            Operand::Text(t) => quote(t, spelling),
+            Operand::Literal(l) => Cow::Borrowed(l.as_str()),
         };
-        let held = value_suggestion(value, span, ty, Some(count), Origin::Derived);
+        let held = value_suggestion(&value, ty, Some(count), ctx);
         // A value the column holds may be one a unit was put to: it is offered once, as the
         // value that is held, which says of how many rows it is.
         match candidates
@@ -421,7 +402,6 @@ fn relative_dates(moments: &[DateTime], operator: Comparison, ctx: &Context) -> 
     if !newer && !older {
         return candidates;
     }
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let ty = if spans { Type::Duration } else { Type::Date };
     for (written, seconds) in SPANS_OF_TIME {
         let Some(since) = now.checked_sub_nanos(seconds.saturating_mul(1_000_000_000)) else {
@@ -438,13 +418,7 @@ fn relative_dates(moments: &[DateTime], operator: Comparison, ctx: &Context) -> 
         };
         candidates.push_as(
             &value,
-            value_suggestion(
-                value.clone(),
-                span,
-                ty.clone(),
-                Some(count),
-                Origin::Derived,
-            ),
+            value_suggestion(&value, ty.clone(), Some(count), ctx),
         );
     }
     candidates
@@ -460,11 +434,10 @@ pub(crate) fn durations(ctx: &Context) -> Candidates {
         ..Candidates::default()
     };
     if needle.is_empty() {
-        let span = to_reedline_span(ctx.span, ctx.offset);
         for &(written, _) in SPANS_OF_TIME {
             candidates.push_as(
                 written,
-                value_suggestion(written.to_owned(), span, Type::Duration, None, Origin::Live),
+                value_suggestion(written, Type::Duration, None, ctx),
             );
         }
     } else {
@@ -494,13 +467,9 @@ pub(crate) fn push_units(candidates: &mut Candidates, ty: &Type, needle: &str, c
         return;
     };
     let unit = unit.to_ascii_lowercase();
-    let span = to_reedline_span(ctx.span, ctx.offset);
     for name in units.iter().filter(|n| n.starts_with(unit.as_str())) {
         let value = format!("{number}{name}");
-        candidates.push_as(
-            &value,
-            value_suggestion(value.clone(), span, ty.clone(), None, Origin::Live),
-        );
+        candidates.push_as(&value, value_suggestion(&value, ty.clone(), None, ctx));
     }
 }
 
@@ -578,14 +547,22 @@ mod tests {
             Value::List { vals, .. } => vals.len(),
             _ => 0,
         };
-        let many = (0..ROWS * 2).map(|i| Value::int(i as i64, span)).collect();
-        let given = bounded(PipelineData::value(Value::list(many, span), None)).expect("rows");
-        assert_eq!(rows_of(&given.value), ROWS);
-        assert_eq!(given.left_out, LeftOut::Rows(ROWS));
-        assert_eq!(
-            given.left_out_notice("brews").as_deref(),
-            Some("brews: the first 2000 of 4000 rows are offered")
+        let many = Value::list(
+            (0..ROWS * 2).map(|i| Value::int(i as i64, span)).collect(),
+            span,
         );
+        // However the rows are given, that some are left out is said.
+        for answer in [
+            many.clone(),
+            Value::test_record(record! { "completions" => many }),
+        ] {
+            let given = bounded(PipelineData::value(answer, None)).expect("rows");
+            assert_eq!(rows_of(offered(&given.value)), ROWS);
+            assert_eq!(
+                given.left_out_notice("brews").as_deref(),
+                Some("brews: the first 2000 of 4000 rows are offered")
+            );
+        }
         let table = (0..100)
             .map(|_| Value::list((0..100).map(|i| Value::int(i, span)).collect(), span))
             .collect();

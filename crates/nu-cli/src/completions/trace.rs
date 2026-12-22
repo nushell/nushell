@@ -111,6 +111,12 @@ impl Log {
 pub(crate) struct Trace(Rc<RefCell<Log>>);
 
 impl Trace {
+    /// Forget what was recorded: a line that is answered again, once more sources have run, is
+    /// recorded as it was answered last.
+    pub(crate) fn restart(&self) {
+        *self.0.borrow_mut() = Log::default();
+    }
+
     pub(crate) fn reading(&self, site: &CompletionSite, ctx: &Context) {
         self.0.borrow_mut().readings.push(Reading {
             target: to_reedline_span(site.span, ctx.offset),

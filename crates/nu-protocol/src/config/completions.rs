@@ -62,12 +62,12 @@ impl UpdateFromValue for CompletionSort {
 /// How the examples of a command's help show in a preview.
 #[derive(Clone, Copy, Debug, Default, IntoValue, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExamplesMode {
-    /// Behind the preview, unfolded with the key that cycles previews.
+    /// The first few, and how many more there are.
     #[default]
     Folded,
-    /// Under the preview, unfolded from the start.
+    /// All of them, and the command's description.
     Shown,
-    /// Never: a preview holds no examples, and nothing in it can be taken.
+    /// None, only the command's description.
     Off,
 }
 
@@ -238,7 +238,6 @@ pub struct CompletionConfig {
     pub case_sensitive: bool,
     pub quick: bool,
     pub partial: bool,
-    /// Deprecated: completions now stay open while the line is edited.
     pub persistent_menus: bool,
     pub algorithm: CompletionAlgorithm,
     pub external: ExternalCompleterConfig,

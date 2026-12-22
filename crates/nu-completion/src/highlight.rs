@@ -11,13 +11,12 @@ use crate::{
         opening_bracket,
     },
     router::{
-        Atom, Declarations, Inherited, LeafDomain, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog,
-        TailDelegation, argv_of_atoms, command_delegation, leaf_domain, route, ruled_out,
-        split_argv_spec, split_subword_argv, sub_range, tail_delegation, unquoted_attached_range,
+        Atom, Declarations, LeafDomain, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog,
+        TailDelegation, argv_of_atoms, command_delegation, leaf_domain, route, split_argv_spec,
+        split_subword_argv, sub_range, tail_delegation, unquoted_attached_range,
     },
     scan::{Event, Kind},
     script::Quoting,
-    values::Call,
 };
 use nu_protocol::{Hole as ProtoHole, SyntaxShape};
 use std::ops::Range;
@@ -160,31 +159,8 @@ impl Painter<'_> {
             let e = scan.events.partition_point(|e| e.atom < range.end);
             self.events(view, &scan.events[s..e], atoms, hole, depth);
         }
-        let fits = |_: &str, _: &str| true;
-        let chosen = if route.readings.len() <= 1 {
-            route.readings.first()
-        } else {
-            route
-                .readings
-                .iter()
-                .find(|r| {
-                    let call = Call {
-                        view: &r.view,
-                        atoms,
-                        words,
-                        scan: &r.scan,
-                        hole,
-                        fits: &fits,
-                        inherited: Inherited::default(),
-                        keyed: &[],
-                        depth,
-                    };
-                    ruled_out(&call, &self.catalog).is_none()
-                })
-                .or(route.readings.first())
-        };
-        if let Some(reading) = chosen {
-            self.events(&reading.view, &reading.scan.events, atoms, hole, depth);
+        if let Some(call) = route.likely_call(&self.catalog, atoms, words, hole, depth) {
+            self.events(call.view, &call.scan.events, atoms, hole, depth);
         }
     }
 
@@ -217,8 +193,7 @@ impl Painter<'_> {
                     }
                     let opt = &view.options[slot];
                     if opt.is_glued() {
-                        let c =
-                            Compiled::for_glued(&self.catalog, &opt.flag, &view.join_keys, true);
+                        let c = Compiled::for_glued(&self.catalog, &opt.flag, &view.join_keys);
                         self.chars(&c, None, atom, whole, depth, true);
                     } else if let Some(shape) = opt.value_shape() {
                         let sub = match atom.text {
@@ -365,7 +340,7 @@ impl Painter<'_> {
             LeafDomain::Paths { dirs } => Some(if dirs { Value::Directory } else { Value::Path }),
             LeafDomain::Int => Some(Value::Int),
             LeafDomain::Bool => Some(Value::Bool),
-            _ => hole.and_then(|h| h.name.as_ref().map(|_| Value::String)),
+            _ => hole.filter(|h| h.name.is_some()).map(|_| Value::String),
         };
         if let Some(value) = val {
             self.paint(paint_span, Role::Value(value));
@@ -426,7 +401,7 @@ impl Painter<'_> {
         run: &[usize],
         depth: usize,
     ) {
-        let compiled = Compiled::for_words(&self.catalog, holes, &view.join_keys, true);
+        let compiled = Compiled::for_words(&self.catalog, holes, &view.join_keys);
         let words: Vec<Option<&str>> = run.iter().map(|&a| atoms[a].text).collect();
         let Some(derivation) = self.derive(&compiled, None, Input::Words(&words)) else {
             return;

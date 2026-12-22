@@ -1,16 +1,17 @@
 //! Static typing of pipeline data flow and speculative execution purity (`purity_ok`).
 //!
-//! Output types derive from [`Signature`] annotations (`flag_outputs`, `follows`, `handed`,
+//! Output types derive from [`Signature`] facts (`columns`, `follows`, `hands_rows`,
 //! `input_output_types`), custom command bodies up to [`BODIES`] deep, and branch agreement across
 //! `if`, `match`, `try`, and `do`.
 
 use crate::cursor::Frame;
 use nu_protocol::{
-    CompareTypes, Follows, Handed, IN_VARIABLE_ID, Span, Type, Value, VarId,
+    CompareTypes, Follows, IN_VARIABLE_ID, Signature, Span, Type, TypeSet, Value, VarId,
     ast::{
-        Block, Call, Expr, Expression, MatchPattern, Operator, PathMember, PipelineElement,
-        PipelineRedirection, RecordItem, Traverse,
+        Argument, Block, Call, Expr, Expression, MatchPattern, Operator, PathMember, Pipeline,
+        PipelineElement, PipelineRedirection, RecordItem, Traverse,
     },
+    casing::Casing,
     engine::{Command, CommandType, StateWorkingSet},
     record,
 };
@@ -31,6 +32,8 @@ pub struct Nest<'a> {
     pub rows: Vec<(VarId, Type)>,
     pub source: Option<Span>,
     pub feed: Option<Span>,
+    /// The pipelines before its own in its block, for what their `let`s hold.
+    before: &'a [Pipeline],
 }
 
 /// A pipeline span whose runtime value is needed, plus any outer `$in` feed span.
@@ -103,10 +106,7 @@ pub fn is_binding(working_set: &StateWorkingSet, call: &Call) -> bool {
 }
 
 fn is_per_row(ws: &StateWorkingSet, call: &Call) -> bool {
-    matches!(
-        ws.get_decl_signature_shared(call.decl_id).handed,
-        Handed::Row | Handed::Fold
-    )
+    ws.get_decl_signature_shared(call.decl_id).hands_rows
 }
 
 fn into_block(ws: &StateWorkingSet, element: &Expression, outer: Type) -> Option<Type> {
@@ -196,6 +196,8 @@ pub struct Flow<'a> {
     working_set: &'a StateWorkingSet<'a>,
     vars: Option<VarTyper<'a>>,
     scope: Vec<(VarId, Type)>,
+    /// The pipelines run before the one that is typed, those of the innermost block last.
+    before: Vec<&'a [Pipeline]>,
 }
 
 impl<'a> Flow<'a> {
@@ -204,6 +206,7 @@ impl<'a> Flow<'a> {
             working_set,
             vars: None,
             scope: Vec::new(),
+            before: Vec::new(),
         }
     }
 
@@ -214,14 +217,23 @@ impl<'a> Flow<'a> {
         }
     }
 
-    pub fn within_nests(&self, nests: &[Nest]) -> Self {
+    /// This flow where the innermost of `nests` is.
+    pub fn within_nests(&self, nests: &[Nest<'a>]) -> Self {
         Self {
             scope: nests.iter().flat_map(|n| n.rows.clone()).collect(),
+            before: nests.iter().map(|n| n.before).collect(),
             ..self.clone()
         }
     }
 
-    pub fn nests<'e>(&self, frames: &[Frame<'e>]) -> Vec<Nest<'e>> {
+    /// This flow after `before` ran in a block of its own.
+    fn after(&self, before: &'a [Pipeline]) -> Self {
+        let mut flow = self.clone();
+        flow.before.push(before);
+        flow
+    }
+
+    pub fn nests<'e: 'a>(&self, frames: &[Frame<'e>]) -> Vec<Nest<'e>> {
         frames.iter().fold(Vec::new(), |mut nests, frame| {
             let nest = self.nest(frame.element, frame.block, &nests);
             nests.push(nest);
@@ -229,12 +241,18 @@ impl<'a> Flow<'a> {
         })
     }
 
-    pub fn nest<'e>(&self, element: &'e Expression, block: &Block, outer: &[Nest]) -> Nest<'e> {
+    fn nest<'e: 'a>(
+        &self,
+        element: &'e Expression,
+        block: &'e Block,
+        outer: &[Nest<'e>],
+    ) -> Nest<'e> {
         let flow = self.within_nests(outer);
-        let (input, prior) = block
+        let (input, prior, pipelines) = block
             .pipelines
             .iter()
-            .find_map(|p| {
+            .enumerate()
+            .find_map(|(i, p)| {
                 let at = p
                     .elements
                     .iter()
@@ -242,8 +260,9 @@ impl<'a> Flow<'a> {
                 let before = &p.elements[..at];
                 let prior = Span::merge_many(before.iter().flat_map(element_spans));
                 Some((
-                    flow.flowing_into(&p.elements, at),
+                    flow.flowing_into(&block.pipelines[..=i], at),
                     (!before.is_empty()).then_some(prior),
+                    &block.pipelines[..i],
                 ))
             })
             .unwrap_or_default();
@@ -271,6 +290,7 @@ impl<'a> Flow<'a> {
             rows,
             source,
             feed,
+            before: pipelines,
         }
     }
 
@@ -315,8 +335,35 @@ impl<'a> Flow<'a> {
         Some((bound, looped.span))
     }
 
-    pub fn flowing_into(&self, elements: &[PipelineElement], index: usize) -> Option<Type> {
-        self.through(elements.get(..index)?, None, BODIES)
+    /// What the first `index` elements of the last of `pipelines` give, the others being what its
+    /// block runs before it.
+    pub fn flowing_into(&self, pipelines: &'a [Pipeline], index: usize) -> Option<Type> {
+        let (last, before) = pipelines.split_last()?;
+        self.after(before)
+            .through(last.elements.get(..index)?, None, BODIES)
+    }
+
+    /// The type of what the `let` of `var_id` holds, where the parser's own for it says little.
+    pub fn held(&self, var_id: VarId, depth: usize) -> Option<Type> {
+        let (outer, at, value) =
+            (self.before.iter().enumerate().rev()).find_map(|(n, before)| {
+                (before.iter().enumerate()).find_map(|(at, pipeline)| {
+                    let Expr::Call(call) = &pipeline.elements.first()?.expr.expr else {
+                        return None;
+                    };
+                    let mut args = call.positional_iter();
+                    let bound = args.next()?.as_var() == Some(var_id);
+                    (bound && is_builtin_of(self.working_set, call, &["let"]))
+                        .then(|| Some((n, at, args.next()?)))?
+                })
+            })?;
+        let mut flow = self.clone();
+        flow.before.truncate(outer + 1);
+        flow.before[outer] = &flow.before[outer][..at];
+        match value.expr {
+            Expr::Block(id) => flow.body(self.working_set.get_block(id), None, depth),
+            _ => Some(flow.within(value, None, None, depth)),
+        }
     }
 
     fn through(
@@ -345,10 +392,10 @@ impl<'a> Flow<'a> {
                 .body(self.working_set.get_block(*id), input, depth)
                 .unwrap_or_else(declared),
             Expr::FullCellPath(p) if is_unknown(&element.ty) => self
-                .variable(&p.head, &p.tail, collected, input)
+                .variable(&p.head, &p.tail, collected, input, depth)
                 .unwrap_or_else(declared),
             Expr::Var(_) if is_unknown(&element.ty) => self
-                .variable(element, &[], collected, input)
+                .variable(element, &[], collected, input, depth)
                 .unwrap_or_else(declared),
             _ => declared(),
         }
@@ -360,6 +407,7 @@ impl<'a> Flow<'a> {
         tail: &[PathMember],
         collected: Option<(VarId, &Type)>,
         input: Option<&Type>,
+        depth: usize,
     ) -> Option<Type> {
         let Expr::Var(var_id) = head.expr else {
             return None;
@@ -373,7 +421,8 @@ impl<'a> Flow<'a> {
             .iter()
             .find(|(id, _)| *id == var_id)
             .map(|(_, ty)| ty);
-        match standing.or(named) {
+        let held = || self.held(var_id, depth);
+        match standing.or(named).cloned().or_else(held) {
             Some(ty) => ty.follow_cell_path(tail).map(|t| t.into_owned()),
             None => (self.vars?)(head, tail),
         }
@@ -385,24 +434,16 @@ impl<'a> Flow<'a> {
             return out;
         }
         let sig = self.working_set.get_decl_signature_shared(call.decl_id);
-        if let Some((_, out)) = sig
-            .flag_outputs
-            .iter()
-            .find(|(flag, _)| call.get_named_arg(flag).is_some())
-        {
-            return out.clone();
-        }
         if let CommandType::Builtin | CommandType::Keyword = cmd.command_type() {
+            match switched_columns(&sig, call) {
+                None => return declared,
+                Some(columns) if !columns.is_empty() => return Type::Table(columns.into()),
+                Some(_) => {}
+            }
+            let declared = declared_output(&sig, input).unwrap_or(declared);
             return input
-                .and_then(|inp| follows(sig.follows, call, inp))
-                .unwrap_or_else(|| {
-                    sig.input_output_types
-                        .iter()
-                        .find(|(acc, _)| {
-                            input.map_or(*acc == Type::Nothing, |i| i.is_subtype_of(acc))
-                        })
-                        .map_or(declared, |(_, out)| out.clone())
-                });
+                .and_then(|inp| follows(sig.follows, call, inp, &declared))
+                .unwrap_or(declared);
         }
         match cmd.block_id() {
             Some(id) if is_unknown(&declared) && depth > 0 => self
@@ -419,15 +460,16 @@ impl<'a> Flow<'a> {
         input: Option<&Type>,
         depth: usize,
     ) -> Option<Type> {
-        let (skip, take) = match name {
-            "if" | "match" => (1, usize::MAX),
-            "try" => (0, 2),
-            "do" => (0, 1),
+        // A closure is a value to `if` and `match`, and is run by the others.
+        let (skip, take, runs) = match name {
+            "if" | "match" => (1, usize::MAX, false),
+            "try" => (0, 2, true),
+            "do" => (0, 1, true),
             _ => return None,
         };
         let mut outputs = Vec::new();
         for arg in call.positional_iter().skip(skip).take(take) {
-            self.branch(arg, input, depth, &mut outputs);
+            self.branch(arg, runs, input, depth, &mut outputs);
         }
         // A branch whose type is not known agrees with any: what the branches that are known
         // give is what completion offers for.
@@ -438,24 +480,36 @@ impl<'a> Flow<'a> {
         known.all(|t| t == first).then_some(first)
     }
 
-    fn branch(&self, expr: &Expression, input: Option<&Type>, depth: usize, out: &mut Vec<Type>) {
+    fn branch(
+        &self,
+        expr: &Expression,
+        runs: bool,
+        input: Option<&Type>,
+        depth: usize,
+        out: &mut Vec<Type>,
+    ) {
         match &expr.expr {
-            Expr::Block(id) | Expr::Closure(id) => {
+            Expr::Block(id) => {
                 out.extend(self.body(self.working_set.get_block(*id), input, depth));
             }
-            Expr::Keyword(kw) => self.branch(&kw.expr, input, depth, out),
+            Expr::Closure(id) if runs => {
+                out.extend(self.body(self.working_set.get_block(*id), input, depth));
+            }
+            Expr::Keyword(kw) => self.branch(&kw.expr, runs, input, depth, out),
             Expr::MatchBlock(arms) => {
                 arms.iter()
-                    .for_each(|a| self.branch(&a.body, input, depth, out));
+                    .for_each(|a| self.branch(&a.body, runs, input, depth, out));
             }
+            // What a closure held elsewhere gives is not known.
+            _ if runs => {}
             _ => out.push(self.within(expr, input, None, depth)),
         }
     }
 
-    fn body(&self, block: &Block, input: Option<&Type>, depth: usize) -> Option<Type> {
-        let last = block.pipelines.last()?;
-        let input = input.filter(|_| block.pipelines.len() == 1).cloned();
-        self.through(&last.elements, input, depth)
+    fn body(&self, block: &'a Block, input: Option<&Type>, depth: usize) -> Option<Type> {
+        let (last, before) = block.pipelines.split_last()?;
+        let input = input.filter(|_| before.is_empty()).cloned();
+        self.after(before).through(&last.elements, input, depth)
     }
 }
 
@@ -463,45 +517,120 @@ fn bind_pattern(pattern: &MatchPattern, ty: &Type, bound: &mut Vec<(VarId, Type)
     crate::parse_patterns::visit_binding_types(pattern, ty, &mut |id, t, _| bound.push((id, t)));
 }
 
-fn follows(rule: Follows, call: &Call, input: &Type) -> Option<Type> {
+/// The columns `sig` says the output of `call` has: those always there, and those its switches add.
+/// `None` where a switch is given a value (`--long=$long`) that a line being typed doesn't tell.
+fn switched_columns(sig: &Signature, call: &Call) -> Option<Vec<(String, Type)>> {
+    let switched = |flag: &str| {
+        let given = call.named_iter().rev().find(|(name, ..)| name.item == flag);
+        match given.map(|(.., value)| value.as_ref().map(|value| &value.expr)) {
+            None => Some(false),
+            Some(None) => Some(true),
+            Some(Some(Expr::Bool(on))) => Some(*on),
+            Some(Some(_)) => None,
+        }
+    };
+    let mut columns = Vec::new();
+    for column in &sig.columns {
+        if column.flag.as_deref().map_or(Some(true), switched)? {
+            columns.push((column.name.clone(), column.ty.clone()));
+        }
+    }
+    Some(columns)
+}
+
+/// What `input_output_types` gives for `input`: the output of the narrowest type it goes for, so that
+/// an `any` beside it doesn't decide, or either one where that type has several.
+fn declared_output(sig: &Signature, input: Option<&Type>) -> Option<Type> {
+    let takes = |ty: &Type| input.map_or(*ty == Type::Nothing, |input| input.is_subtype_of(ty));
+    let variants = || sig.input_output_types.iter().filter(|(ty, _)| takes(ty));
+    let narrower = |a: &Type, b: &Type| a.is_subtype_of(b) && !b.is_subtype_of(a);
+    variants()
+        .filter(|(ty, _)| !variants().any(|(other, _)| narrower(other, ty)))
+        .map(|(_, output)| output.clone())
+        .reduce(Type::union)
+}
+
+/// What `rule` makes of `input` for `call`. `declared` is what `input_output_types` gives for it.
+/// `None` where the input or the arguments don't tell.
+fn follows(rule: Follows, call: &Call, input: &Type, declared: &Type) -> Option<Type> {
+    let args: Vec<&Expression> = call
+        .arguments
+        .iter()
+        .filter_map(|arg| match arg {
+            Argument::Named(_) => None,
+            Argument::Positional(arg) | Argument::Unknown(arg) => Some(Some(arg)),
+            Argument::Spread(_) => Some(None),
+        })
+        .collect::<Option<_>>()?;
     fn members(arg: &Expression) -> Option<&[PathMember]> {
         match &arg.expr {
             Expr::CellPath(p) => Some(p.members.as_slice()),
             _ => None,
         }
     }
-    let column = |arg: &Expression| match members(arg)?.first()? {
-        PathMember::String { val, .. } => Some(val.clone()),
-        PathMember::Int { .. } => None,
+    let given = |flag: &str| call.named_iter().any(|(name, ..)| name.item == flag);
+    // The columns the arguments name. One that ignores case may be of a column written otherwise.
+    let columns = || {
+        if given("ignore-case") {
+            return None;
+        }
+        args.iter()
+            .map(|arg| match members(arg)? {
+                [
+                    PathMember::String {
+                        val,
+                        casing: Casing::Sensitive,
+                        ..
+                    },
+                ] => Some(val.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<String>>>()
     };
     match rule {
-        Follows::Row if call.positional_iter().next().is_none() => Some(row_of(input)),
-        Follows::Row | Follows::Input | Follows::Update => Some(input.clone()),
-        Follows::Insert | Follows::Upsert if !is_unknown(input) => {
-            let mut positionals = call.positional_iter();
-            let path = members(positionals.next()?)?;
-            // A value is the type it is written as; what a closure gives is not known.
-            let value = positionals
-                .next()
-                .filter(|v| !matches!(v.expr, Expr::Closure(_) | Expr::Block(_)))
-                .map_or(Type::Any, |v| v.ty.clone());
-            match input.follow_cell_path(path) {
-                Some(_) => Some(input.clone()),
-                None => input.with_cell_path(path, value),
-            }
+        Follows::Declared => None,
+        Follows::Input => {
+            (*input != Type::Nothing && input.is_subtype_of(declared)).then(|| input.clone())
         }
+        Follows::Row if args.is_empty() => Some(row_of(input)),
+        // Parts of the items, which are text.
+        Follows::Items if given("only-matching") => None,
+        Follows::Row | Follows::Items => {
+            matches!(input, Type::List(_) | Type::Table(_)).then(|| input.clone())
+        }
+        Follows::Set if is_unknown(input) => None,
+        Follows::Set => {
+            let [path, value] = args[..] else {
+                return None;
+            };
+            // A value is the type it is written as; what a closure gives is not known.
+            let value = match value.expr {
+                Expr::Closure(_) | Expr::Block(_) => Type::Any,
+                _ => value.ty.clone(),
+            };
+            input.with_cell_path(members(path)?, value)
+        }
+        // Null is replaced.
+        Follows::Fill if *input == Type::Nothing => None,
+        Follows::Fill => args.iter().skip(1).try_fold(input.clone(), |ty, path| {
+            let path = members(path)?;
+            match ty.follow_cell_path(path).is_some() {
+                true => Some(ty),
+                // Rows that have the column already keep what is in it.
+                false => ty.with_cell_path(path, Type::Any),
+            }
+        }),
         Follows::Enumerate => Some(Type::Table(
             [("index", Type::Int), ("item", row_of(input))].into(),
         )),
         Follows::Select | Follows::Reject => {
-            let names: Vec<String> = call.positional_iter().map(column).collect::<Option<_>>()?;
-            with_columns(input, &names, matches!(rule, Follows::Select))
+            with_columns(input, &columns()?, rule == Follows::Select)
         }
         Follows::Rename => renamed(input, call),
-        Follows::Get => input
-            .follow_cell_path(members(call.positional_iter().next()?)?)
-            .map(|t| t.into_owned()),
-        _ => None,
+        Follows::Get => {
+            let [path] = args[..] else { return None };
+            Some(input.follow_cell_path(members(path)?)?.into_owned())
+        }
     }
 }
 

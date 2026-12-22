@@ -19,12 +19,13 @@ mod signature_help;
 mod startup_context;
 mod status_line;
 mod syntax_highlight;
+mod syntax_layout;
 mod util;
 mod validation;
 
 pub use commands::add_cli_context;
 pub use completions::{
-    CompletionEngine, Detail, NuCompleter, Origin, SemanticSuggestion, SuggestionKind,
+    CompletionEngine, Detail, Loaded, NuCompleter, Origin, SemanticSuggestion, SuggestionKind,
     completion_source_is_active, preview_path, quote, rank,
 };
 pub use config_files::{

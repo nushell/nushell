@@ -471,9 +471,11 @@ fn what_is_left_to_give_is_offered(#[case] line: &str, #[case] offers: &[&str]) 
     "extern 'iptables -⌶",
     &["--append", "--match", "--protocol", "--table", "-A", "-m", "-p", "-t"]
 )]
+#[case::a_flag_of_a_custom_command("extern \"custom -⌶", &["--help", "-x"])]
 fn the_grammar_is_completed_as_it_is_written(#[case] line: &str, #[case] offers: &[&str]) {
     shell(&format!(
-        "{SSH}\n{GIT}\n{IPTABLES}\nconst modes = [[name kind]; [fast 'very quick'] [slow careful]]"
+        "{SSH}\n{GIT}\n{IPTABLES}\ndef custom [-x] {{}}
+         const modes = [[name kind]; [fast 'very quick'] [slow careful]]"
     ))
     .at(line)
     .offers(offers);

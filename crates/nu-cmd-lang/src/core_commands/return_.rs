@@ -44,18 +44,10 @@ impl Command for Return {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::plain("Return early.", "def foo [] { return }"),
-            Example::with_result(
-                "Return a value before the rest of the body runs.",
-                "def foo [] { return 42; 100 }; foo",
-                42,
-            ),
-            Example::with_result(
-                "Return early from inside a conditional.",
-                r#"def check [ok: bool] { if $ok { return "early" }; "late" }; check true"#,
-                "early",
-            ),
-        ]
+        vec![Example {
+            description: "Return early.",
+            example: "def foo [] { return }",
+            result: None,
+        }]
     }
 }

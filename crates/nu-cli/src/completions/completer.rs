@@ -1,6 +1,7 @@
 use super::{
     custom_completions::{DeclaredInputs, UserCompletion, completer_input},
-    on_demand::{OnDemand, Wait, with_modules},
+    on_demand::{Loaded, Loader, OnDemand, Wait},
+    quote::unquote,
     taking,
 };
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
         command_completions::{self, executable_files, run_name},
         condition, declared,
         delegation::{self, Delegation},
-        tables::{TableRequest, table_cache},
+        tables::{FOREGROUND, RUN_LIMIT, TableRequest, table_cache},
         trace::Trace,
         usage::{HistoryReader, UsageIndex},
     },
@@ -45,11 +46,12 @@ use std::{
     collections::HashSet,
     ops::{ControlFlow, Range},
     rc::Rc,
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, mpsc},
+    time::Duration,
 };
 
 const STREAMED: usize = 4;
-const STREAM_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+const STREAM_SLICE: Duration = Duration::from_millis(50);
 const MAX_ALIAS_DEPTH: usize = 16;
 
 /// Suggestions (each carrying its [`Detail`] via [`Suggestion::data`]) and any source notice.
@@ -181,17 +183,15 @@ fn leave_out_what_is_written(
                 .filter(|a| {
                     matches!(a, Argument::Positional(_) | Argument::Unknown(_)) && before(a.span())
                 })
-                .map(|a| {
-                    span_str(ws, a.span())
-                        .trim_matches(['\'', '"', '`'])
-                        .to_owned()
-                })
+                .map(|a| unquote(&span_str(ws, a.span())).into_owned())
                 .collect();
             let token = to_reedline_span(site.span, offset);
             // Both as they are written: an offer is spelled for the parser, quoted as need be.
-            let written = |value: &str| value.trim_matches(['\'', '"', '`']).to_owned();
             found.retain(|i| {
-                i.suggestion.span != token || !given.contains(&written(&i.suggestion.value))
+                i.suggestion.span != token
+                    || !given
+                        .iter()
+                        .any(|word| *word == unquote(&i.suggestion.value))
             });
         }
         SiteKind::Call {
@@ -244,13 +244,18 @@ fn descent_expression<'a>(
     })
 }
 
-fn after_pipe(block: &Block, ws: &StateWorkingSet, cursor: usize, flow: &Flow) -> Option<Type> {
+fn after_pipe<'a>(
+    block: &'a Block,
+    ws: &StateWorkingSet,
+    cursor: usize,
+    flow: &Flow<'a>,
+) -> Option<Type> {
     let pipeline = block.pipelines.last()?;
     let end = pipeline.elements.last()?.expr.span.end;
     (ws.get_span_contents(Span::new(end, cursor.max(end)))
         .trim_ascii()
         == b"|")
-        .then(|| flow.flowing_into(&pipeline.elements, pipeline.elements.len()))
+        .then(|| flow.flowing_into(&block.pipelines, pipeline.elements.len()))
         .flatten()
 }
 
@@ -927,42 +932,46 @@ impl Notice {
     }
 }
 
-/// Completions for one commandline against borrowed state.
+/// Completions for one commandline against borrowed state. What completes a part of the line
+/// differently (another machine's, in another directory) is a clone that differs in that.
+#[derive(Clone)]
 pub struct CompletionEngine<'a> {
-    engine_state: &'a EngineState,
-    stack: Arc<Stack>,
-    options: CompletionOptions,
-    delegation: Option<Arc<Delegation>>,
-    usage: Option<Arc<UsageIndex>>,
-    cache: CacheView,
+    pub(crate) engine_state: &'a EngineState,
+    pub(crate) stack: Arc<Stack>,
+    pub(crate) options: CompletionOptions,
+    pub(crate) delegation: Option<Arc<Delegation>>,
+    pub(crate) usage: Option<Arc<UsageIndex>>,
+    pub(crate) cache: CacheView,
     parse_cache: Option<LineParseCache>,
-    trace: Option<Trace>,
-    notice: Notice,
-    include_blocked: bool,
+    pub(crate) trace: Option<Trace>,
+    pub(crate) notice: Notice,
+    pub(crate) include_blocked: bool,
+    /// The request of the session's table cache that all the sources of the line are run for.
+    pub(crate) asking: Rc<TableRequest>,
+    /// How long the first answer waits for those sources.
+    patience: Duration,
 }
 
-/// One question asked of the completer: the parse the line is read in, the session, the line,
-/// and what answers it. Every source asked for it reads the same request.
+/// One question asked of the engine: the line, and the parse it is read in. Every source asked
+/// for it reads the same request, and the engine through it.
 #[derive(Clone, Copy)]
 pub(crate) struct Request<'a> {
+    pub engine: &'a CompletionEngine<'a>,
     pub working_set: &'a StateWorkingSet<'a>,
-    pub stack: &'a Stack,
-    pub options: &'a CompletionOptions,
     /// Where the line starts in the parse's spans.
     pub offset: usize,
     /// The line up to the cursor.
     pub buffer: &'a str,
     /// The line after the cursor.
     pub after: &'a str,
-    pub delegation: Option<&'a Delegation>,
-    pub usage: Option<&'a Arc<UsageIndex>>,
-    pub cache: &'a CacheView,
-    /// The request of the session's table cache that sources are run for, which waits for
-    /// them; without one, each source is fetched as a request of its own.
-    pub tables: Option<&'a TableRequest>,
-    pub trace: Option<&'a Trace>,
-    pub notice: &'a Notice,
-    pub include_blocked: bool,
+}
+
+impl<'a> std::ops::Deref for Request<'a> {
+    type Target = CompletionEngine<'a>;
+
+    fn deref(&self) -> &CompletionEngine<'a> {
+        self.engine
+    }
 }
 
 impl<'a> Request<'a> {
@@ -1003,6 +1012,15 @@ impl<'a> std::ops::Deref for Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    /// An offer of `value`, a `kind`, in place of the word that is completed.
+    pub(crate) fn offer(
+        &self,
+        value: impl Into<String>,
+        kind: SuggestionKind,
+    ) -> SemanticSuggestion {
+        SemanticSuggestion::new(value, kind, to_reedline_span(self.span, self.offset))
+    }
+
     pub(crate) fn prefix_str(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(self.prefix)
     }
@@ -1091,7 +1109,7 @@ fn merge_new(found: &mut Vec<SemanticSuggestion>, more: Vec<SemanticSuggestion>,
             .iter()
             .any(|k| k.suggestion.value.trim_end() == new.suggestion.value.trim_end())
         {
-            if let Some(trace) = ctx.trace {
+            if let Some(trace) = &ctx.trace {
                 trace.dropped(
                     new.detail.source.as_deref(),
                     new.suggestion.value,
@@ -1115,8 +1133,11 @@ fn configured_options(config: &Config) -> CompletionOptions {
 }
 
 impl<'engine> CompletionEngine<'engine> {
-    pub fn new(engine_state: &'engine EngineState, stack: &Stack) -> Self {
-        Self::isolated(engine_state, Arc::new(stack.clone()), false)
+    /// An engine for one line, which `loaded` has the completion modules of. Its first answer
+    /// waits as long as a prompt does for the sources it runs, and
+    /// [as long as they run](Self::patient) for a script.
+    pub fn new(loaded: &'engine Loaded, stack: &Stack) -> Self {
+        Self::isolated(loaded, Arc::new(stack.clone()), false)
     }
 
     fn isolated(
@@ -1137,7 +1158,31 @@ impl<'engine> CompletionEngine<'engine> {
             trace: None,
             notice: Notice::default(),
             include_blocked: false,
+            asking: Rc::new(table_cache(engine_state).begin_request(RequestKind::Script)),
+            patience: FOREGROUND,
         }
+    }
+
+    /// Answer the line editor, whose question takes the place of its question before: the runs
+    /// that only that one wanted are stopped.
+    #[must_use]
+    fn for_editor(mut self) -> Self {
+        self.asking = Rc::new(table_cache(self.engine_state).begin_request(RequestKind::Editor));
+        self
+    }
+
+    /// Wait for slow sources until they are stopped, for a script that asked for the answer and
+    /// is not typing on.
+    #[must_use]
+    pub(crate) fn patient(mut self) -> Self {
+        self.patience = RUN_LIMIT;
+        self
+    }
+
+    /// What `answer` says once the sources it asks have ended, or patience did, and how many
+    /// runs had ended by then.
+    pub(crate) fn settled<T>(&self, answer: impl FnMut() -> T) -> (u64, T) {
+        self.asking.settled(self.patience, answer)
     }
 
     #[must_use]
@@ -1167,16 +1212,8 @@ impl<'engine> CompletionEngine<'engine> {
 
     pub(crate) fn delegated(ctx: &Context<'engine>, delegation: Delegation) -> Self {
         Self {
-            engine_state: ctx.working_set.permanent_state,
-            stack: Arc::new(ctx.stack.clone()),
-            options: ctx.options.clone(),
             delegation: Some(Arc::new(delegation)),
-            usage: ctx.usage.cloned(),
-            cache: ctx.cache.clone(),
-            parse_cache: None,
-            trace: ctx.trace.cloned(),
-            notice: ctx.notice.clone(),
-            include_blocked: ctx.include_blocked,
+            ..ctx.engine.clone()
         }
     }
 
@@ -1184,6 +1221,11 @@ impl<'engine> CompletionEngine<'engine> {
     pub fn with_blocked_items(mut self, include_blocked: bool) -> Self {
         self.include_blocked = include_blocked;
         self
+    }
+
+    /// Whether the line is one that another machine runs.
+    fn is_remote(&self) -> bool {
+        (self.delegation.as_deref()).is_some_and(Delegation::is_remote)
     }
 
     fn external_completer(&self) -> Option<Closure> {
@@ -1195,22 +1237,16 @@ impl<'engine> CompletionEngine<'engine> {
             .clone()
     }
 
-    /// The suggestions for `line` completed as a command line of its own, with the sources it
-    /// runs run for `asking`, the request of the line it is part of.
+    /// The suggestions for `line` completed as a command line of its own.
     pub(crate) fn complete_program_line(
         &self,
         line: &str,
         untyped: &str,
         from: usize,
-        asking: Option<&TableRequest>,
     ) -> Vec<SemanticSuggestion> {
         let mut ws = StateWorkingSet::new(self.engine_state);
-        let remote = self
-            .delegation
-            .as_deref()
-            .is_some_and(Delegation::is_remote);
         let force_prog = !line.starts_with(['^', '%'])
-            && (remote
+            && (self.is_remote()
                 || line
                     .split_once(char::is_whitespace)
                     .is_none_or(|(h, _)| delegation::names_builtin(&ws, h)));
@@ -1219,10 +1255,7 @@ impl<'engine> CompletionEngine<'engine> {
         let cursor = prog.len() + line.len();
         let offset = ws.next_span_start();
         let block = parse(&mut ws, Some("completer"), text.as_bytes(), false);
-        let request = Request {
-            tables: asking,
-            ..self.request(&ws, &text[..cursor], offset)
-        };
+        let request = self.request(&ws, &text[..cursor], offset);
         let mut found = self.fetch_completions_by_block(block, request.context(), &text);
         let remap = |at: usize| at.saturating_sub(prog.len()).saturating_add(from);
         for item in &mut found {
@@ -1232,8 +1265,8 @@ impl<'engine> CompletionEngine<'engine> {
         found
     }
 
-    fn answer(&self, query: &CompletionQuery, asking: &TableRequest) -> Answer {
-        let found = self.finished(query, Some(asking));
+    fn answer(&self, query: &CompletionQuery) -> Answer {
+        let found = self.finished(query);
         let line = format!("{}{}", query.typed(), query.after);
         let config = self.stack.get_config(self.engine_state);
         let kinds = Kinds::new(&config);
@@ -1258,58 +1291,19 @@ impl<'engine> CompletionEngine<'engine> {
         }
     }
 
-    fn settled_answer(&self, request: &TableRequest, query: &CompletionQuery) -> (u64, Answer) {
-        let cache = table_cache(self.engine_state);
-        let mut seen = cache.runs_finished();
-        let (mut answer, mut kicked) = super::host::kickoff(|| self.answer(query, request));
-        if kicked.is_empty() {
-            return (seen, answer);
-        }
-        request.cancel_unwanted();
-        let deadline =
-            nu_utils::time::Instant::now() + super::host::budget(super::tables::FOREGROUND);
-        let mut waited = Vec::new();
-        while !kicked.is_empty() {
-            waited.extend(kicked.iter().cloned());
-            let remaining = deadline.saturating_duration_since(nu_utils::time::Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let _ = request.wait_for_all(&kicked, remaining);
-            seen = cache.runs_finished();
-            let (next_answer, next_kicked) = super::host::kickoff(|| self.answer(query, request));
-            answer = next_answer;
-            kicked = next_kicked
-                .into_iter()
-                .filter(|key| !waited.contains(key))
-                .collect();
-        }
-        (seen, answer)
-    }
-
-    fn answer_once(&self, query: &CompletionQuery, kind: RequestKind) -> Answer {
-        let request = table_cache(self.engine_state).begin_request(kind);
-        self.settled_answer(&request, query).1
-    }
-
     fn answer_streaming(
         &self,
         query: &CompletionQuery,
-        kind: RequestKind,
-        slice: std::time::Duration,
+        slice: Duration,
         mut answered: impl FnMut(Answer, bool) -> bool,
         superseded: impl Fn() -> bool,
     ) {
-        let cache = table_cache(self.engine_state);
-        let request = cache.begin_request(kind);
-        let (mut seen, mut answer) = self.settled_answer(&request, query);
-        let mut streamed = 0;
-        loop {
+        let request = &self.asking;
+        let (mut seen, mut answer) = self.settled(|| self.answer(query));
+        for streamed in 0.. {
             request.cancel_unwanted();
-            // A run that has finished since the answer was read changes the answer as much as
-            // one that is still to finish: the answer was read while it ran.
-            let owed = request.owes() || cache.runs_finished() != seen;
-            let more = (kind == RequestKind::Script || streamed < STREAMED) && owed;
+            let more = (request.kind == RequestKind::Script || streamed < STREAMED)
+                && !request.is_over(seen);
             if !answered(answer, more) || !more {
                 return;
             }
@@ -1317,20 +1311,12 @@ impl<'engine> CompletionEngine<'engine> {
                 if superseded() {
                     return;
                 }
-                if !request.owes() {
-                    answered(
-                        super::host::kickoff(|| self.answer(query, &request)).0,
-                        false,
-                    );
-                    return;
-                }
             }
             if superseded() {
                 return;
             }
-            seen = cache.runs_finished();
-            streamed += 1;
-            answer = super::host::kickoff(|| self.answer(query, &request)).0;
+            seen = request.runs_ended();
+            answer = self.answer(query);
         }
     }
 
@@ -1357,14 +1343,13 @@ impl<'engine> CompletionEngine<'engine> {
         f(&ws, sliced, offset, block)
     }
 
-    /// The suggestions for `query`, with the sources run for `asking` (or for a request of their
-    /// own).
-    fn complete_query(
-        &self,
-        query: &CompletionQuery,
-        asking: Option<&TableRequest>,
-    ) -> Vec<SemanticSuggestion> {
+    /// The suggestions for `query` with what its sources gave so far. An answer made again starts
+    /// over in what it says beside them.
+    fn complete_query(&self, query: &CompletionQuery) -> Vec<SemanticSuggestion> {
         self.notice.take();
+        if let Some(trace) = &self.trace {
+            trace.restart();
+        }
         let after = if query.at_end { "" } else { &*query.after };
         let mut found = self.with_parsed_prefix(
             query.typed(),
@@ -1373,7 +1358,6 @@ impl<'engine> CompletionEngine<'engine> {
             |ws, s, off, b| {
                 let request = Request {
                     after,
-                    tables: asking,
                     ..self.request(ws, s, off)
                 };
                 self.fetch_completions_by_block(b, request.context(), s)
@@ -1388,7 +1372,8 @@ impl<'engine> CompletionEngine<'engine> {
     }
 
     pub fn fetch_completions_at(&self, line: &str, position: usize) -> Vec<SemanticSuggestion> {
-        self.complete_query(&CompletionQuery::new(line, position), None)
+        let query = CompletionQuery::new(line, position);
+        self.settled(|| self.complete_query(&query)).1
     }
 
     pub(crate) fn fetch_completions_for_editor(
@@ -1396,15 +1381,12 @@ impl<'engine> CompletionEngine<'engine> {
         line: &str,
         position: usize,
     ) -> Vec<SemanticSuggestion> {
-        self.finished(&CompletionQuery::new(line, position), None)
+        let query = CompletionQuery::new(line, position);
+        self.settled(|| self.finished(&query)).1
     }
 
-    fn finished(
-        &self,
-        query: &CompletionQuery,
-        asking: Option<&TableRequest>,
-    ) -> Vec<SemanticSuggestion> {
-        let mut found = self.complete_query(query, asking);
+    fn finished(&self, query: &CompletionQuery) -> Vec<SemanticSuggestion> {
+        let mut found = self.complete_query(query);
         command_completions::fold_renames(&mut found, &StateWorkingSet::new(self.engine_state));
         if self.stack.get_config(self.engine_state).completions.opening {
             query.open_closures(&mut found, self.engine_state);
@@ -1482,26 +1464,21 @@ impl<'engine> CompletionEngine<'engine> {
         }
         let mut defined = self.engine_state.clone();
         let query = CompletionQuery::in_file(contents, position);
-        match defined.merge_delta(delta) {
-            Ok(()) => self.over(&defined).complete_query(&query, None),
-            Err(_) => self.complete_query(&query, None),
-        }
+        let merged = defined.merge_delta(delta).is_ok();
+        let engine = if merged { &self.over(&defined) } else { self };
+        engine.settled(|| engine.complete_query(&query)).1
     }
 
     /// This engine over another state: one that defines more than the one it was made for.
-    fn over<'other>(&self, engine_state: &'other EngineState) -> CompletionEngine<'other> {
+    fn over<'other>(&self, engine_state: &'other EngineState) -> CompletionEngine<'other>
+    where
+        'engine: 'other,
+    {
         CompletionEngine {
             engine_state,
-            stack: Arc::clone(&self.stack),
-            options: self.options.clone(),
-            delegation: self.delegation.clone(),
-            usage: self.usage.clone(),
-            cache: self.cache.clone(),
             // What is kept of a line is of the line as the state it was read in reads it.
             parse_cache: None,
-            trace: self.trace.clone(),
-            notice: self.notice.clone(),
-            include_blocked: self.include_blocked,
+            ..self.clone()
         }
     }
 
@@ -1536,7 +1513,7 @@ impl<'engine> CompletionEngine<'engine> {
                 let mut found = eng.dispatch_completion_site(shorter, ctx);
                 found.retain(|c| {
                     let is_cmd = matches!(c.detail.kind, Some(SuggestionKind::Command(..)));
-                    if let (true, Some(trace)) = (is_cmd, ctx.trace) {
+                    if let (true, Some(trace)) = (is_cmd, &ctx.trace) {
                         trace.dropped(
                             c.detail.source.as_deref(),
                             c.suggestion.value.clone(),
@@ -1594,7 +1571,7 @@ impl<'engine> CompletionEngine<'engine> {
         context: Context<'a>,
     ) -> Vec<SemanticSuggestion> {
         let context = context.at_site(site);
-        if let Some(trace) = context.trace {
+        if let Some(trace) = &context.trace {
             trace.reading(site, &context);
         }
         match &site.kind {
@@ -1680,7 +1657,7 @@ impl<'engine> CompletionEngine<'engine> {
             || executable_files(context)
                 .iter()
                 .any(|(name, _)| name == prog || run_name(name) == prog)
-            || crate::repl::editor_is_resolved(self.engine_state, context.stack, prog);
+            || crate::repl::editor_is_resolved(self.engine_state, &context.stack, prog);
         if known || head.span.start >= head.span.end {
             return None;
         }
@@ -1714,20 +1691,13 @@ impl<'engine> CompletionEngine<'engine> {
         atoms: &[nu_completion::Atom<'_>],
         hole: usize,
         typed_in_hole: usize,
-    ) -> Option<(nu_completion::Answer, bool)> {
-        let world = if context.delegation.is_some_and(Delegation::is_remote) {
+    ) -> Option<nu_completion::Answer> {
+        let world = if context.is_remote() {
             nu_completion::World::Named("remote".into())
         } else {
             nu_completion::World::Local
         };
-        declared::answer_atoms_in_world(
-            self.engine_state,
-            context,
-            &world,
-            atoms,
-            hole,
-            typed_in_hole,
-        )
+        declared::answer_atoms_in_world(context, &world, atoms, hole, typed_in_hole)
     }
 
     fn dispatch_external_arg(
@@ -1753,18 +1723,10 @@ impl<'engine> CompletionEngine<'engine> {
         if let Some(first) = atoms.first_mut() {
             first.text = Some(prog_raw.as_str());
         }
-        let try_declared = |ans: &nu_completion::Answer| {
-            declared::suggestions_from_answer(ans, context, &prog_raw, hole)
-        };
-        let mut shipped = None;
-        if let Some((ans, is_user)) = self.answer_declared_atoms(context, &atoms, hole, typed) {
-            if is_user || declared::has_delegation(&ans) {
-                if let Some(found) = try_declared(&ans) {
-                    return found;
-                }
-            } else {
-                shipped = Some(ans);
-            }
+        if let Some(ans) = self.answer_declared_atoms(context, &atoms, hole, typed)
+            && let Some(found) = declared::suggestions_from_answer(&ans, context, &prog_raw, hole)
+        {
+            return found;
         }
 
         let resolved_head = match &head.expr {
@@ -1791,14 +1753,7 @@ impl<'engine> CompletionEngine<'engine> {
         {
             return vec![meant];
         }
-        let ext_comp = self
-            .external_completer()
-            .filter(|_| !context.delegation.is_some_and(Delegation::is_remote));
-        if ext_comp.is_none()
-            && let Some(found) = shipped.as_ref().and_then(try_declared)
-        {
-            return found;
-        }
+        let ext_comp = self.external_completer().filter(|_| !context.is_remote());
 
         // A program that is run as one is still the program an `extern` declares, and what the
         // declaration names to complete all of it completes it.
@@ -1878,8 +1833,8 @@ impl<'engine> CompletionEngine<'engine> {
             if !is_exec {
                 with_trailing_words(&mut atoms, hole, site, context);
             }
-            if let Some((ans, is_user)) = self.answer_declared_atoms(context, &atoms, hole, typed)
-                && ((is_exec && declared::has_delegation(&ans)) || (!is_exec && is_user))
+            if let Some(ans) = self.answer_declared_atoms(context, &atoms, hole, typed)
+                && (!is_exec || declared::has_delegation(&ans))
                 && let Some(mut declared_found) =
                     declared::suggestions_from_answer(&ans, context, decl.name(), hole)
             {
@@ -1997,7 +1952,7 @@ impl<'engine> CompletionEngine<'engine> {
         let mut site = Self::read_site(&cursor, ws, at);
 
         let eval_var = |head: &Expression, tail: &[PathMember]| {
-            super::cell_path_completions::eval_cell_path(ws, context.stack, head, tail, head.span)
+            super::cell_path_completions::eval_cell_path(ws, &context.stack, head, tail, head.span)
                 .ok()
                 .map(|v| piped::sampled_type(&v))
         };
@@ -2026,9 +1981,9 @@ impl<'engine> CompletionEngine<'engine> {
         site.prior = own.and_then(|idx| site.nests[idx].prior.or(site.nests[idx].feed));
         site.feed = own.and_then(|idx| site.nests[idx].feed);
 
-        let (rows, head_src) = Self::resolve_head_flow(&site, ws);
+        let (rows, head_src) = Self::resolve_head_flow(&site, ws, &flow);
         site.rows = rows;
-        if site.condition_operand.is_some() || head_src.is_some() {
+        if site.condition_operand.is_some() || site.rows.is_some() || head_src.is_some() {
             site.prior = head_src.as_ref().map(|s| s.span);
             site.feed = head_src.and_then(|s| s.feed);
         }
@@ -2178,9 +2133,10 @@ impl<'engine> CompletionEngine<'engine> {
             .collect()
     }
 
-    fn resolve_head_flow(
-        site: &CompletionSite,
+    fn resolve_head_flow<'a>(
+        site: &CompletionSite<'a>,
         ws: &StateWorkingSet,
+        flow: &Flow<'a>,
     ) -> (Option<Type>, Option<piped::Source>) {
         let resolve = |head: &OperandHead| match head {
             OperandHead::Var(id) => Some(*id),
@@ -2223,6 +2179,7 @@ impl<'engine> CompletionEngine<'engine> {
             .into_iter()
             .flatten()
             .find_map(|id| piped::rows_named(ws, &site.nests, id))
+            .or_else(|| flow.within_nests(&site.nests).held(var_id, piped::BODIES))
             .filter(|r| !piped::is_unknown(r))
             .map(|rows| {
                 let in_where = site.nests.iter().any(|nest| {
@@ -2431,19 +2388,19 @@ impl<'engine> CompletionEngine<'engine> {
         offset: usize,
     ) -> Request<'a> {
         Request {
+            engine: self,
             working_set,
-            stack: self.stack.as_ref(),
-            options: &self.options,
             offset,
             buffer: text,
             after: "",
-            delegation: self.delegation.as_deref(),
-            usage: self.usage.as_ref(),
-            cache: &self.cache,
-            tables: None,
-            trace: self.trace.as_ref(),
-            notice: &self.notice,
-            include_blocked: self.include_blocked,
+        }
+    }
+
+    /// What `request` asks, asked of this engine.
+    pub(crate) fn asked<'a>(&'a self, request: &Request<'a>) -> Request<'a> {
+        Request {
+            engine: self,
+            ..*request
         }
     }
 
@@ -2455,21 +2412,10 @@ impl<'engine> CompletionEngine<'engine> {
 }
 
 pub struct NuCompleter {
-    /// The engine state given, which the completion modules a line names are loaded over.
-    base: Arc<EngineState>,
-    /// Where those modules come from.
-    on_demand: Option<Arc<OnDemand>>,
-    /// The engine state of the line last completed: `base`, with the modules it names.
-    engine_state: Arc<EngineState>,
-    /// The engine state of the completions that leave the terminal to the line editor, which
-    /// shows what they print above the prompt. It is made the first time one runs.
-    routed: OnceLock<Arc<EngineState>>,
-    stack: Arc<Stack>,
+    asker: Asker,
     cache: CompletionCache,
-    view: CacheView,
     history: Option<HistoryReader>,
     learned: bool,
-    parse_cache: Option<LineParseCache>,
     /// The line editor's wake: with it the worker wakes the editor for each answer, and the
     /// editor sleeps instead of asking on a timer.
     wake: Option<Wake>,
@@ -2478,8 +2424,39 @@ pub struct NuCompleter {
     shown: Option<(CompletionOrigin, Suggestions)>,
     ready: Option<Answered>,
     picked: Option<(CompletionQuery, Suggestions)>,
-    include_blocked: bool,
     terminal_taken: TerminalTaken,
+}
+
+/// What makes the engine of each line the editor asks about: the completer has one for the
+/// questions it answers itself, and its worker another.
+#[derive(Clone)]
+struct Asker {
+    /// The engine state of the line last completed, with the modules it names.
+    loader: Loader,
+    stack: Arc<Stack>,
+    view: CacheView,
+    parse_cache: Option<LineParseCache>,
+    include_blocked: bool,
+}
+
+impl Asker {
+    /// An engine for the line last loaded: one that leaves the terminal to the line editor where
+    /// `suppress_stdin`, and otherwise one that an `@interactive` completer can take it in.
+    fn engine(&self, suppress_stdin: bool, usage: Option<Arc<UsageIndex>>) -> CompletionEngine<'_> {
+        let loaded = &self.loader.loaded;
+        let engine_state = if suppress_stdin {
+            loaded.routed()
+        } else {
+            loaded
+        };
+        CompletionEngine {
+            usage,
+            cache: self.view.clone(),
+            parse_cache: self.parse_cache.clone(),
+            include_blocked: self.include_blocked,
+            ..CompletionEngine::isolated(engine_state, Arc::clone(&self.stack), suppress_stdin)
+        }
+    }
 }
 
 type Answered = (CompletionQuery, Suggestions, bool);
@@ -2495,32 +2472,9 @@ struct Worker {
     pending: Option<CompletionQuery>,
 }
 
-fn build_worker_engine<'a>(
-    engine_state: &'a EngineState,
-    stack: Arc<Stack>,
-    usage: Option<Arc<UsageIndex>>,
-    cache: CacheView,
-    parse_cache: Option<LineParseCache>,
-    include_blocked: bool,
-    suppress_stdin: bool,
-) -> CompletionEngine<'a> {
-    let mut engine = CompletionEngine::isolated(engine_state, stack, suppress_stdin);
-    engine.usage = usage;
-    engine.cache = cache;
-    engine.parse_cache = parse_cache;
-    engine.include_blocked = include_blocked;
-    engine
-}
-
-/// `engine_state`, for completions that leave the terminal to the line editor.
-fn routed(engine_state: &EngineState) -> Arc<EngineState> {
-    let mut engine_state = engine_state.clone();
-    engine_state.set_editor_owned_output(true);
-    Arc::new(engine_state)
-}
-
-fn is_decl(engine_state: Arc<EngineState>) -> impl Fn(&str) -> bool {
-    move |name| engine_state.find_decl(name.as_bytes(), &[]).is_some()
+fn is_decl(loaded: &Loaded) -> impl Fn(&str) -> bool + use<> {
+    let loaded = loaded.clone();
+    move |name| loaded.find_decl(name.as_bytes(), &[]).is_some()
 }
 
 impl NuCompleter {
@@ -2537,22 +2491,21 @@ impl NuCompleter {
         let answers = stack.get_config(&engine_state).completions.cache.answers;
         cache.set_capacity(answers.try_into().unwrap_or(0));
         Self {
+            asker: Asker {
+                loader: Loader::new(engine_state, None),
+                stack,
+                view: CacheView::new(cache.clone(), env),
+                parse_cache: None,
+                include_blocked: false,
+            },
             history: None,
-            base: Arc::clone(&engine_state),
-            on_demand: None,
-            engine_state,
-            routed: OnceLock::new(),
-            stack,
-            view: CacheView::new(cache.clone(), env),
             cache,
             learned: false,
-            parse_cache: None,
             wake: None,
             worker: None,
             shown: None,
             ready: None,
             picked: None,
-            include_blocked: false,
             terminal_taken: TerminalTaken::default(),
         }
     }
@@ -2567,17 +2520,8 @@ impl NuCompleter {
     /// Complete each line with the completion modules it names, from `on_demand`.
     #[must_use]
     pub(crate) fn loading_on_demand(mut self, on_demand: Arc<OnDemand>) -> Self {
-        self.on_demand = Some(on_demand);
+        self.asker.loader.on_demand = Some(on_demand);
         self
-    }
-
-    /// Have the modules that `line` names loaded, waiting for them where `wait` says.
-    fn load_for(&mut self, line: &str, wait: Wait) {
-        let loaded = with_modules(self.on_demand.as_ref(), &self.base, line, wait);
-        if !Arc::ptr_eq(&loaded, &self.engine_state) {
-            self.engine_state = loaded;
-            self.routed = OnceLock::new();
-        }
     }
 
     /// Wake the line editor, through its [`Reedline::wake`](reedline::Reedline::wake), whenever
@@ -2590,13 +2534,13 @@ impl NuCompleter {
 
     #[must_use]
     pub fn share_parse_of(mut self, highlighter: &NuHighlighter) -> Self {
-        self.parse_cache = Some(highlighter.parse_cache());
+        self.asker.parse_cache = Some(highlighter.parse_cache());
         self
     }
 
     #[must_use]
     pub(crate) fn with_parse_cache(mut self, cache: LineParseCache) -> Self {
-        self.parse_cache = Some(cache);
+        self.asker.parse_cache = Some(cache);
         self
     }
 
@@ -2608,49 +2552,31 @@ impl NuCompleter {
 
     #[must_use]
     pub fn with_blocked_items(mut self, include_blocked: bool) -> Self {
-        self.include_blocked = include_blocked;
+        self.asker.include_blocked = include_blocked;
         self
     }
 
     pub fn learn_usage(&mut self, history: &dyn reedline::History) {
         self.learned = true;
         self.cache
-            .learn_usage_from(history, is_decl(Arc::clone(&self.engine_state)));
+            .learn_usage_from(history, is_decl(&self.asker.loader.loaded));
     }
 
-    /// The engine state of the completions that leave the terminal to the line editor.
-    fn routed(&self) -> &Arc<EngineState> {
-        self.routed.get_or_init(|| routed(&self.engine_state))
-    }
-
-    /// An engine for one question: one that leaves the terminal to the line editor where
-    /// `suppress_stdin`, and otherwise one that an `@interactive` completer can take it in.
     fn engine(&self, suppress_stdin: bool) -> CompletionEngine<'_> {
-        let engine_state = if suppress_stdin {
-            self.routed()
-        } else {
-            &self.engine_state
-        };
-        build_worker_engine(
-            engine_state,
-            Arc::clone(&self.stack),
-            self.cache.usage(),
-            self.view.clone(),
-            self.parse_cache.clone(),
-            self.include_blocked,
-            suppress_stdin,
-        )
+        self.asker.engine(suppress_stdin, self.cache.usage())
+    }
+
+    /// The one answer to a question of the line editor that is answered on its own thread, with
+    /// the terminal.
+    fn answer_here(&self, query: &CompletionQuery) -> Suggestions {
+        let engine = self.engine(false).for_editor();
+        engine.settled(|| engine.answer(query)).1.items
     }
 
     fn spawn_worker(&self) -> Option<Worker> {
         let (requests, request_rx) = mpsc::channel::<Question>();
         let (answer_tx, answers) = mpsc::channel();
-        // The engine state each line is completed with, and the same routed to the editor.
-        let mut engine_state = (Arc::clone(&self.engine_state), Arc::clone(self.routed()));
-        let (base, on_demand) = (Arc::clone(&self.base), self.on_demand.clone());
-        let stack = Arc::clone(&self.stack);
-        let (view, parse_cache) = (self.view.clone(), self.parse_cache.clone());
-        let (include_blocked, wake) = (self.include_blocked, self.wake.clone());
+        let (mut asker, wake) = (self.asker.clone(), self.wake.clone());
         std::thread::Builder::new()
             .name("completion worker".into())
             .stack_size(super::EVALUATION_STACK_SIZE)
@@ -2662,23 +2588,10 @@ impl NuCompleter {
                     }
                     let (query, usage, running) = request;
                     let mut running = Some(running);
-                    let loaded = with_modules(on_demand.as_ref(), &base, query.typed(), Wait::Yes);
-                    if !Arc::ptr_eq(&loaded, &engine_state.0) {
-                        engine_state = (Arc::clone(&loaded), routed(&loaded));
-                    }
-                    let engine = build_worker_engine(
-                        &engine_state.1,
-                        Arc::clone(&stack),
-                        usage,
-                        view.clone(),
-                        parse_cache.clone(),
-                        include_blocked,
-                        true,
-                    );
+                    asker.loader.load(query.typed(), Wait::Yes);
                     let mut gone = false;
-                    engine.answer_streaming(
+                    asker.engine(true, usage).for_editor().answer_streaming(
                         &query,
-                        RequestKind::Editor,
                         STREAM_SLICE,
                         |answer, more| {
                             // The job ends before its last answer is sent, so that what it
@@ -2754,11 +2667,10 @@ impl NuCompleter {
         wanted: impl Fn() -> bool,
     ) -> Suggestions {
         let query = CompletionQuery::new(line, pos);
-        self.load_for(query.typed(), Wait::Yes);
+        self.asker.loader.load(query.typed(), Wait::Yes);
         let mut answered = None;
-        self.engine(true).answer_streaming(
+        self.engine(true).for_editor().answer_streaming(
             &query,
-            RequestKind::Editor,
             STREAM_SLICE,
             |answer, more| {
                 let keep_waiting = more && answer.items.is_empty();
@@ -2778,13 +2690,12 @@ impl NuCompleter {
         pos: usize,
     ) -> (Suggestions, Option<String>) {
         let query = CompletionQuery::new(line, pos);
-        self.load_for(query.typed(), Wait::Yes);
+        self.asker.loader.load(query.typed(), Wait::Yes);
         let interactive = self.is_interactive_at(query.typed(), query.cursor());
         let mut last = None;
         self.engine(!interactive).answer_streaming(
             &query,
-            RequestKind::Script,
-            super::tables::RUN_LIMIT,
+            RUN_LIMIT,
             |answer, _| {
                 last = Some(answer);
                 true
@@ -2799,15 +2710,13 @@ impl ReedlineCompleter for NuCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
         if !self.learned {
             self.learned = true;
-            self.cache.learn_usage(
-                self.history.as_ref(),
-                is_decl(Arc::clone(&self.engine_state)),
-            );
+            self.cache
+                .learn_usage(self.history.as_ref(), is_decl(&self.asker.loader.loaded));
         }
         let query = CompletionQuery::new(line, pos);
         let origin = CompletionOrigin::new(line, pos);
         // What has landed, for the questions answered here; the worker waits for the rest.
-        self.load_for(query.typed(), Wait::No);
+        self.asker.loader.load(query.typed(), Wait::No);
         self.drain_answers();
         if let Some((picked, items)) = &self.picked
             && *picked == query
@@ -2826,10 +2735,7 @@ impl ReedlineCompleter for NuCompleter {
         if self.is_interactive_at(query.typed(), query.cursor()) {
             // The line editor asks the terminal where the prompt is at its next paint.
             self.terminal_taken.mark();
-            let items = self
-                .engine(false)
-                .answer_once(&query, RequestKind::Editor)
-                .items;
+            let items = self.answer_here(&query);
             self.picked = (!items.is_empty()).then(|| (query, items.clone()));
             self.shown = Some((origin, items.clone()));
             return CompletionResult::fresh(items);
@@ -2840,14 +2746,10 @@ impl ReedlineCompleter for NuCompleter {
         }
         let usage = self.cache.usage();
         let Some(worker) = self.worker.as_mut() else {
-            return CompletionResult::fresh(
-                self.engine(false)
-                    .answer_once(&query, RequestKind::Editor)
-                    .items,
-            );
+            return CompletionResult::fresh(self.answer_here(&query));
         };
         if worker.pending.as_ref() != Some(&query) {
-            let running = self.engine_state.job_output.job_running();
+            let running = self.asker.loader.loaded.job_output.job_running();
             if worker
                 .requests
                 .send((query.clone(), usage, running))

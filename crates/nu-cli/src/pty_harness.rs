@@ -83,7 +83,10 @@ impl PtyChild {
             if ready > 0 && descriptor.revents & libc::POLLIN != 0 {
                 let mut chunk = [0; 4096];
                 match self.master.read(&mut chunk) {
-                    Ok(0) => panic!("PTY child closed output before {expected:?}"),
+                    Ok(0) => panic!(
+                        "PTY child closed output before {expected:?}; output: {}",
+                        String::from_utf8_lossy(&output)
+                    ),
                     Ok(count) => {
                         output.extend_from_slice(&chunk[..count]);
                         self.answer_cursor_queries(&output, &mut answered_queries);

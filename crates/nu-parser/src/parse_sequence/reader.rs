@@ -4,21 +4,17 @@ use super::{
     Level, ends_word, find_spread_type, is_commented_out_parameter, is_name_byte,
     sequence_of_type_alias, spread_kind_error,
 };
-use crate::parse_shape_specs::Reader;
+use crate::{
+    literal::short_flag,
+    parse_shape_specs::{Place, Reader, lossy},
+};
 use nu_protocol::{
     Branch, Element, ElementKind, FlagSpec, FlagValue, Group, Hole, OptionalValue, ParseError,
-    Repeat, Sequence, Span, Spanned, SpellingPart, SyntaxShape, engine::TypeUse,
+    Repeat, Sequence, Span, Spanned, SpellingPart, SyntaxShape, TypeAliasId, engine::TypeUse,
 };
+use std::ops::Range;
 
-/// Extract a single non-whitespace, non-control character after a leading `-` (`-s`, `-α`).
-fn short_flag_char(bytes: &[u8]) -> Option<char> {
-    let rest = std::str::from_utf8(bytes).ok()?.strip_prefix('-')?;
-    let mut chars = rest.chars();
-    let ch = chars.next()?;
-    (chars.next().is_none() && !ch.is_whitespace() && !ch.is_control() && ch != ')').then_some(ch)
-}
-
-impl Reader<'_, '_> {
+impl Reader<'_, '_, '_> {
     /// Read alternatives up to `close` (or the end): branches separated by `|`.
     pub(super) fn parse_sequence(&mut self, close: Option<u8>, level: Level) -> Sequence {
         let start = self.pos;
@@ -106,7 +102,7 @@ impl Reader<'_, '_> {
                     repeat_span: None,
                 }))
             }
-            b'"' | b'\'' | b'`' => self.parse_quoted_element(level)?,
+            _ if self.quoted().is_some() => self.parse_quoted_element(level)?,
             b'.' if self.rest().starts_with(b"...") => self.parse_rest_hole(level)?,
             b'-' if self.rest().starts_with(b"--") && ends_word(self.peek_at(self.pos + 2)) => {
                 self.pos += 2;
@@ -200,7 +196,7 @@ impl Reader<'_, '_> {
             let open_span = self.span(open, open + 1);
             let end = self.span(self.pos, self.pos);
             self.working_set.error(ParseError::unclosed(
-                if closer == b')' { ")" } else { "]" },
+                char::from(closer).to_string(),
                 open_span,
                 end,
             ));
@@ -235,12 +231,14 @@ impl Reader<'_, '_> {
     /// (`"--graph:factored"`); inside a word, quoted text is the text.
     fn parse_quoted_element(&mut self, level: Level) -> Option<ElementKind> {
         let start = self.pos;
-        let (text, contents_start, contents_end) = self.read_quoted()?;
+        let quoted = self.quoted()?;
+        let Spanned { item: text, span } = self.read_quoted(quoted)?;
         let spelled = text.starts_with(['-', '+', '/'])
             && !text.trim_start_matches(['-', '+', '/']).is_empty();
         if spelled && level == Level::Params {
+            let spelling = span.start - self.base..span.end - self.base;
             return Some(ElementKind::Flag(Box::new(
-                self.parse_flag(Some((contents_start, contents_end)))?,
+                self.parse_flag(Some((start, spelling)))?,
             )));
         }
         self.reject_trailing_completer(
@@ -257,14 +255,15 @@ impl Reader<'_, '_> {
             );
             return None;
         }
-        Some(ElementKind::Literal(text))
+        Some(ElementKind::Literal(text.into_owned()))
     }
 
     fn parse_rest_hole(&mut self, level: Level) -> Option<ElementKind> {
         let start = self.pos;
         self.pos += 3;
-        let (name_start, name_end) = self.read_name();
-        if name_start == name_end {
+        let name = self.read_name();
+        let name_end = self.pos;
+        if name.item.is_empty() {
             self.invalid(
                 "Expected a name after `...`",
                 "rest without a name",
@@ -275,20 +274,10 @@ impl Reader<'_, '_> {
             return None;
         }
         if self.peek() != Some(b':') {
-            let name_bytes = self.src()[name_start..name_end].to_vec();
             let spread_span = self.span(start, name_end);
-            if let Some(id) = find_spread_type(self.working_set, &name_bytes) {
-                let predecl = self
-                    .working_set
-                    .is_type_predeclared(id)
-                    .then(|| {
-                        self.working_set
-                            .find_type_predecls(&name_bytes)
-                            .find(|(predecl_id, _)| *predecl_id == id)
-                    })
-                    .flatten();
+            if let Some(id) = find_spread_type(self.working_set, name.item) {
                 let words = level == Level::Params;
-                if let Some((_, def_span)) = predecl {
+                if let Some(def_span) = self.predeclared_at(name.item, id) {
                     self.working_set.record_forward_type_ref(
                         id,
                         TypeUse::Spread { words },
@@ -298,7 +287,7 @@ impl Reader<'_, '_> {
                 } else if sequence_of_type_alias(self.working_set, id)
                     .is_some_and(|sequence| sequence.words != words)
                 {
-                    let name = String::from_utf8_lossy(&name_bytes).into_owned();
+                    let name = String::from_utf8_lossy(name.item);
                     self.working_set
                         .error(spread_kind_error(&name, spread_span, words));
                 }
@@ -333,15 +322,21 @@ impl Reader<'_, '_> {
                 "a repeated part of a sequence is written `( … )*`",
             );
         }
-        let name = self.spanned(name_start, name_end);
         let (parsed, _) = self.parse_annotation("parameter", "name");
         Some(ElementKind::Hole(Hole {
-            name: Some(name),
+            name: Some(name.map(lossy)),
             optional: false,
             rest: true,
             shape: parsed.item,
             shape_span: parsed.span,
         }))
+    }
+
+    /// Where the `type` `id`, called `name`, is defined, when that is further on.
+    fn predeclared_at(&self, name: &[u8], id: TypeAliasId) -> Option<Span> {
+        self.working_set
+            .find_type_predecls(name)
+            .find_map(|(predecl, span)| (predecl == id).then_some(span))
     }
 
     /// `: TYPE` after a name, or `any` when there is none, and whether a default value follows,
@@ -350,7 +345,7 @@ impl Reader<'_, '_> {
         let parsed = if self.peek() == Some(b':') {
             self.pos += 1;
             self.skip_whitespace();
-            self.parse_type(true)
+            self.parse_type(Place::Hole)
         } else {
             let empty_span = self.span(self.pos, self.pos);
             self.reject_untyped_completer(kind, example);
@@ -418,11 +413,11 @@ impl Reader<'_, '_> {
     /// Skip one value word, with its quotes and brackets.
     pub(crate) fn skip_word(&mut self) {
         while !ends_word(self.peek()) {
-            match self.peek() {
-                Some(b'"' | b'\'' | b'`' | b'(' | b'[' | b'{' | b'<') => {
-                    self.pos = self.end_or_report(self.pos)
-                }
-                _ => self.advance_char(),
+            // An `r` in a name begins no raw string.
+            if self.quoted().is_none() && self.peek().is_some_and(is_name_byte) {
+                self.read_name();
+            } else {
+                self.pos = self.end_or_report(self.pos);
             }
         }
     }
@@ -431,25 +426,22 @@ impl Reader<'_, '_> {
     /// or inside a word an anonymous hole of the type the word names.
     fn parse_named(&mut self, level: Level) -> ElementKind {
         let start = self.pos;
-        let (name_start, name_end) = self.read_name();
+        let name = self.read_name();
         let optional = self.peek() == Some(b'?');
         let typed = self.peek_at(self.pos + usize::from(optional)) == Some(b':');
         if level == Level::Word && !typed {
             self.pos = start;
-            let parsed = self.parse_type(true);
+            let parsed = self.parse_type(Place::Hole);
             // A `type` declared further on is checked once the block is parsed.
-            if let SyntaxShape::TypeRef(id) = parsed.item {
-                let name = self.src()[name_start..name_end].to_vec();
-                let def_span = (self.working_set.find_type_predecls(&name))
-                    .find_map(|(predecl, span)| (predecl == id).then_some(span));
-                if let Some(def_span) = def_span {
-                    (self.working_set).record_forward_type_ref(
-                        id,
-                        TypeUse::Part,
-                        parsed.span,
-                        def_span,
-                    );
-                }
+            if let SyntaxShape::TypeRef(id) = parsed.item
+                && let Some(def_span) = self.predeclared_at(name.item, id)
+            {
+                (self.working_set).record_forward_type_ref(
+                    id,
+                    TypeUse::Part,
+                    parsed.span,
+                    def_span,
+                );
             }
             return ElementKind::Hole(Hole {
                 name: None,
@@ -465,16 +457,15 @@ impl Reader<'_, '_> {
                 self.invalid(
                     "An optional hole inside a word",
                     "`?` makes a parameter optional",
-                    name_start,
+                    start,
                     self.pos,
                     "an optional part of a word is written `( … )?`",
                 );
             }
         }
-        let name = self.spanned(name_start, name_end);
         let (parsed, defaulted) = self.parse_annotation("parameter", "name");
         ElementKind::Hole(Hole {
-            name: Some(name),
+            name: Some(name.map(lossy)),
             optional: optional || (defaulted && level == Level::Params),
             rest: false,
             shape: parsed.item,
@@ -482,11 +473,12 @@ impl Reader<'_, '_> {
         })
     }
 
-    /// A flag: its spelling (already quoted, or read here), then `: TYPE`, `: ...TYPE` or
+    /// A flag: its spelling, read here or the one between the quotes opened at an index, then `: TYPE`, `: ...TYPE` or
     /// `: [name: T, value: U]`.
-    fn parse_flag(&mut self, quoted: Option<(usize, usize)>) -> Option<FlagSpec> {
-        let (spelling_start, spelling_end) = match quoted {
-            Some(bounds) => bounds,
+    fn parse_flag(&mut self, quoted: Option<(usize, Range<usize>)>) -> Option<FlagSpec> {
+        let is_quoted = quoted.is_some();
+        let (start, spelling) = match quoted {
+            Some(quoted) => quoted,
             None => {
                 let start = self.pos;
                 while let Some(byte) = self.peek() {
@@ -497,23 +489,21 @@ impl Reader<'_, '_> {
                         _ => self.pos += 1,
                     }
                 }
-                (start, self.pos)
+                (start, start..self.pos)
             }
         };
+        let (spelling_start, spelling_end) = (spelling.start, spelling.end);
         let (mut flag, untyped) = self.parse_spelling(spelling_start, spelling_end)?;
-        flag.span = self.span(
-            quoted.map_or(spelling_start, |(s, _)| s.saturating_sub(1)),
-            quoted.map_or(spelling_end, |(_, e)| e + 1),
-        );
-        flag.quoted = quoted.is_some();
-        if quoted.is_some() && self.peek() == Some(b'?') {
+        flag.span = self.span(start, self.pos);
+        flag.quoted = is_quoted;
+        if is_quoted && self.peek() == Some(b'?') {
             flag.optional = Some(Spanned {
                 item: OptionalValue::Next,
                 span: self.span(self.pos, self.pos + 1),
             });
             self.pos += 1;
         }
-        if quoted.is_some() && self.peek() == Some(b'*') {
+        if is_quoted && self.peek() == Some(b'*') {
             flag.repeatable = Some(self.span(self.pos, self.pos + 1));
             self.pos += 1;
         }
@@ -524,7 +514,7 @@ impl Reader<'_, '_> {
             && flag.leading_text().starts_with("--")
             && self.rest().starts_with(b"(-")
             && let Some(end) = self.closing(self.pos)
-            && let Some(ch) = short_flag_char(&self.src()[self.pos + 1..end - 1])
+            && let Some(ch) = short_flag(&self.src[self.pos + 1..end - 1])
         {
             flag.short = Some(Spanned {
                 item: ch,
@@ -535,8 +525,8 @@ impl Reader<'_, '_> {
             // Other spellings written apart would be a group of flags that must all be given.
             if self.rest().starts_with(b"(-")
                 && let Some(end) = self.closing(self.pos)
-                && !matches!(self.src().get(end), Some(b'?' | b'*' | b'+'))
-                && self.src()[self.pos + 1..end - 1]
+                && !matches!(self.src.get(end), Some(b'?' | b'*' | b'+'))
+                && self.src[self.pos + 1..end - 1]
                     .split(|b| b.is_ascii_whitespace() || *b == b',')
                     .filter(|word| !word.is_empty())
                     .all(|word| word.starts_with(b"-") && !word.contains(&b':'))
@@ -557,13 +547,13 @@ impl Reader<'_, '_> {
             self.skip_whitespace();
             flag.value = if self.rest().starts_with(b"...") {
                 self.pos += 3;
-                FlagValue::Variadic(self.parse_type(true))
+                FlagValue::Variadic(self.parse_type(Place::Hole))
             } else if self.peek() == Some(b'(') {
                 let (words, ends_options) = self.parse_word_list();
                 flag.ends_options = ends_options;
                 words
             } else {
-                FlagValue::Value(self.parse_type(true))
+                FlagValue::Value(self.parse_type(Place::Hole))
             };
         } else {
             self.reject_untyped_completer("flag value", "--flag");
@@ -679,17 +669,17 @@ impl Reader<'_, '_> {
     fn parse_flag_aliases(&mut self, flag: &mut FlagSpec, start: usize, end: usize) {
         let mut at = start;
         while at < end {
-            let byte = self.src()[at];
+            let byte = self.src[at];
             if byte.is_ascii_whitespace() || byte == b',' {
                 at += 1;
                 continue;
             }
             let from = at;
-            while at < end && !self.src()[at].is_ascii_whitespace() && self.src()[at] != b',' {
+            while at < end && !self.src[at].is_ascii_whitespace() && self.src[at] != b',' {
                 at += 1;
             }
-            let word = &self.src()[from..at];
-            let short = short_flag_char(word).filter(|_| flag.short.is_none());
+            let word = &self.src[from..at];
+            let short = short_flag(word).filter(|_| flag.short.is_none());
             if let Some(ch) = short {
                 flag.short = Some(Spanned {
                     item: ch,
@@ -738,14 +728,14 @@ impl Reader<'_, '_> {
                 }
             };
         let find_close = |reader: &Self, at: usize, close: u8| {
-            reader.src()[at..end]
+            reader.src[at..end]
                 .iter()
                 .position(|b| *b == close)
                 .map(|offset| at + offset)
         };
         let mut at = start;
         while at < end {
-            match self.src()[at] {
+            match self.src[at] {
                 b'[' => {
                     let Some(close) = find_close(self, at, b']') else {
                         self.invalid("Unclosed `[` in a flag spelling", "", at, end, "");
@@ -754,7 +744,7 @@ impl Reader<'_, '_> {
                     let after_leader = text == b"--" && flag.spelling.is_empty();
                     flush(self, &mut flag, &mut text, text_start, at);
                     let span = self.span(at, close + 1);
-                    let marker = &self.src()[at + 1..close];
+                    let marker = &self.src[at + 1..close];
                     if marker == b"=" {
                         flag.optional = Some(Spanned {
                             item: OptionalValue::Attached,
@@ -809,7 +799,7 @@ impl Reader<'_, '_> {
                 }
                 // `--bin?: T`: a `?` after a name, last but for `*`, makes the value optional
                 // (`-?` alone is a flag named `?`).
-                b'?' if (at + 1 == end || self.src()[at + 1] == b'*')
+                b'?' if (at + 1 == end || self.src[at + 1] == b'*')
                     && (!flag.spelling.is_empty()
                         || text.iter().any(|b| !matches!(b, b'-' | b'+' | b'/'))) =>
                 {
@@ -852,16 +842,15 @@ impl Reader<'_, '_> {
     fn parse_spelling_hole(&mut self, open: usize, end: usize) -> Option<(Hole, bool)> {
         let resume = self.pos;
         self.pos = open + 1;
-        let (name_start, name_end) = self.read_name();
-        let name = self.spanned(name_start, name_end);
+        let name = self.read_name();
         self.skip_spaces();
         let parsed = (self.peek() == Some(b':')).then(|| {
             self.pos += 1;
             self.skip_whitespace();
-            self.parse_type(true)
+            self.parse_type(Place::Hole)
         });
         self.skip_whitespace();
-        let well_formed = name_start < name_end && self.pos + 1 == end;
+        let well_formed = !name.item.is_empty() && self.pos + 1 == end;
         self.pos = resume;
         if !well_formed {
             self.invalid(
@@ -876,11 +865,11 @@ impl Reader<'_, '_> {
         let typed = parsed.is_some();
         let parsed = parsed.unwrap_or_else(|| Spanned {
             item: SyntaxShape::Any,
-            span: self.span(name_end, name_end),
+            span: Span::new(name.span.end, name.span.end),
         });
         Some((
             Hole {
-                name: Some(name),
+                name: Some(name.map(lossy)),
                 optional: false,
                 rest: false,
                 shape: parsed.item,

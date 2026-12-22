@@ -33,21 +33,19 @@ impl Command for ConfigEnv {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Open the user's env.nu in the default editor.",
+                description: "Open user's env.nu in the default editor.",
                 example: "config env",
                 result: None,
             },
             Example {
-                description: "Read the first line of the commented env.nu documentation.",
-                example: "config env --doc | lines | first",
-                result: Some(Value::test_string(
-                    "# Nushell Environment Config File Documentation",
-                )),
+                description: "Pretty-print a commented `env.nu` that explains common settings.",
+                example: "config env --doc | nu-highlight,",
+                result: None,
             },
             Example {
-                description: "Read the first line of the built-in env.nu that loads before the user's.",
-                example: "config env --default | lines | first",
-                result: Some(Value::test_string("# Built-in default environment file.")),
+                description: "Pretty-print the internal `env.nu` file which is loaded before the user's environment.",
+                example: "config env --default | nu-highlight,",
+                result: None,
             },
         ]
     }

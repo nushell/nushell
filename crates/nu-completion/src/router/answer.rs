@@ -2,30 +2,28 @@
 //! flags and spread group titles), positionals, tail delegation, and multi-reading merging.
 
 use super::{
-    Atom, Catalog, CommandBody, Deferred, Inherited, LeafDomain, MAX_JOINED_OPTIONS, Note, Offer,
-    Part, Router, Section, TailDelegation, Verdict, argv_of_atoms, body_range, command_delegation,
+    Atom, Catalog, CommandBody, Deferred, LeafDomain, MAX_JOINED_OPTIONS, Note, Offer, Part,
+    Router, Section, TailDelegation, Verdict, argv_of_atoms, body_range, command_delegation,
     describe::{last_terminated, merge_readings},
     leaf_domain, provider_narrows,
     route::{
-        active_positionals, bound_positional_value, is_written, resolve_route, route_label,
-        ruled_out, written_options,
+        Selector, active_positionals, bound_positional_value, is_written, resolve_route,
+        route_label, ruled_out, written_options,
     },
     sub_range, tail_delegation, typed_prefix, unescape_double_quoted, unquoted_attached_range,
 };
 use crate::{
-    call_view::{
-        CallView, OptionArity, PosKind, PosShape, RuleView, is_sequence_shape, words_are_inline,
-    },
-    earley::{Compiled, Cursor, Input},
+    call_view::{CallView, OptionArity, PosKind, PosShape, RuleView, is_sequence_shape},
+    earley::{Compiled, Input},
     scan::{
         Kind, Scan, argv_of_words_command, chars_viable, is_leader, is_leaders, spelling_of,
         starts_option,
     },
     script::{Quoting, encode_for_quoting, quote_word},
-    values::{Call, offer_parse_flags_and_literals},
+    values::{Call, Parsed},
 };
 use nu_protocol::{RoutePart, TableRef};
-use std::{borrow::Cow, collections::BTreeSet, ops::Range};
+use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, ops::Range};
 
 impl Router<'_> {
     #[allow(clippy::too_many_arguments)]
@@ -56,7 +54,7 @@ impl Router<'_> {
                         .iter()
                         .any(|r| starts_option(&r.view, typed) || is_leader(&r.view, typed));
                 let selector_names: BTreeSet<String> =
-                    route.selectors.iter().map(|(s, _)| s.clone()).collect();
+                    route.selectors.iter().map(|s| s.word.clone()).collect();
                 if !route.node_claims_hole && !route.selectors.is_empty() && !option_like {
                     let replace = atoms[hole].span.clone();
                     let mut section = Section::new(
@@ -65,22 +63,23 @@ impl Router<'_> {
                         Some(replace.clone()),
                         Verdict::Offered,
                     );
-                    for (sel, desc) in &route.selectors {
-                        let aliases = route
-                            .selector_aliases
-                            .get(sel)
-                            .map_or(&[][..], Vec::as_slice);
-                        if fits(typed, sel) || aliases.iter().any(|a| fits(typed, a)) {
+                    for Selector {
+                        word,
+                        description,
+                        aliases,
+                    } in &route.selectors
+                    {
+                        if fits(typed, word) || aliases.iter().any(|a| fits(typed, a)) {
                             let shown = if aliases.is_empty() {
-                                sel.clone()
+                                word.clone()
                             } else {
-                                format!("{sel} ({})", aliases.join(", "))
+                                format!("{word} ({})", aliases.join(", "))
                             };
                             section.offers.push(Offer::new(
                                 shown,
-                                sel.clone(),
+                                word.clone(),
                                 replace.clone(),
-                                desc.clone(),
+                                description.clone(),
                                 Part::Dispatch,
                             ));
                         }
@@ -90,27 +89,13 @@ impl Router<'_> {
                     }
                 }
 
-                let inherited = Inherited {
-                    cwd: route.root_cwd,
-                    values: &route.ancestors,
-                };
                 let check_alive = route.readings.len() > 1;
                 let mut written = None;
                 let answers = route
                     .readings
                     .iter()
                     .map(|r| {
-                        let call = Call {
-                            view: &r.view,
-                            atoms,
-                            words,
-                            scan: &r.scan,
-                            hole,
-                            fits,
-                            inherited,
-                            keyed: &route.keyed,
-                            depth,
-                        };
+                        let call = route.call(r, atoms, words, hole, fits, depth);
                         let alive = !check_alive || ruled_out(&call, self.catalog).is_none();
                         let mut own = Vec::new();
                         self.answer_site(&call, typed_in_hole, &selector_names, &mut own);
@@ -132,12 +117,7 @@ impl Router<'_> {
                 if sections.is_empty()
                     && let Some(call) = written
                 {
-                    let value = words[hole].unwrap_or("");
-                    self.answer_options(
-                        &call,
-                        value.floor_char_boundary(typed_in_hole.min(value.len())),
-                        sections,
-                    );
+                    self.answer_options(&call, typed.len(), sections);
                 }
             },
         );
@@ -152,19 +132,18 @@ impl Router<'_> {
         &self,
         cx: &Call<'_, '_>,
         slot: usize,
-        typed_in_hole: usize,
+        at: usize,
         selectors: &BTreeSet<String>,
         emit_empty: bool,
         sections: &mut Vec<Section>,
     ) {
-        let value = cx.word();
-        let at = value.floor_char_boundary(typed_in_hole.min(value.len()));
-        let whole = 0..value.len();
+        let typed = typed_prefix(cx.word(), at);
+        let whole = 0..cx.word().len();
         let pos = &cx.view.positionals[slot];
         let key = cx.view.positional_key(slot);
         match &pos.shape {
             PosShape::Literal(w) => {
-                let matched = !selectors.contains(w) && (cx.fits)(typed_prefix(value, at), w);
+                let matched = !selectors.contains(w) && (cx.fits)(typed, w);
                 if matched || emit_empty {
                     let atom = &cx.atoms[cx.hole];
                     let mut sec = Section::new(
@@ -194,20 +173,13 @@ impl Router<'_> {
                 Some(&pos.name),
                 Some(pos.bind_key()),
                 whole,
-                at,
+                typed.len(),
                 Part::Positional,
                 selectors,
                 sections,
             ),
             PosShape::Words(holes) if emit_empty => {
-                self.answer_words(
-                    cx,
-                    &key,
-                    holes,
-                    cx.hole..cx.words.len(),
-                    typed_in_hole,
-                    sections,
-                );
+                self.answer_words(cx, &key, holes, cx.hole..cx.words.len(), at, sections);
             }
             PosShape::Words(_) => {}
         }
@@ -221,8 +193,8 @@ impl Router<'_> {
         sections: &mut Vec<Section>,
     ) {
         let (view, atoms, words, scan, hole) = (cx.view, cx.atoms, cx.words, cx.scan, cx.hole);
-        let value = words[hole].unwrap_or("");
-        let at = value.floor_char_boundary(typed_in_hole.min(value.len()));
+        let value = cx.word();
+        let at = typed_prefix(value, typed_in_hole).len();
         let whole = 0..value.len();
         match scan.at(hole, at).map(|e| (e.kind, e.sub.clone())) {
             Some((Kind::Tail { slot }, _)) => {
@@ -291,12 +263,7 @@ impl Router<'_> {
                     if other == slot
                         || (opt.is_glued()
                             && chars_viable(
-                                &Compiled::for_glued(
-                                    self.catalog,
-                                    &opt.flag,
-                                    &view.join_keys,
-                                    true,
-                                ),
+                                &Compiled::for_glued(self.catalog, &opt.flag, &view.join_keys),
                                 typed,
                             ))
                     {
@@ -467,6 +434,7 @@ impl Router<'_> {
         let local_cx = Call {
             atoms: &local_atoms,
             words: &local_words,
+            declared: OnceCell::new(),
             ..*cx
         };
         let before_sec = sections.len();
@@ -494,7 +462,8 @@ impl Router<'_> {
         // An option given before the subcommand, which the subcommand inherits, is given here too.
         for (idx, opt) in view.options.iter().enumerate() {
             if !written.contains(&idx)
-                && cx.inherited.values.iter().any(|v| v.key == opt.bind_key())
+                && let key = opt.bind_key()
+                && cx.inherited.values.iter().any(|v| v.key == key)
             {
                 written.push(idx);
             }
@@ -646,8 +615,7 @@ impl Router<'_> {
         at: usize,
         sections: &mut Vec<Section>,
     ) {
-        let (view, atoms, words, scan, hole, fits) =
-            (cx.view, cx.atoms, cx.words, cx.scan, cx.hole, cx.fits);
+        let (view, scan, hole) = (cx.view, cx.scan, cx.hole);
         let (positionals, taken) = active_positionals(view, scan, hole);
         let rest = positionals
             .last()
@@ -658,48 +626,19 @@ impl Router<'_> {
         };
 
         let pos = &view.positionals[slot];
-        let hole_word = words[hole].unwrap_or("");
-        let at = hole_word.floor_char_boundary(at.min(hole_word.len()));
-
         if let PosShape::Words(holes) = &pos.shape {
             let run_start = scan.tail_start().unwrap_or(hole);
-            let Some(rel_hole) = hole.checked_sub(run_start) else {
+            let key = view.positional_key(slot);
+            let compiled = Compiled::for_words(self.catalog, holes, &view.join_keys);
+            let Some(parsed) = Parsed::words(cx, &key, &compiled, run_start..cx.words.len(), at)
+            else {
                 return;
             };
-            let compiled = Compiled::for_words(
-                self.catalog,
-                holes,
-                &cx.view.join_keys,
-                words_are_inline(holes),
-            );
-            let Ok(parse) = compiled.parse(
-                Input::Words(&words[run_start..]),
-                Some(Cursor {
-                    at: rel_hole,
-                    offset: at,
-                    fits,
-                }),
-            ) else {
+            let Ok(parse) = parsed.parse(cx) else {
                 return;
             };
-            let mut sec = Section::new(
-                view.positional_key(slot),
-                Part::OptionName,
-                None,
-                Verdict::Offered,
-            );
-            offer_parse_flags_and_literals(
-                &compiled,
-                &parse,
-                &atoms[hole],
-                hole_word,
-                0,
-                at,
-                false,
-                false,
-                true,
-                &mut sec,
-            );
+            let mut sec = Section::new(key.clone(), Part::OptionName, None, Verdict::Offered);
+            parsed.offer_flags_and_literals(cx, &parse, |text, _| text.starts_with('-'), &mut sec);
             if !sec.offers.is_empty() {
                 sec.replace = sec.offers.first().map(|o| o.replace.clone());
                 sections.push(sec);
@@ -732,7 +671,7 @@ impl Router<'_> {
             },
             PosShape::Words(_) => true,
         };
-        if takes_dashes || !hole_word.starts_with('-') {
+        if takes_dashes || !cx.word().starts_with('-') {
             self.answer_positional_slot(cx, slot, at, &BTreeSet::new(), false, sections);
         }
     }
@@ -895,10 +834,7 @@ fn harvest_flag_values(
     if cx.keyed.is_empty() {
         return;
     }
-    let (flag, word) = (&cx.view.options[slot], cx.word());
-    let typed = word
-        .get(range.start..word.floor_char_boundary(at.clamp(range.start, range.end)))
-        .unwrap_or("");
+    let (flag, typed) = (&cx.view.options[slot], cx.typed(&range, at));
     let mut values: Vec<&str> = Vec::new();
     for part in cx.keyed.iter().flat_map(|s| &s.route) {
         if let RoutePart::Flag {

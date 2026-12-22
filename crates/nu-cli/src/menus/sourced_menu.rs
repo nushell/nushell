@@ -1,3 +1,4 @@
+use crate::completions::Late;
 use nu_protocol::engine::EngineState;
 use reedline::{
     Completer, Editor, InputMode, Menu, MenuEvent, MenuPlacement, MenuSettings, Painter, Suggestion,
@@ -112,6 +113,8 @@ pub struct SourcedMenu<M> {
     /// The engine whose kept completions are fetched again whenever the menu opens: see
     /// [`refreshing_menu`].
     refresh: Option<Arc<EngineState>>,
+    /// Says that a preview the menu went on without is made.
+    late: Option<Late>,
 }
 
 impl<M> SourcedMenu<M> {
@@ -123,6 +126,7 @@ impl<M> SourcedMenu<M> {
             answered: false,
             awaiting_list_answer: false,
             refresh: None,
+            late: None,
         }
     }
 
@@ -135,13 +139,36 @@ impl<M> SourcedMenu<M> {
             answered: false,
             awaiting_list_answer: false,
             refresh: None,
+            late: None,
         }
     }
 
-    /// Have what `engine_state`'s completion kept fetched again whenever the menu opens.
-    pub(crate) fn refreshing(mut self, engine_state: Arc<EngineState>) -> Self {
-        self.refresh = Some(engine_state);
+    /// Have what `engine_state`'s completion kept fetched again whenever the menu opens, if it
+    /// is a [`refreshing_menu`].
+    pub(crate) fn refreshing_twin(mut self, engine_state: &Arc<EngineState>) -> Self
+    where
+        M: Menu,
+    {
+        self.refresh = refreshed_menu(self.menu.name()).map(|_| Arc::clone(engine_state));
         self
+    }
+
+    /// Have the menu ask again for the preview that `late` says is made.
+    pub(crate) fn told_by(mut self, late: Late) -> Self {
+        self.late = Some(late);
+        self
+    }
+
+    /// Whether the menu goes by the input it was given last: where the line was when it opened,
+    /// or a `!3` that selects a row.
+    fn needs_input(&self, editor: &Editor) -> bool
+    where
+        M: Menu,
+    {
+        let selects =
+            |after: &str| after.is_empty() || after.starts_with(|c: char| c.is_ascii_digit());
+        self.menu.settings().effective_input_mode() == InputMode::Diff
+            || editor.get_buffer().split('!').skip(1).any(selects)
     }
 
     fn record(&self, editor: &Editor) {
@@ -275,6 +302,13 @@ impl<M: Menu> Menu for SourcedMenu<M> {
         painter: &Painter,
     ) {
         self.record(editor);
+        if let Some(late) = &self.late
+            && !self.needs_input(editor)
+            && late.take()
+        {
+            // This is how a menu is made to forget its preview.
+            self.menu.clear_input();
+        }
         self.menu.update_working_details(editor, completer, painter);
         self.awaiting_list_answer = false;
         self.abandon_if_empty();

@@ -4,8 +4,8 @@ use super::{check_extern_positionals, word_shape};
 use crate::parse_shape_specs::{source_name, table_columns};
 use nu_protocol::{
     CompareTypes, Completion, DeclId, Delegation, Element, ElementKind, Flag, FlagSpec, FlagValue,
-    Hole, ParseError, RoutePart, Sequence, SequenceBuiltin, Span, Spanned, Spreads, SyntaxShape,
-    TableRef, TableSource, Type, TypeAliasId,
+    Hole, ParseError, RoutePart, Sequence, Span, Spanned, Spreads, SyntaxShape, TableRef,
+    TableSource, Type, TypeAliasId,
     engine::{Command, StateWorkingSet},
 };
 use std::collections::HashSet;
@@ -625,7 +625,7 @@ fn open_ended(working_set: &StateWorkingSet, element: &Element, last: bool) -> b
             (_, Some(Completion::Table(source))) if matches!(source.table, TableRef::Const(_)) => {
                 false
             }
-            (SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text), _) => true,
+            (SyntaxShape::Text, _) => true,
             (
                 SyntaxShape::Int
                 | SyntaxShape::Boolean
@@ -902,7 +902,7 @@ impl nu_completion::Declarations for WorkingSetCatalog<'_> {
             self.0
                 .extern_family(name.as_bytes())
                 .into_iter()
-                .filter_map(|(_, id)| self.0.get_decl(id).as_extern_arc())
+                .filter_map(|(_, id)| self.0.get_decl(id).as_extern().cloned())
                 .collect()
         };
         let bare = head.trim_start_matches('^');

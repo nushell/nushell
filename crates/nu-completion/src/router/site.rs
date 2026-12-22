@@ -5,10 +5,7 @@
 //! completer is told of a call from here, whether its values come from a provider of the
 //! declaration or from a command of the shell that completes the whole call.
 
-use super::{
-    Atom, Inherited, Quoting, Router, SyntaxOnlyCatalog, event_value_text,
-    route::{resolve_route, ruled_out},
-};
+use super::{Atom, Quoting, Router, SyntaxOnlyCatalog, event_value_text, route::resolve_route};
 use crate::{
     call_view::{OptionArity, PosKind, PosShape},
     scan::{Event, Kind},
@@ -233,26 +230,7 @@ impl Router<'_> {
             0,
             false,
             &mut |atoms, words, route, hole, depth| {
-                let fits_all = |_: &str, _: &str| true;
-                let mut calls = route.readings.iter().map(|reading| Call {
-                    view: &reading.view,
-                    atoms,
-                    words,
-                    scan: &reading.scan,
-                    hole,
-                    fits: &fits_all,
-                    inherited: Inherited {
-                        cwd: route.root_cwd,
-                        values: &route.ancestors,
-                    },
-                    keyed: &[],
-                    depth,
-                });
-                // Of several readings, the first that the words do not rule out.
-                let call = calls
-                    .clone()
-                    .find(|call| ruled_out(call, &catalog).is_none())
-                    .or_else(|| calls.next())?;
+                let call = route.likely_call(&catalog, atoms, words, hole, depth)?;
                 Some(call.site(call.scan.at(hole, typed_in_hole)))
             },
         )

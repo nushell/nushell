@@ -6,76 +6,57 @@
 //! parser gives up on, and more so as it is chained: `a == 1 && b` has no shape the parser can
 //! tell, but its words do.
 
-use super::{Context, Detail, SemanticSuggestion, Source, ask, to_reedline_span};
-use nu_parser::{TokenContents, lex};
+use super::{Context, SemanticSuggestion, Source, ask};
+use nu_parser::{TokenContents, lex, operator_from_bytes};
 use nu_protocol::{
-    Span, SuggestionKind,
-    ast::{Block, Expr, Expression, Traverse},
+    SUPPORTED_FILESIZE_UNITS, Span, SuggestionKind,
+    ast::{Block, Expr, Expression, Operator, SUPPORTED_DURATION_UNITS, Traverse},
     engine::StateWorkingSet,
 };
-use reedline::Suggestion;
 use std::{borrow::Cow, ops::Range};
 
-const COMPARISONS: &[&str] = &[
-    "==",
-    "!=",
-    "<",
-    "<=",
-    ">",
-    ">=",
-    "=~",
-    "!~",
-    "like",
-    "not-like",
-    "in",
-    "not-in",
-    "has",
-    "not-has",
-    "starts-with",
-    "not-starts-with",
-    "ends-with",
-    "not-ends-with",
-    "older-than",
-    "newer-than",
-];
-const ARITHMETIC: &[&str] = &[
-    "+", "-", "*", "/", "//", "**", "++", "mod", "bit-and", "bit-or", "bit-xor", "bit-shl",
-    "bit-shr",
-];
-const CONNECTORS: &[&str] = &["and", "or", "xor"];
-const UNITS: &[&str] = &[
-    "b", "kb", "mb", "gb", "tb", "pb", "eb", "kib", "mib", "gib", "tib", "pib", "eib", "ns", "us",
-    "ms", "sec", "min", "hr", "day", "wk",
-];
-
 /// What a condition can go on with at the cursor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Next {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next<'t> {
     Column,
     Operator,
-    /// A value after `operator` comparing `column` (or `left` when computed, as `(date now) - ⌶`).
+    /// A value after `operator`, which `left` is before where the value before it is computed
+    /// further, as in `(date now) - ⌶`.
     Value {
-        column: String,
-        operator: String,
-        left: Option<String>,
+        operator: &'t str,
+        left: Option<&'t str>,
     },
     Connector,
 }
 
 /// Words that say what Nushell says otherwise.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Slip {
-    pub span: Range<usize>,
-    pub written: String,
-    pub meant: String,
+pub(crate) struct Slip<'t> {
+    pub(crate) span: Range<usize>,
+    pub(crate) written: &'t str,
+    pub(crate) meant: Cow<'t, str>,
 }
 
 /// What [`read`] makes of a condition.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Reading {
-    pub next: Next,
-    pub typed: Range<usize>,
-    pub slips: Vec<Slip>,
+pub(crate) struct Reading<'t> {
+    next: Next<'t>,
+    typed: Range<usize>,
+    pub(crate) slips: Vec<Slip<'t>>,
+}
+
+/// Whether `word` joins two conditions (`and`), or else is an operator of one (`==`, `+`).
+/// `None` where it is no operator.
+fn joins(word: &str) -> Option<bool> {
+    operator_from_bytes(word.as_bytes()).map(|read| matches!(read, Operator::Boolean(_)))
+}
+
+/// Whether `word` is a unit of a number, in any case.
+fn is_unit(word: &str) -> bool {
+    SUPPORTED_DURATION_UNITS
+        .iter()
+        .chain(&SUPPORTED_FILESIZE_UNITS)
+        .any(|unit| unit.eq_ignore_ascii_case(word))
 }
 
 fn operator_meant(word: &str) -> Option<&'static str> {
@@ -86,7 +67,8 @@ fn operator_meant(word: &str) -> Option<&'static str> {
         "=<" | "le" | "lte" => "<=",
         "gt" => ">",
         "lt" => "<",
-        "~=" | "~" | "matches" | "match" | "contains" => "=~",
+        "~=" | "~" | "matches" | "match" => "=~",
+        "contains" => "has",
         "!=~" | "~!" => "!~",
         "notin" | "not_in" | "!in" => "not-in",
         "startswith" | "starts_with" | "start-with" | "begins-with" => "starts-with",
@@ -116,7 +98,7 @@ fn literal_meant(word: &str) -> Option<&'static str> {
 
 /// Reads `text`, a condition from its start to the cursor. `None` when the cursor is past a `|`
 /// or `;`, or when its words cannot be told apart.
-pub(crate) fn read(text: &[u8]) -> Option<Reading> {
+pub(crate) fn read(text: &[u8]) -> Option<Reading<'_>> {
     let (tokens, _) = lex(text, 0, &[], &[], false);
     let mut words = Vec::with_capacity(tokens.len());
     for token in tokens {
@@ -129,8 +111,7 @@ pub(crate) fn read(text: &[u8]) -> Option<Reading> {
             _ => return None,
         }
     }
-    let spelt = |r: &Range<usize>| std::str::from_utf8(text.get(r.clone())?).ok();
-    let is_op = |w: &str| COMPARISONS.contains(&w) || ARITHMETIC.contains(&w);
+    let spelt = |r: Range<usize>| std::str::from_utf8(text.get(r)?).ok();
     let is_num = |w: &str| {
         w.starts_with(|c: char| c.is_ascii_digit())
             && w.chars().all(|c| c.is_ascii_digit() || c == '.')
@@ -140,70 +121,55 @@ pub(crate) fn read(text: &[u8]) -> Option<Reading> {
         _ => text.len()..text.len(),
     };
 
-    let (mut next, mut column, mut left, mut slips) = (Next::Column, "", None, Vec::new());
-    for range in &words {
-        let word = spelt(range)?;
-        let mut slip = |span: Range<usize>, written: &str, meant: &str| {
+    // The value before the word read, and where it starts.
+    let mut left: Option<(usize, &str)> = None;
+    let (mut next, mut slips) = (Next::Column, Vec::new());
+    for range in words {
+        let word = spelt(range.clone())?;
+        let mut slip = |meant: &'static str| {
             slips.push(Slip {
-                span,
-                written: written.to_owned(),
-                meant: meant.to_owned(),
+                span: range.clone(),
+                written: word,
+                meant: meant.into(),
             });
+            meant
         };
-        let value = |op: &str, on: Option<String>| Next::Value {
-            column: column.to_owned(),
-            operator: op.to_owned(),
-            left: on,
-        };
-        next = match &next {
+        next = match next {
             Next::Column if matches!(word, "not" | "!") => Next::Column,
-            Next::Column => {
-                column = word;
-                Next::Operator
-            }
-            Next::Operator if CONNECTORS.contains(&word) => Next::Column,
-            Next::Operator if is_op(word) => value(word, None),
-            Next::Operator => match operator_meant(word) {
-                Some(meant) => {
-                    slip(range.clone(), word, meant);
-                    value(meant, None)
-                }
-                None => {
-                    slip(range.clone(), word, connector_meant(word)?);
-                    Next::Column
-                }
-            },
+            Next::Column => Next::Operator,
             Next::Value { .. } => {
                 if let Some(meant) = literal_meant(word) {
-                    slip(range.clone(), word, meant);
+                    slip(meant);
                 }
-                left = Some(range.clone());
+                left = Some((range.start, word));
                 Next::Connector
             }
-            Next::Connector if CONNECTORS.contains(&word) => Next::Column,
-            Next::Connector if is_op(word) => {
-                value(word, left.as_ref().and_then(spelt).map(str::to_owned))
-            }
-            Next::Connector => {
-                if let Some(num) = left
-                    .as_ref()
-                    .filter(|l| spelt(l).is_some_and(is_num))
-                    .filter(|_| UNITS.contains(&word.to_ascii_lowercase().as_str()))
-                {
-                    let whole = num.start..range.end;
-                    slip(
-                        whole.clone(),
-                        spelt(&whole)?,
-                        &format!("{}{word}", spelt(num)?),
-                    );
-                    Next::Connector
-                } else if let Some(meant) = connector_meant(word) {
-                    slip(range.clone(), word, meant);
-                    Next::Column
-                } else {
-                    let meant = operator_meant(word)?;
-                    slip(range.clone(), word, meant);
-                    value(meant, left.as_ref().and_then(spelt).map(str::to_owned))
+            Next::Operator | Next::Connector => {
+                // A value is computed further only where one is before the operator.
+                let left = left.filter(|_| next == Next::Connector);
+                let value = |operator| Next::Value {
+                    operator,
+                    left: left.map(|(_, value)| value),
+                };
+                match (joins(word), left) {
+                    (Some(true), _) => Next::Column,
+                    (Some(false), _) => value(word),
+                    (None, Some((start, number))) if is_num(number) && is_unit(word) => {
+                        let span = start..range.end;
+                        slips.push(Slip {
+                            written: spelt(span.clone())?,
+                            meant: format!("{number}{word}").into(),
+                            span,
+                        });
+                        Next::Connector
+                    }
+                    (None, _) => match connector_meant(word) {
+                        Some(meant) => {
+                            slip(meant);
+                            Next::Column
+                        }
+                        None => value(slip(operator_meant(word)?)),
+                    },
                 }
             }
         };
@@ -243,20 +209,13 @@ pub(crate) fn help(block: &Block, cursor: usize, ctx: &Context) -> Option<Vec<Se
     let reading = read(ctx.working_set.get_span_contents(Span::new(start, cursor)))?;
     let within = |r: &Range<usize>| Span::new(start + r.start, start + r.end);
     if let Some(slip) = reading.slips.first() {
-        return Some(vec![SemanticSuggestion {
-            suggestion: Suggestion {
-                value: slip.meant.clone(),
-                span: to_reedline_span(within(&slip.span), ctx.offset),
-                ..Suggestion::default()
-            },
-            detail: Detail {
-                kind: Some(SuggestionKind::Operator),
-                source: Some(Cow::Borrowed("what is meant")),
-                fixes: Some(slip.written.clone()),
-                ..Detail::default()
-            },
-            ..SemanticSuggestion::default()
-        }]);
+        let mut meant = ctx
+            .token(within(&slip.span))
+            .offer(slip.meant.as_ref(), SuggestionKind::Operator)
+            .ends_word(false);
+        meant.detail.source = Some(Cow::Borrowed("what is meant"));
+        meant.detail.fixes = Some(slip.written.to_owned());
+        return Some(vec![meant]);
     }
     let token = ctx.token(within(&reading.typed));
     match reading.next {
@@ -264,8 +223,7 @@ pub(crate) fn help(block: &Block, cursor: usize, ctx: &Context) -> Option<Vec<Se
         Next::Value {
             operator,
             left: Some(left),
-            ..
-        } if matches!(operator.as_str(), "+" | "-") && left.starts_with("(date") => {
+        } if matches!(operator, "+" | "-") && left.starts_with("(date") => {
             Some(ask([Source::Durations], &token))
         }
         _ => None,
@@ -296,39 +254,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn condition_chaining_slips_units_and_extents() {
-        let val = |col: &str, op: &str, left: Option<&str>| Next::Value {
-            column: col.into(),
-            operator: op.into(),
-            left: left.map(Into::into),
-        };
+    fn what_may_come_next_is_known() {
+        let val = |operator, left| Next::Value { operator, left };
         for (src, expected) in [
             ("", Next::Column),
             ("siz", Next::Column), // spellchecker:disable-line
             ("size ", Next::Operator),
             ("size >", Next::Operator),
-            ("size > ", val("size", ">", None)),
-            ("size > 1k", val("size", ">", None)),
+            ("size > ", val(">", None)),
+            ("size > 1k", val(">", None)),
             ("size > 1kb ", Next::Connector),
             ("size > 1kb a", Next::Connector),
             ("size > 1kb and ", Next::Column),
             ("size > 1kb and name ", Next::Operator),
-            ("size > 1kb and name == ", val("name", "==", None)),
+            ("size > 1kb and name == ", val("==", None)),
             ("not ", Next::Column),
             ("a == 1 or not b == 2 ", Next::Connector),
-            (
-                "modified > (date now) - ",
-                val("modified", "-", Some("(date now)")),
-            ),
+            ("modified > (date now) - ", val("-", Some("(date now)"))),
             ("modified > (date now) - 1day ", Next::Connector),
         ] {
             assert_eq!(read(src.as_bytes()).expect(src).next, expected, "{src:?}");
         }
+    }
 
+    #[test]
+    fn an_operator_of_another_language_is_a_slip() {
         for (src, written, meant) in [
             ("name = ", "=", "=="),
             ("name === foo", "===", "=="),
             ("size => 1kb ", "=>", ">="),
+            ("size equals 1kb and tags contains a", "equals", "=="),
+            ("tags contains a", "contains", "has"),
             ("name <> foo", "<>", "!="),
             ("a == 1 && ", "&&", "and"),
             ("a == 1 || b", "||", "or"),
@@ -338,7 +294,7 @@ mod tests {
         ] {
             let s = &read(src.as_bytes()).expect(src).slips[0];
             assert_eq!(
-                (&src[s.span.clone()], s.written.as_str(), s.meant.as_str()),
+                (&src[s.span.clone()], s.written, s.meant.as_ref()),
                 (written, written, meant)
             );
         }
@@ -346,6 +302,10 @@ mod tests {
         for partial in ["name =", "a == 1 &", "a == 1 AN"] {
             assert!(read(partial.as_bytes()).unwrap().slips.is_empty());
         }
+    }
+
+    #[test]
+    fn a_condition_ends_at_a_pipe_or_a_semicolon() {
         for (src, len) in [
             ("a = 1 and b", 11),
             ("a == 1 | get b", 7),

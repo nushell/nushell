@@ -448,10 +448,10 @@ fn ensure_flag_arg_type(
     }
 }
 
-/// Parse a named flag's value, allowing a bare `null` when requested if its own shape rejects it.
+/// Parse a named flag's value, allowing a bare `null` if its own shape rejects it.
 ///
 /// Parsing the declared shape first preserves its diagnostics and literal interpretations, such
-/// as the cell path `$.null`. Known externals disable the fallback to preserve their argument parsing.
+/// as the cell path `$.null`.
 ///
 /// Null flag values are handled according to the flag's signature at evaluation time: they omit
 /// flags whose type does not accept `nothing`, and are passed through otherwise.
@@ -459,12 +459,10 @@ fn parse_flag_value(
     working_set: &mut StateWorkingSet,
     span: Span,
     shape: &SyntaxShape,
-    allow_null: bool,
 ) -> Expression {
     let starting_error_count = working_set.parse_errors.len();
     let arg = crate::parser::parse_value(working_set, span, shape, None);
-    if allow_null
-        && working_set.parse_errors.len() > starting_error_count
+    if working_set.parse_errors.len() > starting_error_count
         && working_set.get_span_contents(span) == b"null"
     {
         working_set.parse_errors.truncate(starting_error_count);
@@ -496,7 +494,6 @@ fn parse_long_flag(
     spans: &[Span],
     spans_idx: &mut usize,
     sig: &Signature,
-    allow_null: bool,
 ) -> LongFlagParseResult {
     let arg_span = spans[*spans_idx];
     let arg_contents = working_set.get_span_contents(arg_span);
@@ -520,7 +517,7 @@ fn parse_long_flag(
                         let mut span = arg_span;
                         span.start += long_name_len + 3; //offset by long flag and '='
 
-                        let arg = parse_flag_value(working_set, span, arg_shape, allow_null);
+                        let arg = parse_flag_value(working_set, span, arg_shape);
                         let (arg_name, val_expression) = ensure_flag_arg_type(
                             working_set,
                             long_name,
@@ -530,7 +527,7 @@ fn parse_long_flag(
                         );
                         LongFlagParseResult::FoundFlag(arg_name, Some(val_expression))
                     } else if let Some(arg) = spans.get(*spans_idx + 1) {
-                        let arg = parse_flag_value(working_set, *arg, arg_shape, allow_null);
+                        let arg = parse_flag_value(working_set, *arg, arg_shape);
 
                         *spans_idx += 1;
                         let (arg_name, val_expression) =
@@ -560,8 +557,7 @@ fn parse_long_flag(
                         let mut span = arg_span;
                         span.start += long_name_len + 3; //offset by long flag and '='
 
-                        let arg =
-                            parse_flag_value(working_set, span, &SyntaxShape::Boolean, allow_null);
+                        let arg = parse_flag_value(working_set, span, &SyntaxShape::Boolean);
 
                         let (arg_name, val_expression) = ensure_flag_arg_type(
                             working_set,
@@ -627,27 +623,15 @@ fn is_negative_number_argument(shape: &SyntaxShape, word: &str) -> bool {
     }
 }
 
-/// The flags named by a word of short flags, such as `-abc`.
-struct ShortFlags {
-    flags: Vec<Flag>,
-    /// The flag whose value is the rest of the word, as `-j` takes `8` in `-j8`, and the span of
-    /// that value. `flags` ends before that flag.
-    attached_value: Option<(Flag, Span)>,
-}
-
-/// Parse a word of short flags, such as `-abc`.
-///
-/// Only the last flag in the word can take a value, from the next word. With `attached_values`,
-/// the rest of the word after a flag that takes a value is that value instead, as `getopt` reads
-/// `-j8` and `-Zscript`, and no error is reported for it. The caller checks that value.
+/// Parse a word of short flags, such as `-abc`. Only the last flag in the word can take a value,
+/// from the next word.
 fn parse_short_flags(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
     spans_idx: &mut usize,
     positional_idx: usize,
     sig: &Signature,
-    attached_values: bool,
-) -> Option<ShortFlags> {
+) -> Option<Vec<Flag>> {
     let arg_span = spans[*spans_idx];
 
     let arg_contents = working_set.get_span_contents(arg_span);
@@ -657,7 +641,6 @@ fn parse_short_flags(
             let short_flags = &arg_contents_uft8_ref[1..];
             let mut found_short_flags = vec![];
             let mut unmatched_short_flags = vec![];
-            let mut attached_value = None;
             for (offset, short_flag) in short_flags.char_indices() {
                 let short_flag_span = Span::new(
                     arg_span.start + 1 + offset,
@@ -666,13 +649,8 @@ fn parse_short_flags(
                 if let Some(flag) = sig.get_short_flag(short_flag) {
                     let is_last = short_flag_span.end == arg_span.end;
                     if flag.arg.is_some() && !is_last {
-                        if attached_values {
-                            let value_span = Span::new(short_flag_span.end, arg_span.end);
-                            attached_value = Some((flag, value_span));
-                        } else {
-                            working_set
-                                .error(ParseError::OnlyLastFlagInBatchCanTakeArg(short_flag_span));
-                        }
+                        working_set
+                            .error(ParseError::OnlyLastFlagInBatchCanTakeArg(short_flag_span));
                         break;
                     }
                     found_short_flags.push(flag);
@@ -681,14 +659,8 @@ fn parse_short_flags(
                 }
             }
 
-            // A word that starts with a value flag, as `-inf` does with `-i`, is that flag and its
-            // value, not a number.
-            let starts_with_value_flag =
-                attached_value.is_some() && unmatched_short_flags.is_empty();
-
             if found_short_flags.is_empty()
                 // check to see if we have a negative number
-                && !starts_with_value_flag
                 && sig
                     .get_positional(positional_idx)
                     .is_some_and(|p| {
@@ -707,10 +679,7 @@ fn parse_short_flags(
                 ));
             }
 
-            Some(ShortFlags {
-                flags: found_short_flags,
-                attached_value,
-            })
+            Some(found_short_flags)
         } else {
             None
         }
@@ -1323,7 +1292,6 @@ fn fill_alias_flag_value(
     signature: &Signature,
     command_span: Span,
     spans: &[Span],
-    allow_null: bool,
 ) -> usize {
     let Some(Argument::Named((long, short, None))) = call.arguments.last() else {
         return 0;
@@ -1360,7 +1328,7 @@ fn fill_alias_flag_value(
     // gets an empty span where the value starts. It stays clear of the alias name, which
     // highlighting colors as a command.
     let name_span = Span::new(value_span.start, value_span.start);
-    let value = parse_flag_value(working_set, value_span, &shape, allow_null);
+    let value = parse_flag_value(working_set, value_span, &shape);
     let (_, value) = ensure_flag_arg_type(working_set, long_name, value, &shape, name_span);
     if let Some(Argument::Named((long, short, slot))) = call.arguments.last_mut() {
         long.span = name_span;
@@ -1489,8 +1457,7 @@ pub fn parse_internal_call(
     }
 
     // After alias resolution, call.decl_id names the aliased command.
-    let is_known_external = working_set.get_decl(call.decl_id).is_known_external();
-    if is_known_external {
+    if working_set.get_decl(call.decl_id).is_known_external() {
         if signature.creates_scope {
             working_set.exit_scope();
         }
@@ -1503,18 +1470,10 @@ pub fn parse_internal_call(
             output,
         );
     }
-    let allow_null_flag_value = !is_known_external;
     let mut end_of_options = false;
 
     if is_alias {
-        spans_idx = fill_alias_flag_value(
-            working_set,
-            &mut call,
-            &signature,
-            command_span,
-            spans,
-            allow_null_flag_value,
-        );
+        spans_idx = fill_alias_flag_value(working_set, &mut call, &signature, command_span, spans);
     }
 
     // Commands that pass unknown arguments through (extern, def --wrapped, exec, etc.) forward
@@ -1533,13 +1492,7 @@ pub fn parse_internal_call(
         // If we've seen --, skip all flag parsing and go straight to positional parsing
         if !end_of_options {
             // Check if we're on a long flag, if so, parse
-            let flag_parse_result = parse_long_flag(
-                working_set,
-                spans,
-                &mut spans_idx,
-                &signature,
-                allow_null_flag_value,
-            );
+            let flag_parse_result = parse_long_flag(working_set, spans, &mut spans_idx, &signature);
 
             match flag_parse_result {
                 LongFlagParseResult::EndOfOptions => {
@@ -1589,21 +1542,15 @@ pub fn parse_internal_call(
             let starting_error_count = working_set.parse_errors.len();
 
             // Check if we're on a short flag or group of short flags, if so, parse.
-            // A known external's program reads `-j8` as `-j 8`, so its value can be attached.
             let short_flags = parse_short_flags(
                 working_set,
                 spans,
                 &mut spans_idx,
                 positional_idx,
                 &signature,
-                is_known_external,
             );
 
-            if let Some(ShortFlags {
-                flags,
-                attached_value,
-            }) = short_flags
-            {
+            if let Some(flags) = short_flags {
                 let unknown_flag = working_set.parse_errors[starting_error_count..]
                     .iter()
                     .any(|x| matches!(x, ParseError::UnknownFlag(_, _, _, _)));
@@ -1613,43 +1560,13 @@ pub fn parse_internal_call(
                     let arg = parse_unknown_arg(working_set, arg_span, &signature);
 
                     call.add_unknown(arg);
-                } else if let Some((flag, value_span)) = attached_value.filter(|_| !unknown_flag) {
-                    // A word with an attached value goes to the program as written. It names only
-                    // declared flags, so `extern --strict` takes it too. Its value is checked as
-                    // `-j 8` checks `8`, and the word is a string, not one of the rest arguments.
-                    // A value that starts with `$` or `(` reads differently inside the word
-                    // (`-Z$x` stays as written, `-j(1 + 2)` becomes `-j3`), so it isn't checked.
-                    let checkable =
-                        !matches!(working_set.get_span_contents(value_span), [b'$' | b'(', ..]);
-                    if let Some(arg_shape) = flag.arg.as_ref().filter(|_| checkable) {
-                        let value = parse_flag_value(
-                            working_set,
-                            value_span,
-                            arg_shape,
-                            allow_null_flag_value,
-                        );
-                        ensure_flag_arg_type(working_set, flag.long, value, arg_shape, value_span);
-                    }
-                    let arg = crate::parser::parse_value(
-                        working_set,
-                        arg_span,
-                        &SyntaxShape::String,
-                        None,
-                    );
-
-                    call.add_unknown(arg);
                 } else {
                     for flag in flags {
                         let _ = working_set.add_span(spans[spans_idx]);
 
                         if let Some(arg_shape) = flag.arg {
                             if let Some(arg) = spans.get(spans_idx + 1) {
-                                let arg = parse_flag_value(
-                                    working_set,
-                                    *arg,
-                                    &arg_shape,
-                                    allow_null_flag_value,
-                                );
+                                let arg = parse_flag_value(working_set, *arg, &arg_shape);
                                 let (arg_name, val_expression) = ensure_flag_arg_type(
                                     working_set,
                                     flag.long.clone(),

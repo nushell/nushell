@@ -45,7 +45,7 @@ impl<'a> ArgValueCompletion<'a> {
     pub(crate) fn dynamic(&self, context: &Context) -> Option<Candidates> {
         let working_set = context.working_set;
         let declaration = working_set.get_decl(self.call.decl_id);
-        let mut stack = context.stack.to_owned();
+        let mut stack = context.stack.as_ref().clone();
 
         let dynamic_completion_call = DynamicCompletionCallRef {
             call: self.call,

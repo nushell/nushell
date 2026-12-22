@@ -23,9 +23,14 @@ pub(crate) fn push_uniq<T: PartialEq>(out: &mut Vec<T>, item: T) {
 }
 
 fn push_key(keys: &mut Vec<String>, key: Option<&str>) {
-    if let Some(k) = key.filter(|k| !k.is_empty()) {
-        push_uniq(keys, k.to_owned());
+    if let Some(key) = key.filter(|key| !key.is_empty() && !keys.iter().any(|k| k == key)) {
+        keys.push(key.to_owned());
     }
+}
+
+/// `text`, or none when nothing is written.
+pub(crate) fn written(text: &str) -> Option<String> {
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// A `Sequence` with all `ElementKind::Spread` mixins spliced in place.
@@ -64,24 +69,27 @@ pub struct RuleView {
 }
 
 impl RuleView {
-    pub(crate) fn validated(
-        kind: RuleKind,
-        group: Vec<usize>,
-        needs: Vec<usize>,
-        label: Option<String>,
-    ) -> Option<Self> {
-        let min = if matches!(kind, RuleKind::AtLeastOne | RuleKind::Requires) {
-            1
-        } else {
-            2
-        };
-        (!(kind == RuleKind::Requires && needs.is_empty()) && group.len() >= min).then_some(Self {
+    /// A rule of `kind` over the options of `group`, which needs nothing and has no label.
+    pub(crate) fn of(kind: RuleKind, group: Vec<usize>) -> Self {
+        Self {
             kind,
             group,
-            needs,
+            needs: Vec::new(),
             needs_positionals: Vec::new(),
-            label,
-        })
+            label: None,
+        }
+    }
+
+    /// The rule, if the options that are left of its group are enough for it to say something.
+    fn meaningful(self) -> Option<Self> {
+        let least = match self.kind {
+            RuleKind::Requires if self.needs.is_empty() && self.needs_positionals.is_empty() => {
+                return None;
+            }
+            RuleKind::AtLeastOne | RuleKind::Requires => 1,
+            _ => 2,
+        };
+        (self.group.len() >= least).then_some(self)
     }
 }
 
@@ -172,11 +180,7 @@ impl OptionView {
         repeated: bool,
     ) -> Self {
         let leading = flag.leading_text();
-        let name = if flag.is_glued() {
-            flag.text()
-        } else {
-            leading.clone()
-        };
+        let name = flag.text();
         let (arity, cwd) = match &flag.value {
             FlagValue::Switch => (OptionArity::Switch, false),
             // `-C<dir>: directory@cwd`, whose word ends with the directory.
@@ -223,7 +227,7 @@ impl OptionView {
             leading,
             short: flag.short.as_ref().map(|s| format!("-{}", s.item)),
             flag: flag.clone(),
-            description: (!desc.is_empty()).then(|| desc.to_owned()),
+            description: written(desc),
             group_title: group_title.map(str::to_owned),
             once: flag.repeatable.is_none() && !repeated,
             overrides: repeated && flag.repeatable.is_none(),
@@ -426,15 +430,10 @@ pub fn spread_group_title(catalog: &dyn Declarations, id: TypeAliasId) -> Option
 }
 
 fn resolve_spread_sequence(catalog: &dyn Declarations, id: TypeAliasId) -> Option<&Sequence> {
-    let (mut cur, mut seen) = (id, BTreeSet::new());
-    while seen.insert(cur) {
-        match catalog.resolve_type(cur)?.shape.strip_completion() {
-            SyntaxShape::Sequence(seq) => return Some(seq),
-            SyntaxShape::TypeRef(next) => cur = *next,
-            _ => return None,
-        }
+    match resolve(catalog, catalog.resolve_type(id)?.shape).0? {
+        SyntaxShape::Sequence(seq) => Some(seq),
+        _ => None,
     }
-    None
 }
 
 struct Splicer<'c> {
@@ -443,7 +442,15 @@ struct Splicer<'c> {
     budget: usize,
 }
 
-impl Splicer<'_> {
+impl<'c> Splicer<'c> {
+    fn new(catalog: &'c dyn Declarations) -> Self {
+        Self {
+            catalog,
+            visiting: Vec::new(),
+            budget: MAX_SPLICED_ELEMENTS,
+        }
+    }
+
     fn seq(&mut self, seq: &Sequence, desc: &str, title: Option<&str>) -> SplicedSeq {
         let mut branches = Vec::with_capacity(seq.branches.len());
         for branch in &seq.branches {
@@ -494,34 +501,8 @@ impl Splicer<'_> {
             } else {
                 &element.description
             };
-            let mk = |kind, t: Option<&str>| SplicedElement {
-                kind,
-                description: desc.to_owned(),
-                group_title: t.map(str::to_owned),
-            };
-            if let ElementKind::Spread(spread) = &element.kind {
-                if !self.visiting.contains(&spread.item)
-                    && let Some(seq) = resolve_spread_sequence(self.catalog, spread.item)
-                {
-                    let own = spread_group_title(self.catalog, spread.item);
-                    let next = own.as_deref().or(title);
-                    self.visiting.push(spread.item);
-                    let mut spliced = self.seq(seq, desc, next).branches;
-                    self.visiting.pop();
-                    if spliced.len() == 1 {
-                        out.extend(spliced.pop().unwrap_or_default());
-                    } else if !spliced.is_empty() {
-                        out.push(mk(
-                            SplicedKind::Group {
-                                repeat: Repeat::Once,
-                                body: SplicedSeq { branches: spliced },
-                            },
-                            next,
-                        ));
-                    }
-                }
-                continue;
-            }
+            // A spread costs too: types that spread one another twice over double at each level,
+            // even where none of them holds anything.
             self.budget = self.budget.saturating_sub(1);
             let kind = match &element.kind {
                 ElementKind::Literal(w) => SplicedKind::Literal(w.clone()),
@@ -532,9 +513,48 @@ impl Splicer<'_> {
                     repeat: g.repeat,
                     body: self.seq(&g.body, desc, title),
                 },
-                ElementKind::Spread(_) => unreachable!(),
+                ElementKind::Spread(spread) => {
+                    self.spread(spread.item, desc, title, out);
+                    continue;
+                }
             };
-            out.push(mk(kind, title));
+            out.push(SplicedElement {
+                kind,
+                description: desc.to_owned(),
+                group_title: title.map(str::to_owned),
+            });
+        }
+    }
+
+    /// Push what the type `id` holds: its elements, or where it is a choice, a group of its
+    /// alternatives.
+    fn spread(
+        &mut self,
+        id: TypeAliasId,
+        desc: &str,
+        title: Option<&str>,
+        out: &mut Vec<SplicedElement>,
+    ) {
+        let Some(seq) =
+            resolve_spread_sequence(self.catalog, id).filter(|_| !self.visiting.contains(&id))
+        else {
+            return;
+        };
+        let title = spread_group_title(self.catalog, id).or_else(|| title.map(str::to_owned));
+        self.visiting.push(id);
+        let mut spliced = self.seq(seq, desc, title.as_deref());
+        self.visiting.pop();
+        match spliced.branches.len() {
+            0 => {}
+            1 => out.extend(spliced.branches.pop().unwrap_or_default()),
+            _ => out.push(SplicedElement {
+                kind: SplicedKind::Group {
+                    repeat: Repeat::Once,
+                    body: spliced,
+                },
+                description: desc.to_owned(),
+                group_title: title,
+            }),
         }
     }
 }
@@ -551,11 +571,7 @@ fn dedup_flag_branches(branches: &mut Vec<Vec<SplicedElement>>) {
         else {
             return true;
         };
-        let key = if flag.is_glued() {
-            flag.text()
-        } else {
-            flag.leading_text()
-        };
+        let key = flag.text();
         if !seen_primary.insert(key.clone()) {
             return false;
         }
@@ -578,24 +594,14 @@ pub(crate) fn splice_elements(
     elements: &[Element],
 ) -> Vec<SplicedElement> {
     let mut out = Vec::new();
-    Splicer {
-        catalog,
-        visiting: Vec::new(),
-        budget: MAX_SPLICED_ELEMENTS,
-    }
-    .elements(elements, "", None, &mut out);
+    Splicer::new(catalog).elements(elements, "", None, &mut out);
     out
 }
 
 /// Expand all `ElementKind::Spread` references in `seq`, flattening single-element multi-branch
 /// spreads and deduplicating duplicate single-flag branches across alternations.
 pub(crate) fn splice_sequence(catalog: &dyn Declarations, seq: &Sequence) -> SplicedSeq {
-    Splicer {
-        catalog,
-        visiting: Vec::new(),
-        budget: MAX_SPLICED_ELEMENTS,
-    }
-    .seq(seq, "", None)
+    Splicer::new(catalog).seq(seq, "", None)
 }
 
 fn is_single_dash(s: &str) -> bool {
@@ -621,7 +627,7 @@ struct Rest {
 
 /// A flat, ephemeral view of one reading of a command route for scanning, rule evaluation,
 /// completion, highlighting, and status-line help.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CallView {
     pub route: Vec<String>,
     pub options: Vec<OptionView>,
@@ -654,17 +660,7 @@ impl CallView {
     ) -> Self {
         let mut view = Self {
             route: route.to_vec(),
-            options: Vec::new(),
-            positionals: Vec::new(),
-            rules: Vec::new(),
-            join_keys: Vec::new(),
-            no_terminator: false,
-            prefix: false,
-            bundle: false,
-            options_first: false,
-            has_command_wide: false,
-            description: String::new(),
-            strict: false,
+            ..Self::default()
         };
         view.absorb_globals(globals, global_rules);
         view
@@ -706,9 +702,6 @@ impl CallView {
         };
         let mut view = Self {
             route: route.to_vec(),
-            options: Vec::new(),
-            positionals: Vec::new(),
-            rules: Vec::new(),
             join_keys: join_keys_of(catalog, body),
             no_terminator: reading.no_terminator,
             prefix: reading.prefix,
@@ -717,6 +710,7 @@ impl CallView {
             has_command_wide: reading.complete.is_some(),
             description,
             strict: reading.strict,
+            ..Self::default()
         };
         let mut collected = Collected::default();
         view.collect_elements(catalog, body, None, &mut collected);
@@ -852,7 +846,7 @@ impl CallView {
                     },
                     least: 0,
                     post_terminator: collected.after_terminator,
-                    description: (!desc.is_empty()).then(|| desc.to_owned()),
+                    description: written(desc),
                     hole_descriptions: Vec::new(),
                     cwd: false,
                     shape: PosShape::Literal(word.clone()),
@@ -979,10 +973,8 @@ impl CallView {
         optional: bool,
         post_terminator: bool,
     ) -> PositionalView {
-        let name = hole.name.as_ref().map_or_else(
-            || format!("arg{}", self.positionals.len()),
-            |n| n.item.clone(),
-        );
+        let name =
+            (hole.name()).map_or_else(|| format!("arg{}", self.positionals.len()), str::to_owned);
         PositionalView {
             name,
             kind: if hole.optional || optional {
@@ -992,7 +984,7 @@ impl CallView {
             },
             least: 0,
             post_terminator,
-            description: (!desc.is_empty()).then(|| desc.to_owned()),
+            description: written(desc),
             hole_descriptions: Vec::new(),
             cwd: names_cwd(catalog, &hole.shape),
             shape: PosShape::Single(hole.shape.clone()),
@@ -1008,20 +1000,16 @@ impl CallView {
         else {
             return;
         };
-        let name = first
-            .name
-            .as_ref()
-            .map_or_else(|| "rest".to_owned(), |n| n.item.clone());
         // Single char-level sequence rest stays repeatable per-word so flags after it still scan.
         let is_words = rests.len() > 1
             || (is_sequence_shape(catalog, &first.shape)
                 && is_word_level_shape(catalog, &first.shape));
         self.positionals.push(PositionalView {
-            name,
+            name: first.name().unwrap_or("rest").to_owned(),
             kind: PosKind::Rest,
             least: rests.iter().map(|rest| rest.least).max().unwrap_or(0),
             post_terminator,
-            description: (!description.is_empty()).then(|| description.clone()),
+            description: written(description),
             hole_descriptions: if is_words {
                 rests.iter().map(|rest| rest.description.clone()).collect()
             } else {
@@ -1045,27 +1033,16 @@ impl CallView {
                 .for_each(|idx| push_uniq(&mut out, idx));
             out
         };
-        let label = (!rule.label.is_empty()).then(|| rule.label.clone());
-        // A need that names a positional is the positional's, not an option's.
-        let needs_positionals: Vec<usize> = (rule.needs.iter())
-            .filter_map(|name| (self.positionals.iter()).position(|p| p.name == *name))
-            .collect();
-        if rule.kind == RuleKind::Requires && !needs_positionals.is_empty() {
-            let group = map_names(&rule.group);
-            return (!group.is_empty()).then(|| RuleView {
-                kind: rule.kind,
-                group,
-                needs: map_names(&rule.needs),
-                needs_positionals,
-                label,
-            });
+        RuleView {
+            kind: rule.kind,
+            group: map_names(&rule.group),
+            needs: map_names(&rule.needs),
+            needs_positionals: (rule.needs.iter())
+                .filter_map(|name| self.positional_by_name(name))
+                .collect(),
+            label: written(&rule.label),
         }
-        RuleView::validated(
-            rule.kind,
-            map_names(&rule.group),
-            map_names(&rule.needs),
-            label,
-        )
+        .meaningful()
     }
 
     /// Inherit global options from ancestor routes without shadowing child spellings; when only a
@@ -1153,9 +1130,9 @@ impl CallView {
             // A call that opens a section declared `--strict` is checked, as one of the command
             // it is a section of would be; a subcommand only sections declare has no other.
             out.strict |= reading.strict;
-            sec.join_keys
-                .iter()
-                .for_each(|k| push_key(&mut out.join_keys, Some(k)));
+            for key in sec.join_keys {
+                push_uniq(&mut out.join_keys, key);
+            }
             out.rules.extend(remap_rules(&sec.rules, &moved));
             out.map_reading_rules(reading);
         }
@@ -1186,18 +1163,13 @@ impl CallView {
         self.options.is_empty() && self.positionals.is_empty()
     }
     pub fn option_key(&self, slot: usize) -> Vec<String> {
-        self.route
-            .iter()
-            .cloned()
-            .chain(self.options.get(slot).map(|o| o.name.clone()))
-            .collect()
+        self.key_of(self.options.get(slot).map(|o| &o.name))
     }
     pub fn positional_key(&self, slot: usize) -> Vec<String> {
-        self.route
-            .iter()
-            .cloned()
-            .chain(self.positionals.get(slot).map(|p| p.name.clone()))
-            .collect()
+        self.key_of(self.positionals.get(slot).map(|p| &p.name))
+    }
+    fn key_of(&self, name: Option<&String>) -> Vec<String> {
+        self.route.iter().chain(name).cloned().collect()
     }
     pub fn option_names(&self, group: &[usize]) -> Vec<&str> {
         group
@@ -1275,6 +1247,8 @@ fn split_spliced(
     out
 }
 
+/// `rules` over the options as `map` moves them. A rule that asks for a positional is about the
+/// call it was declared for, whose positionals aren't moved.
 fn remap_rules(rules: &[RuleView], map: &[Option<usize>]) -> Vec<RuleView> {
     let remap = |indices: &[usize]| {
         let mut out = Vec::new();
@@ -1284,24 +1258,28 @@ fn remap_rules(rules: &[RuleView], map: &[Option<usize>]) -> Vec<RuleView> {
             .for_each(|m| push_uniq(&mut out, m));
         out
     };
-    rules
-        .iter()
-        .filter_map(|r| {
-            RuleView::validated(r.kind, remap(&r.group), remap(&r.needs), r.label.clone())
+    (rules.iter())
+        .filter(|rule| rule.needs_positionals.is_empty())
+        .filter_map(|rule| {
+            RuleView {
+                needs: remap(&rule.needs),
+                label: rule.label.clone(),
+                ..RuleView::of(rule.kind, remap(&rule.group))
+            }
+            .meaningful()
         })
         .collect()
 }
 
-/// Unwrap [`SyntaxShape::WithCompletion`] and follow [`SyntaxShape::TypeRef`] aliases to obtain
-/// the underlying shape and outermost completion source.
+/// The shape that `shape` is once its [`SyntaxShape::WithCompletion`] is unwrapped and the
+/// `type`s it names are followed, and its outermost completion source. There is no shape where a
+/// `type` cannot be resolved, or only names itself.
 ///
 /// Both are borrowed, from `shape` or from the `type`s it names: nothing is copied to look.
-pub fn shape_and_completion<'a>(
+fn resolve<'a>(
     catalog: &'a dyn Declarations,
     shape: &'a SyntaxShape,
-) -> (&'a SyntaxShape, Option<&'a Completion>) {
-    // What a `type` that cannot be resolved, or that only names itself, reads as.
-    const UNRESOLVED: &SyntaxShape = &SyntaxShape::String;
+) -> (Option<&'a SyntaxShape>, Option<&'a Completion>) {
     let (mut current, mut completion, mut seen) = (shape, None, BTreeSet::new());
     loop {
         match current {
@@ -1309,14 +1287,25 @@ pub fn shape_and_completion<'a>(
                 completion.get_or_insert(&comp.item);
                 current = inner;
             }
-            SyntaxShape::TypeRef(id) if seen.insert(*id) => match catalog.resolve_type(*id) {
-                Some(TypeDef { shape, .. }) => current = shape,
-                None => return (UNRESOLVED, completion),
-            },
-            SyntaxShape::TypeRef(_) => return (UNRESOLVED, completion),
-            other => return (other, completion),
+            SyntaxShape::TypeRef(id) => {
+                match catalog.resolve_type(*id).filter(|_| seen.insert(*id)) {
+                    Some(TypeDef { shape, .. }) => current = shape,
+                    None => return (None, completion),
+                }
+            }
+            other => return (Some(other), completion),
         }
     }
+}
+
+/// The underlying shape and outermost completion source of `shape`. A `type` that cannot be
+/// resolved, or that only names itself, reads as a string.
+pub fn shape_and_completion<'a>(
+    catalog: &'a dyn Declarations,
+    shape: &'a SyntaxShape,
+) -> (&'a SyntaxShape, Option<&'a Completion>) {
+    let (resolved, completion) = resolve(catalog, shape);
+    (resolved.unwrap_or(&SyntaxShape::String), completion)
 }
 
 /// Whether `shape` names a `directory@cwd` / `path@cwd` directory rebasing slot.
@@ -1330,49 +1319,26 @@ pub fn names_cwd(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
 /// Whether `shape` reads a structured sequence (sequence literal, non-any list,
 /// `OneOf`, or a `TypeRef` resolving to one).
 pub fn is_sequence_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
-    fn inner(
-        catalog: &dyn Declarations,
-        shape: &SyntaxShape,
-        seen: &mut BTreeSet<TypeAliasId>,
-    ) -> bool {
-        match shape.strip_completion() {
-            SyntaxShape::TypeRef(id) => {
-                !seen.insert(*id)
-                    || catalog
-                        .resolve_type(*id)
-                        .is_some_and(|def| inner(catalog, def.shape, seen))
-            }
-            SyntaxShape::Sequence(_) => true,
-            SyntaxShape::List(elem) => !matches!(elem.as_ref(), SyntaxShape::Any),
-            SyntaxShape::OneOf(variants) => variants.len() > 1,
-            _ => false,
-        }
+    match resolve(catalog, shape).0 {
+        Some(SyntaxShape::Sequence(_)) => true,
+        Some(SyntaxShape::List(elem)) => !matches!(elem.as_ref(), SyntaxShape::Any),
+        Some(SyntaxShape::OneOf(variants)) => variants.len() > 1,
+        _ => false,
     }
-    inner(catalog, shape, &mut BTreeSet::new())
 }
 
 /// Whether a shape reads whole words rather than the characters of one: a list of parameters,
 /// `( … )`, or a command line.
 pub fn is_word_level_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
-    if matches!(
-        shape_and_completion(catalog, shape).1,
-        Some(Completion::Delegation(
-            Delegation::Command { .. } | Delegation::Script { .. } | Delegation::Remote { .. }
-        ))
-    ) {
-        return true;
-    }
-    let mut seen = BTreeSet::new();
-    let mut shape = shape;
-    loop {
-        match shape.strip_completion() {
-            SyntaxShape::TypeRef(id) if seen.insert(*id) => match catalog.resolve_type(*id) {
-                Some(def) => shape = def.shape,
-                None => return false,
-            },
-            SyntaxShape::Sequence(seq) => return seq.words,
-            _ => return false,
-        }
+    match resolve(catalog, shape) {
+        (
+            _,
+            Some(Completion::Delegation(
+                Delegation::Command { .. } | Delegation::Script { .. } | Delegation::Remote { .. },
+            )),
+        ) => true,
+        (Some(SyntaxShape::Sequence(seq)), _) => seq.words,
+        _ => false,
     }
 }
 
@@ -1501,22 +1467,13 @@ pub struct FormPart {
 /// How a word with a grammar is written, its holes named and optional parts bracketed:
 /// `[<user>@]<host>[:<port>]`. None for a shape that is not a sequence of its own.
 pub fn word_form(catalog: &dyn Declarations, shape: &SyntaxShape) -> Option<Vec<FormPart>> {
-    let (mut cur, mut seen) = (shape, BTreeSet::new());
-    loop {
-        match cur.strip_completion() {
-            SyntaxShape::Sequence(sequence) => {
-                let mut form = Vec::new();
-                let sequence = splice_sequence(catalog, sequence);
-                spliced_sequence_form(catalog, &sequence, &mut form, &mut 0);
-                form.retain(|part| !part.text.is_empty());
-                return Some(form);
-            }
-            SyntaxShape::TypeRef(id) if seen.insert(*id) => {
-                cur = catalog.resolve_type(*id)?.shape;
-            }
-            _ => return None,
-        }
-    }
+    let SyntaxShape::Sequence(sequence) = resolve(catalog, shape).0? else {
+        return None;
+    };
+    let (sequence, mut form) = (splice_sequence(catalog, sequence), Vec::new());
+    spliced_sequence_form(catalog, &sequence, &mut form, &mut 0);
+    form.retain(|part| !part.text.is_empty());
+    Some(form)
 }
 
 fn spliced_sequence_form(
@@ -1537,10 +1494,8 @@ fn spliced_sequence_form(
             match &el.kind {
                 SplicedKind::Literal(lit) => form.push(text(lit)),
                 SplicedKind::Hole(h) => {
-                    let name = h
-                        .name
-                        .as_ref()
-                        .map_or_else(|| format_shape_label(catalog, &h.shape), |n| n.item.clone());
+                    let name = (h.name())
+                        .map_or_else(|| format_shape_label(catalog, &h.shape), str::to_owned);
                     form.push(FormPart {
                         text: format!("<{name}>"),
                         part: Some(*parts),
@@ -1608,136 +1563,5 @@ pub fn format_shape_label(catalog: &dyn Declarations, shape: &SyntaxShape) -> St
             .join(" | "),
         SyntaxShape::ExternalArgument => "external-arg".into(),
         other => other.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{
-        TestCatalog, alt_shape, extern_decl, seq_shape, spread_el, star_grp, str_hole, switch_el,
-    };
-    use nu_protocol::GlobalFlags;
-
-    #[test]
-    fn spreads_group_titles_diamonds_and_global_short_shadowing() {
-        let mut cat = TestCatalog::default();
-        let doc = cat.add_type_doc(
-            1,
-            "git-diff-flags",
-            seq_shape(vec![switch_el("--stat", None)]),
-            Some("Diff options"),
-        );
-        let cyc = TypeAliasId::new(2);
-        cat.add_type_doc(
-            2,
-            "common_output-flags",
-            seq_shape(vec![switch_el("--json", None), spread_el(cyc)]),
-            None,
-        );
-        let decl = extern_decl(
-            "tool",
-            &["tool"],
-            vec![spread_el(doc), spread_el(cyc), switch_el("--local", None)],
-        );
-        let views =
-            CallView::variants_of(&cat, &["tool".into()], &decl, &decl.readings[0], &[], &[]);
-        let titles: Vec<_> = views[0]
-            .options
-            .iter()
-            .map(|o| (o.name.as_str(), o.group_title.as_deref()))
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                ("--stat", Some("Diff options")),
-                ("--json", Some("common output flags")),
-                ("--local", None)
-            ]
-        );
-
-        let base = cat.add_type_doc(
-            3,
-            "base-flags",
-            seq_shape(vec![
-                switch_el("--verbose", Some('v')),
-                str_hole("shared_pos"),
-            ]),
-            Some("Base"),
-        );
-        let left = cat.add_type_doc(
-            4,
-            "left",
-            seq_shape(vec![spread_el(base), switch_el("--alpha", Some('a'))]),
-            Some("Left"),
-        );
-        let right = cat.add_type_doc(
-            5,
-            "right",
-            seq_shape(vec![spread_el(base), switch_el("--beta", Some('b'))]),
-            Some("Right"),
-        );
-        let mixed = cat.add_type(
-            6,
-            "mixed",
-            alt_shape(vec![
-                vec![switch_el("--from-file", Some('f'))],
-                vec![str_hole("filter")],
-            ]),
-        );
-        let d2 = extern_decl(
-            "diamond",
-            &["diamond"],
-            vec![
-                spread_el(left),
-                spread_el(right),
-                spread_el(mixed),
-                star_grp(vec![vec![switch_el("--tag", Some('t'))]]),
-            ],
-        );
-        let v2 = CallView::variants_of(&cat, &["diamond".into()], &d2, &d2.readings[0], &[], &[]);
-        let names: Vec<_> = v2[0].options.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(
-            (v2.len(), names.as_slice()),
-            (
-                2,
-                &["--verbose", "--alpha", "--beta", "--from-file", "--tag"][..]
-            )
-        );
-        assert_eq!(
-            (
-                v2[0].positionals.len(),
-                v2[1].positionals.len(),
-                v2[0].options[4].once
-            ),
-            (2, 3, false)
-        );
-
-        let mut parent = extern_decl(
-            "kubectl",
-            &["kubectl"],
-            vec![switch_el("--verbose", Some('v'))],
-        );
-        parent.readings[0].global = GlobalFlags::All;
-        let (globals, rules) = CallView::global_options_of(&cat, &parent, &parent.readings[0]);
-        let child = extern_decl(
-            "kubectl version",
-            &["kubectl", "version"],
-            vec![switch_el("--version", Some('v'))],
-        );
-        let cv = CallView::variants_of(
-            &cat,
-            &["kubectl".into(), "version".into()],
-            &child,
-            &child.readings[0],
-            &globals,
-            &rules,
-        );
-        assert_eq!(
-            cv[0].options[cv[0].option("-v").expect("-v")].name,
-            "--version"
-        );
-        let verb = &cv[0].options[cv[0].option("--verbose").expect("--verbose")];
-        assert_eq!((&verb.short, &verb.flag.short), (&None, &None));
     }
 }

@@ -440,16 +440,8 @@ pub(crate) fn glued_unquoted(word: &str, lead: usize) -> std::borrow::Cow<'_, st
 }
 
 pub(crate) fn chars_viable(compiled: &Compiled, s: &str) -> bool {
-    let fits = |typed: &str, candidate: &str| candidate.starts_with(typed);
     compiled
-        .parse(
-            Input::Chars(s),
-            Some(Cursor {
-                at: s.len(),
-                offset: 0,
-                fits: &fits,
-            }),
-        )
+        .parse(Input::Chars(s), Some(Cursor::new(s.len(), 0)))
         .is_ok_and(|p| p.complete || p.viable || !p.candidates.is_empty())
 }
 
@@ -549,7 +541,7 @@ fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spell
         .filter_map(|(i, opt)| Some((i, opt, glued_lead(opt, s)?)))
         .filter(|(_, opt, lead)| {
             chars_viable(
-                &Compiled::for_glued(catalog, &opt.flag, &view.join_keys, true),
+                &Compiled::for_glued(catalog, &opt.flag, &view.join_keys),
                 &glued_unquoted(s, *lead),
             )
         })
@@ -657,7 +649,7 @@ fn starts_argv_tail(view: &CallView, catalog: &dyn Declarations, slot: usize, wo
     let Some(PosShape::Words(holes)) = rest_shape(view, slot) else {
         return false;
     };
-    let compiled = Compiled::for_words(catalog, holes, &view.join_keys, true);
+    let compiled = Compiled::for_words(catalog, holes, &view.join_keys);
     let as_cmd = |r: &crate::earley::Reading| {
         r.bindings.iter().any(|b| {
             b.atom == 0 && command_delegation(catalog, &compiled.hole(b.hole).shape).is_some()

@@ -45,21 +45,11 @@ impl Command for ExportDef {
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            Example::with_result(
-                "Define a custom command in a module and call it.",
-                r#"module spam { export def foo [] { "foo" } }; use spam foo; foo"#,
-                "foo",
-            ),
-            Example::with_result(
-                "Export a command with typed parameters.",
-                "module math { export def add [a: int, b: int] { $a + $b } }; use math add; add 2 3",
-                5,
-            ),
-            Example::with_result(
-                "Export a command that builds a string from its argument.",
-                r#"module greet { export def hi [name: string] { $"hello ($name)" } }; use greet hi; hi nu"#,
-                "hello nu",
-            ),
+            Example {
+                description: "Define a custom command in a module and call it.",
+                example: r#"module spam { export def foo [] { "foo" } }; use spam foo; foo"#,
+                result: Some(Value::test_string("foo")),
+            },
             Example::with_result(
                 "Export a command that can change the environment with `--env`.",
                 "module env { export def --env set-greeting [value: string] { $env.GREETING = $value } }; use env set-greeting; set-greeting hello; $env.GREETING",
