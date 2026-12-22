@@ -59,7 +59,7 @@ impl ViewCommand for TableCmd {
         let mut view = RecordView::new(columns, data, config.explore_config.clone());
 
         if is_record {
-            view.set_top_layer_orientation(Orientation::Left);
+            view.show_as_record();
         }
 
         if let Some(o) = self.settings.orientation {

@@ -5,7 +5,7 @@ use super::super::{
         Frame, Transition, ViewInfo,
         report::{Report, Severity},
     },
-    views::{Layout, Orientation, Preview, RecordView, View, ViewConfig},
+    views::{Layout, Preview, RecordView, View, ViewConfig},
 };
 use super::ViewCommand;
 use anyhow::Result;
@@ -441,7 +441,7 @@ impl NuView {
                     RecordView::new(cols, self.rows.clone(), self.explore_config.clone());
 
                 if self.is_record {
-                    view.set_top_layer_orientation(Orientation::Left);
+                    view.show_as_record();
                 }
 
                 self.state = ViewState::Records(Box::new(view));

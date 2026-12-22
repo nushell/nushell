@@ -83,6 +83,17 @@ impl RecordView {
         layer.reset_cursor();
     }
 
+    /// Show the only row of the top layer as a record: vertically, and returned as one.
+    pub fn show_as_record(&mut self) {
+        self.mark_as_record();
+        self.set_top_layer_orientation(Orientation::Left);
+    }
+
+    /// Return the only row of the top layer as a record rather than as a table with one row.
+    pub fn mark_as_record(&mut self) {
+        self.get_top_layer_mut().is_record = true;
+    }
+
     /// Get the current position of the cursor in the table as a whole
     pub fn get_cursor_position(&self) -> Position {
         let layer = self.get_top_layer();
@@ -348,7 +359,7 @@ impl View for RecordView {
 fn build_last_value(v: &RecordView) -> Value {
     if v.mode == UIMode::Cursor {
         v.get_current_value().clone()
-    } else if v.get_top_layer().count_rows() < 2 {
+    } else if v.get_top_layer().holds_record() {
         build_table_as_record(v)
     } else {
         build_table_as_list(v)
@@ -429,6 +440,8 @@ pub struct RecordLayer {
     orientation: Orientation,
     name: Option<String>,
     was_transposed: bool,
+    // Whether the only row is a record. A table can have a single row too.
+    is_record: bool,
     pub cursor: WindowCursor2D,
 }
 
@@ -448,7 +461,13 @@ impl RecordLayer {
             orientation: Orientation::Top,
             name: None,
             was_transposed: false,
+            is_record: false,
         }
+    }
+
+    /// Transposing turns the fields of a record into the rows of a table.
+    fn holds_record(&self) -> bool {
+        self.is_record && !self.was_transposed
     }
 
     fn set_name(&mut self, name: impl Into<String>) {
@@ -504,7 +523,7 @@ impl CursorMoveHandler for RecordView {
                 push_layer(self, next_layer);
 
                 if is_record {
-                    self.set_top_layer_orientation(Orientation::Left);
+                    self.show_as_record();
                 } else {
                     self.set_top_layer_orientation(self.orientation);
                 }
@@ -733,7 +752,7 @@ fn strip_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{Value, span::Span};
+    use nu_protocol::{Value, record, span::Span};
 
     // Helper to create a simple test Value::Record
     fn create_test_record() -> Value {
@@ -853,6 +872,54 @@ mod tests {
         assert_eq!(layer.count_rows(), 2);
         assert_eq!(layer.count_columns(), 3);
         assert!(!layer.was_transposed);
+    }
+
+    /// Opens a value the way the pager does.
+    fn view_of(value: &Value) -> RecordView {
+        let (columns, records) = collect_input(value.clone()).unwrap();
+        let mut view = RecordView::new(columns, records, ExploreConfig::default());
+        if matches!(value, Value::Record { .. }) {
+            view.show_as_record();
+        }
+        view
+    }
+
+    fn table_of(rows: usize) -> Value {
+        Value::test_list(vec![create_test_record(); rows])
+    }
+
+    #[test]
+    fn exit_returns_the_value_that_was_opened() {
+        let one_field = Value::test_record(record! { "a" => Value::test_int(1) });
+
+        for value in [one_field, create_test_record(), table_of(1), table_of(2)] {
+            assert_eq!(view_of(&value).exit(), Some(value));
+        }
+    }
+
+    #[test]
+    fn exit_returns_the_nested_value_that_was_entered() {
+        for nested in [create_test_record(), table_of(1), table_of(2)] {
+            let mut view = view_of(&Value::test_record(record! { "nested" => nested.clone() }));
+            view.set_cursor_mode();
+            view.handle_enter().unwrap();
+            view.set_view_mode();
+
+            assert_eq!(view.exit(), Some(nested));
+        }
+    }
+
+    #[test]
+    fn exit_returns_a_transposed_record_as_a_table() {
+        let record = create_test_record();
+        let mut view = view_of(&record);
+
+        view.transpose();
+        let rows = view.exit().unwrap().into_list().unwrap();
+        assert_eq!(rows.len(), 2);
+
+        view.transpose();
+        assert_eq!(view.exit(), Some(record));
     }
 
     #[test]

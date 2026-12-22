@@ -23,7 +23,7 @@ use nu_protocol::{
 };
 use pager::{Page, Pager, PagerConfig};
 use registry::CommandRegistry;
-use views::{BinaryView, Orientation, Preview, RecordView};
+use views::{BinaryView, Preview, RecordView};
 
 pub(crate) fn run_pager(
     engine_state: &EngineState,
@@ -75,7 +75,7 @@ fn create_record_view(
 ) -> Option<Page> {
     let mut view = RecordView::new(columns, data, config.explore_config.clone());
     if is_record {
-        view.set_top_layer_orientation(Orientation::Left);
+        view.show_as_record();
     }
 
     if config.tail
