@@ -300,6 +300,74 @@ fn error_source() -> Result {
 }
 
 #[test]
+fn error_source_metadata_available_in_caught_error_json() -> Result {
+    let code = "
+        try {
+            error make {
+                msg: 'Code block not found'
+                label: {
+                    text: 'No nushell code block found'
+                    span: { start: 0, end: 10 }
+                }
+                src: {
+                    name: 'example.md'
+                    text: 'let x = 1'
+                    path: '/path/to/example.md'
+                }
+            }
+        } catch {|err|
+            let details = $err.details
+            ($details.src.name == 'example.md') and ($details.src.path == '/path/to/example.md') and (($details.src | columns) == ['name', 'path']) and ($details.labels.0.location.file == 'example.md') and ($details.labels.0.location.start == 0) and ($details.labels.0.location.end == 10)
+        }
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn caught_error_details_can_be_reraised() -> Result {
+    let code = "
+        try {
+            error make {
+                msg: m
+                label: { text: t, span: { start: 0, end: 3 } }
+                src: { name: 'a.md', text: 'abc' }
+            }
+        } catch {|err|
+            error make $err.details
+        }
+    ";
+
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::OutsideSourceNoUrl { msg, .. } = err else {
+        return Err(err.into());
+    };
+    assert_eq!(msg, "m");
+    Ok(())
+}
+
+#[test]
+fn caught_error_details_keep_inner_src() -> Result {
+    let code = "
+        try {
+            error make {
+                msg: outer
+                inner: [{
+                    msg: inner
+                    label: { text: t, span: { start: 0, end: 3 } }
+                    src: { name: 'a.md', text: 'abc' }
+                }]
+            }
+        } catch {|err|
+            let inner = $err.details.inner.0
+            ($inner.src.name == 'a.md') and ($inner.labels.0.location.file == 'a.md')
+        }
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
 fn helpful_error_for_incorrect_label_values() -> Result {
     // sample from https://github.com/nushell/nushell/issues/4460
     let code = r#"
@@ -323,6 +391,7 @@ fn helpful_error_for_incorrect_label_values() -> Result {
     let () = tester.run(code)?;
 
     let err = tester.run("2 | shl").expect_labeled_error()?;
+    assert_eq!(err.src, None);
     let labels: Vec<_> = err.labels.iter().map(|label| label.text.as_str()).collect();
     assert_contains(
         "missing `span: record<start: int, end: int>` column",

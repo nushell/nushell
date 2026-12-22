@@ -94,6 +94,15 @@ pub(crate) fn run_commands(
         }
 
         perf!("read login.nu", start_time, use_color);
+
+        // Autoload scripts are part of the login shell environment just like
+        // they are in `nu --login --execute` and the interactive REPL.
+        let start_time = Instant::now();
+        if parsed_nu_cli_args.login_shell.is_some() {
+            config_files::read_vendor_autoload_files(engine_state, &mut stack);
+        }
+
+        perf!("read autoload dirs", start_time, use_color);
     }
 
     // Startup ends when the commands start running.

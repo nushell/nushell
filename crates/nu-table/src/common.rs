@@ -82,7 +82,7 @@ pub fn nu_value_to_string_colored(val: &Value, cfg: &Config, comp: &StyleCompute
 }
 
 pub fn nu_value_to_string(val: &Value, cfg: &Config, style: &StyleComputer) -> NuText {
-    let float_precision = cfg.float_precision as usize;
+    let float_precision = cfg.float_format_precision();
     let text = val.to_abbreviated_string(cfg);
     make_styled_value(text, val, float_precision, style)
 }
@@ -161,7 +161,7 @@ pub fn get_value_style(value: &Value, config: &Config, style_computer: &StyleCom
     match value {
         // Float precision is required here.
         Value::Float { val, .. } => (
-            format!("{:.prec$}", val, prec = config.float_precision as usize),
+            format!("{:.prec$}", val, prec = config.float_format_precision()),
             style_computer.style_primitive(value),
         ),
         _ => (

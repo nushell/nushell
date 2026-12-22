@@ -160,6 +160,30 @@ fn plugin_rm_then_restart_nu(playground: Playground) -> Result {
         .expect_value_eq(r#"["inc"]"#)
 }
 
+/// An existing but empty `--plugin-config` file should be treated as an empty registry.
+#[test]
+#[deps(NU)]
+fn plugin_list_with_empty_custom_registry_file(playground: Playground) -> Result {
+    let plugin_config = playground.path().join("empty.msgpackz");
+    File::create(&plugin_config).unwrap();
+
+    let code = format!(
+        "plugin list --plugin-config '{}' | is-empty",
+        plugin_config.display()
+    );
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+#[deps(NU)]
+fn plugin_list_rejects_missing_custom_registry(playground: Playground) -> Result {
+    let path = playground.path().join("custom.msgpackz");
+    let code = format!("plugin list --plugin-config '{}'", path.display());
+    test()
+        .run::<nu_protocol::Value>(&code)
+        .expect_error_code_eq("nu::shell::io::file_not_found")
+}
+
 #[test]
 #[deps(NU)]
 fn plugin_rm_not_found(playground: Playground) -> Result {
@@ -369,4 +393,65 @@ fn plugin_add_then_use_with_custom_path(playground: Playground) -> Result {
     tester
         .run_with_data(&nu, plugin_use)
         .expect_value_eq("[example]")
+}
+
+#[rstest]
+#[case::bare("no_such_shell", true)]
+#[case::relative("./no_such_shell", false)]
+#[case::parent("bin/../no_such_shell", false)]
+#[nu_test_support::test]
+fn plugin_add_shell_lookup(
+    #[ignore] playground: Playground,
+    #[case] shell: &str,
+    #[case] on_path: bool,
+) -> Result {
+    File::create(playground.path().join("nu_plugin_x")).unwrap();
+    let err = test()
+        .cwd(playground.path())
+        .run::<nu_protocol::Value>(format!(
+            "plugin add --plugin-config x.msgpackz --shell {shell} nu_plugin_x"
+        ))
+        .expect_error()?;
+    assert_eq!(
+        err.to_string().contains("Can't find no_such_shell,"),
+        on_path,
+        "{err}"
+    );
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn plugin_list_with_unreachable_session_registry(playground: Playground) -> Result {
+    let mut configs = EmptyConfigs::new(playground.path());
+    playground.file("file", b"")?;
+    configs.plugin = playground.path().join("file/registry.msgpackz");
+    test()
+        .run_with_data(configs.nu(), "plugin list | to nuon")
+        .expect_value_eq("[]")
+}
+
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn plugin_list_with_custom_null_registry() -> Result {
+    test()
+        .run("plugin list --plugin-config /dev/null | to nuon")
+        .expect_value_eq("[]")
+}
+
+#[test]
+#[deps(NU)]
+fn plugin_list_with_directory_as_registry(playground: Playground) -> Result {
+    let mut configs = EmptyConfigs::new(playground.path());
+    configs.plugin = playground.path().to_path_buf();
+    test()
+        .run_with_data(configs.nu(), "plugin list | to nuon")
+        .expect_value_eq("[]")?;
+    let code = format!(
+        "plugin list --plugin-config '{}'",
+        playground.path().display()
+    );
+    test().run::<nu_protocol::Value>(&code).expect_error()?;
+    Ok(())
 }

@@ -541,6 +541,31 @@ fn bracket_word_extra_closing_bracket(#[case] code: &str, #[case] expected: &str
     test().run(code).expect_value_eq(expected)
 }
 
+/// Keyword-looking bare words are still strings when the parameter is typed `string`.
+#[rstest]
+#[case::true_word("true")]
+#[case::false_word("false")]
+fn string_parameter_accepts_keyword_words(#[case] word: &str) -> Result {
+    test()
+        .run(format!("def f [x: string] {{ $x }}; f {word}"))
+        .expect_value_eq(word)
+}
+
+#[test]
+fn string_parameter_keeps_null_reserved() -> Result {
+    test()
+        .run("def f [x: string] { $x }; f null")
+        .expect_parse_error()
+        .map(|_| ())
+}
+
+#[test]
+fn bool_parameter_still_accepts_true_keyword() -> Result {
+    test()
+        .run("def f [x: bool] { $x }; f true")
+        .expect_value_eq(true)
+}
+
 #[test]
 fn recursive_parse() -> Result {
     test()

@@ -77,6 +77,18 @@ pub(crate) fn compile_call(
         let resolved_help_decl = Some(call.decl_id);
 
         let decl_name = decl.name();
+        // A command can be in scope by several names (`use spam; use spam prefix`), so the name
+        // it was called by comes first. An alias is called by a name that isn't the command's.
+        let name_in_scope = || {
+            let called_by = working_set.get_span_contents(call.head);
+            let name = if working_set.find_decl(called_by) == Some(call.decl_id) {
+                Some(called_by)
+            } else {
+                working_set.find_decl_name(call.decl_id)
+            };
+            name.and_then(|name| std::str::from_utf8(name).ok())
+                .unwrap_or(decl_name) // fall back to decl's name
+        };
         // Prefer the overlay-visible name (e.g. "spam prefix" for module-qualified lookups).
         // However, if the block's own signature name was rewritten (e.g. "main" → "script.nu"
         // for script files), the overlay may contain *multiple* keys for the same DeclId,
@@ -88,16 +100,10 @@ pub(crate) fn compile_call(
                 // Block signature was intentionally rewritten; use the canonical block name.
                 block_sig_name
             } else {
-                working_set
-                    .find_decl_name(call.decl_id) // check for name in scope
-                    .and_then(|name| std::str::from_utf8(name).ok())
-                    .unwrap_or(decl_name)
+                name_in_scope()
             }
         } else {
-            working_set
-                .find_decl_name(call.decl_id) // check for name in scope
-                .and_then(|name| std::str::from_utf8(name).ok())
-                .unwrap_or(decl_name) // fall back to decl's name
+            name_in_scope()
         };
         return compile_help(
             working_set,
@@ -248,7 +254,7 @@ pub(crate) fn compile_call(
     // it.
     enum CompiledArg<'a> {
         Positional(RegId, Span),
-        Named(FlagRef<'a>, Option<RegId>, Span),
+        Named(FlagRef<'a>, Option<RegId>, Span, bool),
         Spread(RegId, Span),
     }
 
@@ -290,11 +296,20 @@ pub(crate) fn compile_call(
             Argument::Positional(_) | Argument::Unknown(_) => compiled_args.push(
                 CompiledArg::Positional(arg_reg.expect("expr() None in non-Named"), arg.span()),
             ),
-            Argument::Named((long, short, _)) => compiled_args.push(CompiledArg::Named(
-                FlagRef::from_named(long, short.as_ref()),
-                arg_reg,
-                arg.span(),
-            )),
+            Argument::Named((long, short, expr)) => {
+                let attached = expr.as_ref().is_some_and(|expr| {
+                    working_set.get_span_contents(long.span).starts_with(b"--")
+                        && expr.span.start == long.span.end + 1
+                        && working_set.get_span_contents(Span::new(long.span.end, expr.span.start))
+                            == b"="
+                });
+                compiled_args.push(CompiledArg::Named(
+                    FlagRef::from_named(long, short.as_ref()),
+                    arg_reg,
+                    arg.span(),
+                    attached,
+                ));
+            }
             Argument::Spread(_) => compiled_args.push(CompiledArg::Spread(
                 arg_reg.expect("expr() None in non-Named"),
                 arg.span(),
@@ -309,11 +324,12 @@ pub(crate) fn compile_call(
                 builder.push(Instruction::PushPositional { src: reg }.into_spanned(span))?;
             }
             // The long/short × with-value/bare grid, spelled out once.
-            CompiledArg::Named(flag, reg, span) => {
+            CompiledArg::Named(flag, reg, span, attached) => {
                 let instruction = match (flag, reg) {
                     (FlagRef::Long(name), Some(src)) => Instruction::PushNamed {
                         name: builder.data(name)?,
                         src,
+                        attached,
                     },
                     (FlagRef::Long(name), None) => Instruction::PushFlag {
                         name: builder.data(name)?,

@@ -219,6 +219,36 @@ impl Command for UMv {
         }
         let source_files: Vec<PathBuf> = files.into_iter().flat_map(|x| x.0).collect();
 
+        // Moving a directory that contains the shell's cwd would leave `$env.PWD`
+        // pointing at a path that no longer exists, breaking subsequent commands.
+        let canonical_cwd = std::fs::canonicalize(&cwd);
+        for src in &source_files {
+            // `$env.PWD` keeps the symlinks `cd` went through, so compare it as written first.
+            // The canonical check only applies to real directories: moving a symlink leaves
+            // its target where it is.
+            let is_real_dir = std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
+            let contains_cwd = cwd.starts_with(src)
+                || (is_real_dir
+                    && matches!(
+                        (&canonical_cwd, std::fs::canonicalize(src)),
+                        (Ok(cwd), Ok(src)) if cwd.starts_with(&src)
+                    ));
+            if contains_cwd {
+                return Err(ShellError::Generic(
+                    GenericError::new(
+                        "Cannot move the current working directory",
+                        format!(
+                            "`{}` is or contains the current working directory `{}`",
+                            src.display(),
+                            cwd.display()
+                        ),
+                        call.head,
+                    )
+                    .with_help("Change to a directory outside of it with `cd` before moving it"),
+                ));
+            }
+        }
+
         if exact && source_files.len() > 1 {
             return Err(ShellError::Generic(
                 GenericError::new(
@@ -237,9 +267,27 @@ impl Command for UMv {
             matches!(spanned_target.item, NuGlob::Expand(..)),
         );
 
+        // On case-insensitive filesystems, renaming a path to a different casing
+        // (`mv Test test`) resolves the destination to the source itself. uutils
+        // would either treat it as moving into the directory or fail with a
+        // confusing "same file"/"Invalid input" error, so call `std::fs::rename`
+        // directly for the case-only rename. Skip symlinks so a link and its target
+        // don't compare equal just because `canonicalize` follows them.
+        let case_only_rename = source_files.len() == 1
+            && source_files[0] != abs_target_path
+            && !source_files[0].is_symlink()
+            && !abs_target_path.is_symlink()
+            && match (
+                std::fs::canonicalize(&source_files[0]),
+                std::fs::canonicalize(&abs_target_path),
+            ) {
+                (Ok(src), Ok(dst)) => src == dst,
+                _ => false,
+            };
+
         // Collect verbose messages before the move
         let verbose = verbose.then(|| {
-            let into_dir = !exact && abs_target_path.is_dir();
+            let into_dir = !exact && !case_only_rename && abs_target_path.is_dir();
 
             source_files
                 .iter()
@@ -254,31 +302,45 @@ impl Command for UMv {
                 .collect::<Vec<_>>()
         });
 
-        let mut files_for_mv = source_files;
-        files_for_mv.push(abs_target_path);
-        let files_for_mv = files_for_mv
-            .into_iter()
-            .map(|p| p.into_os_string())
-            .collect::<Vec<OsString>>();
-        let options = uu_mv::Options {
-            overwrite,
-            progress_bar: progress,
-            verbose: false,
-            suffix: String::from("~"),
-            backup: BackupMode::None,
-            update,
-            target_dir: None,
-            no_target_dir: exact,
-            strip_slashes: false,
-            debug: false,
-            context: None,
-            exchange: false,
-        };
-        if let Err(error) = uu_mv::mv(&files_for_mv, &options) {
-            return Err(ShellError::Generic(GenericError::new_internal(
-                format!("{error}"),
-                translate!(&error.to_string()),
-            )));
+        if case_only_rename {
+            let src = &source_files[0];
+            std::fs::rename(src, &abs_target_path).map_err(|err| {
+                ShellError::Generic(GenericError::new_internal(
+                    format!(
+                        "cannot move '{}' to '{}'",
+                        src.display(),
+                        abs_target_path.display()
+                    ),
+                    err.to_string(),
+                ))
+            })?;
+        } else {
+            let mut files_for_mv = source_files;
+            files_for_mv.push(abs_target_path);
+            let files_for_mv = files_for_mv
+                .into_iter()
+                .map(|p| p.into_os_string())
+                .collect::<Vec<OsString>>();
+            let options = uu_mv::Options {
+                overwrite,
+                progress_bar: progress,
+                verbose: false,
+                suffix: String::from("~"),
+                backup: BackupMode::None,
+                update,
+                target_dir: None,
+                no_target_dir: exact,
+                strip_slashes: false,
+                debug: false,
+                context: None,
+                exchange: false,
+            };
+            if let Err(error) = uu_mv::mv(&files_for_mv, &options) {
+                return Err(ShellError::Generic(GenericError::new_internal(
+                    format!("{error}"),
+                    translate!(&error.to_string()),
+                )));
+            }
         }
 
         let Some(verbose) = verbose else {
