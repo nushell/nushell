@@ -436,11 +436,14 @@ fn rm(
     }
 
     if interactive_once && !all_targets.is_empty() {
-        let (interaction, confirmed) = try_interaction(
+        let (interaction, confirmed) = match try_interaction(
             interactive_once,
             format!("rm: remove {} files? ", all_targets.len()),
             call.head,
-        )?;
+        ) {
+            Ok(answer) => answer,
+            Err(err) => return Err(stop_early(err, first_error, engine_state, stack)),
+        };
         if let Err(e) = interaction {
             return Err(ShellError::Generic(GenericError::new_internal(
                 format!("Error during interaction: {e:}"),
@@ -458,7 +461,9 @@ fn rm(
     }
 
     for (f, span) in all_targets {
-        engine_state.signals().check(&call.head)?;
+        if let Err(err) = engine_state.signals().check(&call.head) {
+            return Err(stop_early(err, first_error, engine_state, stack));
+        }
 
         let is_empty = || match f.read_dir() {
             Ok(mut p) => p.next().is_none(),
@@ -489,11 +494,14 @@ fn rm(
                 || is_fifo
                 || is_empty()
             {
-                let (interaction, confirmed) = try_interaction(
+                let (interaction, confirmed) = match try_interaction(
                     interactive,
                     format!("rm: remove '{}'? ", f.to_string_lossy()),
                     call.head,
-                )?;
+                ) {
+                    Ok(answer) => answer,
+                    Err(err) => return Err(stop_early(err, first_error, engine_state, stack)),
+                };
 
                 let result = if let Err(e) = interaction {
                     Err(Error::other(&*e.to_string()))
@@ -538,9 +546,12 @@ fn rm(
                 } else if metadata.is_file() || is_socket || is_fifo {
                     std::fs::remove_file(&f)
                 } else {
-                    retry_on_not_empty(engine_state.signals(), call.head, || {
+                    match retry_on_not_empty(engine_state.signals(), call.head, || {
                         std::fs::remove_dir_all(&f)
-                    })?
+                    }) {
+                        Ok(result) => result,
+                        Err(err) => return Err(stop_early(err, first_error, engine_state, stack)),
+                    }
                 };
 
                 if let Err(e) = result {
@@ -607,6 +618,20 @@ fn rm(
     } else {
         Ok(PipelineData::empty())
     }
+}
+
+/// `rm` keeps the first error to return it at the end. When it stops early because of `err`, print
+/// that first error, so it isn't lost.
+fn stop_early(
+    err: ShellError,
+    first_error: Option<ShellError>,
+    engine_state: &EngineState,
+    stack: &Stack,
+) -> ShellError {
+    if let Some(first_error) = first_error {
+        nu_protocol::report_shell_error(Some(stack), engine_state, &first_error);
+    }
+    err
 }
 
 #[cfg(test)]

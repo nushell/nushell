@@ -260,7 +260,7 @@ fn ctrl_c_at_rm_prompt_stops_the_command() -> Result {
         let code = format!(
             "
                 cd '{path}'
-                try {{ rm --permanent {flag} a b c d; print finished }} catch {{|e| print $e.msg }}
+                try {{ rm --permanent {flag} missing a b c d; print finished }} catch {{|e| print $e.msg }}
             "
         );
 
@@ -273,6 +273,8 @@ fn ctrl_c_at_rm_prompt_stops_the_command() -> Result {
             output.read_to_string(&mut rest)?;
             assert!(!rest.contains("[Y/N]"), "{flag} asked again: {rest:?}");
             assert!(rest.contains("Operation interrupted"), "{rest:?}");
+            // `rm` found the missing file before it asked
+            assert!(rest.contains("Not found"), "{flag} lost an error: {rest:?}");
             Ok(())
         })?;
 
