@@ -7,11 +7,10 @@ use crate::parse_patterns::{annotate_binding, parse_binding_pattern};
 use crate::{
     Token, TokenContents,
     lex::lex_signature,
+    literal::short_flag,
     parse_helpers::{SPREAD_OPERATOR, earlier_use, garbage, is_variable},
-    parse_sequence::parse_extern_signature,
-    parse_shape_specs::{
-        completer_position, parse_completer, parse_shape_name, parse_type, type_alias_completion,
-    },
+    parse_sequence::{is_commented_out_parameter, parse_extern_signature},
+    parse_shape_specs::{parse_parameter_type, parse_type},
     type_check::type_compatible,
 };
 use log::trace;
@@ -182,18 +181,8 @@ fn parse_annotation(
     // signature like record<a: int b: int> is broken into multiple spans due to
     // whitespaces. Collect the rest into one span and work on it
     let full_span = Span::concat(&spans[*spans_idx..]);
-    let type_bytes = working_set.get_span_contents(full_span).to_vec();
-
-    let (tokens, parse_error) = lex_signature(&type_bytes, full_span.start, &[], &[b','], true);
-
-    if let Some(parse_error) = parse_error {
-        working_set.error(parse_error);
-    }
-
-    let type_span = tokens.first().map_or(full_span, |token| token.span);
-    let ty = parse_type(working_set, &type_bytes, type_span);
     *spans_idx = spans.len() - 1;
-    ty
+    parse_type(working_set, full_span)
 }
 
 pub fn parse_var_with_opt_type(
@@ -400,8 +389,7 @@ pub fn parse_input_output_types(
 
     let mut idx = 0;
     while idx < tokens.len() {
-        let type_bytes = working_set.get_span_contents(tokens[idx].span).to_vec();
-        let input_type = parse_type(working_set, &type_bytes, tokens[idx].span);
+        let input_type = parse_type(working_set, tokens[idx].span);
 
         idx += 1;
         if idx >= tokens.len() {
@@ -426,8 +414,7 @@ pub fn parse_input_output_types(
             break;
         }
 
-        let type_bytes = working_set.get_span_contents(tokens[idx].span).to_vec();
-        let output_type = parse_type(working_set, &type_bytes, tokens[idx].span);
+        let output_type = parse_type(working_set, tokens[idx].span);
 
         output.push((input_type, output_type));
 
@@ -646,6 +633,9 @@ pub fn parse_signature(
         working_set.error(ParseError::unclosed("] or )", open, Span::new(end, end)));
     }
 
+    // An `extern` only describes another program's arguments and binds no variables, so its
+    // names are not checked as a `def`'s are: generated declarations often list a flag twice,
+    // and a real program's last argument may follow a list.
     if is_external {
         let decl = parse_extern_signature(working_set, Span::new(start, end));
         Expression::new(working_set, Expr::ExternSignature(decl), span, Type::Any)
@@ -1163,28 +1153,9 @@ fn parse_signature_inner(
                             }
                         }
                         ParseMode::Type => {
-                            if let Some(what) = extern_only_type(&contents) {
-                                working_set.error(ParseError::ExternOnlySyntax { what, span });
-                            } else if let Some(last) = args.last_mut() {
-                                let (syntax_shape, completer) = completer_position(&contents)
-                                    .and_then(|idx| {
-                                        let (shape, completer) = contents.split_at_checked(idx)?;
-                                        let (shape_span, completer_span) = span.split_at(idx)?;
-
-                                        let completer = completer.strip_prefix(b"@")?;
-                                        let (_, completer_span) = completer_span.split_at(1)?;
-
-                                        Some((
-                                            parse_shape_name(working_set, shape, shape_span),
-                                            parse_completer(working_set, completer, completer_span),
-                                        ))
-                                    })
-                                    .unwrap_or_else(|| {
-                                        (
-                                            parse_shape_name(working_set, &contents, span),
-                                            type_alias_completion(working_set, &contents),
-                                        )
-                                    });
+                            if let Some(last) = args.last_mut() {
+                                let (syntax_shape, completer) =
+                                    parse_parameter_type(working_set, span);
                                 // A type a `|` joins makes a union with the one before it, which
                                 // keeps its completer where this one has none.
                                 let (syntax_shape, completer) = if std::mem::take(&mut union) {
@@ -1410,13 +1381,7 @@ fn parse_signature_inner(
                 // A comment-only line that starts like a flag or rest parameter is a
                 // commented-out parameter (#7377), so it describes nothing. Any other
                 // comment-only line continues the previous parameter's description.
-                let commented_out_param = ["--", "-", "..."].iter().any(|prefix| {
-                    contents
-                        .strip_prefix(prefix)
-                        .and_then(|rest| rest.chars().next())
-                        .is_some_and(|c| c.is_alphabetic() || c == '$' || c == '_')
-                });
-                if is_standalone && commented_out_param {
+                if is_standalone && is_commented_out_parameter(&contents) {
                     continue;
                 }
 
@@ -1572,12 +1537,16 @@ fn parse_signature_inner(
 
     Box::new(sig)
 }
+
 /// What a signature token uses of the completion language, which only `extern` reads: a
 /// spelling such as `--[no-]name`, `-I<dir>`, `-I*` or `-exec`, a group `( a | b )?`, a literal
 /// or a bare `--`.
 fn extern_only_syntax(token: &[u8]) -> Option<&'static str> {
     let is_flag = token.first() == Some(&b'-');
-    let short_alias = token.len() == 4 && token.starts_with(b"(-") && token.ends_with(b")");
+    let short_alias = (token
+        .strip_prefix(b"(")
+        .and_then(|token| token.strip_suffix(b")")))
+    .is_some_and(|word| short_flag(word).is_some());
     Some(match token {
         b"--" => "Literal `--` terminators",
         _ if token.starts_with(b"--[") => "Negatable flags (`--[no-]name`)",
@@ -1608,21 +1577,4 @@ fn extern_only_syntax(token: &[u8]) -> Option<&'static str> {
         [b'"' | b'\'' | b'`', ..] => "Literals in a signature (`\"@\"`)",
         _ => return None,
     })
-}
-
-/// What a parameter's type uses of the completion language, which only `extern` and `type`
-/// read: a sequence `[ … ]`, a variadic flag value `...T`, or a table source `@src.column`.
-fn extern_only_type(token: &[u8]) -> Option<&'static str> {
-    if token.starts_with(b"[") {
-        return Some("Sequence types (`[ … ]`)");
-    }
-    if token.starts_with(b"...") {
-        return Some("Variadic flag values (`--files: ...path`)");
-    }
-    let source = &token[completer_position(token)? + 1..];
-    let named = source
-        .first()
-        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
-    (named && source.iter().any(|b| matches!(b, b'.' | b'(')))
-        .then_some("Table sources (`@source.column`)")
 }

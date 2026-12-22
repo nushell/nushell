@@ -7,8 +7,9 @@
 use crate::{
     Token, TokenContents, lex,
     lex::ending,
+    literal::Quoted,
     parse_expressions::{is_env_shorthand, operator_from_bytes, parse_value},
-    parse_shape_specs::unescape_double_quoted,
+    parse_literals::unescape_string,
 };
 use nu_completion::{Atom, script::Quoting};
 use nu_protocol::{
@@ -751,9 +752,9 @@ impl<'a> Analyzer<'a> {
                     )
                 });
                 let closed = !has_unclosed_err
-                    && raw.len() > 2
-                    && ((raw.starts_with(b"$\"") && !is_unclosed_quote_bytes(&raw[1..]))
-                        || (raw.starts_with(b"$'") && raw.ends_with(b"'")));
+                    && raw
+                        .strip_prefix(b"$")
+                        .is_some_and(|raw| !is_unclosed_bytes(raw));
                 if self.at < leaf.span.end || !closed {
                     return self.point(Wants::Literal);
                 }
@@ -1545,9 +1546,7 @@ impl<'a> Analyzer<'a> {
                 match &leaf.expr {
                     Expr::Signature(_) | Expr::ExternSignature(_) => (leaf.span, false),
                     Expr::String(_) | Expr::RawString(_) if is_first => (leaf.span, true),
-                    Expr::Garbage
-                        if is_first && raw_string_open_len(self.bytes(leaf.span)).is_some() =>
-                    {
+                    Expr::Garbage if is_first && Quoted::whole(self.bytes(leaf.span)).is_some() => {
                         (leaf.span, true)
                     }
                     _ => return None,
@@ -1924,45 +1923,16 @@ fn is_operator_lhs(expr: &Expr) -> bool {
             | Expr::UnaryMinus(_)
     )
 }
-fn raw_string_open_len(bytes: &[u8]) -> Option<usize> {
-    if !bytes.starts_with(b"r#") {
-        return None;
-    }
-    let hashes = bytes[1..].iter().take_while(|&&b| b == b'#').count();
-    (bytes.get(1 + hashes) == Some(&b'\'')).then_some(hashes)
-}
-fn is_unclosed_raw_bytes(text: &[u8]) -> bool {
-    let Some(hashes) = raw_string_open_len(text) else {
-        return false;
-    };
-    let (plen, slen) = (hashes + 2, hashes + 1);
-    !(text.len() >= plen + slen
-        && text[text.len() - slen] == b'\''
-        && text[text.len() - hashes..].iter().all(|&b| b == b'#'))
-}
-fn is_unclosed_quote_bytes(text: &[u8]) -> bool {
-    let Some(&q) = text.first().filter(|q| matches!(q, b'"' | b'\'' | b'`')) else {
-        return false;
-    };
-    if text.len() < 2 || text.last() != Some(&q) {
-        return true;
-    }
-    if q == b'"' {
-        let backslashes = text[1..text.len() - 1]
-            .iter()
-            .rev()
-            .take_while(|&&b| b == b'\\')
-            .count();
-        return !backslashes.is_multiple_of(2);
-    }
-    false
+/// Whether `word` is a string that nothing closes.
+fn is_unclosed_bytes(word: &[u8]) -> bool {
+    Quoted::whole(word).is_some_and(|quoted| !quoted.closed)
 }
 fn is_unclosed_string(ws: &StateWorkingSet, expr: &Expression) -> bool {
     let text = ws.get_span_contents(expr.span);
     matches!(
         expr.expr,
         Expr::String(_) | Expr::RawString(_) | Expr::Garbage
-    ) && (is_unclosed_quote_bytes(text) || is_unclosed_raw_bytes(text))
+    ) && is_unclosed_bytes(text)
 }
 fn record_key_name(ws: &StateWorkingSet, expr: &Expression) -> Option<String> {
     if let Some(s) = expr.as_string() {
@@ -1979,16 +1949,6 @@ fn record_key_name(ws: &StateWorkingSet, expr: &Expression) -> Option<String> {
     }
     None
 }
-fn strip_route_open_quote(bytes: &[u8]) -> &[u8] {
-    if let Some(hashes) = raw_string_open_len(bytes) {
-        return &bytes[hashes + 2..];
-    }
-    bytes
-        .strip_prefix(b"\"")
-        .or_else(|| bytes.strip_prefix(b"'"))
-        .or_else(|| bytes.strip_prefix(b"`"))
-        .unwrap_or(bytes)
-}
 fn spec_part(before: &[u8], in_route: bool) -> Option<(SpecPart, usize)> {
     let is_word = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'$');
     let tail_words = |slice: &[u8]| slice.iter().rev().take_while(|b| is_word(b)).count();
@@ -2001,7 +1961,8 @@ fn spec_part(before: &[u8], in_route: bool) -> Option<(SpecPart, usize)> {
         {
             return spec_part(&before[open + 1..], false);
         }
-        let written = strip_route_open_quote(&before[..start]);
+        let written = &before[..start];
+        let written = Quoted::whole(written).map_or(written, |quoted| quoted.body);
         let is_flag = before[start..].starts_with(b"-")
             && written.last().is_some_and(u8::is_ascii_whitespace);
         let parent: Vec<&[u8]> = written
@@ -2265,56 +2226,21 @@ fn decode_quoted_token<'a>(
     in_line: bool,
     allow_unclosed: bool,
 ) -> Option<Atom<'a>> {
-    if let Some(hashes) = raw_string_open_len(raw.as_bytes()) {
-        let (plen, slen) = (hashes + 2, hashes + 1);
-        let closed = !is_unclosed_raw_bytes(raw.as_bytes());
-        if !closed && !allow_unclosed {
-            return None;
-        }
-        let body_end = if closed { raw.len() - slen } else { raw.len() };
-        let body = raw.get(plen..body_end).or(decoded_str)?;
-        let inner = in_line.then(|| {
-            let end_inner = if closed {
-                span.end.saturating_sub(slen)
-            } else {
-                span.end
-            };
-            (span.start + plen).min(end_inner)..end_inner
-        });
-        return Some(Atom {
-            text: Some(decoded_str.unwrap_or(body)),
-            spread: false,
-            span,
-            inner,
-            quoting: Quoting::Single,
-        });
-    }
-    let first = raw.chars().next()?;
-    let quoting = match first {
-        '\'' => Quoting::Single,
-        '"' => Quoting::Double,
-        '`' => Quoting::Bare,
-        _ => return None,
-    };
-    let closed = !is_unclosed_quote_bytes(raw.as_bytes());
-    if !closed && !allow_unclosed {
-        return None;
-    }
-    let rest = raw.strip_prefix(first)?;
-    let (body, end_inner) = if closed {
-        (rest.strip_suffix(first)?, span.end.saturating_sub(1))
-    } else {
-        (rest, span.end)
-    };
-    let escaped = first == '"' && body.contains('\\');
-    let text = if escaped { decoded_str } else { Some(body) };
-    let inner = (in_line && !escaped).then(|| (span.start + 1)..end_inner);
+    let quoted = Quoted::whole(raw.as_bytes()).filter(|quoted| quoted.closed || allow_unclosed)?;
+    let body_range = quoted.body_range();
+    let body = raw.get(body_range.clone())?;
+    let escaped = quoted.quote == b'"' && body.contains('\\');
     Some(Atom {
-        text,
+        text: if escaped { decoded_str } else { Some(body) },
         spread: false,
+        inner: (in_line && !escaped)
+            .then(|| span.start + body_range.start..span.start + body_range.end),
         span,
-        inner,
-        quoting,
+        quoting: match quoted.quote {
+            b'"' => Quoting::Double,
+            b'`' => Quoting::Bare,
+            _ => Quoting::Single,
+        },
     })
 }
 fn expr_to_atom<'a>(
@@ -2385,7 +2311,7 @@ fn locate_hole_in<'a>(
             {
                 let full_span = Span::new(base + atom.span.start, base + atom.span.end);
                 let full_raw = ws.get_span_contents(full_span);
-                let closed = !is_unclosed_quote_bytes(full_raw);
+                let closed = !is_unclosed_bytes(full_raw);
                 let raw_end = if closed && rel == atom.span.end {
                     atom.span.end.saturating_sub(1)
                 } else {
@@ -2395,7 +2321,8 @@ fn locate_hole_in<'a>(
                     0
                 } else {
                     let prefix_span = Span::new(base + atom.span.start + 1, base + raw_end);
-                    let decoded_prefix = unescape_double_quoted(ws.get_span_contents(prefix_span));
+                    let (decoded_prefix, _) =
+                        unescape_string(ws.get_span_contents(prefix_span), prefix_span);
                     text.floor_char_boundary(decoded_prefix.len().min(text.len()))
                 }
             } else {
@@ -2410,51 +2337,6 @@ fn locate_hole_in<'a>(
         .unwrap_or(atoms.len());
     atoms.insert(insert_at, Atom::bare("", rel..rel));
     (atoms, insert_at, 0)
-}
-/// Byte range of the pipeline element of `src` containing `at`.
-pub fn element_range(src: &[u8], at: usize) -> Range<usize> {
-    element_within(src, 0, at.min(src.len()))
-}
-fn element_within(src: &[u8], offset: usize, at: usize) -> Range<usize> {
-    let (tokens, _) = lex(src, offset, &[], &[], true);
-    let (mut start, mut end) = (offset, offset + src.len());
-    for token in &tokens {
-        let span = token.span;
-        match token.contents {
-            TokenContents::Item => {
-                let (Some(rs), Some(re)) =
-                    (span.start.checked_sub(offset), span.end.checked_sub(offset))
-                else {
-                    continue;
-                };
-                let Some(text) = src.get(rs..re) else {
-                    continue;
-                };
-                let close = match text.first() {
-                    Some(b'(') => b')',
-                    Some(b'{') => b'}',
-                    Some(b'[') => b']',
-                    _ => continue,
-                };
-                let closed = text.len() > 1 && text.last() == Some(&close);
-                let inner_end = span.end - usize::from(closed);
-                if span.start < at && at <= inner_end {
-                    return element_within(&text[1..inner_end - span.start], span.start + 1, at);
-                }
-            }
-            // The parameters of a closure end where its body begins.
-            contents if ends_an_element(contents) || contents == TokenContents::PipePipe => {
-                if span.end <= at {
-                    start = span.end;
-                } else if span.start >= at {
-                    end = span.start;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    start..end
 }
 /// Lexer tokens of `src` (excluding comments and line endings) with their byte ranges.
 pub fn words(src: &[u8]) -> Vec<(Range<usize>, &[u8])> {
@@ -2519,7 +2401,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Minimal parser engine shared across `cursor::tests` and `flatten::tests`.
+    /// A minimal engine for these tests.
     pub(crate) fn test_engine() -> EngineState {
         let mut engine = EngineState::new();
         let mut ws = StateWorkingSet::new(&engine);

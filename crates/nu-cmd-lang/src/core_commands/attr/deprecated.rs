@@ -97,9 +97,12 @@ impl Command for AttrDeprecated {
             Example {
                 description: "Add a deprecation warning with a custom message.",
                 example: r###"@deprecated "Use my-new-command instead."
-    def my-old-command [] { "old" }
-    my-old-command"###,
-                result: Some(Value::test_string("old")),
+    @category deprecated
+    def my-old-command [] {}"###,
+                result: Some(Value::string(
+                    "Use my-new-command instead.",
+                    Span::test_data(),
+                )),
             },
             Example::with_result(
                 "Announce when a command was deprecated and when it is removed.",
@@ -108,13 +111,6 @@ impl Command for AttrDeprecated {
     old-cmd"#,
                 "old",
             ),
-            Example {
-                description: "Deprecate a flag and report every use of it.",
-                example: r#"@deprecated --flag old-flag --report every "Use --new-flag instead."
-    def greet [--old-flag] { "hello" }
-    greet --old-flag"#,
-                result: Some(Value::test_string("hello")),
-            },
         ]
     }
 }

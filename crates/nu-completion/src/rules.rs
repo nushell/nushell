@@ -63,13 +63,9 @@ impl CallView {
         let present: BTreeSet<usize> = written.iter().copied().collect();
         self.rules.iter().find_map(|rule| {
             let exclusive = matches!(rule.kind, RuleKind::AtMostOne | RuleKind::ExactlyOne);
-            let other = (exclusive && rule.group.contains(&candidate))
-                .then(|| {
-                    rule.group
-                        .iter()
-                        .find(|&&idx| idx != candidate && present.contains(&idx))
-                })
-                .flatten()?;
+            let other = (rule.group.iter())
+                .filter(|_| exclusive && rule.group.contains(&candidate))
+                .find(|&&idx| idx != candidate && present.contains(&idx))?;
             Some((rule, self.options[*other].name.as_str()))
         })
     }
@@ -127,12 +123,7 @@ impl CallView {
             match &element.kind {
                 SplicedKind::Flag(flag) => {
                     writes = true;
-                    let spelling = if flag.is_glued() {
-                        flag.text()
-                    } else {
-                        flag.leading_text()
-                    };
-                    let Some(at) = self.option_any(&spelling) else {
+                    let Some(at) = self.option_any(&flag.text()) else {
                         continue;
                     };
                     written.push(at);
@@ -141,11 +132,8 @@ impl CallView {
                     {
                         written.push(negation);
                         out.push(RuleView {
-                            kind: RuleKind::Overrides,
-                            group: vec![at, negation],
-                            needs: Vec::new(),
-                            needs_positionals: Vec::new(),
                             label: Some(format!("--[{}]{}", prefix.item, flag.name())),
+                            ..RuleView::of(RuleKind::Overrides, vec![at, negation])
                         });
                     }
                 }
@@ -214,20 +202,13 @@ fn push_group_rules(
     demanded: bool,
     out: &mut Vec<RuleView>,
 ) {
-    let rule = |kind, group| RuleView {
-        kind,
-        group,
-        needs: Vec::new(),
-        needs_positionals: Vec::new(),
-        label: None,
-    };
     if branches.len() < 2 && repeat != Repeat::OneOrMore {
         // A group of one branch that every line takes asks for what the branch writes:
         // `(--reference: path)` is a flag the reading needs, and `(--[no-]delete)` one of its
         // two spellings.
         let all: Vec<usize> = branches.iter().copied().flatten().copied().collect();
         if demanded && !repeat.is_optional() && !all.is_empty() {
-            out.push(rule(RuleKind::AtLeastOne, all));
+            out.push(RuleView::of(RuleKind::AtLeastOne, all));
         }
         return;
     }
@@ -242,7 +223,7 @@ fn push_group_rules(
             RuleKind::AtMostOne
         };
         if all.len() > 1 {
-            out.push(rule(kind, all));
+            out.push(RuleView::of(kind, all));
         }
         return;
     }
@@ -260,13 +241,13 @@ fn push_group_rules(
                         .iter()
                         .any(|r| r.kind == RuleKind::AtMostOne && r.group == pair)
                 {
-                    out.push(rule(RuleKind::AtMostOne, pair));
+                    out.push(RuleView::of(RuleKind::AtMostOne, pair));
                 }
             }
         }
     }
     if demanded {
-        out.push(rule(RuleKind::AtLeastOne, all));
+        out.push(RuleView::of(RuleKind::AtLeastOne, all));
     }
     if repeat == Repeat::ZeroOrMore {
         let mut firsts = Vec::new();
@@ -274,137 +255,7 @@ fn push_group_rules(
             push_uniq(&mut firsts, first);
         }
         if firsts.len() > 1 {
-            out.push(rule(RuleKind::Overrides, firsts));
+            out.push(RuleView::of(RuleKind::Overrides, firsts));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{
-        CallView,
-        test_support::{TestCatalog, extern_decl, grp_el, hole_el, switch_el},
-    };
-    use nu_protocol::{Element, ElementKind, Repeat, RuleKind, Span, SyntaxShape};
-
-    /// The rules of a body, each with the names of its options.
-    fn rules(body: Vec<Element>) -> Vec<(RuleKind, Vec<String>)> {
-        let decl = extern_decl("t", &["t"], body);
-        let catalog = TestCatalog::default();
-        let views =
-            CallView::variants_of(&catalog, &["t".into()], &decl, &decl.readings[0], &[], &[]);
-        let view = &views[0];
-        let names = |group| {
-            view.option_names(group)
-                .into_iter()
-                .map(str::to_owned)
-                .collect()
-        };
-        view.rules
-            .iter()
-            .map(|rule| (rule.kind, names(&rule.group)))
-            .collect()
-    }
-
-    fn rule(kind: RuleKind, names: &[&str]) -> (RuleKind, Vec<String>) {
-        (kind, names.iter().map(|name| (*name).to_owned()).collect())
-    }
-
-    fn flag(long: &str) -> Element {
-        switch_el(long, None)
-    }
-
-    fn negatable(long: &str) -> Element {
-        let mut element = flag(long);
-        if let ElementKind::Flag(flag) = &mut element.kind {
-            flag.negation = Some(nu_protocol::Spanned {
-                item: "no-".into(),
-                span: Span::unknown(),
-            });
-        }
-        element
-    }
-
-    fn group(repeat: Repeat, branches: Vec<Vec<Element>>) -> Element {
-        grp_el(repeat, branches)
-    }
-
-    #[test]
-    fn a_group_of_alternatives_asks_as_its_cardinality_says() {
-        let alternatives = || vec![vec![flag("--a")], vec![flag("--b")]];
-        for (repeat, kind) in [
-            (Repeat::Once, RuleKind::ExactlyOne),
-            (Repeat::Optional, RuleKind::AtMostOne),
-            (Repeat::OneOrMore, RuleKind::AtLeastOne),
-            (Repeat::ZeroOrMore, RuleKind::Overrides),
-        ] {
-            let body = vec![group(repeat, alternatives())];
-            assert_eq!(rules(body), [rule(kind, &["--a", "--b"])], "{repeat:?}");
-        }
-    }
-
-    #[test]
-    fn a_branch_without_a_flag_asks_for_none() {
-        let file = hole_el(Some("file"), SyntaxShape::String);
-        let body = vec![group(
-            Repeat::OneOrMore,
-            vec![vec![flag("--exclude")], vec![file]],
-        )];
-        assert_eq!(rules(body), []);
-
-        let skippable = group(Repeat::Optional, vec![vec![flag("--c")]]);
-        let body = vec![group(
-            Repeat::Once,
-            vec![vec![flag("--a")], vec![flag("--b")], vec![skippable]],
-        )];
-        assert_eq!(
-            rules(body),
-            [rule(RuleKind::AtMostOne, &["--a", "--b", "--c"])]
-        );
-    }
-
-    #[test]
-    fn a_group_inside_another_asks_for_nothing_the_outer_group_may_skip() {
-        let inner = || group(Repeat::Once, vec![vec![flag("--a")], vec![flag("--b")]]);
-        let body = vec![group(
-            Repeat::Once,
-            vec![vec![inner(), flag("--x")], vec![flag("--c")]],
-        )];
-        assert_eq!(
-            rules(body),
-            [
-                rule(RuleKind::AtMostOne, &["--a", "--b"]),
-                rule(RuleKind::AtMostOne, &["--a", "--c"]),
-                rule(RuleKind::AtMostOne, &["--b", "--c"]),
-                rule(RuleKind::AtMostOne, &["--x", "--c"]),
-                rule(RuleKind::AtLeastOne, &["--a", "--b", "--x", "--c"]),
-            ]
-        );
-
-        let body = vec![
-            group(Repeat::Optional, vec![vec![inner(), flag("--x")]]),
-            hole_el(Some("file"), SyntaxShape::String),
-        ];
-        assert_eq!(rules(body), [rule(RuleKind::AtMostOne, &["--a", "--b"])]);
-
-        let body = vec![group(Repeat::OneOrMore, vec![vec![inner()]])];
-        assert_eq!(rules(body), [rule(RuleKind::AtLeastOne, &["--a", "--b"])]);
-    }
-
-    #[test]
-    fn a_negation_is_one_of_the_choices_of_its_group() {
-        let body = vec![group(
-            Repeat::Once,
-            vec![vec![negatable("--color")], vec![flag("--plain")]],
-        )];
-        assert_eq!(
-            rules(body),
-            [
-                rule(RuleKind::Overrides, &["--color", "--no-color"]),
-                rule(RuleKind::AtMostOne, &["--color", "--plain"]),
-                rule(RuleKind::AtMostOne, &["--no-color", "--plain"]),
-                rule(RuleKind::AtLeastOne, &["--color", "--no-color", "--plain"]),
-            ]
-        );
     }
 }

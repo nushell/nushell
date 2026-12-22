@@ -1,24 +1,23 @@
 use crate::parse_sequence::project_elements_with_working_set;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
-    Category, CustomExample, ExternDecl, Flag, OutDest, SyntaxShape,
+    CustomExample, DeclId, ExternDecl, Flag, OutDest, SyntaxShape,
     engine::{self, Closure, CommandType, Redirection, StateWorkingSet},
-    ir,
+    ir::{self, DataSlice},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
 
-use std::sync::Arc;
+use std::{any::Any, sync::Arc};
 
 #[derive(Clone)]
 pub struct KnownExternal {
     pub decl: Arc<ExternDecl>,
     /// Classic Nushell [`Signature`] projected at declaration time (expanding `...type` spreads)
-    /// for `help`, `scope commands`, and signature-based callers.
+    /// for `help`, `scope commands`, and signature-based callers. It also holds the search terms
+    /// and category its attributes give.
     pub projected_signature: Signature,
     pub attributes: Vec<(String, Value)>,
     pub examples: Vec<CustomExample>,
-    pub search_terms: Vec<String>,
-    pub category: Category,
     /// How to get data from the command, from its `@structured` attribute.
     pub structured: Option<StructuredOutput>,
     /// The span of the `extern` declaration, used to look up its source file.
@@ -40,6 +39,16 @@ pub struct StructuredOutput {
 
 impl StructuredOutput {
     /// Whether the output of this call should be decoded.
+    ///
+    /// That is the case when stdout is piped into an internal command, collected into a value,
+    /// or, unless `pipe_only` is set, is the result shown in the terminal ([`OutDest::Print`]:
+    /// the last statement at the prompt or of a script, also through a `do` block or custom
+    /// command). A statement whose result is discarded (followed by `;` or a newline, a loop
+    /// body, a hook) gets [`OutDest::Inherit`] and runs as written, so the command prints its
+    /// own text. Output that goes to a file is left alone, as is output piped into a command
+    /// that reads it as text (an external command, `run-external` and `print` ask for
+    /// [`OutDest::PipeRaw`]), into a byte sink (`save`, `tee`, `complete` and `ignore` ask for
+    /// [`OutDest::PipeSeparate`]), or merged with stderr (`o+e>|`).
     fn applies_to(&self, stack: &Stack) -> bool {
         let stdout_applies = match stack.stdout() {
             OutDest::Pipe | OutDest::Value => true,
@@ -50,17 +59,32 @@ impl StructuredOutput {
     }
 }
 
+impl KnownExternal {
+    /// The known external `decl_id` names, if it names one.
+    pub(crate) fn find<'a>(
+        working_set: &'a StateWorkingSet,
+        decl_id: DeclId,
+    ) -> Option<&'a KnownExternal> {
+        (working_set.get_decl(decl_id) as &dyn Any).downcast_ref()
+    }
+
+    /// Project the signature again, after a change to the declaration or to a type it spreads.
+    pub(crate) fn project(&mut self, working_set: &StateWorkingSet) {
+        let projected = &mut self.projected_signature;
+        let mut signature = Signature::new(std::mem::take(&mut projected.name));
+        signature.search_terms = std::mem::take(&mut projected.search_terms);
+        signature.category = projected.category.clone();
+        *projected = project_extern_signature(working_set, &self.decl, signature);
+    }
+}
+
 impl Command for KnownExternal {
     fn name(&self) -> &str {
         &self.decl.name
     }
 
-    fn as_extern(&self) -> Option<&ExternDecl> {
+    fn as_extern(&self) -> Option<&Arc<ExternDecl>> {
         Some(&self.decl)
-    }
-
-    fn as_extern_arc(&self) -> Option<Arc<ExternDecl>> {
-        Some(Arc::clone(&self.decl))
     }
 
     fn signature(&self) -> Signature {
@@ -76,7 +100,9 @@ impl Command for KnownExternal {
     }
 
     fn search_terms(&self) -> Vec<&str> {
-        self.search_terms.iter().map(String::as_str).collect()
+        (self.projected_signature.search_terms.iter())
+            .map(String::as_str)
+            .collect()
     }
 
     fn command_type(&self) -> CommandType {
@@ -95,6 +121,10 @@ impl Command for KnownExternal {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head_span = call.head;
+        // An extern named `run-external` is this function, so don't call it (#11335).
+        // The built-in fallback ignores `hide`. A hidden `run-external` with no extern
+        // is still an error. A custom `run-external` is not run here (`Command::run`
+        // errors on it); `^cmd` goes through the compiler.
         let decl_id = match engine_state.find_decl(b"run-external", &[]) {
             Some(decl_id) if engine_state.get_decl(decl_id).is_known_external() => {
                 nu_engine::find_builtin_decl(engine_state, "run-external")
@@ -105,6 +135,8 @@ impl Command for KnownExternal {
 
         let command = engine_state.get_decl(decl_id);
 
+        // Prefer reverse lookup so module imports keep a qualified name (e.g. `cargo add`).
+        // When an `alias` shadows the extern's name, lookup fails — fall back to the name
         let extern_name_str =
             if let Some(name_bytes) = engine_state.find_decl_name(call.decl_id, &[]) {
                 String::from_utf8_lossy(name_bytes).into_owned()
@@ -126,10 +158,12 @@ impl Command for KnownExternal {
             .structured
             .as_ref()
             .filter(|structured| structured.applies_to(stack));
+        // The structured-output arguments follow the name words, before the user's arguments.
         if let Some(structured) = structured {
             extern_name.extend(structured.args.iter().map(String::as_str));
         }
 
+        // Output shown in the terminal is captured so the decode block can read it.
         let capture_stdout = structured.is_some() && matches!(stack.stdout(), OutDest::Print);
         let output = {
             let mut guard;
@@ -144,6 +178,8 @@ impl Command for KnownExternal {
         }?;
 
         match structured {
+            // Errors from the decode block also point at the call that ran it. Exit-status
+            // errors stay bare, so `display_errors` applies to them as to any external.
             Some(structured) => {
                 ClosureEvalOnce::try_new(engine_state, stack, structured.decode.clone(), head_span)?
                     .run_with_input(output)
@@ -160,6 +196,7 @@ impl Command for KnownExternal {
         }
     }
 
+    // An extern reads its input as text, like `^cmd`.
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         (Some(OutDest::PipeRaw), None)
     }
@@ -174,6 +211,7 @@ impl Command for KnownExternal {
             .map(CustomExample::to_example)
             .collect()
     }
+
     fn examples_about(&self) -> Vec<Vec<String>> {
         (self.examples.iter())
             .map(|example| example.about.clone().unwrap_or_default())
@@ -218,24 +256,40 @@ pub(crate) fn push_unique_projected_flag(signature: &mut Signature, mut named: F
     }
 }
 
-/// Project a classic Nushell [`Signature`] from an [`ExternDecl`] using `working_set` to expand
-/// `...type` spreads and resolve `TypeAlias` shapes for `help` and `scope commands`.
+/// Project a classic Nushell [`Signature`] from an [`ExternDecl`] onto `signature`, which has
+/// the name, search terms and category it keeps, using `working_set` to expand `...type` spreads
+/// and resolve `TypeAlias` shapes for `help` and `scope commands`.
+///
+/// An extern takes words it doesn't declare, which `...args` stands for, unless it is strict.
 pub(crate) fn project_extern_signature(
     working_set: &StateWorkingSet,
     decl: &ExternDecl,
-    search_terms: &[String],
-    category: Category,
+    signature: Signature,
 ) -> Signature {
-    let mut signature = Signature::new(decl.name.clone());
+    let signature = project_declared_signature(working_set, decl, signature);
+    if signature.rest_positional.is_some() || decl.is_strict() {
+        return signature;
+    }
+    signature.rest(
+        "args",
+        SyntaxShape::ExternalArgument,
+        "All other arguments to the command.",
+    )
+}
+
+/// [`project_extern_signature`], with only the positionals the declaration names.
+pub(crate) fn project_declared_signature(
+    working_set: &StateWorkingSet,
+    decl: &ExternDecl,
+    mut signature: Signature,
+) -> Signature {
     signature.description = decl.description().to_owned();
     signature.extra_description = decl.extra_description().to_owned();
-    signature.search_terms = search_terms.to_vec();
-    signature.category = category;
     signature.allows_unknown_args = true;
+    signature.rejects_unknown_flags = decl.is_strict();
     signature.input_output_types = decl.input_output_types.clone();
 
     if let Some(reading) = decl.readings.last() {
-        signature.rejects_unknown_flags = reading.strict;
         project_elements_with_working_set(working_set, &reading.elements, &mut signature);
     }
     // A completer one reading names (`@complete`) completes the command, whichever reading it is.
@@ -245,13 +299,6 @@ pub(crate) fn project_extern_signature(
         .rev()
         .find_map(|reading| reading.complete);
 
-    if signature.rest_positional.is_none() {
-        signature = signature.rest(
-            "args",
-            SyntaxShape::ExternalArgument,
-            "All other arguments to the command.",
-        );
-    }
     // Every extern keeps its projection, and the flags it gathers one by one leave room to spare.
     signature.named.shrink_to_fit();
 
@@ -266,20 +313,79 @@ fn ir_call_to_extern_call(
 ) -> Result<ir::Call, ShellError> {
     let mut extern_call = ir::Call::build(call.decl_id, call.head);
 
+    // Add the command and subcommands
     for name in extern_name {
         extern_call.add_positional(stack, call.head, Value::string(*name, call.head));
     }
 
+    // Add the arguments, reformatting named arguments into string positionals. The parser reads
+    // a call's flags as words, but a plugin that calls the extern (`call_decl`) names them.
     for index in 0..call.args_len {
         match &call.arguments(stack)[index] {
+            engine::Argument::Flag {
+                data,
+                name,
+                short,
+                span,
+            } => {
+                let option = Value::string(option_name(data, *name, *short), *span);
+                extern_call.add_positional(stack, *span, option);
+            }
+            engine::Argument::Named {
+                data,
+                name,
+                short,
+                span,
+                val,
+                ..
+            } => {
+                let (span, val) = (*span, val.clone());
+                let option = Value::string(option_name(data, *name, *short), span);
+                extern_call.add_positional(stack, span, option);
+                extern_call.add_positional(stack, span, val);
+            }
             a @ (engine::Argument::Positional { .. }
             | engine::Argument::Spread { .. }
             | engine::Argument::ParserInfo { .. }) => {
-                extern_call.add_argument(stack, a.clone());
+                let argument = a.clone();
+                extern_call.add_argument(stack, argument);
             }
-            engine::Argument::Flag { .. } | engine::Argument::Named { .. } => {}
         }
     }
 
     Ok(extern_call.finish())
+}
+
+/// The word an argument's flag is written as: `--name`, or `-n` for one with only a short form.
+fn option_name(data: &[u8], name: DataSlice, short: DataSlice) -> String {
+    match &data[name] {
+        [] => format!("-{}", String::from_utf8_lossy(&data[short])),
+        name => format!("--{}", String::from_utf8_lossy(name)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a caller that names the flags, a plugin's `call_decl`, passes on.
+    #[test]
+    fn named_flags_are_passed_as_words() {
+        let mut stack = Stack::new();
+        let span = Span::test_data();
+        let word = |word: &str| Value::test_string(word);
+        let call = ir::Call::build(DeclId::new(0), span)
+            .add_flag(&mut stack, "force", "f", span)
+            .add_named(&mut stack, "msg", "", span, word("hi"))
+            .add_flag(&mut stack, "", "v", span)
+            .add_positional(&mut stack, span, word("push"))
+            .add_spread(&mut stack, span, Value::test_list(vec![word("a")]))
+            .finish();
+        let call = ir_call_to_extern_call(&mut stack, &call, &["git", "x"]).expect("a call");
+        let words = call.rest_iter_flattened(&stack, 0).expect("words");
+        assert_eq!(
+            words,
+            ["git", "x", "--force", "--msg", "hi", "-v", "push", "a"].map(word)
+        );
+    }
 }

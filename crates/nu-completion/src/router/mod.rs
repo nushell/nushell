@@ -14,7 +14,7 @@ pub use site::{At, Bound, Given, Said, Site};
 pub(crate) use crate::script::{unescape_double_quoted, unquoted_attached_range};
 pub(crate) use answer::{push_grouped_offer, push_offer};
 pub(crate) use describe::{body_range, last_terminated, placeholder_due, push_body_terminators};
-pub(crate) use route::{Route, Routed, call_cwd, route, ruled_out};
+pub(crate) use route::{Route, Routed, call_cwd, route};
 
 use crate::{
     call_view::{FormPart, list_words, shape_and_completion},
@@ -1038,15 +1038,18 @@ pub(crate) fn sub_range(atom: &Atom<'_>, decoded: Range<usize>) -> Range<usize> 
             .as_ref()
             .filter(|inner| atom.text.is_some_and(|t| inner.len() == t.len())),
     ) {
-        let d_start = text.floor_char_boundary(decoded.start.min(text.len()));
-        let d_end = text
-            .floor_char_boundary(decoded.end.min(text.len()))
-            .max(d_start);
-        let start = (inner.start + d_start).min(inner.end);
-        start..(inner.start + d_end).min(inner.end).max(start)
+        let decoded = range_within(text, &decoded);
+        inner.start + decoded.start..inner.start + decoded.end
     } else {
         atom.span.clone()
     }
+}
+
+/// `range` of `word`, moved back to the boundaries of the characters it cuts.
+pub(crate) fn range_within(word: &str, range: &Range<usize>) -> Range<usize> {
+    let within = |at: usize| word.floor_char_boundary(at.min(word.len()));
+    let start = within(range.start);
+    start..within(range.end).max(start)
 }
 
 pub(crate) fn typed_prefix(word: &str, at: usize) -> &str {
@@ -1099,10 +1102,10 @@ pub(crate) fn split_subword_argv<'a>(
     preserve_quoting: bool,
 ) -> Option<SubwordArgv<'a>> {
     let full = atom.text?;
-    let r_start = full.floor_char_boundary(range.start.min(full.len()));
-    let r_end = full
-        .floor_char_boundary(range.end.min(full.len()))
-        .max(r_start);
+    let Range {
+        start: r_start,
+        end: r_end,
+    } = range_within(full, &range);
     let word = &full[r_start..r_end];
     let cursor = cursor_at.map(|at| word.floor_char_boundary(at.clamp(r_start, r_end) - r_start));
     let mk_atom = |text: &'a str, span: Range<usize>, inner: Option<Range<usize>>| {

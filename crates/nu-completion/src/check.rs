@@ -8,7 +8,7 @@
 //! each of its holes as the values that hole offers.
 
 use crate::{
-    call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape, words_are_inline},
+    call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape},
     earley::{Compiled, Input, Read, Unfit, Work, unfit_leaf},
     router::{
         Atom, Declarations, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog, TailDelegation,
@@ -292,8 +292,7 @@ impl Checker<'_, '_> {
                         && !word.starts_with(['$', '('])
                     {
                         let flag = &view.options[slot].flag;
-                        let compiled =
-                            Compiled::for_glued(self.catalog, flag, &view.join_keys, true);
+                        let compiled = Compiled::for_glued(self.catalog, flag, &view.join_keys);
                         let label = format!("doesn't read as `{}`", flag.text());
                         let word = crate::scan::glued_unquoted(word, ev.sub.start);
                         self.read(&compiled, label, &word, span, errors);
@@ -367,12 +366,7 @@ impl Checker<'_, '_> {
             return;
         };
         let words: Vec<Option<&str>> = run.iter().map(|&a| self.atoms[a].text).collect();
-        let compiled = Compiled::for_words(
-            self.catalog,
-            holes,
-            &view.join_keys,
-            words_are_inline(holes),
-        );
+        let compiled = Compiled::for_words(self.catalog, holes, &view.join_keys);
         // Words too many to read here are the program's to judge.
         let Ok(derivation) = compiled.derive_whole(Input::Words(&words), &mut self.work) else {
             return;
