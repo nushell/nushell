@@ -93,7 +93,11 @@ pub fn resolve_paths(
     {
         let new_config_empty = config_home
             .read_dir()
-            .map_or(true, |mut dir| dir.next().is_none());
+            // `nu -c 'plugin add'` can write this file without printing the warning.
+            .map_or(true, |dir| {
+                dir.flatten()
+                    .all(|entry| entry.file_name() == "plugin.msgpackz")
+            });
         let old_config_empty = old_config
             .read_dir()
             .map_or(true, |mut dir| dir.next().is_none());
@@ -756,10 +760,30 @@ mod tests {
         assert_eq!(
             warnings,
             vec![ConfigWarning::OldConfigDirHasFiles {
-                old: old_config,
-                new: new_config,
+                old: old_config.clone(),
+                new: new_config.clone(),
             }]
         );
+
+        // `nu -c 'plugin add'` writes `plugin.msgpackz` without printing the warning;
+        // it must not suppress the warning for the next interactive run.
+        std::fs::write(new_config.join("plugin.msgpackz"), "")
+            .expect("plugin.msgpackz should be written");
+        let (_dirs, warnings) =
+            resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
+        assert_eq!(
+            warnings,
+            vec![ConfigWarning::OldConfigDirHasFiles {
+                old: old_config,
+                new: new_config.clone(),
+            }]
+        );
+
+        // Once another config file exists, the warning stops.
+        std::fs::write(new_config.join("config.nu"), "").expect("config.nu should be written");
+        let (_dirs, warnings) =
+            resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
+        assert!(warnings.is_empty());
     }
 
     #[cfg(feature = "plugin")]
