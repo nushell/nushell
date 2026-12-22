@@ -313,6 +313,17 @@ mod int_range {
                 None
             }
         }
+
+        /// Jumps ahead without counting through the skipped items.
+        fn nth(&mut self, n: usize) -> Option<Self::Item> {
+            self.current = self.current.and_then(|current| {
+                let target = i128::from(self.step)
+                    .checked_mul(n as i128)?
+                    .checked_add(i128::from(current))?;
+                i64::try_from(target).ok()
+            });
+            self.next()
+        }
     }
 }
 
@@ -784,6 +795,12 @@ mod float_range {
                 None
             }
         }
+
+        /// Jumps ahead without counting through the skipped items.
+        fn nth(&mut self, n: usize) -> Option<Self::Item> {
+            self.iter = self.iter.and_then(|iter| iter.checked_add(n as u64));
+            self.next()
+        }
     }
 }
 
@@ -1054,6 +1071,14 @@ impl Range {
         }
     }
 
+    /// How many items the range counts through. `None` for a float range without an end.
+    pub fn item_count(&self) -> Option<u128> {
+        match self {
+            Range::IntRange(range) => Some(range.item_count()),
+            Range::FloatRange(range) => range.item_count().map(u128::from),
+        }
+    }
+
     /// Returns an estimate of the memory size used by this Range in bytes
     pub fn memory_size(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -1158,6 +1183,13 @@ impl Iterator for Iter {
         match self {
             Iter::IntIter(iter, span) => iter.next().map(|val| Value::int(val, *span)),
             Iter::FloatIter(iter, span) => iter.next().map(|val| Value::float(val, *span)),
+        }
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        match self {
+            Iter::IntIter(iter, span) => iter.nth(n).map(|val| Value::int(val, *span)),
+            Iter::FloatIter(iter, span) => iter.nth(n).map(|val| Value::float(val, *span)),
         }
     }
 }

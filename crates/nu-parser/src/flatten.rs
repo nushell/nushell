@@ -1,3 +1,4 @@
+use crate::parse_alias::ALIAS_DECL_ID;
 use nu_protocol::{
     DeclId, GetSpan, Span, SyntaxShape, VarId,
     ast::{
@@ -91,6 +92,31 @@ impl FlatShape {
             FlatShape::VarDecl(_) => "shape_vardecl",
         }
     }
+
+    /// The span where a token with this shape and the flattened `span` was written.
+    ///
+    /// For the head of an external call through an alias, `span` is the aliased command's
+    /// name in the alias definition, and the shape carries the alias name's span: that is
+    /// where the call sits. Every other token was written at `span`.
+    pub fn source_span(&self, span: Span) -> Span {
+        match self {
+            FlatShape::External(alias_span) => **alias_span,
+            _ => span,
+        }
+    }
+}
+
+/// The span from the start of the first to the end of the last token of `flattened` that
+/// was written inside `outer`, or `None` if no token was.
+///
+/// The tokens an alias expands to keep the spans of the alias definition, so they can lie
+/// outside the expression the alias is used in, in any order: they don't count.
+fn inner_extent(flattened: &[(Span, FlatShape)], outer: Span) -> Option<Span> {
+    flattened
+        .iter()
+        .map(|(span, shape)| shape.source_span(*span))
+        .filter(|span| outer.contains_span(*span))
+        .reduce(Span::merge)
 }
 
 impl Display for FlatShape {
@@ -269,55 +295,36 @@ fn flatten_expression_into(
             let block = working_set.get_block(*block_id);
             let flattened = flatten_block(working_set, block);
 
-            if let Some(first) = flattened.first()
-                && first.0.start > outer_span.start
-            {
-                output.push((
-                    Span::new(outer_span.start, first.0.start),
-                    FlatShape::Closure,
-                ));
-            }
-
-            let last = if let Some(last) = flattened.last() {
-                if last.0.end < outer_span.end {
-                    Some((Span::new(last.0.end, outer_span.end), FlatShape::Closure))
-                } else {
-                    None
+            if let Some(inner) = inner_extent(&flattened, outer_span) {
+                if inner.start > outer_span.start {
+                    output.push((Span::new(outer_span.start, inner.start), FlatShape::Closure));
+                }
+                output.extend(flattened);
+                if inner.end < outer_span.end {
+                    output.push((Span::new(inner.end, outer_span.end), FlatShape::Closure));
                 }
             } else {
                 // for empty closures
-                Some((outer_span, FlatShape::Closure))
-            };
-
-            output.extend(flattened);
-            if let Some(last) = last {
-                output.push(last);
+                output.extend(flattened);
+                output.push((outer_span, FlatShape::Closure));
             }
         }
         Expr::Block(block_id) | Expr::RowCondition(block_id) | Expr::Subexpression(block_id) => {
             let outer_span = expr.span;
 
             let flattened = flatten_block(working_set, working_set.get_block(*block_id));
+            let inner = inner_extent(&flattened, outer_span);
 
-            if let Some(first) = flattened.first()
-                && first.0.start > outer_span.start
+            if let Some(inner) = inner
+                && inner.start > outer_span.start
             {
-                output.push((Span::new(outer_span.start, first.0.start), FlatShape::Block));
+                output.push((Span::new(outer_span.start, inner.start), FlatShape::Block));
             }
-
-            let last = if let Some(last) = flattened.last() {
-                if last.0.end < outer_span.end {
-                    Some((Span::new(last.0.end, outer_span.end), FlatShape::Block))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
             output.extend(flattened);
-            if let Some(last) = last {
-                output.push(last);
+            if let Some(inner) = inner
+                && inner.end < outer_span.end
+            {
+                output.push((Span::new(inner.end, outer_span.end), FlatShape::Block));
             }
         }
         Expr::Call(call) => {
@@ -340,6 +347,19 @@ fn flatten_expression_into(
                 match arg {
                     Argument::Positional(positional) => {
                         let positional_arg = positional_args.next();
+                        // An alias can wrap a different call than the expression after
+                        // `=` suggests, e.g. a command named `E=ENV`.
+                        if let Expr::Keyword(kw) = &positional.expr
+                            && let Some(Expr::Int(id)) =
+                                call.get_parser_info(ALIAS_DECL_ID).map(|info| &info.expr)
+                            && let Some(alias) =
+                                working_set.get_decl(DeclId::new(*id as usize)).as_alias()
+                        {
+                            output.push((kw.span, FlatShape::Keyword));
+                            flatten_expression_into(working_set, &alias.wrapped_call, output);
+                            continue;
+                        }
+
                         let shape = positional_arg
                             .or(signature.rest_positional.as_ref())
                             .map(|arg| &arg.shape)
@@ -375,8 +395,12 @@ fn flatten_expression_into(
                     }
                 }
             }
-            // sort these since flags and positional args can be intermixed
-            output[arg_start..].sort();
+            // sort these since flags and positional args can be intermixed, by where each token
+            // was written: an external alias head in a subexpression sorts at the alias name
+            output[arg_start..].sort_by(|a, b| {
+                let source_span = |(span, shape): &(Span, FlatShape)| shape.source_span(*span);
+                source_span(a).cmp(&source_span(b)).then_with(|| a.cmp(b))
+            });
         }
         Expr::ExternalCall(head, args) => {
             if let Expr::String(..) | Expr::GlobPattern(..) = &head.expr {

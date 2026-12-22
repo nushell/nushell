@@ -1,4 +1,6 @@
-use crate::formats::{is_dotenv_file, preserve_toml_document, read_toml_source_from_metadata};
+use crate::formats::{
+    is_dotenv_file, preserve_toml_document, read_toml_source_from_metadata, remove_null_fields,
+};
 use crate::progress_bar;
 use nu_engine::{command_prelude::*, eval_ir_call};
 use nu_path::{expand_path_with, is_windows_device_path};
@@ -308,8 +310,12 @@ fn preserve_toml_output(
     };
 
     match value {
-        Value::Record { .. } => preserve_toml_document(engine_state, value, &original_source, span)
-            .map(|document| Some(document.into_bytes())),
+        Value::Record { .. } => {
+            let mut value = value.clone();
+            remove_null_fields(&mut value)?;
+            preserve_toml_document(engine_state, &value, &original_source, span)
+                .map(|document| Some(document.into_bytes()))
+        }
         _ => Ok(None),
     }
 }

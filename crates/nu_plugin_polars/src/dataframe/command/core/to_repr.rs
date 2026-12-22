@@ -39,7 +39,7 @@ impl PluginCommand for ToRepr {
                 description: "Shows dataframe in repr format",
                 example: "[[a b]; [2025-01-01 2] [2025-01-02 4]] | polars into-df | polars into-repr",
                 result: Some(Value::string(
-                    r#"
+                    "
 shape: (2, 2)
 ┌─────────────────────────┬─────┐
 │ a                       ┆ b   │
@@ -48,7 +48,7 @@ shape: (2, 2)
 ╞═════════════════════════╪═════╡
 │ 2025-01-01 00:00:00 UTC ┆ 2   │
 │ 2025-01-02 00:00:00 UTC ┆ 4   │
-└─────────────────────────┴─────┘"#
+└─────────────────────────┴─────┘"
                         .trim(),
                     Span::test_data(),
                 )),
@@ -57,7 +57,7 @@ shape: (2, 2)
                 description: "Shows lazy dataframe in repr format",
                 example: "[[a b]; [2025-01-01 2] [2025-01-02 4]] | polars into-lazy | polars into-repr",
                 result: Some(Value::string(
-                    r#"
+                    "
 shape: (2, 2)
 ┌─────────────────────────┬─────┐
 │ a                       ┆ b   │
@@ -66,7 +66,7 @@ shape: (2, 2)
 ╞═════════════════════════╪═════╡
 │ 2025-01-01 00:00:00 UTC ┆ 2   │
 │ 2025-01-02 00:00:00 UTC ┆ 4   │
-└─────────────────────────┴─────┘"#
+└─────────────────────────┴─────┘"
                         .trim(),
                     Span::test_data(),
                 )),

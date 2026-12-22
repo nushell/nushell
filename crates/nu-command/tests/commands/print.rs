@@ -34,3 +34,40 @@ fn print_raw_stream() -> Result {
     assert_eq!(actual.stdout, "foo");
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn print_stream_newlines() -> Result {
+    for (code, stdout, stderr) in [
+        // #14179: str join produces a string stream without tee.
+        ("[a b] | str join | print", "ab\n", ""),
+        // #14179: -n suppresses the extra newline.
+        ("[a b] | str join | print -n", "ab", ""),
+        // #14179: raw strings still get a newline.
+        ("[a b] | str join | print --raw", "ab\n", ""),
+        // #14179: an existing trailing newline isn't doubled.
+        (r#"["one\n"] | str join | print"#, "one\n", ""),
+        // #14179: an empty stream has no line to terminate.
+        (r#"[""] | str join | print"#, "", ""),
+        // Concurrent prints must each write the text and newline together.
+        (r#""a" | tee { print } | print"#, "a\na\n", ""),
+        // #14179: use the test dependency as a portable external byte stream.
+        (r#"^nu -n -c "print -n x" | print"#, "x", ""),
+    ] {
+        let actual: CompleteResult = test().run(format!("nu -n -c '{code}' | complete"))?;
+        assert_eq!(actual.stdout, stdout, "{code}");
+        assert_eq!(actual.stderr, stderr, "{code}");
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn print_string_stream_preserves_external_failure() -> Result {
+    let actual: CompleteResult = test().run(
+        r#"nu -n -c 'do { ^nu -n -c "print -n x; exit 3" | into string | print }; print after' | complete"#,
+    )?;
+    assert_eq!(actual.stdout, "x\n");
+    assert_eq!(actual.exit_code, 3);
+    Ok(())
+}

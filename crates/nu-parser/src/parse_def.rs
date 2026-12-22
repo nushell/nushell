@@ -1002,7 +1002,7 @@ fn handle_special_attributes(
             },
             "complete" => match <Spanned<String>>::from_value(value) {
                 Ok(Spanned { item, span }) => {
-                    if let Some(decl) = working_set.find_decl(item.as_bytes()) {
+                    if let Some(decl) = working_set.find_command_decl(item.as_bytes(), span, &[]) {
                         signature.complete = Some(CommandWideCompleter::Command(decl));
                     } else {
                         working_set.error(ParseError::UnknownCommand(span));

@@ -18,11 +18,11 @@ impl PluginCommand for MathCmd {
     }
 
     fn extra_description(&self) -> &str {
-        r#"
+        "
 You must use one of the subcommands below. Using this command as-is will only produce this help message.
 
 See https://docs.pola.rs/api/python/stable/reference/expressions/computation.html for more information.
-"#
+"
     }
 
     fn signature(&self) -> Signature {

@@ -29,19 +29,26 @@ pub enum RedirectionTarget {
     Pipe {
         span: Span,
     },
+    /// A redirection operator with no target, kept so the parser error and
+    /// flattened AST still identify the token as a redirection.
+    Incomplete {
+        span: Span,
+    },
 }
 
 impl RedirectionTarget {
     pub fn span(&self) -> Span {
         match self {
-            RedirectionTarget::File { span, .. } | RedirectionTarget::Pipe { span } => *span,
+            RedirectionTarget::File { span, .. }
+            | RedirectionTarget::Pipe { span }
+            | RedirectionTarget::Incomplete { span } => *span,
         }
     }
 
     pub fn expr(&self) -> Option<&Expression> {
         match self {
             RedirectionTarget::File { expr, .. } => Some(expr),
-            RedirectionTarget::Pipe { .. } => None,
+            RedirectionTarget::Pipe { .. } | RedirectionTarget::Incomplete { .. } => None,
         }
     }
 
@@ -59,7 +66,7 @@ impl RedirectionTarget {
             RedirectionTarget::File { expr, .. } => {
                 expr.replace_span(working_set, replaced, new_span)
             }
-            RedirectionTarget::Pipe { .. } => {}
+            RedirectionTarget::Pipe { .. } | RedirectionTarget::Incomplete { .. } => {}
         }
     }
 
@@ -72,7 +79,7 @@ impl RedirectionTarget {
             RedirectionTarget::File { expr, .. } => {
                 expr.replace_in_variable(working_set, new_var_id)
             }
-            RedirectionTarget::Pipe { .. } => {}
+            RedirectionTarget::Pipe { .. } | RedirectionTarget::Incomplete { .. } => {}
         }
     }
 }

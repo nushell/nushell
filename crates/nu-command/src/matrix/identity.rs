@@ -1,6 +1,4 @@
-use crate::matrix::MatrixValue;
-use crate::matrix::value::positive_dim;
-use ndarray::ArrayD;
+use crate::matrix::value::{positive_dim, zeros_with_shape};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -40,13 +38,11 @@ impl Command for MatrixIdentity {
         let head = call.head;
         let size = positive_dim(call.req::<i64>(engine_state, stack, 0)?, head)?;
 
-        let mut array = ArrayD::zeros(vec![size, size]);
+        let mut matrix = zeros_with_shape(vec![size, size], head)?;
         for i in 0..size {
-            array[[i, i]] = 1.0;
+            matrix.array[[i, i]] = 1.0;
         }
-        Ok(MatrixValue::new(array)
-            .into_value(head)
-            .into_pipeline_data())
+        Ok(matrix.into_value(head).into_pipeline_data())
     }
 
     fn examples(&self) -> Vec<Example<'static>> {
@@ -70,9 +66,19 @@ impl Command for MatrixIdentity {
 #[cfg(test)]
 mod test {
     use super::*;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(MatrixIdentity)
+    }
+
+    #[test]
+    fn identity_rejects_overflowing_size() -> nu_test_support::Result {
+        let err = nu_test_support::test()
+            .run("matrix identity 10000000000")
+            .expect_shell_error()?;
+        assert!(err.to_string().contains("Invalid dimensions"));
+        Ok(())
     }
 }

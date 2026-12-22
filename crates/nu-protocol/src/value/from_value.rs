@@ -36,7 +36,7 @@ use std::{
 /// - If `#[nu_value(default)]` is applied to a field, the field type's [`Default`] implementation
 ///   will be used if the corresponding record field is missing
 ///
-/// Supported case conversions include those provided by [`heck`], such as
+/// Supported case conversions include those provided by `heck`, such as
 /// "snake_case", "kebab-case", "PascalCase", and others.
 /// Additionally, all values accepted by
 /// [`#[serde(rename_all = "...")]`](https://serde.rs/container-attrs.html#rename_all) are valid here.
@@ -53,7 +53,7 @@ use std::{
 /// - If `#[nu_value(rename_all = "...")]` is applied on the enum container, the name of variant
 ///   will be case-converted accordingly.
 /// - If neither attribute is applied, the variant name will default to
-///   ["snake_case"](heck::ToSnakeCase).
+///   `snake_case`.
 ///
 /// Additionally, you can use `#[nu_value(type_name = "...")]` in the derive macro to set a custom type name
 /// for `FromValue::expected_type`. This will result in a `Type::Custom` with the specified type name.
@@ -447,7 +447,7 @@ macro_rules! tuple_from_value {
                             {
                                 let v = deque.pop_front().ok_or_else(|| ShellError::CantFindColumn {
                                     col_name: $n.to_string(),
-                                    span: None,
+                                    span,
                                     src_span: span
                                 })?;
                                 $t::from_value(v)?
@@ -910,7 +910,7 @@ fn int_too_large_error(int: impl fmt::Display, max: impl fmt::Display, span: Spa
 #[cfg(test)]
 mod tests {
     use crate::{
-        FromValue, IntoValue, Record, Span, Type, Value,
+        FromValue, IntoValue, Record, ShellError, Span, Type, Value,
         ast::{CellPath, PathMember},
         casing::Casing,
         engine::Closure,
@@ -959,6 +959,21 @@ mod tests {
 
         assert!(Vec::<u8>::from_value(vec![u8::MIN as i32 - 1].into_value(span)).is_err());
         assert!(Vec::<u8>::from_value(vec![u8::MAX as i32 + 1].into_value(span)).is_err());
+    }
+
+    #[test]
+    fn tuple_from_value_missing_element_error_has_input_span() {
+        let input_span = Span::new(10, 20);
+        let value = Value::list(vec![Value::int(1, input_span)], input_span);
+        let err = <(i64, bool)>::from_value(value).unwrap_err();
+        assert_eq!(
+            err,
+            ShellError::CantFindColumn {
+                col_name: "1".into(),
+                span: input_span,
+                src_span: input_span,
+            }
+        );
     }
 
     #[test]

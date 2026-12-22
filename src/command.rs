@@ -1361,13 +1361,11 @@ fn parse_experimental_options(parser: &mut lexopt::Parser) -> Result<Vec<String>
         .collect::<Vec<_>>();
     for option in &parsed {
         let normalized = option.trim();
-        if normalized.is_empty() || normalized == "all" {
-            continue;
-        }
-        if let Some((name, _)) = normalized.split_once('=') {
-            validate_experimental_option(name.trim(), &valid_options)?;
-        } else {
-            validate_experimental_option(normalized, &valid_options)?;
+        let name = normalized
+            .split_once('=')
+            .map_or(normalized, |(key, _)| key.trim());
+        if !normalized.is_empty() && name != "all" {
+            validate_experimental_option(name, &valid_options)?;
         }
     }
     Ok(parsed)

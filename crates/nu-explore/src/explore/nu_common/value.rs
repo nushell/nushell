@@ -87,6 +87,25 @@ fn string_or_binary(bytes: Vec<u8>, span: NuSpan) -> Value {
     }
 }
 
+/// Turn a custom value into its base value, so callers can tell a record from a table.
+pub fn base_value(value: Value) -> Result<Value> {
+    let span = value.span();
+    match value {
+        Value::Custom { val, .. } => Ok(val.to_base_value(span)?),
+        value => Ok(value),
+    }
+}
+
+/// Like [`base_value`], for a value in a pipeline. Streams are left as they are.
+pub fn base_pipeline(input: PipelineData) -> Result<PipelineData> {
+    match input {
+        PipelineData::Value(value, metadata) => {
+            Ok(PipelineData::value(base_value(value)?, metadata))
+        }
+        input => Ok(input),
+    }
+}
+
 /// Try to build column names and a table grid.
 pub fn collect_input(value: Value) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
     let span = value.span();

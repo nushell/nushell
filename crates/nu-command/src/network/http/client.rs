@@ -36,6 +36,7 @@ use std::{
     str::FromStr,
     sync::mpsc::{self, RecvTimeoutError},
     sync::{Arc, RwLock},
+    thread::JoinHandle,
     time::Duration,
 };
 use ureq::{
@@ -473,6 +474,29 @@ pub enum HttpBody {
     ByteStream(ByteStream),
 }
 
+impl HttpBody {
+    /// Resolve an HTTP request body from an explicit argument (`data` positional or `--data` flag)
+    /// or pipeline input, collecting a piped [`PipelineData::ListStream`] into a list [`Value`].
+    pub fn from_input(
+        explicit: Option<Value>,
+        input: PipelineData,
+    ) -> Result<(Option<Self>, Option<PipelineMetadata>), ShellError> {
+        if let Some(v) = explicit {
+            return Ok((Some(Self::Value(v)), None));
+        }
+        match input {
+            PipelineData::Value(v, metadata) => Ok((Some(Self::Value(v)), metadata)),
+            PipelineData::ListStream(stream, metadata) => {
+                Ok((Some(Self::Value(stream.into_value()?)), metadata))
+            }
+            PipelineData::ByteStream(byte_stream, metadata) => {
+                Ok((Some(Self::ByteStream(byte_stream)), metadata))
+            }
+            PipelineData::Empty => Ok((None, None)),
+        }
+    }
+}
+
 pub fn send_request_no_body(
     request: RequestBuilder<WithoutBody>,
     request_span: Span,
@@ -668,6 +692,47 @@ fn send_form_request(
     }
 }
 
+/// Serializes a record into a `multipart/form-data` boundary and raw request body.
+fn build_multipart_body(
+    record: Record,
+    span: Span,
+) -> Result<(String, Vec<u8>), ShellErrorOrRequestError> {
+    let mut builder = MultipartWriter::new();
+
+    let err = |e: std::io::Error| {
+        ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
+    };
+
+    for (col, val) in record {
+        // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
+        let escaped_col = col
+            .replace('"', "%22")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        if let Value::Binary { val, .. } = val {
+            let headers = [
+                "Content-Type: application/octet-stream".to_string(),
+                "Content-Transfer-Encoding: binary".to_string(),
+                format!(
+                    "Content-Disposition: form-data; name=\"{escaped_col}\"; filename=\"{escaped_col}\""
+                ),
+                format!("Content-Length: {}", val.len()),
+            ];
+            builder
+                .add(&mut Cursor::new(val), &headers.join("\r\n"))
+                .map_err(err)?;
+        } else {
+            let headers = format!(r#"Content-Disposition: form-data; name="{escaped_col}""#);
+            builder
+                .add(val.coerce_into_string()?.as_bytes(), &headers)
+                .map_err(err)?;
+        }
+    }
+    builder.finish().map_err(err)?;
+
+    Ok((builder.boundary, builder.data))
+}
+
 fn send_multipart_request(
     request_url: Spanned<&str>,
     body: Value,
@@ -677,35 +742,7 @@ fn send_multipart_request(
 ) -> Result<Response, ShellErrorOrRequestError> {
     let request_fn = match body {
         Value::Record { val, .. } => {
-            let mut builder = MultipartWriter::new();
-
-            let err = |e: std::io::Error| {
-                ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
-            };
-
-            for (col, val) in val.into_owned() {
-                if let Value::Binary { val, .. } = val {
-                    let headers = [
-                        "Content-Type: application/octet-stream".to_string(),
-                        "Content-Transfer-Encoding: binary".to_string(),
-                        format!(
-                            "Content-Disposition: form-data; name=\"{col}\"; filename=\"{col}\""
-                        ),
-                        format!("Content-Length: {}", val.len()),
-                    ];
-                    builder
-                        .add(&mut Cursor::new(val), &headers.join("\r\n"))
-                        .map_err(err)?;
-                } else {
-                    let headers = format!(r#"Content-Disposition: form-data; name="{col}""#);
-                    builder
-                        .add(val.coerce_into_string()?.as_bytes(), &headers)
-                        .map_err(err)?;
-                }
-            }
-            builder.finish().map_err(err)?;
-
-            let (boundary, data) = (builder.boundary, builder.data);
+            let (boundary, data) = build_multipart_body(val.into_owned(), span)?;
             let content_type = format!("multipart/form-data; boundary={boundary}");
 
             move || req.header("Content-Type", &content_type).send(&data)
@@ -756,10 +793,12 @@ fn send_cancellable_request(
     span: Span,
     signals: &Signals,
 ) -> Result<Response, ShellErrorOrRequestError> {
+    signals.check(&span)?;
+
     let (tx, rx) = mpsc::channel::<Result<Response, Error>>();
 
     // Make the blocking request on a background thread...
-    std::thread::Builder::new()
+    let requester = std::thread::Builder::new()
         .name("HTTP requester".to_string())
         .spawn(move || {
             let ret = request_fn();
@@ -782,7 +821,9 @@ fn send_cancellable_request(
                 });
             }
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => panic!("http response channel disconnected"),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(requester_disconnected(requester, span).into());
+            }
         }
     }
 }
@@ -801,7 +842,7 @@ fn send_cancellable_request_bytes(
 
     // Make the blocking request on a background thread...
     // This could use scoped threads.
-    std::thread::Builder::new()
+    let requester = std::thread::Builder::new()
         .name("HTTP requester".to_string())
         .spawn(move || {
             let ret = byte_stream
@@ -835,9 +876,34 @@ fn send_cancellable_request_bytes(
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(result) => return result,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => panic!("http response channel disconnected"),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(requester_disconnected(requester, span).into());
+            }
         }
     }
+}
+
+/// Builds the error for an HTTP requester thread that hung up without sending a response.
+///
+/// The requester always sends its result before exiting, so a closed channel means it
+/// panicked, e.g. inside the HTTP library. Report that as an error rather than panicking
+/// the calling thread, which may be a `par-each` worker (#13535).
+fn requester_disconnected(requester: JoinHandle<()>, span: Span) -> ShellError {
+    let msg = match requester.join() {
+        Ok(()) => "the HTTP requester thread exited without a response".to_string(),
+        Err(payload) => {
+            let reason = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic payload".into());
+            format!("the HTTP requester thread panicked: {reason}")
+        }
+    };
+    ShellError::Generic(
+        GenericError::new("HTTP request failed", msg, span)
+            .with_help("This is a bug in Nushell, please report it."),
+    )
 }
 
 pub fn request_set_timeout<B>(
@@ -922,16 +988,18 @@ pub fn request_add_custom_headers<B>(
         };
 
         for (k, v) in custom_headers {
-            if let Ok(s) = v.coerce_into_string() {
-                // ureq refuses a request with two Host or Content-Length headers,
-                // so for those the last value given replaces the earlier one.
-                if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
-                    && let Some(headers) = request.headers_mut()
-                {
-                    headers.remove(k.as_str());
-                }
-                request = request.header(&k, &s);
+            if v.is_nothing() {
+                continue;
             }
+            let s = v.coerce_into_string()?;
+            // ureq refuses a request with two Host or Content-Length headers,
+            // so for those the last value given replaces the earlier one.
+            if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
+                && let Some(headers) = request.headers_mut()
+            {
+                headers.remove(k.as_str());
+            }
+            request = request.header(&k, &s);
         }
     }
 
@@ -1650,6 +1718,54 @@ fn proxy_builder_from_env(
 mod test {
     use super::*;
     use nu_protocol::DeclId;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn pre_interrupted_request_is_not_sent() {
+        let span = Span::test_data();
+        let signals = Signals::new(Arc::new(AtomicBool::new(true)));
+        let (tx, rx) = mpsc::channel();
+        let request_fn = Box::new(move || {
+            let _ = tx.send(());
+            Err(Error::StatusCode(500))
+        });
+
+        let result = send_cancellable_request(
+            "http://localhost".into_spanned(span),
+            request_fn,
+            span,
+            &signals,
+        );
+
+        assert!(matches!(
+            result,
+            Err(ShellErrorOrRequestError::ShellError(
+                ShellError::Interrupted { .. }
+            ))
+        ));
+        assert!(rx.recv().is_err(), "request closure must not be invoked");
+    }
+
+    #[test]
+    fn requester_panic_is_reported_as_error() {
+        let span = Span::test_data();
+        let url = Spanned {
+            item: "http://example.invalid",
+            span,
+        };
+        let result = send_cancellable_request(
+            url,
+            Box::new(|| panic!("simulated transport panic")),
+            span,
+            &Signals::EMPTY,
+        );
+
+        let Err(ShellErrorOrRequestError::ShellError(ShellError::Generic(err))) = result else {
+            panic!("expected a ShellError::Generic, got {result:?}");
+        };
+        assert_eq!(err.error, "HTTP request failed");
+        assert!(err.msg.contains("simulated transport panic"), "{}", err.msg);
+    }
 
     #[test]
     fn pool_client_respects_no_proxy() {
@@ -1978,5 +2094,34 @@ mod test {
         ]);
 
         assert!(request_add_custom_headers(Some(headers), request).is_err());
+    }
+
+    #[test]
+    fn test_multipart_body_escapes_header_injection_in_field_names() {
+        let mut rec = Record::new();
+        rec.push("a%22b", Value::test_string("hello"));
+        rec.push("field\"\r\nX-Injected: text", Value::test_string("hello"));
+        rec.push(
+            "file\"\r\nX-Injected: bin",
+            Value::test_binary(vec![1, 2, 3]),
+        );
+
+        let (_boundary, data) =
+            build_multipart_body(rec, Span::test_data()).expect("multipart body should serialize");
+        let body = String::from_utf8_lossy(&data);
+
+        assert!(
+            !body.contains("\r\nX-Injected:"),
+            "unexpected injected header in multipart body:\n{body}"
+        );
+        assert!(
+            body.contains(
+                "Content-Disposition: form-data; name=\"field%22%0D%0AX-Injected: text\""
+            )
+        );
+        assert!(body.contains(
+            "Content-Disposition: form-data; name=\"file%22%0D%0AX-Injected: bin\"; filename=\"file%22%0D%0AX-Injected: bin\""
+        ));
+        assert!(body.contains(r#"Content-Disposition: form-data; name="a%22b""#));
     }
 }
