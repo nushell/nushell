@@ -893,8 +893,9 @@ def git-refs []: nothing -> table<name: string> {
 
 A provider's rows also go stale when a file its run read (`open`, `ls`, `glob`) changes, so
 `--watch` names only the files an external command reads, as `^git` reads `.git/HEAD`; without
-`@refresh`, that is all that makes them stale (see [Caching](#caching)). `once` keeps rows for the
-session whatever changes.
+`@refresh`, that is all that makes them stale. `once` keeps rows for the session whatever changes.
+Rows of a run that reads more than can be watched are kept for a while only, whatever the
+time-to-live (see [Caching](#caching)).
 
 ## What works where
 
@@ -1024,14 +1025,19 @@ the grammar that completes it: one of a list or a constant table or record, a nu
 values that hole offers. Words a grammar of their own reads, `find`'s expression or `--arg name
 value`, are read as it too: `find . -type q` is an error where `-type` takes `f`, `d` and the rest.
 A word a glued flag reads, `-O9` of `-O<level>: string@[0 1 2 3 s fast]`, must read as its
-spelling. The words a rest hands to another extern, `@(argv-of cargo)`, or a command line that names it
-first (`sudo git push`), are checked as its call, when it is declared strict. The subcommand the call reaches decides whether it is checked: it must
-be declared `--strict`, or a section the call opens must be. Where no reading fits, the errors are
-those of the reading that knows the flags the call writes: `fresh --cmd config` is missing the
-action of `extern "fresh --cmd config"`, rather than another reading's unknown flag. Where a
-command takes subcommands and no positionals, a word that names none is an unknown subcommand,
-and the words after it are its own. A word where a subcommand goes that names none may be an
-`@expand` alias, which only a run of its provider can read, so such a call isn't checked.
+spelling. The words a rest hands to another extern, `@(argv-of cargo)`, or a command line that
+names it first (`sudo git push`), are checked as its call, when it is declared strict.
+
+The externs in sight where the call is written are what it is checked against, wherever in their
+block they and the types they spread are declared. The subcommand the call reaches decides whether
+it is checked: it must be declared `--strict`, or a section the call opens must be. Where no
+reading fits, the errors are those of the reading that knows the flags the call writes:
+`fresh --cmd config` is missing the action of `extern "fresh --cmd config"`, rather than another
+reading's unknown flag. Where a command takes subcommands and no positionals, a word that names
+none is an unknown subcommand, and the words after it are its own. A word where a subcommand goes
+that names none may be an `@expand` alias, which only a run of its provider can read, so such a
+call isn't checked. Nor is what is too big to read, a value of more than 4 096 bytes or a call with
+more readings than [the limits](#constants) let be read: that is left to the program.
 
 ### Declaration errors
 
@@ -1105,7 +1111,9 @@ directory and the environment (all variables but `PWD`, `OLDPWD`, `CMD_DURATION_
   (2 seconds);
 - a run that failed is tried again after `cache.untraced`, whatever `@refresh` says.
 
-With a time-to-live or `--watch`, a change to a file the run read ends the rows too.
+With a time-to-live or `--watch`, a change to a file the run read ends the rows too. A run that
+read more than 64 files, or a directory of more than 2 048 entries, can't be watched, so its rows
+are kept no longer than `cache.untraced` whatever the time-to-live says. Only `once` keeps them.
 
 Kept rows are offered at once. Stale rows are offered at once too, while a run fetches them again
 in the background. Rows that aren't there yet are waited for 100 ms; after that the menu opens
@@ -1237,16 +1245,8 @@ What completion keeps is bounded:
 Each extern is kept once: the command it declares and the call that declared it share one copy
 of its declaration.
 
-The work limits below bound time and transient memory per request; nothing they size is kept:
-
-| Limit | Value |
-|---|---|
-| characters of input read by the parser of one call | 4 096 |
-| parser states per call | 200 000 |
-| readings per parse | 32 |
-| spreads followed per declaration | 4 096 |
-| nested delegations (`sudo env nice …`) | 8 |
-| a provider's run | 10 seconds, then it is stopped |
+The time and memory a request takes while it is answered are bounded too, by the limits in
+[Constants](#constants); nothing they size is kept.
 
 ## Debugging
 
