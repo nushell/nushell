@@ -243,6 +243,12 @@ fn par_each_nested_modules_and_tests_pattern() -> Result {
 #[cfg(unix)]
 #[test]
 fn starts_no_more_items_after_ctrl_c(playground: Playground) -> Result {
+    use nix::sys::signal::{SigHandler, Signal, signal};
+
+    // Externals inherit an ignored SIGINT, which is how CI on macOS runs the tests.
+    // SAFETY: restoring the default action installs no handler.
+    unsafe { signal(Signal::SIGINT, SigHandler::SigDfl) }.expect("SIGINT can be reset");
+
     let code = "
         ['' '--keep-order'] | each {|flag|
             let dir = $'dir($flag)'
