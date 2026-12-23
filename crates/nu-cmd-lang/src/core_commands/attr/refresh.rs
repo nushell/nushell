@@ -12,7 +12,17 @@ impl Command for AttrRefresh {
         Signature::build("attr refresh")
             .input_output_type(
                 Type::Nothing,
-                Type::Record([("when", Type::Any), ("watch", Type::list(Type::String))].into()),
+                // `watch` is `nothing` where no files are named.
+                Type::Record(
+                    [
+                        ("when", Type::Any),
+                        (
+                            "watch",
+                            Type::one_of([Type::list(Type::String), Type::Nothing]),
+                        ),
+                    ]
+                    .into(),
+                ),
             )
             .optional(
                 "when",
