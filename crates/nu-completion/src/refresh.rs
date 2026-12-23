@@ -5,34 +5,25 @@
 //! unfinished runs and wakes waiters; newer [`RequestKind::Editor`] requests supersede older ones
 //! while [`RequestKind::Script`] requests never cancel editor runs.
 
+mod reads;
+mod shelf;
+
+pub use reads::{Depth, FileRead, FileReads};
+
 use crate::router::Freshness;
 use nu_protocol::RefreshPolicy;
 use nu_utils::time::Instant;
+use shelf::{Entry, Found, Shelf};
 use std::{
     collections::HashMap,
     fmt,
-    hash::{DefaultHasher, Hash, Hasher},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
-
-/// The most sources whose rows a [`TableCache`] keeps.
-const CAPACITY: usize = 256;
-/// The most cells of rows a [`TableCache`] keeps in all, by what each [weighs](Weigh): the rows
-/// of a couple of sources that give as many as completion reads, or of hundreds that give few.
-const CELLS: usize = 250_000;
-const DIRECTORY_ENTRIES: usize = 2_048;
-const TRACED_READS: usize = 64;
-/// How long after a change a file is too recent to tell another change of it by its stamp: the
-/// modification times of some file systems are this coarse (FAT keeps two seconds).
-const SETTLE: Duration = Duration::from_secs(2);
-/// The same for a time with a fraction of a second, which only a finer clock keeps: the clocks
-/// that date files tick in milliseconds (a kernel's coarse clock).
-const FINE_SETTLE: Duration = Duration::from_millis(100);
 
 /// Unique identifier of an active completion [`Request`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,160 +56,6 @@ impl SourceKey {
 impl fmt::Display for SourceKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.name)
-    }
-}
-
-/// A file or directory a run read, whether it read the whole tree below (`deep`), and how it
-/// looked just before it was read: a change after that is one the run did not see.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileRead {
-    pub path: PathBuf,
-    pub deep: bool,
-    seen: Look,
-}
-
-/// How a file or directory looked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Look {
-    /// Nothing was there.
-    Missing,
-    /// Its times, size and identity, and those of what is in it.
-    Stamped(u64),
-    /// A directory with more entries than [`DIRECTORY_ENTRIES`], whose change cannot be told.
-    TooLarge,
-    /// Changed so lately that a change of the same size within the tick of a coarse clock
-    /// ([`SETTLE`]) would not change the stamp.
-    Recent,
-}
-
-impl FileRead {
-    /// `path` as it looks now, read shallowly or `deep` across its subtree.
-    pub fn now(path: PathBuf, deep: bool) -> Self {
-        let seen = look(&path, deep);
-        Self { path, deep, seen }
-    }
-
-    /// Whether the file looks otherwise than when it was read. One that could not be told by
-    /// its look is taken to have changed.
-    fn changed(&self) -> bool {
-        matches!(self.seen, Look::TooLarge | Look::Recent)
-            || look(&self.path, self.deep) != self.seen
-    }
-}
-
-#[derive(Debug, Default)]
-struct Reads {
-    reads: Vec<FileRead>,
-    overflowed: bool,
-}
-
-/// Files read during a provider run (`open`, `ls`, `glob`); at most [`TRACED_READS`] are traced.
-#[derive(Debug, Clone, Default)]
-pub struct FileReads(Arc<Mutex<Reads>>);
-
-impl FileReads {
-    /// Note that `path` is about to be read (shallowly or `deep` across its subtree), as it
-    /// looks now. It is looked at outside the lock, as the run reads it right after.
-    pub fn record(&self, path: &Path, deep: bool) {
-        let known = |reads: &Reads| {
-            reads.overflowed
-                || reads
-                    .reads
-                    .iter()
-                    .any(|r| r.path == path && (r.deep || !deep))
-        };
-        if known(&lock(&self.0)) {
-            return;
-        }
-        let read = FileRead::now(path.to_owned(), deep);
-        let mut reads = lock(&self.0);
-        if known(&reads) {
-            return;
-        }
-        // What cannot all be watched is not watched: the run's rows are kept for a while. A
-        // path read shallowly before is watched as it looked then, as well as across its tree.
-        if read.seen == Look::TooLarge || reads.reads.len() >= TRACED_READS {
-            (reads.overflowed, _) = (true, reads.reads.clear());
-        } else {
-            reads.reads.push(read);
-        }
-    }
-
-    /// The files read so far, or `None` when they cannot all be watched: more were read than
-    /// [`TRACED_READS`], or a directory with more entries than are looked at.
-    pub fn traced(&self) -> Option<Vec<FileRead>> {
-        let reads = lock(&self.0);
-        (!reads.overflowed).then(|| reads.reads.clone())
-    }
-}
-
-fn look(path: &Path, deep: bool) -> Look {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return Look::Missing;
-    };
-    if metadata.modified().ok().is_some_and(is_recent) {
-        return Look::Recent;
-    }
-    let mut hasher = DefaultHasher::new();
-    stamp_into(&metadata, &mut hasher);
-    if metadata.is_dir() {
-        let (mut left, mut pending) = (DIRECTORY_ENTRIES, vec![path.to_owned()]);
-        while let Some(dir) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let Some(entries) = listed(entries.flatten().map(|e| e.path()), &mut left) else {
-                return Look::TooLarge;
-            };
-            for entry in entries {
-                entry.hash(&mut hasher);
-                if let Ok(md) = std::fs::symlink_metadata(&entry) {
-                    stamp_into(&md, &mut hasher);
-                    if deep && md.is_dir() {
-                        pending.push(entry);
-                    }
-                }
-            }
-        }
-    }
-    Look::Stamped(hasher.finish())
-}
-
-/// The `entries` of a directory, sorted, where there are no more than are `left` to look at,
-/// which are fewer by as many: no more are read than one past those.
-fn listed(entries: impl Iterator<Item = PathBuf>, left: &mut usize) -> Option<Vec<PathBuf>> {
-    let mut listed: Vec<_> = entries.take(*left + 1).collect();
-    *left = left.checked_sub(listed.len())?;
-    listed.sort();
-    Some(listed)
-}
-
-/// Whether a change at `at` is too recent for the clock that dated it to tell another one.
-fn is_recent(at: SystemTime) -> bool {
-    let fine = (at.duration_since(SystemTime::UNIX_EPOCH)).is_ok_and(|t| t.subsec_nanos() != 0);
-    let settle = if fine { FINE_SETTLE } else { SETTLE };
-    SystemTime::now()
-        .duration_since(at)
-        .is_ok_and(|age| age < settle)
-}
-
-fn stamp_into(metadata: &std::fs::Metadata, hasher: &mut DefaultHasher) {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .hash(hasher);
-    metadata.len().hash(hasher);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (
-            metadata.dev(),
-            metadata.ino(),
-            metadata.ctime(),
-            metadata.ctime_nsec(),
-        )
-            .hash(hasher);
     }
 }
 
@@ -382,56 +219,6 @@ pub struct CacheEntry {
 /// before then, each as it looked before the run read it.
 pub type Given<V> = (V, RefreshPolicy, Vec<FileRead>);
 
-/// A value that is kept, and what says how long it is good.
-struct Entry<V> {
-    value: V,
-    /// What the value [weighs](Weigh).
-    cells: usize,
-    fetched: Instant,
-    used: Instant,
-    refresh: RefreshPolicy,
-    reads: Arc<[FileRead]>,
-    /// The active requests the value was fetched for.
-    wanted: Vec<RequestId>,
-    /// Whether the value is to be fetched again before it is offered as fresh, as if a file it
-    /// was read from had changed: see [`TableCache::invalidate`].
-    invalidated: bool,
-}
-
-/// What is found kept while the cache is locked, and the files that make less of it where they
-/// have changed, which [`Found::looked_at`] looks at once it is not.
-struct Found<V>(Kept<V>, Arc<[FileRead]>);
-
-impl<V> Found<V> {
-    fn looked_at(self) -> Kept<V> {
-        match self {
-            Self(Kept::Fresh(value) | Kept::Stale(value), reads)
-                if reads.iter().any(FileRead::changed) =>
-            {
-                Kept::Invalidated(value)
-            }
-            Self(kept, _) => kept,
-        }
-    }
-}
-
-impl<V: Clone> Entry<V> {
-    /// What `request` finds, or a request that is yet to be made.
-    fn found_by(&self, request: Option<RequestId>) -> Found<V> {
-        let value = self.value.clone();
-        let kept = if request.is_some_and(|id| self.wanted.contains(&id)) {
-            Kept::Own(value)
-        } else if self.invalidated {
-            Kept::Invalidated(value)
-        } else {
-            let expired = (self.refresh.ttl()).is_some_and(|ttl| self.fetched.elapsed() >= ttl);
-            let kept = if expired { Kept::Stale } else { Kept::Fresh };
-            return Found(kept(value), Arc::clone(&self.reads));
-        };
-        Found(kept, Arc::default())
-    }
-}
-
 /// A run under way, and the requests that want what it gives. A run that a script wants goes on
 /// until it ends; one that only the line editor wants is stopped by a newer request of the editor
 /// that does not want it: see [`Request::cancel_unwanted`].
@@ -452,34 +239,15 @@ struct Active {
 }
 
 struct Inner<V> {
-    entries: HashMap<SourceKey, Entry<V>>,
+    entries: Shelf<V>,
     runs: HashMap<SourceKey, Run>,
     /// The newest request of the line editor, which supersedes those before it.
     editor: Option<RequestId>,
     /// The requests that are not over.
     active: HashMap<RequestId, Active>,
-    /// The most sources, and cells of their rows in all, that are kept: [`CAPACITY`] and
-    /// [`CELLS`] until [set](TableCache::set_limits) otherwise.
-    limits: (usize, usize),
 }
 
 impl<V> Inner<V> {
-    /// Forget the entries used longest ago that are past the limits, but for what a request that
-    /// is not over was given: it reads its rows here for as long as it asks.
-    fn keep_within_limits(&mut self) {
-        let (sources, cells) = self.limits;
-        let mut kept: usize = self.entries.values().map(|entry| entry.cells).sum();
-        while self.entries.len() > sources || kept > cells {
-            let unwanted = (self.entries.iter()).filter(|(_, entry)| entry.wanted.is_empty());
-            let oldest = unwanted.min_by_key(|(_, entry)| entry.used);
-            let oldest = oldest.map(|(key, _)| key.clone());
-            let Some(gone) = oldest.and_then(|key| self.entries.remove(&key)) else {
-                break;
-            };
-            kept -= gone.cells;
-        }
-    }
-
     /// End the run of `key` that `stop` stops: the requests not over that wanted it, or `None`
     /// where the run is not under way any more.
     fn end(&mut self, key: &SourceKey, stop: &Stop) -> Option<Vec<RequestId>> {
@@ -561,11 +329,10 @@ impl<V> Clone for TableCache<V> {
 impl<V> Default for TableCache<V> {
     fn default() -> Self {
         let inner = Inner {
-            entries: HashMap::new(),
+            entries: Shelf::default(),
             runs: HashMap::new(),
             editor: None,
             active: HashMap::new(),
-            limits: (CAPACITY, CELLS),
         };
         Self {
             shared: Arc::new(Shared {
@@ -610,9 +377,7 @@ impl<V> TableCache<V> {
     /// Keep no more than `sources` sources, and `cells` cells of their rows in all, from one
     /// request to the next.
     pub fn set_limits(&self, sources: usize, cells: usize) {
-        let mut inner = self.inner();
-        inner.limits = (sources, cells);
-        inner.keep_within_limits();
+        self.inner().entries.set_room(sources, cells);
     }
 
     /// Have every source that is kept fetched again the next time it is asked for: its rows are
@@ -621,10 +386,7 @@ impl<V> TableCache<V> {
     /// kept: the requests that wanted it are answered again, and run the source anew.
     pub fn invalidate(&self) {
         let mut inner = self.inner();
-        inner
-            .entries
-            .values_mut()
-            .for_each(|entry| entry.invalidated = true);
+        inner.entries.invalidate();
         let mut stops = Vec::new();
         for (key, run) in inner.runs.drain().collect::<Vec<_>>() {
             for (id, _) in &run.wanted {
@@ -664,7 +426,7 @@ impl<V: Clone> TableCache<V> {
     pub fn entries(&self) -> Vec<CacheEntry> {
         let inner = self.inner();
         let kept: Vec<_> = (inner.entries.iter())
-            .map(|(key, entry)| {
+            .map(|(key, entry, found)| {
                 let state = CacheEntry {
                     key: key.clone(),
                     freshness: if inner.runs.contains_key(key) {
@@ -678,11 +440,11 @@ impl<V: Clone> TableCache<V> {
                     age: Some(entry.fetched.elapsed()),
                     watched: entry.reads.iter().map(|read| read.path.clone()).collect(),
                 };
-                (state, entry.found_by(None))
+                (state, found)
             })
             .collect();
         let running: Vec<_> = (inner.runs.keys())
-            .filter(|key| !inner.entries.contains_key(key))
+            .filter(|key| !inner.entries.contains(key))
             .map(|key| CacheEntry {
                 key: key.clone(),
                 freshness: Freshness::Refreshing,
@@ -714,19 +476,15 @@ impl<V: Weigh> TableCache<V> {
             if let Some((value, refresh, reads)) = given
                 && (key.alone.is_none() || !wanted.is_empty())
             {
-                let now = Instant::now();
                 let entry = Entry {
                     cells: value.cells(),
                     value,
-                    fetched: now,
-                    used: now,
+                    fetched: Instant::now(),
                     refresh,
                     reads: reads.into(),
                     wanted,
-                    invalidated: false,
                 };
-                inner.entries.insert(key.clone(), entry);
-                inner.keep_within_limits();
+                inner.entries.put(key.clone(), entry);
             }
         });
     }
@@ -747,10 +505,7 @@ impl<V: Clone> Request<V> {
     pub fn kept(&self, key: &SourceKey) -> Kept<V> {
         let mut inner = self.cache.inner();
         self.want(&mut inner, key);
-        let found = inner.entries.get_mut(key).map(|entry| {
-            entry.used = Instant::now();
-            entry.found_by(Some(self.id))
-        });
+        let found = inner.entries.find(key, self.id);
         drop(inner);
         let kept = found.map_or(Kept::Missing, Found::looked_at);
         if matches!(kept, Kept::Invalidated(_) | Kept::Missing) {
@@ -908,10 +663,7 @@ impl<V: Clone> Drop for Request<V> {
                 run.wanted.retain(|&(id, _)| id != self.id);
             }
         }
-        inner.entries.retain(|key, entry| {
-            entry.wanted.retain(|&id| id != self.id);
-            key.alone != Some(self.id)
-        });
+        inner.entries.release(self.id);
     }
 }
 
@@ -963,7 +715,7 @@ mod tests {
     #[test]
     fn a_request_is_answered_by_the_one_run_it_waited_for() {
         let file = tempfile::NamedTempFile::new().expect("created");
-        let read = || vec![FileRead::now(file.path().to_owned(), false)];
+        let read = || vec![FileRead::now(file.path().to_owned(), Depth::Itself)];
         for (policy, reads, next) in [
             (RefreshPolicy::Once, vec![], Kept::Fresh(1)),
             // Too lately written to tell another change of it.
@@ -975,15 +727,12 @@ mod tests {
             let ticket = first.start(&source).expect("started");
             assert!(joined.start(&source).is_none() && !joined.is_over(0));
             ticket.finish(Some((1, policy, reads)));
+            assert_eq!(found(&cache, ["source"]), [next]);
             cache.invalidate();
             for request in [&first, &joined] {
-                assert_eq!(request.kept(&source), Kept::Own(1), "{next:?}");
+                assert_eq!(request.kept(&source), Kept::Own(1), "{source}");
             }
             assert!(first.start(&source).is_none() && joined.is_over(1));
-            if let Some(entry) = cache.inner().entries.get_mut(&source) {
-                entry.invalidated = false;
-            }
-            assert_eq!(found(&cache, ["source"]), [next]);
             drop((first, joined));
             assert!(
                 cache
@@ -1107,24 +856,21 @@ mod tests {
         );
         keep(&cache, "c", 6, RefreshPolicy::Once);
         assert_eq!(found(&cache, ["a", "c"]), [Kept::Missing, Kept::Fresh(6)]);
-        // What does not fit at all is kept alone, and for the request that waits for it.
+        // What does not fit at all is kept alone.
         keep(&cache, "d", 11, RefreshPolicy::Once);
-        assert_eq!(cache.entries().len(), 1);
+        assert_eq!(found(&cache, ["c", "d"]), [Kept::Missing, Kept::Fresh(11)]);
+        // What was given to requests is kept past the room there is, until they are over.
+        let requests = ["e", "f", "g"].map(|source| {
+            let request = cache.begin_request(RequestKind::Script);
+            let ticket = request.start(&key(source)).expect("started");
+            ticket.finish(Some((5, RefreshPolicy::Once, Vec::new())));
+            request
+        });
+        assert_eq!(cache.entries().len(), 3);
+        drop(requests);
+        assert_eq!(cache.entries().len(), 2);
         cache.set_limits(0, 10);
         assert!(cache.entries().is_empty());
-    }
-
-    /// Dates what is in `path` an hour back, so that a change after is told by its stamp (see
-    /// [`SETTLE`]).
-    fn settle(path: &Path) {
-        if path.is_dir() {
-            for entry in std::fs::read_dir(path).expect("listed").flatten() {
-                settle(&entry.path());
-            }
-        }
-        // `filetime` opens a directory as Windows lets one be dated.
-        let then = SystemTime::now() - Duration::from_secs(3600);
-        filetime::set_file_mtime(path, filetime::FileTime::from_system_time(then)).expect("dated");
     }
 
     /// A read file, and a watched path with all below it, make rows invalid when they change; a
@@ -1137,32 +883,33 @@ mod tests {
         for file in ["read", "replaced", "same", "sub/nested/deep"] {
             std::fs::write(at(file), "1").expect("written");
         }
-        settle(dir.path());
+        reads::settle();
 
         let cache = TableCache::default();
-        let read = |path, deep| vec![FileRead::now(at(path), deep)];
+        let read = |path, depth| vec![FileRead::now(at(path), depth)];
+        let (listed, walked) = (Depth::Entries, Depth::Tree);
         let watch = |path, ttl| RefreshPolicy::Watch {
             paths: vec![at(path)],
             ttl,
         };
         let once = RefreshPolicy::Once;
         for (source, policy, reads) in [
-            ("read", once.clone(), read("read", false)),
-            ("replaced", once.clone(), read("replaced", false)),
-            ("same", once.clone(), read("same", false)),
-            ("created", once.clone(), read("new", false)),
-            ("listed", once.clone(), read("sub", false)),
-            ("walked", once, read("sub", true)),
-            ("watched", watch("sub", None), read("sub", true)),
+            ("read", once.clone(), read("read", listed)),
+            ("replaced", once.clone(), read("replaced", listed)),
+            ("same", once.clone(), read("same", listed)),
+            ("created", once.clone(), read("new", listed)),
+            ("listed", once.clone(), read("sub", listed)),
+            ("walked", once, read("sub", walked)),
+            ("watched", watch("sub", None), read("sub", walked)),
             (
                 "expired",
                 watch("same", Some(Duration::ZERO)),
-                read("same", true),
+                read("same", walked),
             ),
             (
                 "both",
                 watch("read", Some(Duration::ZERO)),
-                read("read", true),
+                read("read", walked),
             ),
         ] {
             keep_read(&cache, source, 1, policy, reads);
@@ -1200,48 +947,6 @@ mod tests {
         );
         drop(one);
         assert!(cache.entries().iter().all(|entry| entry.key != mine));
-    }
-
-    /// Rows of more files than are watched are kept as those of a source that is not traced.
-    #[test]
-    fn more_reads_than_are_traced_are_not_traced() {
-        let reads = FileReads::default();
-        (0..TRACED_READS).for_each(|i| reads.record(Path::new(&format!("/nowhere/{i}")), false));
-        assert_eq!(reads.traced().map(|reads| reads.len()), Some(TRACED_READS));
-        reads.record(Path::new("/nowhere/more"), false);
-        assert_eq!(reads.traced(), None);
-    }
-
-    /// A directory is listed no further than one entry past those left to look at, however
-    /// many it has.
-    #[test]
-    fn a_directory_is_listed_no_further_than_is_looked_at() {
-        let read = std::cell::Cell::new(0);
-        let entries = (0..).map(|i| {
-            read.set(read.get() + 1);
-            PathBuf::from(format!("{i}"))
-        });
-        let mut left = 3;
-        assert_eq!(listed(entries, &mut left), None);
-        assert_eq!(read.get(), 4);
-        let few = ["b", "a"].map(PathBuf::from).into_iter();
-        assert_eq!(
-            listed(few, &mut left),
-            Some(["a", "b"].map(PathBuf::from).to_vec())
-        );
-        assert_eq!(left, 1);
-    }
-
-    #[test]
-    fn a_change_is_too_recent_to_tell_for_as_long_as_its_clock_ticks() {
-        let now = SystemTime::now();
-        let since = (now.duration_since(SystemTime::UNIX_EPOCH)).expect("after the epoch");
-        let whole = SystemTime::UNIX_EPOCH + Duration::from_secs(since.as_secs());
-        // A whole second a second ago may be a coarse clock's, ticking once in two.
-        assert!(is_recent(whole - Duration::from_secs(1)));
-        // A fraction of a second only a fine clock keeps.
-        assert!(!is_recent(whole - Duration::from_millis(1500)));
-        assert!(is_recent(now - Duration::from_millis(10)));
     }
 
     /// What a run leaves to be done is done each time any clone stops the run, and at once where
@@ -1283,23 +988,5 @@ mod tests {
         old.finish(Some((1, RefreshPolicy::Once, Vec::new())));
         drop(request);
         assert_eq!(found(&cache, ["s"]), [Kept::Fresh(2)]);
-    }
-
-    /// A path read shallowly and then across its tree is watched as it looked the first time,
-    /// as well: a change between the reads is one the run may not have seen.
-    #[test]
-    fn a_path_is_watched_as_it_looked_when_it_was_first_read() {
-        let dir = tempfile::tempdir().expect("created");
-        settle(dir.path());
-        let reads = FileReads::default();
-        reads.record(dir.path(), false);
-        std::fs::write(dir.path().join("new"), "").expect("written");
-        settle(dir.path());
-        reads.record(dir.path(), true);
-        let traced = reads.traced().expect("traced");
-        assert_eq!(
-            traced.iter().map(FileRead::changed).collect::<Vec<_>>(),
-            [true, false]
-        );
     }
 }

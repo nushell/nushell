@@ -26,7 +26,8 @@ use std::{
     ops::Range,
     path::{MAIN_SEPARATOR, Path, PathBuf},
     sync::{Arc, LazyLock},
-    time::{Duration, SystemTime},
+    thread,
+    time::Duration,
 };
 use tempfile::TempDir;
 
@@ -161,24 +162,10 @@ impl Shell {
         path
     }
 
-    /// The same shell with its files and directories, and the one on its `PATH`, last changed
-    /// an hour ago. What is read of a file or a directory is kept only once it is old enough that
-    /// a change to it shows: a test of what is kept asks of a shell whose files are.
-    ///
-    /// Where the system does not let a file be dated, it is as it was, and nothing that is read
-    /// of it is kept.
+    /// The same shell, once what was written for it was written long enough ago that a change to
+    /// it shows: what is read of a file or a directory is kept only then.
     pub fn settled(self) -> Self {
-        // `filetime` opens a directory as Windows lets one be dated.
-        fn date(path: &Path, then: filetime::FileTime) -> std::io::Result<()> {
-            if path.is_dir() {
-                for entry in fs::read_dir(path)? {
-                    date(&entry?.path(), then)?;
-                }
-            }
-            filetime::set_file_mtime(path, then)
-        }
-        let then = SystemTime::now() - Duration::from_secs(3600);
-        let _ = date(self.root.path(), filetime::FileTime::from_system_time(then));
+        thread::sleep(Duration::from_millis(100));
         self
     }
 

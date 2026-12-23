@@ -1,4 +1,5 @@
 use super::*;
+use nu_protocol::IntoValue;
 use std::sync::OnceLock;
 
 fn base_engine() -> EngineState {
@@ -326,26 +327,28 @@ fn a_module_on_demand_completes_its_command_once_named() {
     assert!(engine.find_decl(b"tool", &[]).is_none());
 }
 
-/// What is offered for a `line` whose completer answers what `$env.ITEMS` holds, once it held `old`
-/// for the line before and `change` was made to the shell: `new`, or the `old` that was kept.
-fn asked_after(source: &str, line: &str, change: fn(&EngineState, &mut Stack)) -> Vec<String> {
+/// Whether the completer of `line`, which answers something else each time it is asked, is asked
+/// again once `change` was made to the shell.
+fn asked_after(source: &str, line: &str, change: fn(&EngineState, &mut Stack)) -> bool {
     let (engine, mut stack) = state_from(source.as_bytes());
-    let items = |item| Value::test_list(vec![Value::test_string(item)]);
     let ask = |stack: &Stack| {
         let cache = CompletionCache::of_session(&engine);
         let mut prompt = NuCompleter::with_cache(engine.clone(), Arc::new(stack.clone()), cache);
         values(&mut prompt, line)
     };
-    stack.add_env_var("ITEMS".into(), items("old"));
-    assert_eq!(ask(&stack), ["old"], "{source}");
-    stack.add_env_var("ITEMS".into(), items("new"));
+    let answer = ask(&stack);
+    assert_eq!(answer.len(), 1, "{source}");
     change(&engine, &mut stack);
-    ask(&stack)
+    ask(&stack) != answer
 }
 
 fn set(stack: &mut Stack, engine: &EngineState, change: impl FnOnce(&mut nu_protocol::Config)) {
     let mut config = stack.get_config(engine).as_ref().clone();
     change(&mut config);
+    stack.add_env_var(
+        "config".into(),
+        config.clone().into_value(Span::test_data()),
+    );
     stack.config = Some(Arc::new(config));
 }
 
@@ -354,13 +357,13 @@ fn set(stack: &mut Stack, engine: &EngineState, change: impl FnOnce(&mut nu_prot
 #[test]
 fn an_answer_is_kept_while_the_shell_is_as_it_was() {
     type Change = fn(&EngineState, &mut Stack);
-    let changes: [(&str, Change, &str); 7] = [
-        ("nothing", |_, _| {}, "old"),
-        (
-            "the path",
-            |_, s| s.add_env_var("PATH".into(), Value::test_string("/x")),
-            "new",
-        ),
+    let changes: [(&str, Change); 7] = [
+        ("a variable", |_, s| {
+            s.add_env_var("ITEMS".into(), Value::test_string("x"))
+        }),
+        ("the path", |_, s| {
+            s.add_env_var("PATH".into(), Value::test_string("/x"))
+        }),
         (
             "the directory",
             // A directory `PWD` may be everywhere: `/` is no absolute path on Windows, and the
@@ -369,56 +372,51 @@ fn an_answer_is_kept_while_the_shell_is_as_it_was() {
                 let dir = env!("CARGO_MANIFEST_DIR");
                 s.add_env_var("PWD".into(), Value::test_string(dir))
             },
-            "new",
         ),
-        (
-            "a setting",
-            |e, s| set(s, e, |c| c.float_precision += 1),
-            "new",
-        ),
-        (
-            "keeping none",
-            |e, s| set(s, e, |c| c.completions.cache.answers = 0),
-            "new",
-        ),
-        (
-            "being live",
-            |e, s| set(s, e, |c| c.completions.cache.live = vec!["t".into()]),
-            "new",
-        ),
-        (
-            "a refresh",
-            |e, _| crate::completions::refresh_kept(e),
-            "new",
-        ),
+        ("a setting", |e, s| set(s, e, |c| c.float_precision += 1)),
+        ("keeping none", |e, s| {
+            set(s, e, |c| c.completions.cache.answers = 0)
+        }),
+        ("being live", |e, s| {
+            set(s, e, |c| c.completions.cache.live = vec!["t".into()])
+        }),
+        ("a refresh", |e, _| crate::completions::refresh_kept(e)),
     ];
-    let source = "def comp [] { $env.ITEMS }\ndef t [x: string@comp] {}";
-    for (changed, change, offered) in changes {
-        assert_eq!(asked_after(source, "t ", change), [offered], "{changed}");
+    let source = "def comp [] { [(random uuid)] }\ndef t [x: string@comp] {}";
+    assert!(!asked_after(source, "t ", |_, _| {}));
+    // As each prompt sets them.
+    assert!(!asked_after(source, "t ", |_, s| {
+        s.add_env_var("CMD_DURATION_MS".into(), Value::test_string("7"))
+    }));
+    for (changed, change) in changes {
+        assert!(asked_after(source, "t ", change), "{changed}");
     }
 }
 
 /// A completer that is told of the word, or asks not to be kept, is asked each time.
 #[rstest::rstest]
-#[case::told_of_the_word("t ", "def comp [token] { $env.ITEMS }\ndef t [x: string@comp] {}")]
+#[case::told_of_the_word(
+    "t ",
+    "def comp [token] { [(random uuid)] }\ndef t [x: string@comp] {}"
+)]
 #[case::asking(
     "t ",
-    "def comp [] { {completions: $env.ITEMS, options: {cache: false}} }\ndef t [x: string@comp] {}"
+    "def comp [] { {completions: [(random uuid)], options: {cache: false}} }\ndef t [x: string@comp] {}"
 )]
 #[case::beside_files(
     "t ",
-    "def comp [] { {completions: $env.ITEMS, fallback: true, options: {cache: false}} }\ndef t [x: string@comp] {}"
+    "def comp [] { {completions: [(random uuid)], fallback: true, options: {cache: false}} }\ndef t [x: string@comp] {}"
 )]
 #[case::of_a_command(
     "t ",
-    "def comp [] { {completions: $env.ITEMS, options: {cache: false}} }\n@complete comp\ndef --wrapped t [...r] {}"
+    "def comp [] { {completions: [(random uuid)], options: {cache: false}} }\n@complete comp\ndef --wrapped t [...r] {}"
 )]
 #[case::of_the_user(
     "^t ",
-    "$env.config.completions.external.completer = {|b| {completions: $env.ITEMS, options: {cache: false}} }"
+    "$env.config.completions.external.completer = {|b| {completions: [(random uuid)], options: {cache: false}} }"
 )]
 fn a_completer_that_cannot_be_kept_is_asked_each_time(#[case] line: &str, #[case] source: &str) {
-    assert_eq!(asked_after(source, line, |_, _| {}), ["new"]);
+    assert!(asked_after(source, line, |_, _| {}));
 }
 
 #[test]

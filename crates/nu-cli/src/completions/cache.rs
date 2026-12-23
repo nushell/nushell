@@ -17,10 +17,12 @@
 
 use super::{
     host::{self, lock},
+    tables::env_signature,
     trace::{Lookup, Trace},
     usage::{HistoryReader, Mark, UsageIndex},
 };
 use lru::LruCache;
+use nu_completion::{Depth, FileRead};
 use nu_protocol::{
     BlockId, Value,
     engine::{EngineState, Stack},
@@ -37,7 +39,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 /// Custom completer answers kept when `completions.cache.answers` is not set.
@@ -47,9 +49,6 @@ const LISTINGS: usize = 64;
 /// How long a custom completer's answer is reused. What it lists, such as the branches of a
 /// repository, can change without anything the cache can see changing.
 const ANSWER_LIFETIME: Duration = Duration::from_secs(30);
-/// A directory last modified less than this before it was read may be modified again within the
-/// resolution of the clock without its modification time changing, so it is read again next time.
-const SETTLE: Duration = Duration::from_secs(2);
 
 /// Whether `completions.cache.live` names the command whose words are `words`, as its call reads
 /// them: by its first words, so that `git` names `git checkout` too. Nothing of a live command is
@@ -65,10 +64,9 @@ pub(crate) fn is_live(live: &[String], words: &[impl AsRef<str>]) -> bool {
     })
 }
 
-/// The environment a cached answer was computed against.
-///
-/// Answers depend on cwd, `PATH`, known declarations, and `$env.config`, which change between
-/// prompts while the question does not.
+/// The environment a cached answer was computed against: the commands there are, the directory
+/// and what is in it, and what [`env_signature`] tells of the configuration and the variables,
+/// `PATH` among them. All of it changes between prompts while the question does not.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct CacheEnv(u64);
 
@@ -76,47 +74,18 @@ impl CacheEnv {
     /// Fingerprint the completion-relevant parts of `engine_state`/`stack`, once per completer.
     pub(crate) fn of(engine_state: &EngineState, stack: &Stack) -> Self {
         let mut hasher = DefaultHasher::new();
-
         // A replaced command is appended and so changes the count. A hidden one does not, but
         // hiding during a prompt is rare enough to leave to the answer's lifetime.
         engine_state.num_decls().hash(&mut hasher);
-        stack
-            .get_env_var(engine_state, "PATH")
-            .map(|path| path.to_expanded_string(":", &stack.get_config(engine_state)))
-            .hash(&mut hasher);
-
+        env_signature(engine_state, stack).hash(&mut hasher);
         let cwd = engine_state.cwd(Some(stack)).ok();
-        // The cwd mtime, so adding/removing files invalidates stale file completions.
+        // When it was modified, so adding and removing files ends the answers that list them.
         cwd.as_ref()
             .and_then(|cwd| fs::metadata(cwd).ok()?.modified().ok())
             .hash(&mut hasher);
         cwd.hash(&mut hasher);
-
-        engine_state.config_epoch().hash(&mut hasher);
-        // Stack-local config changes do not bump the engine epoch.
-        stack.config.is_some().hash(&mut hasher);
-        if let Some(config) = &stack.config {
-            hash_debug(config, &mut hasher);
-        }
-
         Self(hasher.finish())
     }
-}
-
-/// Streams `fmt::Write` chunks straight into a [`Hasher`] with zero heap allocation.
-struct HashWriter<'a, H>(&'a mut H);
-
-impl<H: Hasher> std::fmt::Write for HashWriter<'_, H> {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.0.write(s.as_bytes());
-        Ok(())
-    }
-}
-
-fn hash_debug<T: std::fmt::Debug, H: Hasher>(value: &T, hasher: &mut H) {
-    use std::fmt::Write as _;
-    let _ = write!(HashWriter(hasher), "{value:?}");
-    hasher.write_u8(0xff);
 }
 
 /// An entry of a directory.
@@ -163,49 +132,42 @@ impl PathEntries {
     }
 }
 
-/// When a directory was last modified, as far as the file system says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stamp {
-    /// There is no such directory, which is as it will stay until it is made: a `PATH` often
-    /// names directories that do not exist.
-    Absent,
-    /// The file system does not say.
-    Unknown,
-    At(SystemTime),
+/// What was read of some directories, for as long as they are as they were just before.
+struct Remembered<T: ?Sized> {
+    dirs: Arc<[FileRead]>,
+    read: Arc<T>,
 }
 
-impl Stamp {
-    fn of(path: &Path) -> Self {
-        match fs::metadata(path) {
-            Err(_) => Self::Absent,
-            Ok(metadata) => metadata.modified().map_or(Self::Unknown, Self::At),
-        }
-    }
-
-    /// Whether a directory with this stamp, read at `at`, will show a change to it: it was
-    /// modified far enough before the read that a later change is not within the same tick of
-    /// the clock and leaves its time as it was.
-    fn settled(self, at: SystemTime) -> bool {
-        match self {
-            Self::Absent => true,
-            Self::Unknown => false,
-            Self::At(modified) => at.duration_since(modified).is_ok_and(|age| age >= SETTLE),
+impl<T: ?Sized> Clone for Remembered<T> {
+    fn clone(&self) -> Self {
+        Self {
+            dirs: Arc::clone(&self.dirs),
+            read: Arc::clone(&self.read),
         }
     }
 }
 
-/// What was read of the `PATH` directories, and what they looked like.
-struct ScannedPath {
-    stamp: Vec<(PathBuf, Stamp)>,
-    at: SystemTime,
-    entries: Arc<PathEntries>,
-}
+impl<T: ?Sized> Remembered<T> {
+    /// What `read` makes of `dirs`, which are looked at before it does: only at the directories
+    /// themselves, which show each name that is added to them or taken away.
+    fn reading<'a>(
+        dirs: impl IntoIterator<Item = &'a Path>,
+        read: impl FnOnce() -> Option<Arc<T>>,
+    ) -> Option<Self> {
+        let dirs = dirs.into_iter();
+        let dirs = dirs.map(|dir| FileRead::now(dir.to_owned(), Depth::Itself));
+        Some(Self {
+            dirs: dirs.collect(),
+            read: read()?,
+        })
+    }
 
-/// A directory as it was read.
-struct Listing {
-    stamp: Stamp,
-    at: SystemTime,
-    entries: Arc<[Entry]>,
+    /// Whether this is what would be read of `dirs` again. It is not asked under a lock: a
+    /// directory that is slow to look at must not hold up a completion on the editor thread.
+    fn is_of<'a>(&self, dirs: impl IntoIterator<Item = &'a Path>) -> bool {
+        self.dirs.iter().map(|dir| dir.path.as_path()).eq(dirs)
+            && !self.dirs.iter().any(FileRead::changed)
+    }
 }
 
 /// What a custom completer's answer is keyed by.
@@ -249,8 +211,8 @@ struct Inner {
     /// Whether anything is kept: `completions.cache.answers = 0` says no.
     enabled: AtomicBool,
     answers: Mutex<Answers>,
-    path: Mutex<Option<ScannedPath>>,
-    listings: Mutex<LruCache<PathBuf, Listing>>,
+    path: Mutex<Option<Remembered<PathEntries>>>,
+    listings: Mutex<LruCache<PathBuf, Remembered<[Entry]>>>,
     /// What the history said the last time it was read; see [`CompletionCache::usage`].
     usage: Mutex<Option<Arc<UsageIndex>>>,
     /// Whether a thread is reading the history for `usage`.
@@ -410,28 +372,17 @@ impl CacheView {
         if !self.cache.enabled() {
             return Arc::new(PathEntries::scan(dirs));
         }
-        let stamp: Vec<_> = dirs
-            .iter()
-            .map(|dir| (dir.clone(), Stamp::of(dir)))
-            .collect();
-        // Look, then scan outside the lock: a directory walk must not hold up a completion on
-        // the editor thread.
-        if let Some(scanned) = lock(&self.cache.inner.path).as_ref()
-            && scanned.stamp == stamp
-            && stamp.iter().all(|(_, s)| s.settled(scanned.at))
-        {
+        let kept = &self.cache.inner.path;
+        let known = lock(kept).clone();
+        let paths = || dirs.iter().map(PathBuf::as_path);
+        if let Some(known) = known.filter(|known| known.is_of(paths())) {
             note(trace, Lookup::Hit);
-            return Arc::clone(&scanned.entries);
+            return known.read;
         }
         note(trace, Lookup::Miss);
-        let at = SystemTime::now();
-        let entries = Arc::new(PathEntries::scan(dirs));
-        *lock(&self.cache.inner.path) = Some(ScannedPath {
-            stamp,
-            at,
-            entries: Arc::clone(&entries),
-        });
-        entries
+        let scanned = Remembered::reading(paths(), || Some(Arc::new(PathEntries::scan(dirs))));
+        lock(kept).clone_from(&scanned);
+        scanned.map(|scanned| scanned.read).unwrap_or_default()
     }
 
     /// The entries of the directory `dir`, read again when it was modified. `None` when it
@@ -460,24 +411,16 @@ impl CacheView {
         if !self.cache.enabled() {
             return read();
         }
-        let stamp = Stamp::of(dir);
-        if let Some(listing) = lock(&self.cache.inner.listings).get(dir)
-            && listing.stamp == stamp
-            && stamp.settled(listing.at)
-        {
+        let kept = &self.cache.inner.listings;
+        let known = lock(kept).get(dir).cloned();
+        if let Some(known) = known.filter(|known| known.is_of([dir])) {
             note(trace, Lookup::Hit);
-            return Some(Arc::clone(&listing.entries));
+            return Some(known.read);
         }
         note(trace, Lookup::Miss);
-        let at = SystemTime::now();
-        let entries = read()?;
-        let item = Listing {
-            stamp,
-            at,
-            entries: Arc::clone(&entries),
-        };
-        lock(&self.cache.inner.listings).put(dir.to_path_buf(), item);
-        Some(entries)
+        let listing = Remembered::reading([dir], read)?;
+        lock(kept).put(dir.to_path_buf(), listing.clone());
+        Some(listing.read)
     }
 
     /// The answer kept for `key`, or what keeps the one that is found for it.
@@ -533,12 +476,6 @@ mod tests {
         CacheView::new(CompletionCache::new(size), CacheEnv::default())
     }
 
-    fn touch(dir: &Path, time: SystemTime) {
-        // Windows opens a directory only with the flags `filetime` passes.
-        filetime::set_file_mtime(dir, filetime::FileTime::from_system_time(time))
-            .expect("set mtime");
-    }
-
     fn history(lines: &[&str]) -> FileBackedHistory {
         let mut history = FileBackedHistory::default();
         for line in lines {
@@ -549,31 +486,31 @@ mod tests {
         history
     }
 
-    /// A directory is read again once it changed, and each time while it was modified too short
-    /// a time before it was read for a change to show, or where nothing is kept.
+    /// A directory is read again once it changed, and each time while it changed too short a time
+    /// before it was read for another change to show, or where nothing is kept.
     #[test]
     fn a_directory_is_read_again_once_it_changed() {
-        let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-        for (kept, first, then, read_again) in [
-            (10, Some(hour_ago), Some(hour_ago), false),
-            (10, Some(hour_ago), Some(hour_ago + SETTLE), true),
-            (10, None, None, true),
-            (0, Some(hour_ago), Some(hour_ago), true),
-        ] {
+        for (kept, settles) in [(10, true), (10, false), (0, true)] {
             let (view, dir) = (view(kept), tempfile::tempdir().expect("tempdir"));
             let dirs = [dir.path().to_path_buf(), dir.path().join("missing")];
-            let read = |file: &str, modified: Option<SystemTime>| {
-                fs::write(dir.path().join(file), "").expect("a file");
-                if let Some(time) = modified {
-                    touch(dir.path(), time);
-                }
+            let read = || {
                 let listed = view.listing(&dirs[0], None).expect("a directory");
-                let programs = view.path_entries(&dirs, None);
-                (listed.len(), programs.iter().count())
+                (listed, view.path_entries(&dirs, None))
             };
-            assert_eq!(read("one", first), (1, 1));
-            let found = if read_again { (2, 2) } else { (1, 1) };
-            assert_eq!(read("two", then), found, "{kept} {first:?} {then:?}");
+            let write = |file: &str| {
+                fs::write(dir.path().join(file), "").expect("a file");
+                if settles {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            };
+            write("one");
+            let (first, again) = (read(), read());
+            let same = Arc::ptr_eq(&first.0, &again.0) && Arc::ptr_eq(&first.1, &again.1);
+            // What did not settle may have by the second time, on a machine that is slow enough.
+            assert!(!settles || same == (kept > 0), "{kept}");
+            write("two");
+            let (listed, programs) = read();
+            assert_eq!((listed.len(), programs.iter().count()), (2, 2));
             assert!(view.listing(&dirs[1], None).is_none());
         }
     }

@@ -1,7 +1,8 @@
 //! How long what a source gave is kept: as its `@refresh` says, and when nothing says, until a
 //! file it read has changed.
 //!
-//! No test here waits for time to pass. A source that is to take long waits for a file the test
+//! No test here waits for rows to be past their time, only for what was written to be old enough
+//! that a change to it shows ([`Shell::settled`]). A source that is to take long waits for a file the test
 //! writes, and rows that are to be past their time are kept for a nanosecond. That a source is
 //! stopped once the prompt has left its line is told of a program, whose end can be seen: see
 //! `programs`.
