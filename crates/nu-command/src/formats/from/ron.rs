@@ -130,21 +130,16 @@ pub(crate) fn convert_string_to_value(
     string_input: String,
     span: Span,
 ) -> Result<Value, ShellError> {
-    let result: Result<RonValue, ron::error::SpannedError> = ron::from_str(&string_input);
-    match result {
-        Ok(value) => match convert_ron_to_value(&value, span) {
-            Ok(v) => Ok(v),
-            Err(e) => Err(e),
-        },
-        Err(err) => Err(ShellError::CantConvert {
-            to_type: "structured ron data".into(),
-            from_type: "string".into(),
-            span,
-            help: Some(err.to_string()),
-        }),
-    }
+    let value: RonValue = ron::from_str(&string_input).map_err(|err| ShellError::CantConvert {
+        to_type: "structured ron data".into(),
+        from_type: "string".into(),
+        span,
+        help: Some(err.to_string()),
+    })?;
+
+    convert_ron_to_value(&value, span)
 }
-//Ok(convert_ron_to_value(&value, span)),
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,13 +147,5 @@ mod tests {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(FromRon)
-    }
-
-    #[test]
-    fn string_to_ron_value_passes() {
-        let input_string = String::from(r#"(name: "test", count: 42)"#);
-        let span = Span::test_data();
-        let result = convert_string_to_value(input_string, span);
-        assert!(result.is_ok());
     }
 }

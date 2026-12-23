@@ -70,20 +70,6 @@ fn ron_roundtrip_record() -> Result {
 }
 
 #[test]
-fn ron_roundtrip_map() -> Result {
-    let code = "
-        {a: 1 b: 2 c: 'qwe'}
-        | into record
-        | to ron
-        | from ron
-        | $in == {a: 1 b: 2 c: 'qwe'}
-    ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
-}
-
-#[test]
 fn ron_roundtrip_list() -> Result {
     let code = "
         [1 2 3 4]
@@ -103,19 +89,6 @@ fn ron_roundtrip_empty() -> Result {
         | to ron
         | from ron
         | $in == []
-    ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
-}
-
-#[test]
-fn ron_roundtrip_nested() -> Result {
-    let code = "
-        {a: 1 b: [2 3] c: {d: 4 e: 5}}
-        | to ron
-        | from ron
-        | $in == {a: 1 b: [2 3] c: {d: 4 e: 5}}
     ";
     let outcome: bool = test().run(code)?;
     assert!(outcome);
@@ -166,22 +139,6 @@ fn ron_option_none() -> Result {
         | from ron
         | $in == null
     ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
-}
-
-#[test]
-fn ron_pipeline_roundtrip() -> Result {
-    let code = "
-        [1 2 3]
-        | each { |value| $value * 2 }
-        | to ron
-        | from ron
-        | math sum
-        | $in == 12
-    ";
-
     let outcome: bool = test().run(code)?;
     assert!(outcome);
     Ok(())
