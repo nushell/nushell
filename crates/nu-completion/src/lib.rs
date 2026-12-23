@@ -30,5 +30,5 @@ pub use router::{
     Freshness, Given, Note, Offer, Owner, Part, Provided, ReadingHelp, Router, Said, Section, Site,
     SlotSummary, SyntaxOnlyCatalog, TypeDef, Verdict, World,
 };
-pub use table::{Table, offered};
+pub use table::{Table, completions_of, offered};
 pub use values::{is_version_like, natural_version_cmp};

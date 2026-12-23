@@ -9,6 +9,10 @@ impl Command for Update {
         "update"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("update")
             .hands_rows()

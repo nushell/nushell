@@ -8,6 +8,10 @@ impl Command for Enumerate {
         "enumerate"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn description(&self) -> &str {
         "Enumerate the elements in a stream."
     }

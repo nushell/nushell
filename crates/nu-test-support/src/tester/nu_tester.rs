@@ -690,12 +690,13 @@ fn in_same_order(a: &Value, b: &Value) -> bool {
 }
 
 /// Whether `value` has the columns that `ty` lists, no fewer and no more, and is of its type
-/// otherwise. A list goes by its first item and a null is of any type, as in completion.
+/// otherwise, in every row of a list. A null is of any type, as in completion, and columns go by
+/// name, as completion offers them.
 fn is_typed_as(value: &Value, ty: &Type) -> bool {
     match (ty, value) {
         (Type::Any, _) | (_, Value::Nothing { .. }) => true,
         (Type::List(_) | Type::Table(_), Value::List { vals, .. }) => {
-            vals.first().is_none_or(|row| is_typed_as(row, &row_of(ty)))
+            vals.iter().all(|row| is_typed_as(row, &row_of(ty)))
         }
         (Type::Record(columns), Value::Record { val, .. }) => {
             columns.is_empty()
@@ -712,6 +713,7 @@ fn is_typed_as(value: &Value, ty: &Type) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_protocol::test_list;
     use std::env;
 
     #[test]
@@ -744,5 +746,11 @@ mod tests {
             assert_eq!(tried.is_ok(), holds, "{shown}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn every_row_of_a_list_is_of_its_type() {
+        assert!(is_typed_as(&test_list![1, 2], &Type::list(Type::Int)));
+        assert!(!is_typed_as(&test_list![1, "a"], &Type::list(Type::Int)));
     }
 }

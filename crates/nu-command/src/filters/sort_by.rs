@@ -10,6 +10,10 @@ impl Command for SortBy {
         "sort-by"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("sort-by")
             .hands_rows()

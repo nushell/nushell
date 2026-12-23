@@ -15,6 +15,10 @@ impl Command for Uniq {
         "uniq"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("uniq")
             .follows(Follows::Input)

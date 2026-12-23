@@ -57,7 +57,11 @@ mod tests {
         let engine = add_cli_context(EngineState::new());
         let failed: Vec<_> = (0..engine.num_decls())
             .map(|id| engine.get_decl(DeclId::new(id)))
-            .filter_map(|command| nu_test_support::test().examples_of(command).err())
+            .filter_map(|command| {
+                nu_test_support::test()
+                    .examples_of(command, |_| false)
+                    .err()
+            })
             .collect();
         assert!(failed.is_empty(), "{failed:#?}");
     }

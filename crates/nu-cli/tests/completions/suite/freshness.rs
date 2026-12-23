@@ -227,6 +227,7 @@ fn a_source_that_failed_is_run_again_when_the_file_it_wanted_is_there() {
 #[rstest]
 #[case::a_file_is_read("", "open ver | lines", "fresh once ver")]
 #[case::a_program_is_run("", "^say | lines", "fresh 2s")]
+#[case::a_path_is_expanded("", "'v1' | path expand | path basename | lines", "fresh 2s")]
 #[case::a_program_is_run_and_a_file_read("", "open ver | ^say | lines", "fresh 2s ver")]
 #[case::too_many_files_are_read("", "0..70 | each { open $'f($in)' }", "fresh 2s")]
 #[case::too_many_files_are_read_once(
@@ -235,6 +236,11 @@ fn a_source_that_failed_is_run_again_when_the_file_it_wanted_is_there() {
     "fresh once"
 )]
 #[case::a_file_is_read_for_a_time("@refresh 1hr", "open ver | lines", "fresh 3600s ver")]
+#[case::too_many_files_are_read_for_a_time(
+    "@refresh 1hr",
+    "0..70 | each { open $'f($in)' }",
+    "fresh 2s"
+)]
 #[case::a_file_is_named(
     "@refresh --watch [marker]",
     "open ver | lines",
@@ -285,16 +291,40 @@ fn a_source_without_end_is_read_to_a_bound() {
         .includes(&["v10", "v100", "v1000"]);
 }
 
-/// A command that `completions.cache.live` names has its sources run each time, whatever they
-/// say, and one it doesn't name keeps them.
-#[rstest]
-#[case::named("tool", 2)]
-#[case::not_named("other", 1)]
-fn a_live_command_has_its_sources_run_each_time(#[case] live: &str, #[case] ran: usize) {
-    let shell = counted("@refresh once")
-        .with_source(&format!("$env.config.completions.cache.live = [{live}]"));
-    for _ in 0..2 {
-        shell.at("tool ⌶").offers(&["v1"]);
+/// A command that `completions.cache.live` names has its sources run each time, and another that
+/// reads the same source keeps what it gave: neither is answered with what was run for the other.
+/// The command is the one the line calls, whatever its words in quotes say.
+#[test]
+fn a_live_command_has_its_sources_run_each_time() {
+    let shell = counted("@refresh once").with_source(
+        "extern volatile [...versions: string@vers]
+         extern steady [...versions: string@vers]
+         $env.config.completions.cache.live = [volatile]",
+    );
+    for (line, ran) in [
+        ("volatile ⌶", 1),
+        ("steady ⌶", 2),
+        ("volatile ⌶", 3),
+        ("steady ⌶", 3),
+        ("volatile 'a;b' ⌶", 4),
+        ("steady 'a;volatile ' ⌶", 4),
+    ] {
+        shell.at(line).offers(&["v1"]);
+        assert_eq!(runs(&shell), ran, "{line}");
     }
-    assert_eq!(runs(&shell), ran);
+}
+
+/// What a source is told is what its rows are kept by: an argument that is code is told as it
+/// is written, so that another of the same length is another question.
+#[test]
+fn a_source_is_kept_by_what_it_is_told() {
+    let shell = Shell::new().by_prefix().with_source(
+        "def choices [place: record] {
+             [($place.arguments.src | str replace '$' '')] | wrap value
+         }
+         extern pair [src: string, dst: string@choices.value]
+         let x = 1; let y = 2",
+    );
+    shell.at("pair $x ⌶").offers(&["x"]);
+    shell.at("pair $y ⌶").offers(&["y"]);
 }

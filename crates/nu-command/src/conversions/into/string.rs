@@ -26,6 +26,10 @@ impl Command for IntoString {
         "into string"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("into string")
             .input_output_types(vec![

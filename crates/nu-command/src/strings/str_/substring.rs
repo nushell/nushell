@@ -24,6 +24,10 @@ impl Command for StrSubstring {
         "str substring"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str substring")
             .input_output_types(vec![

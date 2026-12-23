@@ -539,22 +539,12 @@ pub(crate) struct CompletionQuery {
     placeholder: Option<usize>,
 }
 
-fn placeholder_at(line: &str, cursor: usize) -> Option<Range<usize>> {
-    let found = syntax::placeholders(line)
-        .into_iter()
-        .find(|r| (r.start..=r.end).contains(&cursor))?;
-    ['"', '\'', '`']
-        .into_iter()
-        .all(|q| line[..found.start].matches(q).count().is_multiple_of(2))
-        .then_some(found)
-}
-
 impl CompletionQuery {
     /// What is asked at `cursor` of the line of a prompt, where a `<word>` the cursor is in
     /// stands for a value that is still to be given.
     fn new(line: &str, cursor: usize) -> Self {
         let cursor = line.floor_char_boundary(cursor.min(line.len()));
-        Self::replacing(line, cursor, placeholder_at(line, cursor))
+        Self::replacing(line, cursor, syntax::placeholder_at(line, cursor))
     }
 
     /// What is asked at `cursor` of a file, where a `<word>` is what it says.
@@ -601,13 +591,15 @@ impl CompletionQuery {
             if item.suggestion.span.end != cursor {
                 continue;
             }
+            let start = item.suggestion.span.start;
+            let replaced = self.typed.get(start..cursor);
             if let Some(end) = self.placeholder {
                 item.suggestion.span.end = end;
                 item.suggestion.append_whitespace = false;
-            } else if in_a_word
-                && let Some(replaced) = self.typed.get(item.suggestion.span.start..cursor)
-            {
-                item.suggestion.span.end += taking::rest_of_word(&self.after, replaced, item);
+            } else if replaced.is_some_and(|word| word.starts_with(['"', '\'', '`'])) {
+                item.suggestion.span.end = self.quoted_end(start);
+            } else if in_a_word && replaced.is_some() {
+                item.suggestion.span.end += taking::rest_of_word(&self.after, item);
             }
             // The space that would follow the value is already there.
             let follows = self.after.get(item.suggestion.span.end - cursor..);
@@ -615,6 +607,21 @@ impl CompletionQuery {
                 item.suggestion.append_whitespace = false;
             }
         }
+    }
+
+    /// Where the word that starts with a quote at `start` ends, as the lexer reads the line: past
+    /// its closing quote, and what goes on after it. A quote that nothing closes takes nothing
+    /// after the cursor, as the rest of the line is not yet in the string.
+    fn quoted_end(&self, start: usize) -> usize {
+        let cursor = self.cursor();
+        let word = format!("{}{}", &self.typed[start..], self.after);
+        let (tokens, error) = nu_parser::lex(word.as_bytes(), start, &[], &[], false);
+        let closed = |token: &&nu_parser::Token| {
+            (error.as_ref()).is_none_or(|error| !token.span.contains_span(error.span()))
+        };
+        (tokens.first().filter(closed))
+            .map_or(cursor, |token| token.span.end)
+            .max(cursor)
     }
 
     fn open_closures(&self, found: &mut [SemanticSuggestion], engine_state: &EngineState) {
@@ -932,12 +939,25 @@ impl Notice {
     }
 }
 
+/// Whether a question has the terminal, which an `@interactive` source takes to ask the user.
+/// Only a question of the line editor on its own thread has it, given by the [`NuCompleter`]
+/// that asks it, or one of a command that the editor runs. Any other leaves the terminal, and
+/// stdin, to whoever has them: what reads stdin reads nothing, and an `@interactive` source is
+/// not asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Terminal {
+    Held,
+    Left,
+}
+
 /// Completions for one commandline against borrowed state. What completes a part of the line
 /// differently (another machine's, in another directory) is a clone that differs in that.
 #[derive(Clone)]
 pub struct CompletionEngine<'a> {
     pub(crate) engine_state: &'a EngineState,
     pub(crate) stack: Arc<Stack>,
+    /// Whether it has the terminal, which no engine that [`Self::new`] makes has.
+    pub(crate) terminal: Terminal,
     pub(crate) options: CompletionOptions,
     pub(crate) delegation: Option<Arc<Delegation>>,
     pub(crate) usage: Option<Arc<UsageIndex>>,
@@ -1146,23 +1166,25 @@ fn configured_options(config: &Config) -> CompletionOptions {
 }
 
 impl<'engine> CompletionEngine<'engine> {
-    /// An engine for one line, which `loaded` has the completion modules of. Its first answer
-    /// waits as long as a prompt does for the sources it runs, and
-    /// [as long as they run](Self::patient) for a script.
+    /// An engine for one line, which `loaded` has the completion modules of. It leaves the
+    /// terminal to whoever has it (see [`Terminal`]). Its first answer waits as long as a prompt
+    /// does for the sources it runs, and [as long as they run](Self::patient) for a script.
     pub fn new(loaded: &'engine Loaded, stack: &Stack) -> Self {
-        Self::isolated(loaded, Arc::new(stack.clone()), false)
+        Self::isolated(loaded, Arc::new(stack.clone()), Terminal::Left)
     }
 
-    fn isolated(
-        engine_state: &'engine EngineState,
-        stack: Arc<Stack>,
-        suppress_stdin: bool,
-    ) -> Self {
-        let stack = isolated_stack(engine_state, stack, suppress_stdin);
+    /// As [`Self::new`], for a command that the line editor runs, which has the terminal.
+    pub(crate) fn with_terminal(loaded: &'engine Loaded, stack: &Stack) -> Self {
+        Self::isolated(loaded, Arc::new(stack.clone()), Terminal::Held)
+    }
+
+    fn isolated(engine_state: &'engine EngineState, stack: Arc<Stack>, terminal: Terminal) -> Self {
+        let stack = isolated_stack(engine_state, stack, terminal == Terminal::Left);
         let options = configured_options(&stack.get_config(engine_state));
         Self {
             engine_state,
             stack,
+            terminal,
             options,
             delegation: None,
             usage: None,
@@ -2456,36 +2478,41 @@ struct Asker {
 }
 
 impl Asker {
-    /// An engine for the line last loaded: one that leaves the terminal to the line editor where
-    /// `suppress_stdin`, and otherwise one that an `@interactive` completer can take it in.
-    fn engine(&self, suppress_stdin: bool, usage: Option<Arc<UsageIndex>>) -> CompletionEngine<'_> {
+    /// An engine for the line last loaded, which has the `terminal` or leaves it to the line
+    /// editor, which then shows what its sources print above the prompt.
+    fn engine(&self, terminal: Terminal, usage: Option<Arc<UsageIndex>>) -> CompletionEngine<'_> {
         let loaded = &self.loader.loaded;
-        let engine_state = if suppress_stdin {
-            loaded.routed()
-        } else {
-            loaded
+        let engine_state = match terminal {
+            Terminal::Held => loaded,
+            Terminal::Left => loaded.routed(),
         };
         CompletionEngine {
             usage,
             cache: self.view.clone(),
             parse_cache: self.parse_cache.clone(),
             include_blocked: self.include_blocked,
-            ..CompletionEngine::isolated(engine_state, Arc::clone(&self.stack), suppress_stdin)
+            ..CompletionEngine::isolated(engine_state, Arc::clone(&self.stack), terminal)
         }
     }
 }
 
+/// An answer for a line: its suggestions, and whether more are to come.
 type Answered = (CompletionQuery, Suggestions, bool);
 
-/// A question for the worker: the line, how the commands of the history are used, and the job
-/// that the line editor counts as running until the last answer is sent, which holds what the
-/// completion prints until the editor can show it above the prompt.
-type Question = (CompletionQuery, Option<Arc<UsageIndex>>, RunningJob);
+/// A question for the worker: its number, the line, how the commands of the history are used,
+/// and the job that the line editor counts as running until the last answer is sent, which holds
+/// what the completion prints until the editor can show it above the prompt.
+type Question = (u64, CompletionQuery, Option<Arc<UsageIndex>>, RunningJob);
 
 struct Worker {
     requests: mpsc::Sender<Question>,
-    answers: mpsc::Receiver<Answered>,
-    pending: Option<CompletionQuery>,
+    /// The answers, each with the number of the question it answers.
+    answers: mpsc::Receiver<(u64, Answered)>,
+    /// The question asked last, by its number, until its last answer comes. A line asked
+    /// again is another question, which an answer to the one before does not answer.
+    pending: Option<(u64, CompletionQuery)>,
+    /// How many questions it was asked.
+    asked: u64,
 }
 
 fn is_decl(loaded: &Loaded) -> impl Fn(&str) -> bool + use<> {
@@ -2580,14 +2607,14 @@ impl NuCompleter {
             .learn_usage_from(history, is_decl(&self.asker.loader.loaded));
     }
 
-    fn engine(&self, suppress_stdin: bool) -> CompletionEngine<'_> {
-        self.asker.engine(suppress_stdin, self.cache.usage())
+    fn engine(&self, terminal: Terminal) -> CompletionEngine<'_> {
+        self.asker.engine(terminal, self.cache.usage())
     }
 
     /// The one answer to a question of the line editor that is answered on its own thread, with
     /// the terminal.
     fn answer_here(&self, query: &CompletionQuery) -> Suggestions {
-        let engine = self.engine(false).for_editor();
+        let engine = self.engine(Terminal::Held).for_editor();
         engine.settled(|| engine.answer(query)).1.items
     }
 
@@ -2604,34 +2631,38 @@ impl NuCompleter {
                     while let Ok(next) = request_rx.try_recv() {
                         request = next;
                     }
-                    let (query, usage, running) = request;
+                    let (asked, query, usage, running) = request;
                     let mut running = Some(running);
                     asker.loader.load(query.typed(), Wait::Yes);
                     let mut gone = false;
-                    asker.engine(true, usage).for_editor().answer_streaming(
-                        &query,
-                        STREAM_SLICE,
-                        |answer, more| {
-                            // The job ends before its last answer is sent, so that what it
-                            // printed is shown once the editor sees the answer.
-                            if !more {
-                                running.take();
-                            }
-                            gone = answer_tx.send((query.clone(), answer.items, more)).is_err();
-                            if !gone && let Some(wake) = &wake {
-                                wake.wake();
-                            }
-                            !gone
-                        },
-                        || match request_rx.try_recv() {
-                            Ok(req) => {
-                                *newer.borrow_mut() = Some(req);
-                                true
-                            }
-                            Err(mpsc::TryRecvError::Empty) => false,
-                            Err(mpsc::TryRecvError::Disconnected) => true,
-                        },
-                    );
+                    asker
+                        .engine(Terminal::Left, usage)
+                        .for_editor()
+                        .answer_streaming(
+                            &query,
+                            STREAM_SLICE,
+                            |answer, more| {
+                                // The job ends before its last answer is sent, so that what it
+                                // printed is shown once the editor sees the answer.
+                                if !more {
+                                    running.take();
+                                }
+                                let answered = (query.clone(), answer.items, more);
+                                gone = answer_tx.send((asked, answered)).is_err();
+                                if !gone && let Some(wake) = &wake {
+                                    wake.wake();
+                                }
+                                !gone
+                            },
+                            || match request_rx.try_recv() {
+                                Ok(req) => {
+                                    *newer.borrow_mut() = Some(req);
+                                    true
+                                }
+                                Err(mpsc::TryRecvError::Empty) => false,
+                                Err(mpsc::TryRecvError::Disconnected) => true,
+                            },
+                        );
                     if gone {
                         return;
                     }
@@ -2642,6 +2673,7 @@ impl NuCompleter {
             requests,
             answers,
             pending: None,
+            asked: 0,
         })
     }
 
@@ -2649,8 +2681,12 @@ impl NuCompleter {
         let mut arrived = false;
         while let Some(worker) = self.worker.as_mut() {
             match worker.answers.try_recv() {
-                Ok((query, items, more)) => {
-                    if worker.pending.as_ref() == Some(&query) {
+                Ok((asked, (query, items, more))) => {
+                    if worker
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(pending, _)| *pending == asked)
+                    {
                         arrived = true;
                         if !more {
                             worker.pending = None;
@@ -2671,7 +2707,8 @@ impl NuCompleter {
     }
 
     pub fn is_interactive_at(&self, line: &str, pos: usize) -> bool {
-        self.engine(false).interactive_completer_at(line, pos)
+        self.engine(Terminal::Held)
+            .interactive_completer_at(line, pos)
     }
 
     pub fn complete_blocking(&mut self, line: &str, pos: usize) -> Suggestions {
@@ -2687,7 +2724,7 @@ impl NuCompleter {
         let query = CompletionQuery::new(line, pos);
         self.asker.loader.load(query.typed(), Wait::Yes);
         let mut answered = None;
-        self.engine(true).for_editor().answer_streaming(
+        self.engine(Terminal::Left).for_editor().answer_streaming(
             &query,
             STREAM_SLICE,
             |answer, more| {
@@ -2709,9 +2746,12 @@ impl NuCompleter {
     ) -> (Suggestions, Option<String>) {
         let query = CompletionQuery::new(line, pos);
         self.asker.loader.load(query.typed(), Wait::Yes);
-        let interactive = self.is_interactive_at(query.typed(), query.cursor());
+        let terminal = match self.is_interactive_at(query.typed(), query.cursor()) {
+            true => Terminal::Held,
+            false => Terminal::Left,
+        };
         let mut last = None;
-        self.engine(!interactive).answer_streaming(
+        self.engine(terminal).answer_streaming(
             &query,
             RUN_LIMIT,
             |answer, _| {
@@ -2769,15 +2809,17 @@ impl ReedlineCompleter for NuCompleter {
         let Some(worker) = self.worker.as_mut() else {
             return CompletionResult::fresh(self.answer_here(&query));
         };
-        if worker.pending.as_ref() != Some(&query) {
+        if worker
+            .pending
+            .as_ref()
+            .is_none_or(|(_, pending)| *pending != query)
+        {
             let running = self.asker.loader.loaded.job_output.job_running();
-            if worker
-                .requests
-                .send((query.clone(), usage, running))
-                .is_ok()
-            {
+            worker.asked += 1;
+            let question = (worker.asked, query.clone(), usage, running);
+            if worker.requests.send(question).is_ok() {
                 self.ready = None;
-                worker.pending = Some(query);
+                worker.pending = Some((worker.asked, query));
             } else {
                 self.worker = None;
             }

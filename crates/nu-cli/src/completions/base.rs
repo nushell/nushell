@@ -2,7 +2,7 @@ use crate::completions::{
     ArgValueCompletion, Candidates, Context, Order,
     cell_path_completions::{cell_path, columns},
     command_completions::{CommandScope, commands},
-    completer::Operand,
+    completer::{Operand, Terminal},
     completion_common::paths,
     custom_completions::UserCompletion,
     data::operands,
@@ -243,9 +243,8 @@ fn ask_as<'a>(
             }
         };
 
-        // A trace is asked for by a command (`debug complete`), which has the
-        // terminal: a source that reads from it would take the keys meant for the shell.
-        if ctx.trace.is_some() && source.needs_terminal() {
+        // A source that asks the user is asked only by a question that has the terminal.
+        if source.needs_terminal() && ctx.terminal == Terminal::Left {
             close(Outcome::NeedsTerminal, 0, 0);
             open = false;
             break;

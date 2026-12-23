@@ -11,10 +11,10 @@ use super::{
     tables::{Given, LeftOut},
     trace::{Outcome, Role},
 };
-use nu_completion::offered;
+use nu_completion::completions_of;
 use nu_engine::eval_block;
 use nu_protocol::{
-    DateTime, PipelineData, ShellError, Span, SuggestionKind, Type, Value,
+    DateTime, PipelineData, Record, ShellError, Span, SuggestionKind, Type, Value,
     ast::{Block, Comparison, PathMember},
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
@@ -138,7 +138,7 @@ fn read_text(
         return (Outcome::Declined, None);
     }
     match give(&state, stack.clone(), &block) {
-        Ok(given) => (Outcome::Ran, Some(given.value)),
+        Ok(value) => (Outcome::Ran, Some(value)),
         Err(err) => {
             note(err);
             (Outcome::Declined, None)
@@ -146,7 +146,7 @@ fn read_text(
     }
 }
 
-fn give(state: &EngineState, mut stack: Stack, block: &Block) -> Result<Given, String> {
+fn give(state: &EngineState, mut stack: Stack, block: &Block) -> Result<Arc<Value>, String> {
     let said = |error: ShellError| {
         use miette::Diagnostic;
         error
@@ -162,14 +162,25 @@ fn give(state: &EngineState, mut stack: Stack, block: &Block) -> Result<Given, S
         .body
     {
         PipelineData::ByteStream(..) => Err(GIVES_BYTES.into()),
-        data => bounded(data).map_err(said),
+        data => within_bounds(data)
+            .map(|(value, ..)| Arc::new(value))
+            .map_err(said),
     }
 }
 
-/// What a source's `data` gives, within the bounds: [`ROWS`] rows of a stream, which is not
-/// read to its end (it may have none), and then [`CELLS`], [`ROWS`], [`COLUMNS`] and [`TEXT`]
-/// of the value. A row of a stream that is an error is the error of all of it.
+/// What a source's `data` gives, within the bounds of [`within_bounds`].
 pub(crate) fn bounded(data: PipelineData) -> Result<Given, ShellError> {
+    let (value, left_out, cells) = within_bounds(data)?;
+    Ok(Given::new(value, left_out, cells))
+}
+
+/// What `data` gives within the bounds, what they leave out of the rows it offers, and how many
+/// cells of the budget it holds: [`ROWS`] rows of a stream, which is not read to its end (it may
+/// have none), and then [`CELLS`], [`ROWS`], [`COLUMNS`] and [`TEXT`] of the value. The rows it
+/// offers are bounded first, as rows: those of a list, or the `completions` of an answer written
+/// as a completer gives it, which keeps them whatever else of it is left out. A row of a stream
+/// that is an error is the error of all of it.
+fn within_bounds(data: PipelineData) -> Result<(Value, LeftOut, usize), ShellError> {
     let span = Span::unknown();
     let (value, unread) = match data {
         PipelineData::ListStream(stream, _) => {
@@ -186,15 +197,42 @@ pub(crate) fn bounded(data: PipelineData) -> Result<Given, ShellError> {
         }
         data => (data.into_value(span)?, false),
     };
-    let given = rows(offered(&value)).len();
     let mut budget = CELLS;
-    let value = clip(value, &mut budget);
-    let left_out = match given - rows(offered(&value)).len() {
+    let (value, more) = match value {
+        Value::Record {
+            val, internal_span, ..
+        } if completions_of(&val).is_some() => {
+            let mut answer = val.into_owned();
+            let rows = answer.remove("completions").unwrap_or_default();
+            let (rows, more) = rows_within(rows, &mut budget);
+            let mut answer = clip_fields(answer, &mut budget);
+            answer.push("completions", rows);
+            (Value::record(answer, internal_span), more)
+        }
+        rows => rows_within(rows, &mut budget),
+    };
+    let left_out = match more {
         _ if unread => LeftOut::Unread,
         0 => LeftOut::Nothing,
         more => LeftOut::Rows(more),
     };
-    Ok(Given::new(value, left_out, CELLS - budget))
+    Ok((value, left_out, CELLS - budget))
+}
+
+/// `rows` within `budget`, and how many of them it leaves out: the items of a list past it.
+fn rows_within(rows: Value, budget: &mut usize) -> (Value, usize) {
+    match rows {
+        Value::List {
+            vals,
+            internal_span,
+            ..
+        } => {
+            *budget = budget.saturating_sub(1);
+            let (kept, more) = clip_items(vals.into_owned(), budget);
+            (Value::list(kept, internal_span), more)
+        }
+        other => (clip(other, budget), 0),
+    }
 }
 
 fn clip(value: Value, budget: &mut usize) -> Value {
@@ -204,32 +242,36 @@ fn clip(value: Value, budget: &mut usize) -> Value {
         Value::String { val, .. } if val.chars().count() > TEXT => {
             Value::string(val.chars().take(TEXT).collect::<String>(), span)
         }
-        Value::List { vals, .. } => {
-            let mut kept = Vec::new();
-            for item in vals.into_iter().take(ROWS) {
-                if *budget == 0 {
-                    break;
-                }
-                kept.push(clip(item, budget));
-            }
-            Value::list(kept, span)
-        }
-        Value::Record { val, .. } => {
-            let mut kept = nu_protocol::Record::new();
-            for (key, item) in val.into_owned().into_iter().take(COLUMNS) {
-                if *budget == 0 {
-                    break;
-                }
-                kept.push(key, clip(item, budget));
-            }
-            Value::record(kept, span)
-        }
+        Value::List { vals, .. } => Value::list(clip_items(vals.into_owned(), budget).0, span),
+        Value::Record { val, .. } => Value::record(clip_fields(val.into_owned(), budget), span),
         Value::Error { .. }
         | Value::Binary { .. }
         | Value::Closure { .. }
         | Value::Custom { .. } => Value::nothing(span),
         other => other,
     }
+}
+
+/// The first [`ROWS`] of `items` within `budget`, and how many of them are left out.
+fn clip_items(items: Vec<Value>, budget: &mut usize) -> (Vec<Value>, usize) {
+    let (mut kept, mut items) = (Vec::new(), items.into_iter());
+    while kept.len() < ROWS && *budget > 0 {
+        let Some(item) = items.next() else { break };
+        kept.push(clip(item, budget));
+    }
+    (kept, items.len())
+}
+
+/// The first [`COLUMNS`] fields of `record` within `budget`.
+fn clip_fields(record: Record, budget: &mut usize) -> Record {
+    let mut kept = Record::new();
+    for (key, item) in record.into_iter().take(COLUMNS) {
+        if *budget == 0 {
+            break;
+        }
+        kept.push(key, clip(item, budget));
+    }
+    kept
 }
 
 pub(crate) fn rows(data: &Value) -> &[Value] {
@@ -476,6 +518,7 @@ pub(crate) fn push_units(candidates: &mut Candidates, ty: &Type, needle: &str, c
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_completion::offered;
     use nu_protocol::record;
     use std::sync::OnceLock;
 
@@ -554,7 +597,7 @@ mod tests {
         // However the rows are given, that some are left out is said.
         for answer in [
             many.clone(),
-            Value::test_record(record! { "completions" => many }),
+            Value::test_record(record! { "completions" => many.clone() }),
         ] {
             let given = bounded(PipelineData::value(answer, None)).expect("rows");
             assert_eq!(rows_of(offered(&given.value)), ROWS);
@@ -563,6 +606,15 @@ mod tests {
                 Some("brews: the first 2000 of 4000 rows are offered")
             );
         }
+        // An answer keeps the rows it offers, though more fields than are kept come before them.
+        let mut fields: Record = (0..COLUMNS)
+            .map(|i| (i.to_string(), Value::test_int(0)))
+            .collect();
+        fields.push("completions", Value::test_list(vec![]));
+        let given = bounded(PipelineData::value(Value::test_record(fields), None)).expect("rows");
+        assert!(rows(offered(&given.value)).is_empty());
+        assert_eq!(given.left_out, LeftOut::Nothing);
+
         let table = (0..100)
             .map(|_| Value::list((0..100).map(|i| Value::int(i, span)).collect(), span))
             .collect();

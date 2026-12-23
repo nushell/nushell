@@ -669,4 +669,50 @@ mod tests {
         let said = hints.find(|hint| !hint.is_empty());
         assert_eq!(said.as_deref(), Some("fix"));
     }
+
+    /// An `@interactive` completer takes the terminal, which only the line editor's own question
+    /// holds: a history hint, and the engine that the language server and the commands ask, do
+    /// not run it.
+    #[test]
+    fn an_interactive_completer_runs_only_for_the_editor() {
+        use crate::completions::NuCompleter;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let asked = dir.path().join("asked");
+        let context = nu_cmd_lang::create_default_context();
+        let mut engine = nu_command::add_shell_command_context(context);
+        let mut working_set = StateWorkingSet::new(&engine);
+        let source = format!(
+            "@interactive\ndef pick [] {{ touch r#'{}'#; [prod] }}\ndef deploy [to: string@pick] {{}}",
+            asked.display()
+        );
+        let _ = parse(&mut working_set, None, source.as_bytes(), false);
+        let delta = working_set.render();
+        engine.merge_delta(delta).expect("merge");
+        let mut stack = Stack::new();
+        let pwd = nu_protocol::Value::test_string(dir.path().display().to_string());
+        stack.add_env_var("PWD".into(), pwd);
+        let (engine, stack) = (Arc::new(engine), Arc::new(stack));
+
+        let ran = |ask: &dyn Fn()| {
+            let _ = fs::remove_file(&asked);
+            ask();
+            asked.exists()
+        };
+        let line = "deploy p";
+        let hint = || {
+            ask_completer(&engine, &stack, "deploy prod", 7..11);
+        };
+        let engine_asked = || {
+            let loaded = Loaded::for_line(&engine, &stack, line);
+            CompletionEngine::new(&loaded, &stack).fetch_completions_at(line, line.len());
+        };
+        let tab = || {
+            NuCompleter::new(Arc::clone(&engine), Arc::clone(&stack))
+                .complete_blocking(line, line.len());
+        };
+        assert_eq!(
+            [ran(&hint), ran(&engine_asked), ran(&tab)],
+            [false, false, true]
+        );
+    }
 }

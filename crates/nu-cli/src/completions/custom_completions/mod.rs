@@ -16,7 +16,8 @@ use crate::completions::{
 };
 pub use input::DeclaredInputs;
 pub(crate) use input::{
-    asked_inputs, command_tokens, completer_input, given_from, legacy_context, legacy_pos,
+    asked_input, command_tokens, command_words, completer_input, given_from, legacy_context,
+    legacy_pos,
 };
 use nu_engine::compile;
 use nu_protocol::{
@@ -435,7 +436,7 @@ impl UserCompletion {
         }
         let token_start = to_reedline_span(ctx.span, ctx.offset).start;
         let before = ctx.buffer.get(..token_start)?;
-        if is_live(&ctx.config().completions.cache.live, before) {
+        if is_live(&ctx.config().completions.cache.live, &command_words(ctx)) {
             return None;
         }
         Some(AnswerKey {
@@ -452,12 +453,13 @@ impl UserCompletion {
         let Some(key) = self.answer_key(ctx) else {
             return Ok((self.eval(ctx)?, Origin::Live));
         };
-        if let Some(value) = ctx.cache.answer(&key, ctx.trace.as_ref()) {
-            return Ok((value, Origin::Cached));
-        }
+        let unanswered = match ctx.cache.answer(key, ctx.trace.as_ref()) {
+            Ok(value) => return Ok((value, Origin::Cached)),
+            Err(unanswered) => unanswered,
+        };
         let value = self.eval(ctx)?;
         if keeps(&value) {
-            ctx.cache.remember(key, value.clone());
+            unanswered.remember(value.clone());
         }
         Ok((value, Origin::Live))
     }

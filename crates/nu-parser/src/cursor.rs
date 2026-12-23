@@ -2383,20 +2383,74 @@ pub fn words(src: &[u8]) -> Vec<(Range<usize>, &[u8])> {
         })
         .collect()
 }
-/// Byte ranges of `<placeholder>` words in `src` (excluding generic type params like `list<int>`).
-pub fn placeholders(src: &str) -> Vec<Range<usize>> {
-    let is_name_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
-    src.match_indices('<')
-        .filter_map(|(start, _)| {
-            let name = &src[start + 1..];
-            let len = name.find('>').filter(|&len| len > 0)?;
-            let starts_word = src[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|b| !b.is_alphanumeric() && b != '_');
-            (name[..len].chars().all(is_name_char) && starts_word).then_some(start..start + len + 2)
-        })
-        .collect()
+/// Byte ranges of `<placeholder>` words in `src` (excluding generic type params like `list<int>`),
+/// in strings as well.
+pub fn placeholders(src: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    Placeholders::of(src).map(|(range, _)| range)
+}
+
+/// The `<placeholder>` word of `src` that `cursor` is in or at an end of, where it is not in a
+/// string: one in a string is text. The text is read no further than the cursor's word.
+pub fn placeholder_at(src: &str, cursor: usize) -> Option<Range<usize>> {
+    let mut before = Placeholders::of(src).take_while(|(range, _)| range.start <= cursor);
+    let (found, quoted) = before.find(|(range, _)| cursor <= range.end)?;
+    (!quoted).then_some(found)
+}
+
+/// The `<placeholder>` words of a text, each with whether it is in a string, read in one pass
+/// that follows its quotes as the lexer does.
+struct Placeholders<'a> {
+    chars: std::str::CharIndices<'a>,
+    /// The character before the one read next.
+    before: Option<char>,
+    /// Where the `<` of the word being read is, and whether it is in a string.
+    open: Option<(usize, bool)>,
+    /// The quote of the string being read, and whether the character after is escaped.
+    quote: Option<(char, bool)>,
+}
+
+impl<'a> Placeholders<'a> {
+    fn of(src: &'a str) -> Self {
+        Self {
+            chars: src.char_indices(),
+            before: None,
+            open: None,
+            quote: None,
+        }
+    }
+}
+
+impl Iterator for Placeholders<'_> {
+    type Item = (Range<usize>, bool);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for (at, c) in self.chars.by_ref() {
+            let before = self.before.replace(c);
+            let quoted = self.quote.is_some();
+            self.quote = match self.quote {
+                Some((quote, true)) => Some((quote, false)),
+                Some((quote, false)) if c == quote => None,
+                Some((quote, false)) => Some((quote, quote == '"' && c == '\\')),
+                None if matches!(c, '"' | '\'' | '`') => Some((c, false)),
+                None => None,
+            };
+            match c {
+                '<' => {
+                    let starts_word = before.is_none_or(|b| !b.is_alphanumeric() && b != '_');
+                    self.open = starts_word.then_some((at, quoted));
+                }
+                '>' => match self.open.take() {
+                    Some((start, quoted)) if at > start + 1 => {
+                        return Some((start..at + 1, quoted));
+                    }
+                    _ => {}
+                },
+                c if c.is_alphanumeric() || matches!(c, '_' | '-') => {}
+                _ => self.open = None,
+            }
+        }
+        None
+    }
 }
 #[cfg(test)]
 pub(crate) mod tests {
@@ -2847,5 +2901,16 @@ pub(crate) mod tests {
                 assert!(site.replace.start <= site.replace.end);
             }
         }
+    }
+
+    /// The scan reads the text once: openers that nothing closes are not each followed to the
+    /// end of the text.
+    #[test]
+    fn unmatched_placeholder_openers_are_scanned_once() {
+        let text = "<".repeat(1_000_000);
+        let started = nu_utils::time::Instant::now();
+        assert!(placeholders(&text).next().is_none());
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 }

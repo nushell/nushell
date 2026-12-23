@@ -15,7 +15,7 @@ use nu_protocol::{
     engine::{Command, CommandType, StateWorkingSet},
     record,
 };
-use std::ops::ControlFlow;
+use std::{cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
 
 /// Maximum call depth inspected through custom command bodies and aliases.
 pub const BODIES: usize = 3;
@@ -198,6 +198,8 @@ pub struct Flow<'a> {
     scope: Vec<(VarId, Type)>,
     /// The pipelines run before the one that is typed, those of the innermost block last.
     before: Vec<&'a [Pipeline]>,
+    /// What the `let`s read so far hold, shared by the flows made from this one.
+    held: Rc<RefCell<HashMap<VarId, Option<Type>>>>,
 }
 
 impl<'a> Flow<'a> {
@@ -207,6 +209,7 @@ impl<'a> Flow<'a> {
             vars: None,
             scope: Vec::new(),
             before: Vec::new(),
+            held: Rc::default(),
         }
     }
 
@@ -344,26 +347,46 @@ impl<'a> Flow<'a> {
     }
 
     /// The type of what the `let` of `var_id` holds, where the parser's own for it says little.
+    /// The `let`s before it in its block are read first, in order, so that what each holds is read
+    /// once, and a chain of them one after another rather than one inside another.
     pub fn held(&self, var_id: VarId, depth: usize) -> Option<Type> {
-        let (outer, at, value) =
-            (self.before.iter().enumerate().rev()).find_map(|(n, before)| {
-                (before.iter().enumerate()).find_map(|(at, pipeline)| {
-                    let Expr::Call(call) = &pipeline.elements.first()?.expr.expr else {
-                        return None;
-                    };
-                    let mut args = call.positional_iter();
-                    let bound = args.next()?.as_var() == Some(var_id);
-                    (bound && is_builtin_of(self.working_set, call, &["let"]))
-                        .then(|| Some((n, at, args.next()?)))?
-                })
-            })?;
-        let mut flow = self.clone();
-        flow.before.truncate(outer + 1);
-        flow.before[outer] = &flow.before[outer][..at];
-        match value.expr {
-            Expr::Block(id) => flow.body(self.working_set.get_block(id), None, depth),
-            _ => Some(flow.within(value, None, None, depth)),
+        if let Some(held) = self.held.borrow().get(&var_id) {
+            return held.clone();
         }
+        let (outer, at) = (self.before.iter().enumerate().rev()).find_map(|(n, before)| {
+            let at = before
+                .iter()
+                .position(|p| self.binds(p).is_some_and(|(id, _)| id == var_id));
+            Some((n, at?))
+        })?;
+        let pipelines = self.before[outer];
+        for (at, pipeline) in pipelines[..=at].iter().enumerate() {
+            let Some((id, value)) = self.binds(pipeline) else {
+                continue;
+            };
+            if self.held.borrow().contains_key(&id) {
+                continue;
+            }
+            let mut flow = self.clone();
+            flow.before.truncate(outer + 1);
+            flow.before[outer] = &pipelines[..at];
+            let held = match value.expr {
+                Expr::Block(id) => flow.body(self.working_set.get_block(id), None, depth),
+                _ => Some(flow.within(value, None, None, depth)),
+            };
+            self.held.borrow_mut().insert(id, held);
+        }
+        self.held.borrow().get(&var_id).cloned().flatten()
+    }
+
+    /// The variable `pipeline` binds with a `let`, and what it binds it to.
+    fn binds(&self, pipeline: &'a Pipeline) -> Option<(VarId, &'a Expression)> {
+        let Expr::Call(call) = &pipeline.elements.first()?.expr.expr else {
+            return None;
+        };
+        let mut args = call.positional_iter();
+        let var_id = args.next()?.as_var()?;
+        is_builtin_of(self.working_set, call, &["let"]).then_some((var_id, args.next()?))
     }
 
     fn through(

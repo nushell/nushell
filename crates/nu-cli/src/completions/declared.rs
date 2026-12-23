@@ -9,13 +9,15 @@ use super::{
     command_completions::is_executable_command,
     completer::CompletionEngine,
     completion_options::NuMatcher,
-    custom_completions::{DeclaredInputs, UserCompletion, asked_inputs},
-    data, delegation, host, tables, to_reedline_span,
+    custom_completions::{UserCompletion, asked_input},
+    data, delegation, host,
+    tables::{self, Refresh, Told},
+    to_reedline_span,
 };
 use nu_completion::{
-    Answer, Asked, At, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files,
-    Freshness, Kept, Offer, Part, Provided, Router, Section, Site, SourceKey, Stop,
-    SyntaxOnlyCatalog, Table, TypeDef, Verdict, World,
+    Answer, Asked, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files, Freshness,
+    Kept, Offer, Part, Provided, Router, Section, Site, Stop, SyntaxOnlyCatalog, Table, TypeDef,
+    Verdict, World,
 };
 use nu_engine::eval_ir_call;
 pub(crate) use nu_parser::WorkingSetCatalog as HighlightCatalog;
@@ -133,6 +135,8 @@ fn parse_call_atoms<'a>(
 struct NuCatalog<'a> {
     context: &'a Context<'a>,
     env: OnceLock<u64>,
+    /// Whether `completions.cache.live` names the command of the call: its sources run each time.
+    live: bool,
 }
 
 impl<'a> std::ops::Deref for NuCatalog<'a> {
@@ -144,10 +148,13 @@ impl<'a> std::ops::Deref for NuCatalog<'a> {
 }
 
 impl<'a> NuCatalog<'a> {
-    fn new(context: &'a Context<'a>) -> Self {
+    /// The catalog that answers the call whose words are `atoms`.
+    fn new(context: &'a Context<'a>, atoms: &[Atom<'_>]) -> Self {
+        let words: Vec<&str> = atoms.iter().map(|atom| atom.text.unwrap_or("")).collect();
         Self {
             context,
             env: OnceLock::new(),
+            live: is_live(&context.config().completions.cache.live, &words),
         }
     }
 
@@ -169,60 +176,70 @@ impl<'a> NuCatalog<'a> {
         Some(named.unwrap_or(cwd))
     }
 
-    fn source_key(
+    /// The call of `decl_id` with what the line gives its parameters, `params`, and, where it is
+    /// `asked`, what it asks of the place, in the directory `cwd` names.
+    fn invocation(
         &self,
         decl_id: DeclId,
-        params: Vec<(String, Vec<String>)>,
-        cwd: Option<PathBuf>,
-    ) -> SourceKey {
-        let name = self.working_set.get_decl(decl_id).name();
-        let source = tables::source_name(self.working_set, decl_id, name);
-        let env = *self
-            .env
-            .get_or_init(|| tables::env_signature(self.engine_state, &self.stack));
-        SourceKey {
-            source,
-            params,
-            cwd,
-            env,
+        params: &[(String, Vec<String>)],
+        asked: Option<&Asked<'_>>,
+        cwd: Option<&str>,
+    ) -> Invocation {
+        let signature = self.working_set.get_decl_signature_shared(decl_id);
+        let input = |name: &str| asked_input(name, asked?, self.buffer, self.piped());
+        // A provider of the positional interface is handed the line and the cursor.
+        let legacy =
+            (asked.is_some() && is_legacy_completer(&signature, params)).then_some(self.buffer);
+        let given = params
+            .iter()
+            .map(|(param, values)| format!("{param}={}", values.join(",")));
+        let name = std::iter::once(self.working_set.get_decl(decl_id).name().to_owned())
+            .chain(given)
+            .collect::<Vec<_>>()
+            .join(" ");
+        Invocation {
+            decl_id,
+            name,
+            cwd: self.cwd_for(cwd.or(asked.and_then(|asked| asked.cwd))),
+            arguments: Arguments::bind(&signature, params, input, legacy),
         }
     }
 
-    fn fetch_provider(
-        &self,
-        decl_id: DeclId,
-        key: Vec<(String, Vec<String>)>,
-        params: Vec<(String, Vec<String>)>,
-        asked: Vec<(&'static str, Value)>,
-        legacy_buf: Option<String>,
-        cwd: Option<PathBuf>,
-    ) -> tables::Fetched {
-        let source_key = self.source_key(decl_id, key, cwd.clone());
-        let config = self.config();
-        let refresh = if is_live(&config.completions.cache.live, self.buffer) {
-            tables::Refresh::LIVE
+    /// What the cache keeps the rows of `invocation` by, and how long they stay fresh.
+    fn told(&self, invocation: &Invocation) -> (Told, Refresh) {
+        let mut told = Told::new(invocation.name.clone());
+        let untraced = told.command(self.working_set, invocation.decl_id);
+        told.hash(&invocation.cwd);
+        told.hash(
+            self.env
+                .get_or_init(|| tables::env_signature(self.engine_state, &self.stack)),
+        );
+        invocation.arguments.tell(&mut told);
+        let refresh = if self.live {
+            Refresh::LIVE
         } else {
-            tables::provider_refresh(self.working_set, decl_id, cwd.as_deref())
+            let decl = self.working_set.get_decl(invocation.decl_id);
+            tables::provider_refresh(decl, invocation.cwd.as_deref(), untraced)
         };
+        (told, refresh)
+    }
+
+    fn fetch_provider(&self, invocation: Invocation) -> tables::Fetched {
+        let (told, refresh) = self.told(&invocation);
         tables::fetch(
             self.engine_state,
             &self.stack,
             &self.asking,
-            source_key,
+            told,
             refresh,
-            || self.provider_run(decl_id, cwd, params, asked, legacy_buf),
+            || self.provider_run(invocation),
         )
     }
 
     fn provider_run(
         &self,
-        decl_id: DeclId,
-        cwd: Option<PathBuf>,
-        params: Vec<(String, Vec<String>)>,
-        asked: Vec<(&'static str, Value)>,
-        legacy_buf: Option<String>,
+        invocation: Invocation,
     ) -> impl FnOnce(Stop, FileReads) -> Option<tables::SourceRows> + Send + 'static {
-        let signature = self.working_set.get_decl(decl_id).signature();
         let parent_watcher = self
             .engine_state
             .is_watching_file_reads()
@@ -236,7 +253,7 @@ impl<'a> NuCatalog<'a> {
         engine.set_config(engine_config);
         let isolated = super::completer::isolated_stack(&engine, Arc::clone(&self.stack), true);
         let mut stack = (*isolated).clone();
-        if let Some(dir) = cwd {
+        if let Some(dir) = &invocation.cwd {
             stack.add_env_var(
                 "PWD".into(),
                 Value::string(dir.to_string_lossy(), Span::unknown()),
@@ -255,56 +272,148 @@ impl<'a> NuCatalog<'a> {
                     }
                 }
             }));
-            let span = Span::unknown();
-            let mut call = ir::Call::build(decl_id, span);
-            let legacy = legacy_buf.as_deref();
-            bind_params(
-                &mut call, &mut stack, &signature, &params, &asked, legacy, span,
-            );
+            let call = invocation.arguments.call(invocation.decl_id, &mut stack);
             let given = eval_ir_call(&engine, &mut stack, call, PipelineData::empty())
                 .and_then(data::bounded);
             (!stop.is_stopped()).then(|| given.map(Arc::new).map_err(|err| err.to_string()))
         }
     }
+}
 
-    fn provider_key(
-        &self,
-        decl_id: DeclId,
+/// A provider as it is called: bound once, both what its run is handed and what its rows are
+/// kept by.
+struct Invocation {
+    decl_id: DeclId,
+    /// The provider and what the line gives its parameters, as `debug complete` names them.
+    name: String,
+    /// The directory it is run in.
+    cwd: Option<PathBuf>,
+    arguments: Arguments,
+}
+
+/// The values a call hands the parameters of a command.
+struct Arguments {
+    positional: Vec<Value>,
+    rest: Vec<Value>,
+    /// Each flag given, by its long and short names, with its value, or none for a switch.
+    named: Vec<(String, String, Option<Value>)>,
+}
+
+impl Arguments {
+    /// What `params` give the parameters of `signature`, as the shape of each reads them, and
+    /// what `input` gives those it names (`token`, `place`, `buffer`). Of a completer of the
+    /// positional interface, the first is the `legacy` line and the second its length.
+    fn bind(
+        signature: &Signature,
         params: &[(String, Vec<String>)],
-        asked: &Asked<'_>,
-    ) -> (Vec<(String, Vec<String>)>, bool, DeclaredInputs) {
-        let sig = self.working_set.get_decl_signature_shared(decl_id);
-        let legacy = is_legacy_completer(&sig, params);
-        let wanted = DeclaredInputs::from_signature(&sig);
-        let span_str = || format!("{}..{}", asked.span.start, asked.span.end);
-        let mut asked_vals = Vec::new();
-        if wanted.token {
-            asked_vals.extend([asked.typed.to_owned(), span_str()]);
-        }
-        if wanted.place {
-            asked_vals.extend(asked.words.iter().map(|w| (*w).to_owned()));
-            asked_vals.extend([self.buffer.len().to_string(), span_str()]);
-            // The words up to the cursor say the rest of the place, but for the word at the
-            // cursor, which is read whole, and for what is piped in.
-            asked_vals.push(match &asked.site.at {
-                Some(At::FlagName) => "flag-name".to_owned(),
-                Some(At::FlagValue { flag }) => format!("--{flag}"),
-                Some(At::Positional { index, .. }) => index.to_string(),
-                None => String::new(),
+        input: impl Fn(&str) -> Option<Value>,
+        legacy: Option<&str>,
+    ) -> Self {
+        let span = Span::unknown();
+        let value_of = |shape: &SyntaxShape, values: &[String]| match shape {
+            SyntaxShape::List(_) => Value::list(
+                values.iter().map(|v| Value::string(v, span)).collect(),
+                span,
+            ),
+            SyntaxShape::Boolean => Value::bool(values.last().is_some_and(|v| v == "true"), span),
+            SyntaxShape::Int => values
+                .last()
+                .and_then(|v| v.parse().ok())
+                .map_or_else(|| Value::nothing(span), |v| Value::int(v, span)),
+            _ => values
+                .last()
+                .map_or_else(|| Value::nothing(span), |v| Value::string(v, span)),
+        };
+        let given = |name: &str| {
+            params
+                .iter()
+                .find(|(k, v)| k == name && !v.is_empty())
+                .map(|(_, v)| v.as_slice())
+        };
+        let value_for = |idx: usize, pos: &PositionalArg| match given(&pos.name) {
+            Some(values) => Some(value_of(&pos.shape, values)),
+            None => input(&pos.name).or_else(|| match (idx, legacy?) {
+                (0, buffer) => Some(Value::string(buffer, span)),
+                (1, buffer) if matches!(pos.shape, SyntaxShape::Int | SyntaxShape::Any) => {
+                    Some(Value::int(buffer.len() as i64, span))
+                }
+                _ => None,
+            }),
+        };
+        let mut positional: Vec<Option<Value>> = (signature.required_positional.iter())
+            .chain(&signature.optional_positional)
+            .enumerate()
+            .map(|(i, pos)| value_for(i, pos))
+            .collect();
+        let count = positional
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |last| last + 1);
+        positional.truncate(count);
+        let rest = (signature.rest_positional.as_ref())
+            .and_then(|rest| given(&rest.name))
+            .map_or_else(Vec::new, |values| {
+                values
+                    .iter()
+                    .map(|value| Value::string(value, span))
+                    .collect()
             });
-            asked_vals.extend(self.piped().map(Type::to_string));
+        let named = (signature.named.iter())
+            .filter_map(|flag| {
+                let short = flag.short.map(String::from).unwrap_or_default();
+                let values = given(if flag.long.is_empty() {
+                    &short
+                } else {
+                    &flag.long
+                })?;
+                let value = match &flag.arg {
+                    None if values.last().is_some_and(|v| v == "true") => None,
+                    None => return None,
+                    Some(shape) => Some(value_of(shape, values)),
+                };
+                Some((flag.long.clone(), short, value))
+            })
+            .collect();
+        Self {
+            positional: positional
+                .into_iter()
+                .map(|value| value.unwrap_or_else(|| Value::nothing(span)))
+                .collect(),
+            rest,
+            named,
         }
-        if wanted.buffer || legacy {
-            asked_vals.push(self.buffer.to_owned());
+    }
+
+    /// Tell all of the arguments.
+    fn tell(&self, told: &mut Told) {
+        for value in self.positional.iter().chain(&self.rest) {
+            told.value(value);
         }
-        let mut key = params.to_vec();
-        if !asked_vals.is_empty() {
-            key.push(("(asked)".to_owned(), asked_vals));
+        for (long, short, value) in &self.named {
+            told.hash((long, short));
+            value.iter().for_each(|value| told.value(value));
         }
-        (key, legacy, wanted)
+    }
+
+    /// The call of `decl_id` with the arguments, which are put on `stack`.
+    fn call(self, decl_id: DeclId, stack: &mut Stack) -> ir::CallBuilder {
+        let span = Span::unknown();
+        let mut call = ir::Call::build(decl_id, span);
+        for value in self.positional.into_iter().chain(self.rest) {
+            call.add_positional(stack, span, value);
+        }
+        for (long, short, value) in self.named {
+            match value {
+                None => call.add_flag(stack, &long, &short, span),
+                Some(value) => call.add_named(stack, &long, &short, span, value),
+            };
+        }
+        call
     }
 }
 
+/// Whether `sig` is a completer of the positional interface, which is handed the line and its
+/// length, rather than parameters the line gives.
 fn is_legacy_completer(sig: &Signature, params: &[(String, Vec<String>)]) -> bool {
     if sig.named.iter().any(|f| f.long != "help") {
         return false;
@@ -345,11 +454,7 @@ impl Catalog for NuCatalog<'_> {
         params: &[(String, Vec<String>)],
         asked: &Asked<'_>,
     ) -> Option<Provided> {
-        let (key, legacy, wanted) = self.provider_key(decl_id, params, asked);
-        let inputs = asked_inputs(asked, self.buffer, self.piped(), wanted);
-        let legacy_buf = legacy.then(|| self.buffer.to_owned());
-        let cwd = self.cwd_for(asked.cwd);
-        let fetched = self.fetch_provider(decl_id, key, params.to_vec(), inputs, legacy_buf, cwd);
+        let fetched = self.fetch_provider(self.invocation(decl_id, params, Some(asked), None));
         let (table, envelope) = match fetched.rows {
             Some(Ok(given)) => {
                 let name = self.working_set.get_decl(decl_id).name();
@@ -358,12 +463,11 @@ impl Catalog for NuCatalog<'_> {
                 }
                 // A record says for itself how what it lists is offered, and `null` declines.
                 let envelope = matches!(*given.value, Value::Record { .. } | Value::Nothing { .. });
-                let table = given.table();
-                if table.is_none() && !envelope {
+                if given.table.is_none() && !envelope {
                     return None;
                 }
                 (
-                    table.unwrap_or_default(),
+                    given.table.clone().unwrap_or_default(),
                     envelope.then(|| Arc::clone(&given.value)),
                 )
             }
@@ -382,10 +486,9 @@ impl Catalog for NuCatalog<'_> {
     }
 
     fn expand(&self, provider: DeclId, word: &str) -> Option<Vec<String>> {
-        let params = vec![("word".to_owned(), vec![word.to_owned()])];
-        let cwd = self.cwd_for(None);
-        let fetched = self.fetch_provider(provider, params.clone(), params, Vec::new(), None, cwd);
-        expansion_of(&fetched.rows?.ok()?.value, word)
+        let params = [("word".to_owned(), vec![word.to_owned()])];
+        let fetched = self.fetch_provider(self.invocation(provider, &params, None, None));
+        expansion_of(&*fetched.rows?.ok()?, word)
     }
 
     fn expand_names(&self, provider: DeclId) -> Vec<(String, Option<String>)> {
@@ -395,19 +498,17 @@ impl Catalog for NuCatalog<'_> {
         {
             return Vec::new();
         }
-        let cwd = self.cwd_for(None);
-        let fetched = self.fetch_provider(provider, Vec::new(), Vec::new(), Vec::new(), None, cwd);
+        let fetched = self.fetch_provider(self.invocation(provider, &[], None, None));
         match fetched.rows {
-            Some(Ok(given)) => expand_names_of(&given.value),
+            Some(Ok(given)) => expand_names_of(&given),
             _ => Vec::new(),
         }
     }
 
     fn kept_table(&self, decl_id: DeclId, cwd: Option<&str>) -> Option<Arc<Table>> {
-        let dir = self.cwd_for(cwd);
-        let key = self.source_key(decl_id, Vec::new(), dir);
-        match self.asking.kept(&key) {
-            Kept::Own(rows) | Kept::Fresh(rows) => rows.ok()?.table(),
+        let (told, refresh) = self.told(&self.invocation(decl_id, &[], None, cwd));
+        match self.asking.kept(&told.key(&self.asking, &refresh)) {
+            Kept::Own(rows) | Kept::Fresh(rows) => rows.ok()?.table.clone(),
             Kept::Stale(_) | Kept::Invalidated(_) | Kept::Missing => None,
         }
     }
@@ -469,97 +570,6 @@ impl Catalog for NuCatalog<'_> {
     }
 }
 
-fn bind_params(
-    call: &mut ir::CallBuilder,
-    stack: &mut Stack,
-    signature: &Signature,
-    params: &[(String, Vec<String>)],
-    asked: &[(&'static str, Value)],
-    legacy_buffer: Option<&str>,
-    span: Span,
-) {
-    let value_of = |shape: &SyntaxShape, values: &[String]| match shape {
-        SyntaxShape::List(_) => Value::list(
-            values.iter().map(|v| Value::string(v, span)).collect(),
-            span,
-        ),
-        SyntaxShape::Boolean => Value::bool(values.last().is_some_and(|v| v == "true"), span),
-        SyntaxShape::Int => values
-            .last()
-            .and_then(|v| v.parse().ok())
-            .map_or_else(|| Value::nothing(span), |v| Value::int(v, span)),
-        _ => values
-            .last()
-            .map_or_else(|| Value::nothing(span), |v| Value::string(v, span)),
-    };
-    let given = |name: &str| {
-        params
-            .iter()
-            .find(|(k, v)| k == name && !v.is_empty())
-            .map(|(_, v)| v.as_slice())
-    };
-    let positionals: Vec<&PositionalArg> = signature
-        .required_positional
-        .iter()
-        .chain(&signature.optional_positional)
-        .collect();
-    let value_for = |idx: usize, pos: &PositionalArg| match given(&pos.name) {
-        Some(values) => Some(value_of(&pos.shape, values)),
-        None => asked
-            .iter()
-            .find(|(k, _)| *k == pos.name)
-            .map(|(_, v)| v.clone())
-            .or_else(|| {
-                let buf = legacy_buffer?;
-                match idx {
-                    0 => Some(Value::string(buf, span)),
-                    1 if matches!(pos.shape, SyntaxShape::Int | SyntaxShape::Any) => {
-                        Some(Value::int(buf.len() as i64, span))
-                    }
-                    _ => None,
-                }
-            }),
-    };
-    let count = positionals
-        .iter()
-        .enumerate()
-        .rposition(|(i, p)| value_for(i, p).is_some())
-        .map_or(0, |last| last + 1);
-    for (i, pos) in positionals.iter().enumerate().take(count) {
-        call.add_positional(
-            stack,
-            span,
-            value_for(i, pos).unwrap_or_else(|| Value::nothing(span)),
-        );
-    }
-    if let Some(rest) = &signature.rest_positional
-        && let Some(values) = given(&rest.name)
-    {
-        for value in values {
-            call.add_positional(stack, span, Value::string(value, span));
-        }
-    }
-    for flag in &signature.named {
-        let short = flag.short.map(String::from).unwrap_or_default();
-        let Some(values) = given(if flag.long.is_empty() {
-            &short
-        } else {
-            &flag.long
-        }) else {
-            continue;
-        };
-        match &flag.arg {
-            None if values.last().is_some_and(|v| v == "true") => {
-                call.add_flag(stack, &flag.long, &short, span);
-            }
-            None => {}
-            Some(shape) => {
-                call.add_named(stack, &flag.long, &short, span, value_of(shape, values));
-            }
-        }
-    }
-}
-
 fn envelope_message(value: &Value) -> Option<String> {
     let Value::Record { val, .. } = value else {
         return None;
@@ -576,9 +586,9 @@ fn expand_columns(table: &Table) -> (&str, Option<&str>) {
     }
 }
 
-fn expansion_of(value: &Value, word: &str) -> Option<Vec<String>> {
+fn expansion_of(given: &tables::Given, word: &str) -> Option<Vec<String>> {
     let words = |text: &str| text.split_whitespace().map(str::to_owned).collect();
-    match value {
+    match &*given.value {
         Value::String { val, .. } => Some(words(val)),
         Value::Record { val, .. } => Some(words(&val.get(word)?.coerce_str().ok()?)),
         Value::List { vals, .. } if vals.iter().all(|v| matches!(v, Value::String { .. })) => Some(
@@ -586,46 +596,43 @@ fn expansion_of(value: &Value, word: &str) -> Option<Vec<String>> {
                 .filter_map(|v| v.coerce_str().ok().map(Cow::into_owned))
                 .collect(),
         ),
-        value => {
-            let table = Table::from_value(value)?;
-            let (name, exp) = expand_columns(&table);
+        _ => {
+            let table = given.table.as_deref()?;
+            let (name, exp) = expand_columns(table);
             let row = table.rows().find(|r| table.cell(r, name) == Some(word))?;
             Some(words(table.cell(row, exp?)?))
         }
     }
 }
 
-fn expand_names_of(value: &Value) -> Vec<(String, Option<String>)> {
-    match value {
-        Value::Record { val, .. } => val
-            .iter()
+fn expand_names_of(given: &tables::Given) -> Vec<(String, Option<String>)> {
+    if let Value::Record { val, .. } = &*given.value {
+        return (val.iter())
             .map(|(k, v)| (k.clone(), v.coerce_str().ok().map(Cow::into_owned)))
-            .collect(),
-        other => {
-            let Some(table) = Table::from_value(other) else {
-                return Vec::new();
-            };
-            let (name_col, exp_col) = expand_columns(&table);
-            if table.column(name_col).is_none() {
-                return Vec::new();
-            }
-            table
-                .rows()
-                .filter_map(|row| {
-                    let name = table.cell(row, name_col).filter(|s| !s.is_empty())?;
-                    let desc = table
-                        .cell(row, "description")
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            let exp = exp_col.and_then(|c| table.cell(row, c))?;
-                            (!exp.is_empty()).then(|| format!("alias for `{exp}`"))
-                        });
-                    Some((name.to_owned(), desc))
-                })
-                .collect()
-        }
+            .collect();
     }
+    let Some(table) = given.table.as_deref() else {
+        return Vec::new();
+    };
+    let (name_col, exp_col) = expand_columns(table);
+    if table.column(name_col).is_none() {
+        return Vec::new();
+    }
+    table
+        .rows()
+        .filter_map(|row| {
+            let name = table.cell(row, name_col).filter(|s| !s.is_empty())?;
+            let desc = table
+                .cell(row, "description")
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    let exp = exp_col.and_then(|c| table.cell(row, c))?;
+                    (!exp.is_empty()).then(|| format!("alias for `{exp}`"))
+                });
+            Some((name.to_owned(), desc))
+        })
+        .collect()
 }
 
 /// How the declarations read `line` at `cursor_pos`, if they read the call there: what `engine`
@@ -672,7 +679,7 @@ pub(crate) fn answer_atoms_in_world(
                 .is_some_and(|(_, matcher)| matcher.matches(cand))
     };
     let router = Router {
-        catalog: &NuCatalog::new(context),
+        catalog: &NuCatalog::new(context, atoms),
         world,
     };
     Some(router.answer(atoms, hole, typed_in_hole, &fits))

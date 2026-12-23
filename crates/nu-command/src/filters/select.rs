@@ -14,6 +14,10 @@ impl Command for Select {
         "select"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     // FIXME: also add support for --skip
     fn signature(&self) -> Signature {
         Signature::build("select")

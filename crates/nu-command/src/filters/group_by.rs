@@ -16,6 +16,10 @@ impl Command for GroupBy {
         "group-by"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("group-by")
             .hands_rows()

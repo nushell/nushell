@@ -6,11 +6,12 @@ use crate::completions::{
 use nu_completion::Answer;
 use nu_engine::command_prelude::*;
 use nu_utils::time::Instant;
-use std::sync::OnceLock;
 
-/// Shared cache across `debug complete` invocations so `cached` reflects cross-run hits and
-/// history frecency is scanned only when the history grows.
-static CACHE: OnceLock<CompletionCache> = OnceLock::new();
+/// The cache of `debug complete`, kept in the session between its runs, as the line editor keeps
+/// its own between prompts, so that `cached` says what another run left and the history is
+/// scanned again only once it grows. A block it keys an answer by is one of the session's.
+#[derive(Default)]
+struct DebugCache(CompletionCache);
 
 #[derive(Clone)]
 pub struct DebugComplete;
@@ -137,7 +138,8 @@ as given, with the `reason` and the position `at` in the returned list."
         let loaded = Loaded::for_line(engine_state, stack, &line[..cursor]);
         let engine_state: &EngineState = &loaded;
 
-        let cache = CACHE.get_or_init(CompletionCache::default);
+        let session = engine_state.completion.shared::<DebugCache>();
+        let cache = &session.0;
         if let Some(history) = history_reader(engine_state).and_then(|reader| reader()) {
             cache.learn_usage_from(history.as_ref(), |name| {
                 engine_state.find_decl(name.as_bytes(), &[]).is_some()

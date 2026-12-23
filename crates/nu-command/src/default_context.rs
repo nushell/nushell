@@ -677,7 +677,7 @@ mod tests {
     }
 
     /// Runs the examples of every command, which also holds the output type a command declares
-    /// against what comes out.
+    /// against what comes out, but those [`UNRUN_EXAMPLES`] names, each of which names one.
     #[test]
     fn examples_give_what_they_say() {
         let written = tempfile::tempdir().expect("a directory for what examples write");

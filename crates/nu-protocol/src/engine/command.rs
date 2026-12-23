@@ -55,6 +55,18 @@ impl Display for CommandType {
     }
 }
 
+/// What a command reads besides its input and arguments, which says how long what it gives stays
+/// the same: completion keeps what its sources give as long as what they run says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    /// Nothing: what it gives follows from what it is handed.
+    Nothing,
+    /// Files, each of which it reports as it reads it ([`EngineState::record_file_read`]).
+    ReportedFiles,
+    /// What is not known: the system, the clock, the network, or files it does not report.
+    Unknown,
+}
+
 pub trait Command: Send + Sync + CommandClone + Any {
     fn name(&self) -> &str;
 
@@ -143,6 +155,16 @@ pub trait Command: Send + Sync + CommandClone + Any {
     /// When this command is a completion provider, the `@refresh` policy declared on it.
     fn refresh_policy(&self) -> Option<&RefreshPolicy> {
         None
+    }
+
+    /// What this command reads besides its input and arguments, unless it says. What a keyword
+    /// runs is in the blocks it is given, so it reads nothing of its own.
+    fn reads(&self) -> Reads {
+        if self.is_keyword() {
+            Reads::Nothing
+        } else {
+            Reads::Unknown
+        }
     }
 
     /// The identity of the plugin, if this is a plugin command

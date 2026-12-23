@@ -208,6 +208,10 @@ impl Command for Ls {
         vec!["dir"]
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::ReportedFiles
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("ls")
             .input_output_types(vec![(Type::Nothing, Type::table())])

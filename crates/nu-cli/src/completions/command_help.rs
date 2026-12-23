@@ -13,7 +13,7 @@ use crate::syntax_highlight::highlight_syntax;
 use nu_ansi_term::Style;
 use nu_parser::cursor;
 use nu_protocol::{
-    DeclId, ExamplesMode, Flag, ShellError, Signature, Type, Value,
+    DeclId, Example, ExamplesMode, Flag, ShellError, Signature, Type, Value,
     ast::{Expr, Traverse},
     engine::{EngineState, StateWorkingSet},
 };
@@ -164,20 +164,26 @@ fn shape_of(engine_state: &EngineState, text: &str) -> Option<&'static str> {
 
 fn samples(engine_state: &EngineState, decl_id: DeclId) -> Vec<Sample> {
     let decl = engine_state.get_decl(decl_id);
-    let mut about = decl.examples_about().into_iter();
-    decl.examples()
-        .into_iter()
-        .map(|ex| Sample {
-            about: about.next().unwrap_or_default(),
-            description: if same_words(ex.description, decl.description()) {
-                String::new()
-            } else {
-                ex.description.to_owned()
-            },
-            code: ex.example.to_owned(),
-            result: ex.result,
-        })
-        .collect()
+    let sample = |ex: Example, about: &[String]| Sample {
+        about: about.to_vec(),
+        description: if same_words(ex.description, decl.description()) {
+            String::new()
+        } else {
+            ex.description.to_owned()
+        },
+        code: ex.example.to_owned(),
+        result: ex.result,
+    };
+    match decl.custom_examples() {
+        [] => decl
+            .examples()
+            .into_iter()
+            .map(|ex| sample(ex, &[]))
+            .collect(),
+        custom => (custom.iter())
+            .map(|ex| sample(ex.to_example(), &ex.about))
+            .collect(),
+    }
 }
 
 /// The examples of the command `at` names that use `value`, or what `value` is for. Where nothing

@@ -9,6 +9,10 @@ impl Command for Merge {
         "merge"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn description(&self) -> &str {
         "Merge the input with a record or table, overwriting values in matching columns."
     }

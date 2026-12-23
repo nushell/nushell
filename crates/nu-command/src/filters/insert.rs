@@ -11,6 +11,10 @@ impl Command for Insert {
         "insert"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("insert")
             .hands_rows()
