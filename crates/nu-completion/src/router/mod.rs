@@ -13,7 +13,7 @@ pub use site::{At, Bound, Given, Said, Site};
 
 pub(crate) use crate::script::{unescape_double_quoted, unquoted_attached_range};
 pub(crate) use answer::{push_grouped_offer, push_offer};
-pub(crate) use describe::{body_range, placeholder_due, push_body_terminators, terminated};
+pub(crate) use describe::{body_expectations, body_range, placeholder_due, terminated};
 pub(crate) use route::{Route, RouteReading, Routed, again_calls, call_cwd, route};
 
 use crate::{
@@ -891,7 +891,8 @@ impl<'a> Router<'a> {
             sections,
         );
         let body_words = &b.words[b.start..b.hole];
-        if typed.is_empty() && placeholder_due(b.until, b.placeholder, body_words) {
+        let ph_due = typed.is_empty() && placeholder_due(b.until, b.placeholder, body_words);
+        if ph_due {
             let answered = sections.split_off(before);
             sections.extend(answered.into_iter().filter(|sec| {
                 !matches!(sec.verdict, Verdict::Deferred(Deferred::CommandLine { .. }))
@@ -908,18 +909,21 @@ impl<'a> Router<'a> {
                 Verdict::Deferred(defer),
             ));
         }
-        if !b.until.is_empty() || b.placeholder.is_some() {
-            push_body_terminators(
-                b.key,
-                b.until,
-                b.placeholder,
-                body_words,
-                atom,
-                b.hole_range,
-                typed,
-                b.fits,
-                sections,
-            );
+        if b.until.is_empty() && b.placeholder.is_none() {
+            return;
+        }
+        let range = sub_range(atom, b.hole_range.clone());
+        let mut ends = Section::new(b.key, Part::Terminator, Some(range), Verdict::Offered);
+        for (word, is_ph) in body_expectations(b.until, b.placeholder, body_words) {
+            if (ph_due && !is_ph) || !(b.fits)(typed, &word) {
+                continue;
+            }
+            let part = if is_ph { Part::Value } else { Part::Terminator };
+            let desc = (is_ph && word == "{}").then(|| "matched path placeholder".to_owned());
+            push_offer(&mut ends, atom, &b.hole_range, &word, desc, part);
+        }
+        if !ends.offers.is_empty() {
+            sections.push(ends);
         }
     }
 

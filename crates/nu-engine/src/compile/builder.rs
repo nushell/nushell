@@ -232,6 +232,7 @@ impl BlockBuilder {
                 var_id: _,
                 preserve_origin: _,
             } => allocate(&[], &[*dst]),
+            Instruction::TakeVariable { dst, var_id: _ } => allocate(&[], &[*dst]),
             Instruction::StoreVariable { var_id: _, src } => allocate(&[*src], &[*src]),
             Instruction::DropVariable { var_id: _ } => Ok(()),
             Instruction::LoadEnv { dst, key: _ } => allocate(&[], &[*dst]),
@@ -295,6 +296,7 @@ impl BlockBuilder {
                 new_value,
                 ..
             } => allocate(&[*cell_path, *new_value], &[]),
+            Instruction::UpdateVarBinaryOp { update: _, rhs } => allocate(&[*rhs], &[]),
             Instruction::Jump { index: _ } => Ok(()),
             Instruction::UnwindJump {
                 index: _,
@@ -349,6 +351,30 @@ impl BlockBuilder {
             .len()
             .checked_sub(1)
             .expect("no last instruction")
+    }
+
+    /// In the code for `$x = …` that begins at `start`, move the variable out where it's loaded
+    /// instead of copying it, because it's overwritten next anyway. The code must mention the
+    /// variable only once.
+    ///
+    /// A jump could load the variable again or skip the store, so code with any kind of jump in it
+    /// is left alone.
+    pub(crate) fn take_variable_since(&mut self, start: usize, var_id: VarId) {
+        let code = &mut self.instructions[start..];
+        if code.iter().any(|instr| instr.branch_target().is_some()) {
+            return;
+        }
+        for instr in code {
+            if let Instruction::LoadVariable {
+                dst,
+                var_id: id,
+                preserve_origin: false,
+            } = *instr
+                && id == var_id
+            {
+                *instr = Instruction::TakeVariable { dst, var_id };
+            }
+        }
     }
 
     /// Add a comment to the last instruction.

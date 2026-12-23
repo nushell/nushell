@@ -727,12 +727,35 @@ impl Router<'_> {
                     );
                 }
                 Some(TailDelegation::Script { remote_dest }) => {
-                    let remote_world = match remote_dest {
-                        Some(dest) => match self.resolve_remote_world(cx, &dest, &key, sections) {
-                            Some(w) => Some(w),
-                            None => return,
-                        },
+                    // A script run on a destination is completed as the spec of the command says:
+                    // its command-wide completer, when it has one, completes the line, as `ssh`'s
+                    // asks the host. Otherwise the line is completed from what is declared, in the
+                    // world of the host the destination names, where no local path or table is
+                    // offered. A spec with no positional for it runs the script here.
+                    let slot = remote_dest.and_then(|dest| cx.view.positional_by_name(&dest));
+                    let remote_world = match slot {
                         None => None,
+                        Some(_) if cx.view.has_command_wide => {
+                            return sections.push(Section::new(
+                                key,
+                                Part::Positional,
+                                Some(cx.atoms[cx.hole].span.clone()),
+                                Verdict::Deferred(Deferred::Fallback),
+                            ));
+                        }
+                        Some(slot) => {
+                            let Some(destination) =
+                                bound_positional_value(cx.words, cx.scan, slot, cx.hole)
+                            else {
+                                return sections.push(Section::opaque(
+                                    key,
+                                    Part::Positional,
+                                    "remote",
+                                ));
+                            };
+                            let world = world_key(self.catalog, cx.view, slot, destination);
+                            Some(super::World::Named(world.to_owned()))
+                        }
                     };
                     self.answer_script(
                         key,
@@ -752,41 +775,6 @@ impl Router<'_> {
                 None => {}
             },
             PosShape::Literal(_) => {}
-        }
-    }
-
-    /// What a script run on a destination, the positional `dest_name`, is completed in. The
-    /// spec of the command says: its command-wide completer, when it has one, completes the
-    /// line, as `ssh`'s asks the host. Otherwise the line is completed from what is declared, in
-    /// the world of the host the destination names, where no local path or table is offered.
-    /// A spec with no such positional runs the script here.
-    fn resolve_remote_world(
-        &self,
-        cx: &Call<'_, '_>,
-        dest_name: &str,
-        key: &[String],
-        sections: &mut Vec<Section>,
-    ) -> Option<super::World> {
-        let Some(wslot) = cx.view.positional_by_name(dest_name) else {
-            return Some(self.world.clone());
-        };
-        if cx.view.has_command_wide {
-            sections.push(Section::new(
-                key.to_vec(),
-                Part::Positional,
-                Some(cx.atoms[cx.hole].span.clone()),
-                Verdict::Deferred(Deferred::Fallback),
-            ));
-            return None;
-        }
-        match bound_positional_value(cx.words, cx.scan, wslot, cx.hole) {
-            Some(destination) => Some(super::World::Named(
-                world_key(self.catalog, cx.view, wslot, destination).to_owned(),
-            )),
-            None => {
-                sections.push(Section::opaque(key.to_vec(), Part::Positional, "remote"));
-                None
-            }
         }
     }
 

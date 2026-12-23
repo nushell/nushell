@@ -4,9 +4,9 @@ use crate::{
     SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
     ast::Block,
     engine::{
-        BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME,
-        EngineState, OverlayFrame, ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath,
-        Visibility, VisibilityStack, description::build_desc, engine_state::FileHint,
+        BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME, Declared,
+        EngineState, OverlayFrame, Pending, ScopeBindings, ScopeFrame, StateDelta, Variable,
+        VirtualPath, Visibility, VisibilityStack, description::build_desc, engine_state::FileHint,
         extern_family_heads, signature_cache::SignatureCache,
     },
     parser_path::ParserPath,
@@ -642,12 +642,9 @@ impl<'a> StateWorkingSet<'a> {
         );
         self.delta.type_aliases.push(alias);
         let id = TypeAliasId::new(self.num_type_aliases() - 1);
-        self.delta
-            .last_scope_frame_mut()
-            .type_predecls
-            .entry(name)
-            .or_default()
-            .push((id, span));
+        let frame = self.delta.last_scope_frame_mut();
+        (frame.type_predecls.entry(name).or_default()).push((id, span));
+        self.expect(Declared::Type(id), span);
         id
     }
 
@@ -657,90 +654,60 @@ impl<'a> StateWorkingSet<'a> {
         &'b self,
         name: &'b [u8],
     ) -> impl Iterator<Item = (TypeAliasId, Span)> + 'b {
-        self.delta
-            .scope
-            .iter()
-            .rev()
-            .filter_map(move |scope_frame| scope_frame.type_predecls.get(name))
-            .flatten()
-            .copied()
-    }
-
-    /// Whether `id` is a predeclared type alias whose statement has not yet finished parsing.
-    pub fn is_type_predeclared(&self, id: TypeAliasId) -> bool {
-        (self.delta.scope.iter()).any(|frame| frame.predeclares_type(id))
-    }
-
-    /// The innermost frame that predeclares the type alias `id`, whose block parses its statement.
-    pub fn frame_predeclaring_type(&self, id: TypeAliasId) -> Option<usize> {
-        (self.delta.scope.iter()).rposition(|frame| frame.predeclares_type(id))
-    }
-
-    /// Note an `extern` statement of the current block that declares `name` and is not parsed yet.
-    pub fn add_unread_extern(&mut self, name: Vec<u8>, statement: Span) {
-        let frame = self.delta.last_scope_frame_mut();
-        frame.unread_externs.push((name, statement));
-    }
-
-    /// Note the `extern` statement at `statement` as parsed.
-    pub fn read_extern(&mut self, statement: Span) {
-        let frame = self.delta.last_scope_frame_mut();
-        frame.unread_externs.retain(|(_, span)| *span != statement);
-    }
-
-    /// The innermost frame whose block has an `extern` of the command `head`, or of a subcommand
-    /// of it, that is not parsed yet.
-    pub fn frame_reading_extern(&self, head: &[u8]) -> Option<usize> {
-        let names_head = |name: &[u8]| name.split(u8::is_ascii_whitespace).next() == Some(head);
-        (self.delta.scope.iter()).rposition(|frame| {
-            frame
-                .unread_externs
-                .iter()
-                .any(|(name, _)| names_head(name))
+        self.delta.scope.iter().rev().flat_map(move |frame| {
+            let declared = frame.type_predecls.get(name).into_iter().flatten().copied();
+            declared.filter(|(id, _)| frame.is_unread(Declared::Type(*id)))
         })
+    }
+
+    /// Note that the statement at `statement` of the current block, not parsed yet, declares
+    /// `declared`.
+    pub fn expect(&mut self, declared: Declared, statement: Span) {
+        let frame = self.delta.last_scope_frame_mut();
+        frame.unread.push((declared, statement));
+    }
+
+    /// Note the statement at `statement` of the current block as parsed, and give what it was
+    /// [expected](Self::expect) to declare.
+    pub fn finish_statement(&mut self, statement: Span) -> Option<Declared> {
+        let unread = &mut self.delta.last_scope_frame_mut().unread;
+        let at = unread.iter().position(|(_, span)| *span == statement)?;
+        Some(unread.swap_remove(at).0)
+    }
+
+    /// The innermost frame whose block has still to parse a statement that declares `declared`.
+    pub fn frame_expecting(&self, declared: Declared) -> Option<usize> {
+        (self.delta.scope.iter()).rposition(|frame| frame.is_unread(declared))
     }
 
     /// Leave `pending` to be checked once the block of the frame at `frame` is parsed, or the
     /// current block when `frame` is `None`.
-    pub fn defer(&mut self, frame: Option<usize>, pending: super::Pending) {
+    pub fn defer(&mut self, frame: Option<usize>, pending: Pending) {
         let current = self.delta.scope.len().saturating_sub(1);
         if let Some(frame) = self.delta.scope.get_mut(frame.unwrap_or(current)) {
             frame.pending.push(pending);
         }
     }
 
-    /// Fill in a predeclared `type` alias (matching `name` and `statement_span` in the current
-    /// scope frame) and expose it in the active overlay, or define a new alias if none was
-    /// predeclared.
+    /// Fill in the `type` alias the statement at `statement_span` of the current block was
+    /// predeclared as, and expose it in the active overlay as `name`, or define a new alias if
+    /// none was predeclared.
     pub fn finish_type_alias(
         &mut self,
         name: Vec<u8>,
         statement_span: Span,
         alias: TypeAlias,
     ) -> TypeAliasId {
-        let predeclared = self
-            .delta
-            .last_scope_frame_mut()
-            .type_predecls
-            .get_mut(&name)
-            .and_then(|entries| {
-                let pos = entries
-                    .iter()
-                    .position(|(_, span)| *span == statement_span)?;
-                Some(entries.remove(pos).0)
-            });
-        match predeclared {
-            Some(id) => {
-                *self.get_type_alias_mut(id) = alias;
-                self.last_overlay_mut().type_aliases.insert(name, id);
-                id
-            }
-            None => self.add_type_alias(alias),
-        }
+        let Some(Declared::Type(id)) = self.finish_statement(statement_span) else {
+            return self.add_type_alias(alias);
+        };
+        *self.get_type_alias_mut(id) = alias;
+        self.last_overlay_mut().type_aliases.insert(name, id);
+        id
     }
 
     /// Take what the current block left to check.
-    pub fn take_pending(&mut self) -> Vec<super::Pending> {
+    pub fn take_pending(&mut self) -> Vec<Pending> {
         std::mem::take(&mut self.delta.last_scope_frame_mut().pending)
     }
 
@@ -1151,8 +1118,9 @@ impl<'a> StateWorkingSet<'a> {
     /// Compatibility lookup for a type not defined by the module or session.
     pub fn importer_type_alias(&mut self, name: &[u8], span: Span) -> Option<TypeAliasId> {
         self.importer_scopes.last()?;
-        // Signature predeclaration runs before the module's type statements.
-        if self.find_type_predecls(name).next().is_some() {
+        // Signature predeclaration runs before the module's type statements, and a `type` the
+        // module hides is still its own.
+        if (self.delta.scope.iter()).any(|frame| frame.type_predecls.contains_key(name)) {
             return None;
         }
         let id = self.lookup_type_alias(name, self.module_and_importer_frames(), false)?;
@@ -2587,7 +2555,11 @@ mod tests {
             })
         };
         let declare = |bound: &str, program: &str| {
-            let decl = crate::ExternDecl::new(bound.into(), vec![word(program)], vec![]);
+            let decl = crate::ExternDecl {
+                name: bound.into(),
+                route: vec![word(program)],
+                ..Default::default()
+            };
             Box::new(Extern(Arc::new(decl)))
         };
         let find = working_set.add_decl(declare("find-completions find", "find"));

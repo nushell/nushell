@@ -20,6 +20,9 @@ use crate::{
     signature_help::SignatureLabel,
     syntax_highlight::{LineParseCache, NuHighlighter},
 };
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use nu_completion::RequestKind;
 pub(crate) use nu_parser::flow::has_marker;
 use nu_parser::{
@@ -46,7 +49,11 @@ use std::{
     collections::HashSet,
     ops::{ControlFlow, Range},
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -106,12 +113,14 @@ pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Cl
     block_is_interactive(working_set, closure.block_id)
 }
 
-/// What a completer marks when it takes the terminal from the line editor, which then asks the
-/// terminal where the prompt is at its next paint: an `@interactive` completer, and a menu
-/// source that runs one.
+/// What a completer takes the terminal from the line editor with: an `@interactive` completer,
+/// and a menu source that runs one.
 #[derive(Clone, Default)]
 pub(crate) struct TerminalTaken {
     signal: Option<TerminalTakenSignal>,
+    /// Whether the terminal reports keys as the kitty protocol does, as the prompt asks it to
+    /// and a picker does not.
+    kitty_active: Arc<AtomicBool>,
     #[cfg(test)]
     marks: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
@@ -120,8 +129,7 @@ impl TerminalTaken {
     pub(crate) fn new(signal: TerminalTakenSignal) -> Self {
         Self {
             signal: Some(signal),
-            #[cfg(test)]
-            marks: None,
+            ..Self::default()
         }
     }
 
@@ -130,21 +138,63 @@ impl TerminalTaken {
     pub(crate) fn counted() -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
         let marks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let taken = Self {
-            signal: None,
             marks: Some(Arc::clone(&marks)),
+            ..Self::default()
         };
         (taken, marks)
     }
 
-    /// Tell the line editor that the terminal was taken.
-    pub(crate) fn mark(&self) {
+    /// Take the terminal until the guard is dropped, with its keys as they are without the kitty
+    /// protocol. The line editor then asks where the prompt is at its next paint.
+    pub(crate) fn take(&self) -> KittyScope<'_> {
         if let Some(signal) = &self.signal {
             signal.took_terminal();
         }
         #[cfg(test)]
         if let Some(marks) = &self.marks {
-            marks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            marks.fetch_add(1, Ordering::Relaxed);
         }
+        self.kitty_scope(false)
+    }
+
+    /// Turn the kitty protocol on or off until the guard is dropped.
+    pub(crate) fn kitty_scope(&self, enable: bool) -> KittyScope<'_> {
+        let previous = self.kitty_active.load(Ordering::Relaxed);
+        self.set_kitty(enable);
+        KittyScope {
+            terminal: self,
+            previous,
+        }
+    }
+
+    fn set_kitty(&self, enable: bool) {
+        if self.kitty_active.load(Ordering::Relaxed) == enable {
+            return;
+        }
+        let result = if enable {
+            crossterm::execute!(
+                std::io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )
+        } else {
+            crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags)
+        };
+        if result.is_ok() {
+            self.kitty_active.store(enable, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Leaves the kitty protocol as it was when dropped.
+#[must_use]
+pub(crate) struct KittyScope<'a> {
+    terminal: &'a TerminalTaken,
+    previous: bool,
+}
+
+impl Drop for KittyScope<'_> {
+    fn drop(&mut self) {
+        self.terminal.set_kitty(self.previous);
     }
 }
 
@@ -2792,11 +2842,9 @@ impl ReedlineCompleter for NuCompleter {
 
         let interactive = self.is_interactive_at(query.typed(), query.cursor());
         if interactive || !self.background {
-            if interactive {
-                // The line editor asks the terminal where the prompt is at its next paint.
-                self.terminal_taken.mark();
-            }
+            let taken = interactive.then(|| self.terminal_taken.take());
             let items = self.answer_here(&query);
+            drop(taken);
             self.picked = (!items.is_empty()).then(|| (query, items.clone()));
             self.shown = Some((origin, items.clone()));
             return CompletionResult::fresh(items);

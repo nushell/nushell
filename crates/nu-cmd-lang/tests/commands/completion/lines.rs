@@ -494,6 +494,8 @@ fn strict_reads_a_grammar_of_words_as_completion_does() {
         &[
             ("fd3 -type f -name x", 0),
             ("fd3 -type q", 1),
+            ("def f [x] { fd3 -type f -name $x }", 0),
+            ("def f [x] { fd3 -type q -name $x }", 1),
             ("jqx --arg a 1", 0),
             ("jqx --arg a b", 1),
         ],
@@ -1327,24 +1329,76 @@ fn alternatives_of_many_flags_are_one_rule() {
     );
 }
 
-/// A value too long to read, or read once the call has spent what it may, is no value known
-/// to fit: strict checking says so, as it does of a short value that doesn't fit.
+/// A value too long to read, or read once the call has spent what it may, is the program's to
+/// check, and so is a call that no form read fits where a declaration has more of them: here two
+/// for each of seven positionals.
 #[test]
-fn a_value_too_long_to_read_never_fits() {
+fn a_call_too_big_to_read_is_left_to_the_program() {
     let long = format!("t {}", "x".repeat(4097));
     let wide = format!("t {}", "é".repeat(2049));
     let spent = format!("t{} bogus", " --p 1:a".repeat(5000));
+    let choices =
+        |alternative: fn(usize) -> String| Vec::from_iter((1..=7).map(alternative)).join(" ");
     strict(
-        r#"type port = [n: int ":" v: string@[a b]]
-           extern --strict t [--p*: port, x?: ["ok"]]"#,
+        &format!(
+            r#"type port = [n: int ":" v: string@[a b]]
+               extern --strict t [--p*: port, x?: ["ok"]]
+               extern --strict ints [{}]
+               extern --strict words [{}]"#,
+            choices(|i| format!("(a{i}: int | b{i}: int)")),
+            choices(|_| r#"("a" | "b")"#.to_owned()),
+        ),
         &[
             ("t ok", 0),
             ("t bogus", 1),
-            (long.as_str(), 1),
-            (wide.as_str(), 1),
-            (spent.as_str(), 1),
+            (&long, 0),
+            (&wide, 0),
+            (&spent, 0),
+            ("ints 1 2 3 4 5 6 7", 0),
+            ("ints 1 2 3 4 5 6", 0),
+            ("words a a a a a a a", 0),
+            ("words b b b b b b b", 0),
         ],
     );
+}
+
+/// A call is checked against the externs its words reach where it is written, once each of them
+/// and the types they spread are declared.
+#[test]
+fn a_strict_call_is_checked_against_the_externs_in_sight() {
+    let unknown = ["nu::parser::unknown_flag"].as_slice();
+    for (source, expected) in [
+        (
+            "def f [] { extern --strict t [--x]; t --x }; extern --strict t [--b]",
+            &[][..],
+        ),
+        (
+            "def f [] { extern --strict t [--x]; t --b }; extern --strict t [--b]",
+            unknown,
+        ),
+        (
+            r#"def f [] { extern --strict "t sub" [--x]; t sub --x }; extern --strict t [--b]"#,
+            &[],
+        ),
+        ("def f [] { t --b }; extern --strict t [--b]", &[]),
+        ("def f [] { t --x }; extern --strict t [--b]", unknown),
+        (
+            "def f [] { t --b }; extern --strict t [...later]; type later = (--b)",
+            &[],
+        ),
+        (
+            "def f [] { t --x }; extern --strict t [...later]; type later = (--b)",
+            unknown,
+        ),
+    ] {
+        let errors = parse_source(source).1;
+        let codes = Vec::from_iter(
+            errors
+                .iter()
+                .filter_map(|error| Some(error.code()?.to_string())),
+        );
+        assert_eq!(codes, expected, "{source}: {errors:#?}");
+    }
 }
 
 /// A positional written as a word is that word.
@@ -1368,6 +1422,12 @@ fn an_option_takes_its_words_attached_or_not() {
             ("t --pair=1 2", 0),
             ("t --pair=1", 1),
             ("t --pair=x 2", 1),
+            // A word known only at run time is any value, and `...` any number of them.
+            ("def f [x] { t --pair 1 $x }", 0),
+            ("def f [x] { t --pair $x 2 }", 0),
+            ("def f [x] { t --pair a $x }", 1),
+            ("def f [x] { t --pair 1 ...$x }", 0),
+            ("def f [x] { v --ids ...$x --end }", 0),
             ("v --ids 1 --end", 0),
             ("v --ids --end", 1),
         ],
@@ -1381,28 +1441,6 @@ fn help_as_a_value_asks_for_nothing() {
     strict(
         "extern --strict t [--name: string, a: string, b: string]",
         &[("t --help", 0), ("t --name --help", 2), ("t -- --help", 1)],
-    );
-}
-
-/// Seven choices of two positionals each take seven words, in each of their forms. A call that
-/// no form read fits may fit one of those past what is read, and is said to be too complex.
-#[test]
-fn seven_binary_choices_still_take_seven_arguments() {
-    let choices = |alternative: &dyn Fn(usize) -> String| -> String {
-        (1..=7).map(alternative).collect::<Vec<_>>().join(" ")
-    };
-    let ints = choices(&|i| format!("(a{i}: int | b{i}: int)"));
-    strict(
-        &format!("extern --strict t [{ints}]"),
-        &[("t 1 2 3 4 5 6 7", 0), ("t 1 2 3 4 5 6", 1)],
-    );
-    let words = choices(&|_| r#"("a" | "b")"#.to_owned());
-    strict_says(
-        &format!("extern --strict u [{words}]"),
-        &[
-            ("u a a a a a a a", None),
-            ("u b b b b b b b", Some("Call too complex to check")),
-        ],
     );
 }
 

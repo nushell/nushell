@@ -1,5 +1,5 @@
 use crate::{
-    BlockId, DeclId, Filesize, RegId, ShellError, Span, Value, VarId,
+    BlockId, DeclId, Filesize, RegId, ShellError, Span, Spanned, Value, VarId,
     ast::{CellPath, Operator, Pattern, RangeInclusion},
     engine::{EngineState, ScopeBindings},
 };
@@ -164,6 +164,14 @@ pub enum Instruction {
         #[serde(default)]
         preserve_origin: bool,
     },
+    /// Move the value of a variable into the `dst` register, leaving `nothing` behind, so that a
+    /// command can change it without copying it.
+    ///
+    /// Only used where the variable is always stored again before it's loaded, as in
+    /// `$x = ($x | append 1)`. An error in between could still leave the variable empty, so this
+    /// loads a copy if anything could read the variable after an error. A `scope variables` call
+    /// in the right side, or in a command it calls, still sees `nothing` for the variable.
+    TakeVariable { dst: RegId, var_id: VarId },
     /// Store the value of a variable from the `src` register
     StoreVariable { var_id: VarId, src: RegId },
     /// Remove a variable from the stack, freeing up whatever resources were associated with it
@@ -273,6 +281,13 @@ pub enum Instruction {
         cell_path: RegId,
         new_value: RegId,
     },
+    /// Apply a compound assignment like `$x ++= [1]` directly to a variable in the stack. Combines
+    /// LoadVariable + BinaryOp + StoreVariable, and appends to a list, string or binary in place
+    /// instead of copying it. The variable must be mutable.
+    UpdateVarBinaryOp {
+        update: Box<VarBinaryOp>,
+        rhs: RegId,
+    },
     /// Jump to an offset in this block
     Jump { index: usize },
     /// Branch to an offset in this block if the value of the `cond` register is a true boolean,
@@ -371,6 +386,7 @@ impl Instruction {
             Instruction::Drain { .. } => None,
             Instruction::DrainIfEnd { .. } => None,
             Instruction::LoadVariable { dst, .. } => Some(dst),
+            Instruction::TakeVariable { dst, .. } => Some(dst),
             Instruction::StoreVariable { .. } => None,
             Instruction::DropVariable { .. } => None,
             Instruction::LoadEnv { dst, .. } => Some(dst),
@@ -402,6 +418,7 @@ impl Instruction {
             Instruction::CloneCellPath { dst, .. } => Some(dst),
             Instruction::UpsertCellPath { src_dst, .. } => Some(src_dst),
             Instruction::UpdateVarCellPath { .. } => None,
+            Instruction::UpdateVarBinaryOp { .. } => None,
             Instruction::Jump { .. } => None,
             Instruction::UnwindJump { .. } => None,
             Instruction::BranchIf { .. } => None,
@@ -500,6 +517,15 @@ impl Instruction {
 // We should try to avoid increasing the size of `Instruction`,
 // and PRs that do so will have to change the number below so that it's noted in review.
 const _: () = assert!(std::mem::size_of::<Instruction>() <= 24);
+
+/// The variable and operator of [`Instruction::UpdateVarBinaryOp`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VarBinaryOp {
+    pub var_id: VarId,
+    pub var_span: Span,
+    /// The operator to apply, not the assignment: `++` for `++=`
+    pub op: Spanned<Operator>,
+}
 
 /// A literal value that can be embedded in an instruction.
 #[derive(Debug, Clone, Serialize, Deserialize)]

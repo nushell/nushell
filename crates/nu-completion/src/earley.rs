@@ -130,15 +130,6 @@ pub enum Granularity {
     Words,
 }
 
-impl fmt::Display for Granularity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Chars => "characters",
-            Self::Words => "words",
-        })
-    }
-}
-
 /// How a hole reads its text. What it offers comes from [`CompiledHole::shape`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lexeme {
@@ -200,16 +191,6 @@ pub struct CompiledFlag {
 /// compiled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overflow;
-
-impl fmt::Display for Overflow {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "sequence parse exceeds {MAX_INPUT} symbols or {MAX_ITEMS} chart items"
-        )
-    }
-}
-impl std::error::Error for Overflow {}
 
 /// What reads a [`Piece`] of the input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

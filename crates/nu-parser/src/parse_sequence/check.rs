@@ -2,17 +2,22 @@
 
 use super::{check_extern_positionals, type_spread_only, word_shape};
 use crate::{
+    cursor::native_words,
     known_external::KnownExternal,
     parse_shape_specs::{resolves_to_sequence, source_name, table_columns},
 };
+use nu_completion::Atom;
 use nu_protocol::{
-    CompareTypes, Completion, DeclId, Delegation, Element, ElementKind, Flag, FlagSpec, FlagValue,
-    Hole, ParseError, RoutePart, Sequence, Span, Spanned, Spreads, SyntaxShape, TableRef,
-    TableSource, Type, TypeAliasId, TypeReference, TypeUse,
+    CompareTypes, Completion, DeclId, Delegation, Element, ElementKind, ExternDecl, Flag, FlagSpec,
+    FlagValue, Hole, ParseError, RoutePart, Sequence, Span, Spanned, Spreads, SyntaxShape,
+    TableRef, TableSource, Type, TypeAliasId, TypeReference, TypeUse,
     ast::Call,
-    engine::{Command, Pending, StateWorkingSet},
+    engine::{Command, Declared, Pending, StateWorkingSet},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// Classification of a route flag against its parent declaration in [`StateWorkingSet`].
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,40 +41,39 @@ pub(crate) fn sequence_of_type_alias<'a>(
     }
 }
 
-/// The sequence `type` that `id` is, or stands for through the `type`s it is an alias of.
-fn sequence_alias(working_set: &StateWorkingSet, mut id: TypeAliasId) -> Option<TypeAliasId> {
-    let mut seen = Vec::new();
-    while !seen.contains(&id) {
-        seen.push(id);
-        match working_set.get_type_alias(id).shape.strip_completion() {
-            SyntaxShape::Sequence(_) => return Some(id),
-            SyntaxShape::TypeRef(next) => id = *next,
-            _ => return None,
-        }
-    }
-    None
+/// The `type` `id`, and those it is an alias of in turn, each once.
+fn alias_chain(
+    working_set: &StateWorkingSet,
+    id: TypeAliasId,
+) -> impl Iterator<Item = TypeAliasId> {
+    let mut seen = vec![id];
+    std::iter::successors(Some(id), move |id| {
+        let SyntaxShape::TypeRef(next) = working_set.get_type_alias(*id).shape.strip_completion()
+        else {
+            return None;
+        };
+        (!seen.contains(next)).then(|| seen.push(*next))?;
+        Some(*next)
+    })
 }
 
-/// The frame of the block that is still to parse the `type` `id`, or a `type` it is an alias
-/// of: what names it waits for that block.
-pub(crate) fn frame_reading_type(
-    working_set: &StateWorkingSet,
-    mut id: TypeAliasId,
-) -> Option<usize> {
-    let mut seen = Vec::new();
-    loop {
-        if let Some(frame) = working_set.frame_predeclaring_type(id) {
-            return Some(frame);
-        }
-        if seen.contains(&id) {
-            return None;
-        }
-        seen.push(id);
-        match working_set.get_type_alias(id).shape.strip_completion() {
-            SyntaxShape::TypeRef(next) => id = *next,
-            _ => return None,
-        }
-    }
+/// The sequence `type` that `id` is, or stands for through the `type`s it is an alias of.
+fn sequence_alias(working_set: &StateWorkingSet, id: TypeAliasId) -> Option<TypeAliasId> {
+    alias_chain(working_set, id).find(|id| {
+        let shape = working_set.get_type_alias(*id).shape.strip_completion();
+        matches!(shape, SyntaxShape::Sequence(_))
+    })
+}
+
+/// Whether a block has still to parse the `type` `id`.
+fn is_unread(working_set: &StateWorkingSet, id: TypeAliasId) -> bool {
+    working_set.frame_expecting(Declared::Type(id)).is_some()
+}
+
+/// Whether a block has still to parse the `type` `id`, or a `type` it is an alias of, so that it
+/// may stand for a sequence yet.
+pub(super) fn stands_for_unread(working_set: &StateWorkingSet, id: TypeAliasId) -> bool {
+    alias_chain(working_set, id).any(|id| is_unread(working_set, id))
 }
 
 /// Build the standard parse error when `...name` targets a non-sequence `type`.
@@ -130,9 +134,7 @@ fn lists_parameters(working_set: &StateWorkingSet, shape: &SyntaxShape) -> bool 
     while let Some(shape) = pending.pop() {
         match shape {
             SyntaxShape::WithCompletion(inner, _) => pending.push(inner),
-            SyntaxShape::TypeRef(id)
-                if seen.insert(*id) && !working_set.is_type_predeclared(*id) =>
-            {
+            SyntaxShape::TypeRef(id) if seen.insert(*id) && !is_unread(working_set, *id) => {
                 pending.push(&working_set.get_type_alias(*id).shape);
             }
             SyntaxShape::Sequence(sequence) if sequence.words => return true,
@@ -429,9 +431,7 @@ fn resolved<'s>(
                 completion = completion.or(Some(&attached.item));
                 shape = inner;
             }
-            SyntaxShape::TypeRef(id)
-                if seen.insert(*id) && !working_set.is_type_predeclared(*id) =>
-            {
+            SyntaxShape::TypeRef(id) if seen.insert(*id) && !is_unread(working_set, *id) => {
                 shape = &working_set.get_type_alias(*id).shape;
             }
             SyntaxShape::TypeRef(_) => return (&SyntaxShape::Any, completion),
@@ -612,7 +612,7 @@ pub(crate) fn finish_block(working_set: &mut StateWorkingSet) {
             None => match pending {
                 Pending::Type(id) => types.push(id),
                 Pending::Extern(id, decl) => externs.push((id, decl)),
-                Pending::Call(call) => calls.push(call),
+                Pending::Call(call, family) => calls.push((call, family)),
             },
         }
     }
@@ -641,8 +641,8 @@ pub(crate) fn finish_block(working_set: &mut StateWorkingSet) {
             errors.extend(declaration_errors(ws, &declaration, reading));
         }
     }
-    for call in &calls {
-        errors.extend(strict_call_errors(ws, call));
+    for (call, family) in &calls {
+        errors.extend(strict_call_errors(ws, &native_words(ws, call, 0), family));
     }
     working_set.parse_errors.extend(errors);
 
@@ -657,43 +657,140 @@ pub(crate) fn finish_block(working_set: &mut StateWorkingSet) {
     }
 }
 
-/// The frame of the block that `pending` waits for, which has still to parse a declaration it
-/// needs: a `type` that a declaration names, or an `extern` of the command a call calls.
+/// The frame of a block that has still to parse a declaration `pending` needs.
 fn waits_for(working_set: &StateWorkingSet, pending: &Pending) -> Option<usize> {
-    let named = |types: &[TypeReference]| {
-        (types.iter()).find_map(|reference| frame_reading_type(working_set, reference.id))
-    };
     match pending {
-        Pending::Type(id) => named(&working_set.get_type_alias(*id).types),
-        Pending::Extern(_, decl) => decl.readings.iter().find_map(|r| named(&r.types)),
-        Pending::Call(call) => call_waits_for(working_set, call),
+        Pending::Type(id) => types_wait_for(working_set, &working_set.get_type_alias(*id).types),
+        Pending::Extern(_, decl) => extern_waits_for(working_set, decl),
+        Pending::Call(_, family) => call_waits_for(working_set, family),
     }
 }
 
-/// The frame of the block that has still to parse an `extern` of the command `call` calls.
-fn call_waits_for(working_set: &StateWorkingSet, call: &Call) -> Option<usize> {
-    let name = working_set.get_decl(call.decl_id).name();
-    let head = name.split(' ').next().unwrap_or(name);
-    working_set.frame_reading_extern(head.as_bytes())
+/// The frame of a block that has still to parse one of the `types`, or a `type` that one of them
+/// names in turn: a spread stands for what the `type`s it spreads list.
+fn types_wait_for(working_set: &StateWorkingSet, types: &[TypeReference]) -> Option<usize> {
+    let parsed = working_set.permanent_state.num_type_aliases();
+    let mut seen = HashSet::new();
+    let mut ahead: Vec<_> = types.iter().map(|named| named.id).collect();
+    while let Some(id) = ahead.pop() {
+        if id.get() < parsed || !seen.insert(id) {
+            continue;
+        }
+        if let Some(frame) = working_set.frame_expecting(Declared::Type(id)) {
+            return Some(frame);
+        }
+        ahead.extend(
+            working_set
+                .get_type_alias(id)
+                .types
+                .iter()
+                .map(|named| named.id),
+        );
+    }
+    None
+}
+
+fn extern_waits_for(working_set: &StateWorkingSet, decl: &ExternDecl) -> Option<usize> {
+    (decl.readings.iter()).find_map(|reading| types_wait_for(working_set, &reading.types))
+}
+
+/// The frame of a block that has still to parse one of the externs of `family`, another reading
+/// of it, or a `type` it names.
+fn call_waits_for(working_set: &StateWorkingSet, family: &[DeclId]) -> Option<usize> {
+    if (working_set.delta.scope.iter()).all(|frame| frame.unread.is_empty()) {
+        return None;
+    }
+    family.iter().find_map(|&id| {
+        let unread = working_set.frame_expecting(Declared::Extern(id));
+        unread.or_else(|| extern_waits_for(working_set, working_set.get_decl(id).as_extern()?))
+    })
+}
+
+/// The command a call of `words` names.
+fn head<'a>(words: &[Atom<'a>]) -> &'a str {
+    words.first().and_then(|word| word.text).unwrap_or_default()
+}
+
+/// The externs of the command `head` that a call written here sees, by name, with those its blocks
+/// have still to parse. One that a block declares is the one its calls reach, whatever a block
+/// around it declares later.
+fn family_in_sight(working_set: &StateWorkingSet, head: &str) -> Vec<DeclId> {
+    let mut family = working_set.extern_family(head.as_bytes());
+    for (declared, _) in working_set
+        .delta
+        .scope
+        .iter()
+        .flat_map(|frame| &frame.unread)
+    {
+        let Declared::Extern(id) = *declared else {
+            continue;
+        };
+        let name = working_set.get_decl(id).name();
+        if name.split(' ').next() == Some(head)
+            && working_set.find_decl(name.as_bytes()) == Some(id)
+            && family.iter().all(|(_, read)| *read != id)
+        {
+            family.push((name.as_bytes(), id));
+        }
+    }
+    family.sort_unstable();
+    family.into_iter().map(|(_, id)| id).collect()
 }
 
 /// Check `call`, a call of an extern, as `extern --strict` asks, or leave it for the block that
-/// has still to parse an `extern` of the command it calls, another reading of it among them.
+/// has still to parse what the externs of its command declare.
 pub(crate) fn check_extern_call(working_set: &mut StateWorkingSet, call: &Call) {
-    match call_waits_for(working_set, call) {
-        Some(frame) => working_set.defer(Some(frame), Pending::Call(Box::new(call.clone()))),
-        None => {
-            let errors = strict_call_errors(working_set, call);
-            working_set.parse_errors.extend(errors);
-        }
+    let words = native_words(working_set, call, 0);
+    let family = family_in_sight(working_set, head(&words));
+    if let Some(frame) = call_waits_for(working_set, &family) {
+        working_set.defer(Some(frame), Pending::Call(Box::new(call.clone()), family));
+        return;
     }
+    let errors = strict_call_errors(working_set, &words, &family);
+    working_set.parse_errors.extend(errors);
 }
 
-/// The errors of `call`, a call of an extern, when the command it reaches is declared
-/// `extern --strict`.
-fn strict_call_errors(working_set: &StateWorkingSet, call: &Call) -> Vec<ParseError> {
-    let atoms = crate::cursor::native_words(working_set, call, 0);
-    nu_completion::check(&WorkingSetCatalog(working_set), &atoms)
+/// The errors of the call of `words`, of an extern of `family`, when the command it reaches is
+/// declared `extern --strict`.
+fn strict_call_errors(
+    working_set: &StateWorkingSet,
+    words: &[Atom],
+    family: &[DeclId],
+) -> Vec<ParseError> {
+    let catalog = CallCatalog {
+        scope: WorkingSetCatalog(working_set),
+        head: head(words),
+        family,
+    };
+    nu_completion::check(&catalog, words)
+}
+
+/// The declarations that a call of `head` sees: the externs of its own command are those of
+/// `family`, whatever is in scope where it is checked.
+struct CallCatalog<'a> {
+    scope: WorkingSetCatalog<'a>,
+    head: &'a str,
+    family: &'a [DeclId],
+}
+
+impl nu_completion::Declarations for CallCatalog<'_> {
+    fn family(&self, head: &str) -> Vec<Arc<ExternDecl>> {
+        if head != self.head {
+            return self.scope.family(head);
+        }
+        let declared = self.family.iter().map(|&id| self.scope.0.get_decl(id));
+        declared
+            .filter_map(|decl| decl.as_extern().cloned())
+            .collect()
+    }
+
+    fn resolve_type(&self, id: TypeAliasId) -> Option<nu_completion::TypeDef<'_>> {
+        self.scope.resolve_type(id)
+    }
+
+    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        self.scope.aliases(head)
+    }
 }
 
 /// What is wrong with naming the `type` of `reference` as it is named, once the `type`s it can
@@ -895,8 +992,8 @@ impl<'a> WorkingSetCatalog<'a> {
 }
 
 impl nu_completion::Declarations for WorkingSetCatalog<'_> {
-    fn family(&self, head: &str) -> Vec<std::sync::Arc<nu_protocol::ExternDecl>> {
-        let lookup = |name: &str| -> Vec<std::sync::Arc<nu_protocol::ExternDecl>> {
+    fn family(&self, head: &str) -> Vec<Arc<ExternDecl>> {
+        let lookup = |name: &str| -> Vec<Arc<ExternDecl>> {
             self.0
                 .extern_family(name.as_bytes())
                 .into_iter()

@@ -13,48 +13,16 @@ pub enum Role {
     Redirection,
     /// Argument `index` of an internal [`Expr::Call`].
     CallArg(usize),
-    /// Head expression of an [`Expr::ExternalCall`].
-    ExternalHead,
-    /// Argument `index` of an [`Expr::ExternalCall`].
-    ExternalArg(usize),
-    /// Operand of a unary operator or `Collect`.
-    Unary,
-    /// Left-hand side of a binary operator.
-    BinaryLhs,
-    /// Operator expression of a binary operator.
-    BinaryOp,
-    /// Right-hand side of a binary operator.
-    BinaryRhs,
-    /// Bound of a range expression (`from`, `next`, or `to`).
-    Range,
-    /// Item `index` of a list literal.
-    ListItem(usize),
     /// Key of pair `index` in a record literal.
     RecordKey(usize),
     /// Value of pair `index` in a record literal.
     RecordVal(usize),
-    /// Spread expression at item `index` of a record literal.
-    RecordSpread(usize),
-    /// Column header `index` of a table literal.
-    TableCol(usize),
-    /// Cell `(row, col)` of a table literal.
-    TableCell { row: usize, col: usize },
-    /// Guard expression of match arm `arm`.
-    MatchGuard(usize),
-    /// Body expression of match arm `arm`.
-    MatchArm(usize),
-    /// Head of a [`Expr::FullCellPath`].
-    CellPathHead,
-    /// Numeric value inside [`Expr::ValueWithUnit`].
-    ValueWithUnit,
-    /// Body expression of an [`Expr::Keyword`].
-    Keyword,
-    /// Segment `index` of a string or glob interpolation.
-    Interpolation(usize),
     /// Attribute expression `index` in an [`Expr::AttributeBlock`].
     Attribute(usize),
     /// Item expression decorated by an [`Expr::AttributeBlock`].
     AttributeItem,
+    /// Any other child: an operand, an item of a list, a word of an external call.
+    Other,
 }
 
 /// Visit every top-level element and redirection expression in `block`.
@@ -107,8 +75,8 @@ impl Expression {
                 each_element(block, f)?;
             }
             Expr::Range(range) => {
-                for sub_expr in [&range.from, &range.next, &range.to].into_iter().flatten() {
-                    f(Role::Range, sub_expr)?;
+                for bound in [&range.from, &range.next, &range.to].into_iter().flatten() {
+                    f(Role::Other, bound)?;
                 }
             }
             Expr::Call(call) => {
@@ -119,40 +87,36 @@ impl Expression {
                 }
             }
             Expr::ExternalCall(head, args) => {
-                f(Role::ExternalHead, head)?;
-                for (i, arg) in args.iter().enumerate() {
-                    f(Role::ExternalArg(i), arg.expr())?;
+                f(Role::Other, head)?;
+                for arg in args {
+                    f(Role::Other, arg.expr())?;
                 }
             }
             Expr::UnaryNot(expr) | Expr::UnaryMinus(expr) | Expr::Collect(_, expr) => {
-                f(Role::Unary, expr)?;
+                f(Role::Other, expr)?;
             }
             Expr::BinaryOp(lhs, op, rhs) => {
-                f(Role::BinaryLhs, lhs)?;
-                f(Role::BinaryOp, op)?;
-                f(Role::BinaryRhs, rhs)?;
+                for operand in [lhs, op, rhs] {
+                    f(Role::Other, operand)?;
+                }
             }
             Expr::MatchBlock(arms) => {
-                for (i, arm) in arms.iter().enumerate() {
+                for arm in arms {
                     if let Some(guard) = &arm.guard {
-                        f(Role::MatchGuard(i), guard)?;
+                        f(Role::Other, guard)?;
                     }
-                    f(Role::MatchArm(i), &arm.body)?;
+                    f(Role::Other, &arm.body)?;
                 }
             }
             Expr::List(items) => {
-                for (i, item) in items.iter().enumerate() {
-                    match item {
-                        ListItem::Item(expr) | ListItem::Spread(_, expr) => {
-                            f(Role::ListItem(i), expr)?;
-                        }
-                    }
+                for ListItem::Item(expr) | ListItem::Spread(_, expr) in items {
+                    f(Role::Other, expr)?;
                 }
             }
             Expr::Record(items) => {
                 for (i, item) in items.iter().enumerate() {
                     match item {
-                        RecordItem::Spread(_, expr) => f(Role::RecordSpread(i), expr)?,
+                        RecordItem::Spread(_, expr) => f(Role::Other, expr)?,
                         RecordItem::Pair(key, val) => {
                             f(Role::RecordKey(i), key)?;
                             f(Role::RecordVal(i), val)?;
@@ -161,21 +125,16 @@ impl Expression {
                 }
             }
             Expr::Table(table) => {
-                for (i, column) in table.columns.iter().enumerate() {
-                    f(Role::TableCol(i), column)?;
-                }
-                for (r, row) in table.rows.iter().enumerate() {
-                    for (c, item) in row.iter().enumerate() {
-                        f(Role::TableCell { row: r, col: c }, item)?;
-                    }
+                for cell in table.columns.iter().chain(table.rows.iter().flatten()) {
+                    f(Role::Other, cell)?;
                 }
             }
-            Expr::ValueWithUnit(vu) => f(Role::ValueWithUnit, &vu.expr)?,
-            Expr::FullCellPath(fcp) => f(Role::CellPathHead, &fcp.head)?,
-            Expr::Keyword(kw) => f(Role::Keyword, &kw.expr)?,
-            Expr::StringInterpolation(vec) | Expr::GlobInterpolation(vec, _) => {
-                for (i, item) in vec.iter().enumerate() {
-                    f(Role::Interpolation(i), item)?;
+            Expr::ValueWithUnit(vu) => f(Role::Other, &vu.expr)?,
+            Expr::FullCellPath(fcp) => f(Role::Other, &fcp.head)?,
+            Expr::Keyword(kw) => f(Role::Other, &kw.expr)?,
+            Expr::StringInterpolation(parts) | Expr::GlobInterpolation(parts, _) => {
+                for part in parts {
+                    f(Role::Other, part)?;
                 }
             }
             Expr::AttributeBlock(ab) => {

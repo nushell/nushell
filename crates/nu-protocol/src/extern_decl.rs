@@ -112,18 +112,6 @@ impl<'r, 's> Spreads<'r, 's> {
         self.open.pop();
     }
 
-    /// Run `walk` over the sequence a spread of `id` stands for, if it can be [entered](Self::enter).
-    pub fn follow<T>(
-        &mut self,
-        id: TypeAliasId,
-        walk: impl FnOnce(&mut Self, &'s Sequence) -> T,
-    ) -> Option<T> {
-        let sequence = self.enter(id)?;
-        let walked = walk(self, sequence);
-        self.leave();
-        Some(walked)
-    }
-
     /// Whether a spread was left out because the budget was spent.
     pub fn cut(&self) -> bool {
         self.cut
@@ -185,9 +173,10 @@ impl Element {
         match &self.kind {
             ElementKind::Group(group) => group.body.visit_with(spreads, f),
             ElementKind::Spread(spread) => {
-                spreads.follow(spread.item, |spreads, sequence| {
-                    sequence.visit_with(spreads, f)
-                });
+                if let Some(sequence) = spreads.enter(spread.item) {
+                    sequence.visit_with(spreads, f);
+                    spreads.leave();
+                }
             }
             _ => {}
         }
@@ -635,18 +624,6 @@ pub struct ExternDecl {
 }
 
 impl ExternDecl {
-    pub fn new(name: String, route: Vec<RoutePart>, elements: Vec<Element>) -> Self {
-        Self {
-            name,
-            route,
-            readings: vec![ExternReading {
-                elements,
-                ..Default::default()
-            }],
-            ..Self::default()
-        }
-    }
-
     pub fn merge_reading(&mut self, other: Self) {
         self.readings.extend(other.readings);
         self.aliases.extend(other.aliases);

@@ -31,6 +31,25 @@ fn test_du_flag_max_depth() -> Result {
     Ok(())
 }
 
+/// `--max-depth` limits which directories are listed, not what the sizes cover.
+#[test]
+fn du_max_depth_keeps_sizes(playground: Playground) -> Result {
+    playground.dir("top/a/b")?;
+    playground.file("top/a/b/file", "x".repeat(100_000))?;
+
+    let mut tester = test().cwd(playground.path());
+    for depth in 0..=2 {
+        tester
+            .run(format!("(du top -d {depth}) == (du top)"))
+            .expect_value_eq(true)?;
+    }
+
+    // `a` is listed with its full size, `b` is not listed.
+    tester
+        .run("(du top -l -d 1).0.directories.0 | $in.apparent >= 100kb and $in.directories == null")
+        .expect_value_eq(true)
+}
+
 #[rstest]
 #[case("a]c")]
 #[case("a[c")]

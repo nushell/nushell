@@ -841,6 +841,18 @@ fn bench_mut_record_compound_assign(n: usize) -> impl IntoBenchmarks {
     )
 }
 
+/// Build a list and a string item by item via IR `UpdateVarBinaryOp`. The time per item must not
+/// grow with `n`.
+fn bench_mut_append_in_loop(n: usize) -> impl IntoBenchmarks {
+    let (stack, engine) = setup_stack_and_engine_from_command("");
+    bench_command(
+        format!("mut_append_in_loop_{n}"),
+        format!("mut l = []; mut s = ''; for i in 1..{n} {{ $l ++= [$i]; $s += 'x' }}"),
+        stack,
+        engine,
+    )
+}
+
 /// Slow baseline: full value replace via pipeline `update` (not the optimized path).
 /// Compare against `mut_record_assign_*` on the same `n` to quantify the win.
 fn bench_mut_record_update(n: usize) -> impl IntoBenchmarks {
@@ -1807,6 +1819,9 @@ tango_benchmarks!(
     bench_mut_record_compound_assign(1_000),
     bench_mut_record_compound_assign(10_000),
     bench_mut_record_compound_assign(100_000),
+    // Building values in a loop: time per item must stay flat as n grows
+    bench_mut_append_in_loop(1_000),
+    bench_mut_append_in_loop(10_000),
     bench_mut_record_update(1_000),
     bench_mut_record_update(10_000),
     bench_mut_record_update(100_000),

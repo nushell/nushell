@@ -1,23 +1,30 @@
 use std::path::Path;
 
-use crate::{Id, LanguageServer, ast::find_id, language, path_to_uri, span_to_range};
+use crate::{
+    Id, LanguageServer, ast::find_id, language, path_to_uri, span_to_range,
+    uri_to_file_path_or_virtual,
+};
 use lsp_textdocument::FullTextDocument;
-use lsp_types::{GotoDefinitionParams, GotoDefinitionResponse, Location};
+use lsp_types::{GotoDefinitionParams, GotoDefinitionResponse, Location, Uri};
 use nu_protocol::Span;
 use nu_protocol::engine::{CachedFile, StateWorkingSet};
 
 impl LanguageServer {
     fn get_location_by_span<'a>(
         &self,
+        request_uri: &Uri,
         files: impl Iterator<Item = &'a CachedFile>,
         span: &Span,
     ) -> Option<Location> {
+        let request_path = uri_to_file_path_or_virtual(request_uri);
         for cached_file in files.into_iter() {
             if cached_file.covered_span.contains(span.start) {
                 let path = Path::new(&*cached_file.name);
-                // skip nu-std files
-                // TODO: maybe find them in vendor directories?
-                if path.is_relative() {
+                let target_uri = if path == request_path.as_path() {
+                    request_uri.clone()
+                } else if path.is_relative() {
+                    // skip nu-std files
+                    // TODO: maybe find them in vendor directories?
                     let _ = self.send_log_message(
                         lsp_types::MessageType::WARNING,
                         format!(
@@ -25,8 +32,9 @@ impl LanguageServer {
                         ),
                     );
                     continue;
-                }
-                let target_uri = path_to_uri(path);
+                } else {
+                    path_to_uri(path)
+                };
                 if let Some(file) = self.docs.lock().ok()?.get_document(&target_uri) {
                     return Some(Location {
                         uri: target_uri,
@@ -105,9 +113,11 @@ impl LanguageServer {
                 &find_id(&block, &working_set, &location)?.0,
             )?,
         };
-        Some(GotoDefinitionResponse::Scalar(
-            self.get_location_by_span(working_set.files(), &span)?,
-        ))
+        Some(GotoDefinitionResponse::Scalar(self.get_location_by_span(
+            path_uri,
+            working_set.files(),
+            &span,
+        )?))
     }
 }
 
@@ -124,6 +134,7 @@ mod tests {
     };
     use nu_test_support::prelude::*;
     use rstest::rstest;
+    use std::str::FromStr;
 
     fn send_goto_definition_request(
         client_connection: &Connection,
@@ -251,6 +262,32 @@ mod tests {
             result,
             serde_json::json!({
                 "uri": script,
+                "range": {
+                    "start": { "line": 0, "character": 11 },
+                    "end": { "line": 0, "character": 13 }
+                }
+            })
+        );
+    }
+
+    #[rstest]
+    #[case::untitled("untitled:Untitled-1")]
+    #[case::with_authority("vscode-vfs://github/org/repo/script.nu")]
+    fn goto_definition_in_virtual_document(#[case] uri: &str) {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let uri = Uri::from_str(uri).unwrap();
+        open(
+            &client_connection,
+            uri.clone(),
+            Some("def foo [] {}\nfoo".into()),
+        )
+        .unwrap();
+        let response = send_goto_definition_request(&client_connection, uri.clone(), 1, 1);
+
+        assert_json_eq!(
+            result_from_message(response),
+            serde_json::json!({
+                "uri": uri,
                 "range": {
                     "start": { "line": 0, "character": 11 },
                     "end": { "line": 0, "character": 13 }

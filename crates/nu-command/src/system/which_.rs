@@ -18,17 +18,16 @@ impl Command for Which {
 
     fn signature(&self) -> Signature {
         Signature::build("which")
-            .input_output_types(vec![(
-                Type::Nothing,
-                Type::Table(
-                    [
-                        ("command", Type::String),
-                        ("path", Type::String),
-                        ("type", Type::String),
-                    ]
-                    .into(),
-                ),
-            )])
+            .input_output_types(vec![(Type::Nothing, Type::table())])
+            // An alias also has a `definition`.
+            .columns(
+                None,
+                [
+                    ("command", Type::String),
+                    ("path", Type::String),
+                    ("type", Type::String),
+                ],
+            )
             .allow_variants_without_examples(true)
             .param(Parameter::Rest(
                 PositionalArg::new("applications", SyntaxShape::String)

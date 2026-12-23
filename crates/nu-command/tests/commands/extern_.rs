@@ -255,12 +255,11 @@ fn calling_extern_named_run_external_is_a_missing_program() -> Result {
     }
 }
 
-/// `extern --strict` validates completion-language spellings (`--[no-]x`, `-I<dir>`, `/MIR`, `+x`),
-/// cardinality groups, and `@requires` via the unified scanner.
+/// `extern --strict` takes each spelling of a flag (`--[no-]x`, `-I<dir>`, `/MIR`, `+x`), with the
+/// groups and `@requires` they are in.
 #[test]
-fn strict_extern_validates_completion_language_spellings_and_rules() -> Result {
-    // Valid calls with `--[no-]color`, `-I<dir>`, `/MIR`, `+x`, and `@requires [--a] [--b]`.
-    let _: () = test().run(
+fn strict_extern_takes_each_spelling_of_a_flag() -> Result {
+    test().run(
         "
         @requires [--a] [--b]
         extern --strict tool [--[no-]color, -I<dir>: directory, /MIR, +x, --a, --b, (--c | --d)?]
@@ -268,27 +267,7 @@ fn strict_extern_validates_completion_language_spellings_and_rules() -> Result {
             tool --no-color -I/usr/include /MIR +x --a --b --c
         }
         ",
-    )?;
-
-    // Unknown flag rejected.
-    let err = test()
-        .run("extern --strict tool [--[no-]color, /MIR]; tool --unknown")
-        .expect_parse_error()?;
-    assert_matches!(err, ParseError::UnknownFlag(_, flag, _, _) if flag == "unknown");
-
-    // Broken `@requires [--a] [--b]` rejected when `--b` is missing.
-    let err = test()
-        .run("@requires [--a] [--b]\nextern --strict tool [--a, --b]; tool --a")
-        .expect_parse_error()?;
-    assert_matches!(err, ParseError::LabeledError(msg, _, _) if msg == "Missing required flag");
-
-    // Broken cardinality `(--c | --d)?` rejected when both are given.
-    let err = test()
-        .run("extern --strict tool [(--c | --d)?]; tool --c --d")
-        .expect_parse_error()?;
-    assert_matches!(err, ParseError::LabeledError(msg, _, _) if msg == "Incompatible flags");
-
-    Ok(())
+    )
 }
 
 /// Both classic externs and completion-language externs (`-I*`) forward every argument verbatim

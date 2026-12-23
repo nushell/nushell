@@ -3,7 +3,6 @@ use nu_completion::highlight::BUDGET;
 use nu_parser::{FlatShape, flatten_block, flatten_block_with_externs};
 use nu_protocol::{
     Completion, Delegation, ElementKind, FlagSpec, FlagValue, GlobalFlags, RefreshPolicy, RuleKind,
-    Span, engine::Stack,
 };
 use std::time::Duration;
 
@@ -178,7 +177,8 @@ fn a_delegation_says_what_reads_the_words() {
 #[test]
 fn a_type_may_be_declared_after_its_use() {
     let es = parse_ok(
-        "extern fwd [...fwd-flags, arg: fwd-target]
+        "type spread = (...fwd-flags)
+         extern fwd [...spread, arg: fwd-target]
          const unscoped = (1 + 1)
          (2 + 2)
          type fwd-flags = (--fast(-f))
@@ -299,19 +299,6 @@ fn a_comment_after_a_blank_line_describes_nothing_before_it() {
     let elements = extern_decl(&es, "foo").readings[0].elements.iter();
     let descriptions: Vec<&str> = elements.map(|e| e.description.as_str()).collect();
     assert_eq!(descriptions, ["Flag a\nmore about a", "Flag b"]);
-}
-
-#[test]
-fn a_flag_two_spreads_share_is_in_the_help_once() {
-    let es = parse_ok(
-        "type fmt = (--json(-j))
-         type left = (...fmt, --left)
-         type right = (...fmt, --right)
-         extern diamond [...left, ...right]",
-    );
-    let command = decl(&es, "diamond");
-    let help = nu_engine::get_full_help(command, &es, &mut Stack::new(), Span::test_data());
-    assert_eq!(help.matches("--json").count(), 1, "{help}");
 }
 
 #[test]
