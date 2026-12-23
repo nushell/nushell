@@ -326,7 +326,7 @@ fn suggestions_of(
     buffer: &str,
     cursor_position: usize,
 ) -> Vec<SemanticSuggestion> {
-    let mut working_set = StateWorkingSet::new(completer.engine_state);
+    let mut working_set = StateWorkingSet::for_editing(completer.engine_state);
     let buffer_bytes = buffer.as_bytes();
     let file_id = working_set.add_file("completer", buffer_bytes);
     let file_span = working_set.get_span_for_file(file_id);

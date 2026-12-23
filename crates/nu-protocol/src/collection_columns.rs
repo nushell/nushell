@@ -7,8 +7,8 @@ use crate::SyntaxShape;
 
 /// Very basic ordered mapping, essentially a list of pairs.
 ///
-/// Handles logic common to [`SyntaxShape::Record`], [`SyntaxShape::Table`], [`Type::Record`],
-/// [`Type::Table`], and possibly any other ordered mapping.
+/// Handles logic common to [`SyntaxShape::Record`], [`SyntaxShape::Table`], [`Type::Record`](crate::Type::Record),
+/// [`Type::Table`](crate::Type::Table), and possibly any other ordered mapping.
 ///
 /// Implements [`Display`] for `T: Display`:
 /// ```rust
@@ -20,7 +20,7 @@ use crate::SyntaxShape;
 /// assert_eq!(cols.to_string(), "<a: 1, b: 2>");
 /// ```
 ///
-/// Type widening (union) for [`Type`]:
+/// Type widening (union) for [`Type`](crate::Type):
 /// ```rust
 /// # use nu_protocol::{CollectionColumns, Type, TypeSet};
 /// let foo = CollectionColumns::from(vec![

@@ -82,7 +82,7 @@ impl LanguageServer {
         drop(docs);
 
         let engine_state = self.new_engine_state(Some(path_uri));
-        let mut working_set = StateWorkingSet::new(&engine_state);
+        let mut working_set = StateWorkingSet::for_editing(&engine_state);
 
         // NOTE: in case the cursor is at the end of the call expression
         let need_placeholder = file_text[..location]

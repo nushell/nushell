@@ -386,7 +386,7 @@ fn ask_completer(
 
 /// What a parse of `line` that loads no modules says of whether it can be run in `cwd`.
 fn inspect_candidate(engine_state: &EngineState, line: &str, cwd: &Path) -> Verdict {
-    let mut working_set = StateWorkingSet::new(engine_state);
+    let mut working_set = StateWorkingSet::for_editing(engine_state);
     working_set.skip_module_load = true;
     let offset = working_set.next_span_start();
     let block = parse(&mut working_set, None, line.as_bytes(), false);

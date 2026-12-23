@@ -122,7 +122,7 @@ fn read_text(
             trace.note(reason);
         }
     };
-    let mut ws = StateWorkingSet::new(engine_state);
+    let mut ws = StateWorkingSet::for_editing(engine_state);
     let block = nu_parser::parse(&mut ws, None, text.as_bytes(), false);
     if !ws.parse_errors.is_empty() || !ws.compile_errors.is_empty() {
         note("it does not parse on its own".into());

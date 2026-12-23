@@ -485,7 +485,7 @@ impl LanguageServer {
         self.send_progress_begin(token.clone(), message)?;
 
         std::thread::spawn(move || -> Result<()> {
-            let mut working_set = StateWorkingSet::new(&engine_state);
+            let mut working_set = StateWorkingSet::for_editing(&engine_state);
             let mut scripts: HashSet<_> = match find_nu_scripts_in_folder(&workspace_uri) {
                 Ok(it) => it,
                 Err(_) => {

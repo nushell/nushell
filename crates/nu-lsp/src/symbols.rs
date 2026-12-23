@@ -189,7 +189,7 @@ impl SymbolCache {
     /// Update the symbols of given uri if marked as dirty
     pub fn update(&mut self, uri: &Uri, engine_state: &EngineState, docs: &TextDocuments) {
         if *self.dirty_flags.get(uri).unwrap_or(&true) {
-            let mut working_set = StateWorkingSet::new(engine_state);
+            let mut working_set = StateWorkingSet::for_editing(engine_state);
             let content = docs
                 .get_document_content(uri, None)
                 .expect("Failed to get_document_content!")
@@ -458,6 +458,28 @@ mod tests {
         update_symbol_uri(&mut expected, &script);
 
         assert_json_eq!(result_from_message(resp), expected);
+    }
+
+    /// Nobody writes to the pipe, so reading it would block the server forever.
+    #[cfg(unix)]
+    #[test]
+    fn document_symbol_does_not_read_a_sourced_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let status = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(status.unwrap().success());
+        let code = format!("source '{}'\ndef foo [] {{ 1 }}", pipe.display());
+        std::fs::write(dir.path().join("sym.nu"), code).unwrap();
+        std::fs::write(dir.path().join("other.nu"), "").unwrap();
+
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let script = path_to_uri(dir.path().join("sym.nu"));
+        open_unchecked(&client_connection, script.clone());
+        // Opening another document drops what the server cached for the first one.
+        open_unchecked(&client_connection, path_to_uri(dir.path().join("other.nu")));
+
+        let resp = send_document_symbol_request(&client_connection, script);
+        assert_eq!(result_from_message(resp)[0]["name"], "foo");
     }
 
     #[rstest]

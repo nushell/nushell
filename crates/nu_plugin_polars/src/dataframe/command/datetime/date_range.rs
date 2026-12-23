@@ -95,12 +95,12 @@ impl PluginCommand for DateRange {
             },
             Example {
                 description: "Create a date range per group from the min and max of a date column",
-                example: r#"[[date key]; [2024-01-01 one] [2024-01-02 one] [2024-01-01 two] [2024-01-03 two]]
+                example: "[[date key]; [2024-01-01 one] [2024-01-02 one] [2024-01-01 two] [2024-01-03 two]]
     | polars into-lazy
     | polars group-by key
     | polars agg (polars date-range --start (polars col date | polars min) --end (polars col date | polars max) --interval 1d | polars as date_range)
     | polars collect
-    | polars sort-by key"#,
+    | polars sort-by key",
                 result: Some(
                     NuDataFrame::new(
                         false,
