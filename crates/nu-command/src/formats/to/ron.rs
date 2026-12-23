@@ -17,7 +17,8 @@ impl Command for ToRon {
     }
 
     fn description(&self) -> &str {
-        "Emit text in Rusty Object Notation (RON) format."
+        "Convert a Nushell value to Rusty Object Notation (RON). \
+        Records are serialized as RON maps."
     }
 
     fn run(
