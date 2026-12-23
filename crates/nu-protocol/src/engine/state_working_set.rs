@@ -158,16 +158,7 @@ impl CustomTypeNames {
     fn add_shape(&mut self, shape: &SyntaxShape) {
         match shape {
             SyntaxShape::Custom(name) => self.add_name(name),
-            SyntaxShape::List(item)
-            | SyntaxShape::Keyword(_, item)
-            | SyntaxShape::WithCompletion(item, _) => self.add_shape(item),
-            SyntaxShape::OneOf(shapes) | SyntaxShape::Closure(Some(shapes)) => {
-                shapes.iter().for_each(|shape| self.add_shape(shape))
-            }
-            SyntaxShape::Record(columns) | SyntaxShape::Table(columns) => {
-                columns.iter().for_each(|(_, shape)| self.add_shape(shape))
-            }
-            _ => {}
+            _ => shape.visit_children(|child| self.add_shape(child)),
         }
     }
 
