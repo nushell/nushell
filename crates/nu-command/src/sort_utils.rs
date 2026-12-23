@@ -26,56 +26,78 @@ pub enum Comparator {
 /// However, this is not always the case. For example, ints and floats will be grouped together since
 /// `Value`'s `PartialOrd` defines a non-decreasing ordering between non-decreasing integers and floats.
 pub fn sort(vec: &mut [Value], insensitive: bool, natural: bool) -> Result<(), ShellError> {
-    let keys = vec.iter().map(Cow::Borrowed).collect();
-    let order = sorted_order(keys, insensitive, natural, |_, _| Ok(Ordering::Equal))?;
-    reorder(vec, &order);
-    Ok(())
+    let no_ties = |_, _| Ok(Ordering::Equal);
+    if let Some(order) = typed_order(vec.iter(), insensitive, natural, no_ties)? {
+        reorder(vec, &order);
+        return Ok(());
+    }
+
+    // allow the comparator function to indicate error
+    // by mutating this option captured by the closure,
+    // since sort_by closure must be infallible
+    let mut compare_err: Option<ShellError> = None;
+
+    vec.sort_by(|a, b| {
+        // we've already hit an error, bail out now
+        if compare_err.is_some() {
+            return Ordering::Equal;
+        }
+
+        compare_values(a, b, insensitive, natural).unwrap_or_else(|err| {
+            compare_err.get_or_insert(err);
+            Ordering::Equal
+        })
+    });
+
+    if let Some(err) = compare_err {
+        Err(err)
+    } else {
+        Ok(())
+    }
 }
 
-/// The positions of `keys` in sorted order. `then` compares two positions with equal keys.
+/// The positions of `keys` in sorted order if they are all ints, all floats or all strings, or
+/// `None` if not. `then` compares two positions with equal keys.
 ///
-/// Keys of the same basic type are sorted as that type, next to their positions. That's much faster
-/// than looking at the `Value`s in each comparison.
-fn sorted_order(
-    keys: Vec<Cow<Value>>,
+/// The keys are sorted as that type, next to their positions. That's much faster than looking at
+/// the `Value`s in each comparison.
+fn typed_order<'a>(
+    keys: impl Iterator<Item = &'a Value> + Clone,
     insensitive: bool,
     natural: bool,
     then: impl FnMut(usize, usize) -> Result<Ordering, ShellError>,
-) -> Result<Vec<usize>, ShellError> {
-    if let Some(keys) = keys_of_type(&keys, |key| match key {
+) -> Result<Option<Vec<usize>>, ShellError> {
+    // Collecting stops at the first key of another type.
+    let ints = keys.clone().map(|key| match key {
         Value::Int { val, .. } if !natural => Some(*val),
         _ => None,
-    }) {
-        order_by(keys, |a, b| Ok(a.cmp(b)), then)
-    } else if let Some(keys) = keys_of_type(&keys, |key| match key {
+    });
+    if let Some(keys) = ints.collect::<Option<Vec<_>>>() {
+        return order_by(keys, |a, b| Ok(a.cmp(b)), then).map(Some);
+    }
+
+    let floats = keys.clone().map(|key| match key {
         Value::Float { val, .. } if !natural => Some(*val),
         _ => None,
-    }) {
-        order_by(keys, |a, b| Ok(a.total_cmp(b)), then)
-    } else if let Some(keys) = keys_of_type(&keys, |key| match key {
+    });
+    if let Some(keys) = floats.collect::<Option<Vec<_>>>() {
+        return order_by(keys, |a, b| Ok(a.total_cmp(b)), then).map(Some);
+    }
+
+    let strings = keys.map(|key| match key {
         Value::String { val, .. } | Value::Glob { val, .. } if insensitive => {
             Some(Cow::Owned(val.to_folded_case()))
         }
         Value::String { val, .. } | Value::Glob { val, .. } => Some(Cow::Borrowed(val.as_str())),
         _ => None,
-    }) {
+    });
+    if let Some(keys) = strings.collect::<Option<Vec<_>>>() {
         // The case is folded already.
-        order_by(keys, |a, b| Ok(compare_strings(a, b, false, natural)), then)
-    } else {
-        order_by(
-            keys,
-            |a, b| compare_values(a, b, insensitive, natural),
-            then,
-        )
+        let compare = |a: &Cow<str>, b: &Cow<str>| Ok(compare_strings(a, b, false, natural));
+        return order_by(keys, compare, then).map(Some);
     }
-}
 
-/// Convert all keys with `convert`, or none if it returns `None` for one of them.
-fn keys_of_type<'a, T>(
-    keys: &'a [Cow<Value>],
-    convert: impl Fn(&'a Value) -> Option<T>,
-) -> Option<Vec<T>> {
-    keys.iter().map(|key| convert(key)).collect()
+    Ok(None)
 }
 
 /// The positions of `keys` in the order given by `compare`, then by `then` for equal keys.
@@ -160,7 +182,7 @@ pub fn sort_by(
         })
         .collect();
 
-    let compare_rest = |a: usize, b: usize| {
+    let mut compare_rest = |a: usize, b: usize| {
         compare_by(
             (a, &vec[a]),
             (b, &vec[b]),
@@ -171,7 +193,17 @@ pub fn sort_by(
         )
     };
     let order = match first_keys {
-        Some(keys) => sorted_order(keys, insensitive, natural, compare_rest)?,
+        Some(keys) => {
+            let values = keys.iter().map(Cow::as_ref);
+            match typed_order(values, insensitive, natural, &mut compare_rest)? {
+                Some(order) => order,
+                None => order_by(
+                    keys,
+                    |a, b| compare_values(a, b, insensitive, natural),
+                    compare_rest,
+                )?,
+            }
+        }
         None => order_by(
             vec![(); vec.len()],
             |(), ()| Ok(Ordering::Equal),
@@ -191,6 +223,7 @@ enum SortKey<'a> {
     Custom(&'a mut ClosureEval),
 }
 
+/// Where [`SortKey::Keys`] gets each item's key: a cell path to follow or a key closure to run.
 enum KeySource<'a> {
     CellPath(&'a CellPath),
     Closure(&'a mut ClosureEval),
