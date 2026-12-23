@@ -273,9 +273,10 @@ pub enum Instruction {
         cell_path: RegId,
         new_value: RegId,
     },
-    /// Apply a compound assignment like `$x ++= [1]` or `$x.field ++= [1]` directly to a variable in
-    /// the stack. Combines LoadVariable + BinaryOp + StoreVariable, and appends to a list, string or binary in place
-    /// instead of copying it. The variable must be mutable.
+    /// Apply a compound assignment like `$x ++= [1]` or `$x.field ++= [1]` directly to a variable
+    /// in the stack. Combines LoadVariable + BinaryOp + StoreVariable, or LoadVariable +
+    /// FollowCellPath + BinaryOp + UpdateVarCellPath for a field, and appends to a list, string or
+    /// binary in place instead of copying it. The variable must be mutable.
     UpdateVarBinaryOp {
         update: Box<VarBinaryOp>,
         rhs: RegId,
