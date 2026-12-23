@@ -111,10 +111,10 @@ impl PluginCommand for Unique {
             },
             Example {
                 description: "Returns unique values in a subset of lazyframe columns",
-                example: r#"[[a b c]; [1 2 1] [2 2 2] [3 2 1]]
+                example: "[[a b c]; [1 2 1] [2 2 2] [3 2 1]]
     | polars into-lazy
     | polars unique --subset [b c] --last
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
@@ -140,10 +140,10 @@ impl PluginCommand for Unique {
             },
             Example {
                 description: "Returns unique values in a subset of lazyframe columns",
-                example: r#"[[a]; [2] [1] [2]]
+                example: "[[a]; [2] [1] [2]]
     | polars into-lazy
     | polars select (polars col a | polars unique)
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![Column::new(
@@ -159,10 +159,10 @@ impl PluginCommand for Unique {
             },
             Example {
                 description: "Returns unique values in a subset of lazyframe columns",
-                example: r#"[[a]; [2] [1] [2]]
+                example: "[[a]; [2] [1] [2]]
     | polars into-lazy
     | polars select (polars col a | polars unique --maintain-order)
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![Column::new(

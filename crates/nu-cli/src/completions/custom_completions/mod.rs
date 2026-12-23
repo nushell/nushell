@@ -33,7 +33,7 @@ thread_local! {
 
 /// Whether the current thread is evaluating a completion source, or the status line's const
 /// preview. The main panic hook uses this to avoid printing a panic that completion already
-/// converted into a `ShellError`, or that the preview drops, and [`flush_completion_warnings`]
+/// converted into a `ShellError`, or that the preview drops, and `flush_completion_warnings`
 /// to hold its output while a menu may be drawing.
 pub fn completion_source_is_active() -> bool {
     COMPLETION_SOURCE_ACTIVE.with(std::cell::Cell::get)

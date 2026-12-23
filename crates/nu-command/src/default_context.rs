@@ -556,6 +556,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             JobSend,
             JobRecv,
             JobFlush,
+            JobWait,
         }
 
         #[cfg(all(unix, feature = "os"))]

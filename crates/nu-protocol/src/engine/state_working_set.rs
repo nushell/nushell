@@ -46,8 +46,14 @@ pub struct StateWorkingSet<'a> {
     /// Set when [`skip_module_load`](Self::skip_module_load) left a module
     /// unloaded, so what it would have imported is missing from the parse.
     pub skipped_module_load: bool,
+    /// When true, files that aren't regular files, like `/dev/stdin` or a named pipe, are not
+    /// read. Reading one can block or never end, and takes its input away from whoever runs the
+    /// code. Set by [`for_editing`](Self::for_editing).
+    pub skip_special_files: bool,
     pub parse_errors: Vec<ParseError>,
     pub parse_warnings: Vec<ParseWarning>,
+    /// Maps an imported or sourced file's covered span to the root file's import span.
+    imported_file_spans: Vec<(Span, Span)>,
     /// Suspended importers and names already warned about in each file module.
     importer_scopes: Vec<ImporterScope>,
     pub compile_errors: Vec<CompileError>,
@@ -189,8 +195,10 @@ impl<'a> StateWorkingSet<'a> {
             search_predecls: true,
             skip_module_load: false,
             skipped_module_load: false,
+            skip_special_files: false,
             parse_errors: vec![],
             parse_warnings: vec![],
+            imported_file_spans: vec![],
             importer_scopes: vec![],
             compile_errors: vec![],
             lex_once: true,
@@ -205,6 +213,25 @@ impl<'a> StateWorkingSet<'a> {
         }
     }
 
+    /// A working set for parsing code that is being edited or displayed, not run: highlighting,
+    /// validation, completion and the language server.
+    pub fn for_editing(permanent_state: &'a EngineState) -> Self {
+        Self {
+            skip_special_files: true,
+            ..Self::new(permanent_state)
+        }
+    }
+
+    /// Whether [`skip_special_files`](Self::skip_special_files) keeps `path` from being read.
+    pub fn skips_file(&self, path: &Path) -> bool {
+        self.skip_special_files
+            && match std::fs::metadata(path) {
+                Ok(metadata) => !metadata.is_file() && !metadata.is_dir(),
+                // Windows has no metadata for devices like `CON`.
+                Err(_) => true,
+            }
+    }
+
     pub fn permanent(&self) -> &EngineState {
         self.permanent_state
     }
@@ -215,6 +242,26 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn warning(&mut self, parse_warning: ParseWarning) {
         self.parse_warnings.push(parse_warning)
+    }
+
+    /// Records the root file's active import span for `file_span`, if an import chain is active.
+    pub fn record_file_import_span(&mut self, file_span: Span) {
+        if let Some(import_span) = self.files.root_import_span()
+            && !self
+                .imported_file_spans
+                .iter()
+                .any(|(existing, _)| *existing == file_span)
+        {
+            self.imported_file_spans.push((file_span, import_span));
+        }
+    }
+
+    /// Returns the root file's import span that brought in the file containing `span`, if any.
+    pub fn import_span_for(&self, span: Span) -> Option<Span> {
+        self.imported_file_spans
+            .iter()
+            .find(|(file_span, _)| file_span.contains_span(span))
+            .map(|(_, import_span)| *import_span)
     }
 
     pub fn num_files(&self) -> usize {
@@ -738,10 +785,16 @@ impl<'a> StateWorkingSet<'a> {
     #[must_use]
     pub fn add_file(&mut self, filename: &str, contents: &[u8]) -> FileId {
         // First, look for the file to see if we already have it
-        for (idx, cached_file) in self.files().enumerate() {
-            if &*cached_file.name == filename && &*cached_file.content == contents {
-                return FileId::new(idx);
-            }
+        let existing = self
+            .files()
+            .enumerate()
+            .find(|(_, cached_file)| {
+                &*cached_file.name == filename && &*cached_file.content == contents
+            })
+            .map(|(idx, cached_file)| (FileId::new(idx), cached_file.covered_span));
+        if let Some((file_id, covered_span)) = existing {
+            self.record_file_import_span(covered_span);
+            return file_id;
         }
 
         let next_span_start = self.next_span_start();
@@ -754,6 +807,7 @@ impl<'a> StateWorkingSet<'a> {
             content: contents.into(),
             covered_span,
         });
+        self.record_file_import_span(covered_span);
 
         FileId::new(self.num_files() - 1)
     }
@@ -2202,6 +2256,8 @@ struct StackedFile {
     /// What the file is told apart from the other files on the stack by, or `None` for a file
     /// put there by [`FileStack::with_file`] that hasn't been compared with another one yet.
     identity: Option<FileIdentity>,
+    /// Span in the importing file that pushed this entry (`Span::unknown()` for the root file).
+    import_span: Span,
 }
 
 impl StackedFile {
@@ -2271,7 +2327,7 @@ impl FileIdentity {
 /// Attempting to add files that are already in the stack (circular import) results in an error.
 ///
 /// Files on disk are recognized however the path to their directory was spelled, through `..`
-/// or symlinks (see [`FileIdentity`]). Virtual files are compared by their path as given.
+/// or symlinks (see `FileIdentity`). Virtual files are compared by their path as given.
 #[derive(Debug, Default)]
 pub struct FileStack(Vec<StackedFile>);
 
@@ -2293,6 +2349,7 @@ impl FileStack {
         Self(vec![StackedFile {
             path,
             identity: None,
+            import_span: Span::unknown(),
         }])
     }
 
@@ -2337,8 +2394,17 @@ impl FileStack {
         self.0.push(StackedFile {
             path,
             identity: Some(identity),
+            import_span: span,
         });
         Ok(())
+    }
+
+    /// Returns the span in the root file that initiated the active import chain, if any.
+    fn root_import_span(&self) -> Option<Span> {
+        self.0
+            .iter()
+            .map(|file| file.import_span)
+            .find(|span| *span != Span::unknown())
     }
 
     /// Removes a file from the stack and returns its path, or None if the stack is empty.

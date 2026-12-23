@@ -39,7 +39,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             A version of repeater that can output binary data, even null bytes
 
             Usage: repeat_bytes [BYTES_HEX COUNT]...
@@ -49,7 +49,7 @@ impl Args {
 
             Options:
               -h, --help            Show this help text
-        "#};
+        "};
     }
 }
 

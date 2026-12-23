@@ -22,14 +22,14 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Prints the number of bytes received on stdin
 
             Usage: input_bytes_length
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

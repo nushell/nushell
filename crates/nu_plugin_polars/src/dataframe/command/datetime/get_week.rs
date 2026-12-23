@@ -55,9 +55,9 @@ impl PluginCommand for GetWeek {
         vec![
             Example {
                 description: "Returns week from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars get-week"#,
+    $df | polars get-week",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[32i8, 32]),
@@ -69,9 +69,9 @@ impl PluginCommand for GetWeek {
             },
             Example {
                 description: "Returns week from a date in an expression",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars select (polars col 0 | polars get-week)"#,
+    $df | polars select (polars col 0 | polars get-week)",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[32i8, 32]),
