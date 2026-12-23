@@ -136,14 +136,15 @@ fn compound_assign_compiles_to_update_var_binary_op() -> Result {
         def __compound_assign_ir [] {
             mut list = []
             mut text = ''
-            for i in 1..3 { $list ++= [$i]; $text += 'x' }
+            mut rec = {a: []}
+            for i in 1..3 { $list ++= [$i]; $text += 'x'; $rec.a ++= [$i] }
             $list
         }
         view ir __compound_assign_ir
     ";
 
     let ir: String = test().run(code)?;
-    assert_eq!(ir.matches("update-var-binary-op").count(), 2, "{ir}");
+    assert_eq!(ir.matches("update-var-binary-op").count(), 3, "{ir}");
     assert!(!ir.contains(" binary-op"), "{ir}");
     Ok(())
 }
@@ -179,6 +180,27 @@ fn compound_assign_leaves_copies_alone() -> Result {
     test()
         .run(code)
         .expect_value_eq("[[1, 2], [1, 2, 3, 1, 2, 3]]")
+}
+
+/// `$x.field ++= …` appends in place as well, and falls back for anything but one existing value.
+#[rstest]
+#[case::nested("{a: [{b: [1]}]}", "$x.a.0.b ++= [2]", "{a: [[b]; [[1, 2]]]}")]
+#[case::string("{a: x}", "$x.a += 'y'", "{a: xy}")]
+#[case::number("{a: 1}", "$x.a += 2", "{a: 3}")]
+#[case::case_insensitive("{Foo: [1]}", "$x.foo! ++= [2]", "{Foo: [1, 2]}")]
+#[case::missing_field("{a: 1}", "try { $x.b ++= [2] }", "{a: 1}")]
+#[case::copy("{a: [1]}", "let y = $x; $x.a ++= [2]; $x = $y", "{a: [1]}")]
+#[case::inner_assign("{a: [1]}", "$x.a ++= ($x.a = [5]; [2])", "{a: [1, 2]}")]
+#[case::same_field("{a: [1]}", "$x.a ++= $x.a", "{a: [1, 1]}")]
+#[nu_test_support::test]
+fn compound_assign_field(
+    #[case] start: &str,
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    test()
+        .run(format!("mut x = {start}; {code}; $x | to nuon"))
+        .expect_value_eq(expected)
 }
 
 /// The left side is the value from before anything on the right side is evaluated.
@@ -219,6 +241,9 @@ fn compound_assign_checks_type() -> Result {
     tester.run::<()>("mut a: list<int> = [1]; $a ++= ('[2]' | from json)")?;
     tester
         .run("mut a: oneof<list<int>, list<string>> = [1]; $a ++= ['x']")
+        .expect_error_code_eq("nu::shell::type_mismatch")?;
+    tester
+        .run("mut a: record<b: list<int>> = {b: [1]}; $a.b ++= ('[\"x\"]' | from json)")
         .expect_error_code_eq("nu::shell::type_mismatch")?;
     tester
         .run("mut a: list<int> = [1]; $a ++= ('[\"x\"]' | from json)")

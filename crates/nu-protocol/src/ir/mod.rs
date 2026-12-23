@@ -1,6 +1,6 @@
 use crate::{
     BlockId, DeclId, Filesize, RegId, ShellError, Span, Spanned, Value, VarId,
-    ast::{CellPath, Operator, Pattern, RangeInclusion},
+    ast::{CellPath, Operator, PathMember, Pattern, RangeInclusion},
     engine::{EngineState, ScopeBindings},
 };
 use serde::{Deserialize, Serialize};
@@ -273,8 +273,8 @@ pub enum Instruction {
         cell_path: RegId,
         new_value: RegId,
     },
-    /// Apply a compound assignment like `$x ++= [1]` directly to a variable in the stack. Combines
-    /// LoadVariable + BinaryOp + StoreVariable, and appends to a list, string or binary in place
+    /// Apply a compound assignment like `$x ++= [1]` or `$x.field ++= [1]` directly to a variable in
+    /// the stack. Combines LoadVariable + BinaryOp + StoreVariable, and appends to a list, string or binary in place
     /// instead of copying it. The variable must be mutable.
     UpdateVarBinaryOp {
         update: Box<VarBinaryOp>,
@@ -514,6 +514,8 @@ const _: () = assert!(std::mem::size_of::<Instruction>() <= 24);
 pub struct VarBinaryOp {
     pub var_id: VarId,
     pub var_span: Span,
+    /// The path to update in the variable, for `$x.field ++= …`. Empty for `$x ++= …`.
+    pub path: Vec<PathMember>,
     /// The operator to apply, not the assignment: `++` for `++=`
     pub op: Spanned<Operator>,
 }
