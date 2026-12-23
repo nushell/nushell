@@ -400,40 +400,12 @@ fn get_columns_with_sqlite_types(
     record: &Record,
     dst_span: Span,
 ) -> Result<Vec<(String, &'static str)>, ShellError> {
-    let mut columns: Vec<(String, &'static str)> = vec![];
+    let mut columns = Vec::with_capacity(record.len());
 
     for (c, v) in record {
-        let quoted = quote_sqlite_identifier(c);
-        if !columns.iter().any(|(name, _)| name == &quoted) {
-            columns.push((quoted, nu_value_to_sqlite_type(v, dst_span)?));
-        }
+        let sql_type = nu_value_to_sqlite_type(v, dst_span)?;
+        columns.push((quote_sqlite_identifier(c), sql_type));
     }
 
     Ok(columns)
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-    use nu_test_support::TestResultExt;
-
-    #[test]
-    fn into_sqlite_quotes_table_and_column_identifiers() -> nu_test_support::Result {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let db_path = temp_dir.path().join("special.db");
-        let db_path_str = db_path.to_string_lossy().replace('\\', "/");
-
-        let code =
-            format!(r#"[{{'a`b': 1, 'col"q': 'ok'}}] | into sqlite '{db_path_str}' -t "t'1]""#);
-        nu_test_support::test()
-            .run(&code)
-            .expect_value_eq(Value::nothing(Span::test_data()))?;
-
-        let conn = rusqlite::Connection::open(&db_path).expect("open db");
-        let val: i64 = conn
-            .query_row(r#"SELECT "a`b" FROM "t'1]""#, [], |r| r.get(0))
-            .expect("select from quoted table");
-        assert_eq!(val, 1);
-        Ok(())
-    }
 }

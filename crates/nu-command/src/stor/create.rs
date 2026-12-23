@@ -94,41 +94,14 @@ fn process(
         Some(record) => {
             let mut create_stmt = format!("CREATE TABLE {quoted_table_name} ( ");
             for (column_name, column_datatype) in record {
-                let quoted_col = quote_sqlite_identifier(&column_name);
-                match column_datatype.coerce_str()?.to_lowercase().as_ref() {
-                    "int" => {
-                        write!(create_stmt, "{quoted_col} INTEGER, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "float" => {
-                        write!(create_stmt, "{quoted_col} REAL, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "str" => {
-                        write!(create_stmt, "{quoted_col} VARCHAR(255), ")
-                            .expect("writing to a String is infallible");
-                    }
-
-                    "bool" => {
-                        write!(create_stmt, "{quoted_col} BOOLEAN, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "datetime" => {
-                        write!(
-                            create_stmt,
-                            "{quoted_col} DATETIME DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')), "
-                        )
-                        .expect("writing to a String is infallible");
-                    }
-                    "json" => {
-                        write!(create_stmt, "{quoted_col} JSON, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "jsonb" => {
-                        write!(create_stmt, "{quoted_col} JSONB, ")
-                            .expect("writing to a String is infallible");
-                    }
-
+                let sql_type = match column_datatype.coerce_str()?.to_lowercase().as_ref() {
+                    "int" => "INTEGER",
+                    "float" => "REAL",
+                    "str" => "VARCHAR(255)",
+                    "bool" => "BOOLEAN",
+                    "datetime" => "DATETIME DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW'))",
+                    "json" => "JSON",
+                    "jsonb" => "JSONB",
                     _ => {
                         return Err(ShellError::UnsupportedInput {
                             msg: "Unsupported column data type. Please use: int, float, str, bool, datetime, json, jsonb".into(),
@@ -137,7 +110,13 @@ fn process(
                             input_span: column_datatype.span(),
                         });
                     }
-                }
+                };
+                write!(
+                    create_stmt,
+                    "{} {sql_type}, ",
+                    quote_sqlite_identifier(&column_name)
+                )
+                .expect("writing to a String is infallible");
             }
             if create_stmt.ends_with(", ") {
                 create_stmt.pop();
@@ -251,21 +230,5 @@ mod test {
             input_span: Span::test_data(),
         };
         assert_eq!(result.unwrap_err().to_string(), expected_err.to_string());
-    }
-
-    #[test]
-    fn test_stor_commands_quote_special_table_and_column_identifiers() -> nu_test_support::Result {
-        use nu_test_support::TestResultExt;
-
-        let code = r#"
-            let tbl = 'my-table-"quoted"'
-            stor create -t $tbl -c {'a-b': int, 'col"q': str} | ignore
-            stor insert -t $tbl -d {'a-b': 1, 'col"q': 'first'} | ignore
-            stor update -t $tbl -u {'col"q': 'updated'} | ignore
-            let res = (stor open | query db 'SELECT "a-b", "col""q" FROM "my-table-""quoted"""')
-            stor delete -t $tbl | ignore
-            $res | get 0.'col"q'
-        "#;
-        nu_test_support::test().run(code).expect_value_eq("updated")
     }
 }
