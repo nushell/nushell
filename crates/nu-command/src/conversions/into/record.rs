@@ -1,6 +1,7 @@
 use crate::semver::value::SemverValue;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DurationMaxUnit, format_duration_as_timeperiod};
+use std::collections::{HashMap, hash_map::Entry};
 
 #[derive(Clone)]
 pub struct IntoRecord;
@@ -150,6 +151,22 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
             let mut record = Record::new();
             let metadata = input.take_metadata();
 
+            // Remember where each key is, so that a repeated key can be replaced without searching
+            // the whole record for every item.
+            let mut positions: HashMap<String, usize> = HashMap::new();
+            let mut insert = |key: String, val: Value| match positions.entry(key) {
+                Entry::Occupied(position) => {
+                    if let Some((_, old)) = record.get_index_mut(*position.get()) {
+                        *old = val;
+                    }
+                }
+                Entry::Vacant(position) => {
+                    let key = position.key().clone();
+                    position.insert(record.len());
+                    record.push(key, val);
+                }
+            };
+
             enum ExpectedType {
                 Record,
                 Pair,
@@ -164,7 +181,7 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                     {
                         // Don't use .extend() unless that gets changed to check for duplicate keys
                         for (key, val) in val.into_owned() {
-                            record.insert(key, val);
+                            insert(key, val);
                         }
                         expected_type = Some(ExpectedType::Record);
                     }
@@ -174,7 +191,7 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                         if vals.len() == 2 {
                             let mut vals = vals.into_owned();
                             let (val, key) = vals.pop().zip(vals.pop()).expect("length is < 2");
-                            record.insert(key.coerce_into_string()?, val);
+                            insert(key.coerce_into_string()?, val);
                         } else {
                             return Err(ShellError::IncorrectValue {
                                 msg: format!(
