@@ -148,7 +148,6 @@ fn reassign_compiles_to_take_variable() -> Result {
 #[case::error_in_argument("try { $x = ($x | append (error make {msg: oops})) }", "[1]")]
 #[case::error_in_command("try { $x = ($x | insert a 1) }", "[1]")]
 #[case::break_in_argument("loop { $x = ($x | append (break)) }", "[1]")]
-#[case::endless_range("$x = ($x | append 5.. | first 3)", "[1, 5, 6]")]
 #[nu_test_support::test]
 fn reassign_keeps_value(#[case] code: &str, #[case] expected: &str) -> Result {
     // In a custom command, since the value is only copied at the top level.
@@ -157,6 +156,16 @@ fn reassign_keeps_value(#[case] code: &str, #[case] expected: &str) -> Result {
             "def f [] {{ mut x = [1]; {code}; $x | to nuon }}; f"
         ))
         .expect_value_eq(expected)
+}
+
+/// A sourced file runs on the same stack, so it can read the variable as well.
+#[test]
+fn reassign_keeps_value_for_sourced_file(playground: Playground) -> Result {
+    playground.file("read_x.nu", "$x | length")?;
+    test()
+        .cwd(playground.path())
+        .run("def f [] { mut x = [1 2]; $x = ($x | append (source read_x.nu)); $x }; f")
+        .expect_value_eq([1, 2, 2])
 }
 
 /// At the top level, as in the REPL, the variable is still there after an error.

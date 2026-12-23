@@ -1,5 +1,5 @@
 use nu_protocol::{
-    ENV_VARIABLE_ID, IntoSpanned, RegId, Span, Spanned, Value, VarId,
+    ENV_VARIABLE_ID, IntoSpanned, RegId, Span, Spanned, Value,
     ast::{
         Assignment, Boolean, CellPath, Expr, Expression, Math, Operator, PathMember, Pattern,
         Traverse,
@@ -7,10 +7,13 @@ use nu_protocol::{
     engine::StateWorkingSet,
     ir::{Instruction, Literal},
 };
+use std::ops::ControlFlow;
 
 use crate::env::is_automatic_env_var;
 
-use super::{BlockBuilder, CompileError, RedirectModes, compile_expression};
+use super::{
+    BlockBuilder, CompileError, RedirectModes, compile_expression, expression::is_read_at_most_once,
+};
 
 /// Compile a binary operation (arithmetic, comparison, boolean, or assignment).
 ///
@@ -59,7 +62,8 @@ pub(crate) fn compile_binary_op(
                 out_reg,
             )?;
             if let Some(var_id) = lhs.as_bare_var()
-                && is_used_once(working_set, rhs, var_id)
+                && is_read_at_most_once(working_set, var_id, rhs)
+                && !sources_file(working_set, rhs)
             {
                 builder.take_variable_since(start, var_id);
             }
@@ -207,16 +211,16 @@ pub(crate) fn compile_binary_op(
     }
 }
 
-/// Whether `expr` mentions the variable exactly once, including in blocks like `where $it in $x`
-/// that a command runs later.
-fn is_used_once(working_set: &StateWorkingSet, expr: &Expression, var_id: VarId) -> bool {
-    let mut uses = vec![];
-    let find = |expr: &Expression| match expr.expr {
-        Expr::Var(id) if id == var_id => vec![()],
-        _ => vec![],
-    };
-    expr.flat_map(working_set, &find, &mut uses);
-    uses.len() == 1
+/// Whether `expr` runs a file with `source`. That runs on the same stack, so the file can use the
+/// variables here, but its block isn't part of the expression.
+fn sources_file(working_set: &StateWorkingSet, expr: &Expression) -> bool {
+    expr.find_map(working_set, &|expr| match &expr.expr {
+        Expr::Call(call) if call.get_parser_info("block_id").is_some() => {
+            ControlFlow::Break(Some(()))
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_some()
 }
 
 /// The equivalent plain operator to use for an assignment, if any

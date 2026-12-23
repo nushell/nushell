@@ -169,7 +169,8 @@ pub enum Instruction {
     ///
     /// Only used where the variable is always stored again before it's loaded, as in
     /// `$x = ($x | append 1)`. An error in between could still leave the variable empty, so this
-    /// loads a copy if anything could read the variable after an error.
+    /// loads a copy if anything could read the variable after an error. A `scope variables` call
+    /// in the right side, or in a command it calls, still sees `nothing` for the variable.
     TakeVariable { dst: RegId, var_id: VarId },
     /// Store the value of a variable from the `src` register
     StoreVariable { var_id: VarId, src: RegId },
