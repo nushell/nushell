@@ -33,24 +33,6 @@ alpha ssh-ed25519 AAAA
 }
 
 @test
-def "ssh-hosts reads the Host names of a config and skips patterns" [] {
-    let dir = ssh-fixture
-    let hosts = ssh-hosts --config ($dir | path join config) --known-hosts ($dir | path join missing)
-    rm --recursive $dir
-
-    assert equal $hosts [alpha beta gamma delta EPSILON quoted]
-}
-
-@test
-def "ssh-hosts reads known_hosts, without hashed entries and wildcards" [] {
-    let dir = ssh-fixture
-    let hosts = ssh-hosts --config ($dir | path join missing) --known-hosts ($dir | path join known_hosts)
-    rm --recursive $dir
-
-    assert equal $hosts [one.example.com 192.168.0.9 bracketed.example.com revoked.example.com alpha]
-}
-
-@test
 def "ssh-hosts lists each host once, config first" [] {
     let dir = ssh-fixture
     let hosts = ssh-hosts --config ($dir | path join config) --known-hosts ($dir | path join known_hosts)

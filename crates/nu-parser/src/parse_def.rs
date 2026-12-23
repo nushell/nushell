@@ -26,7 +26,7 @@ use nu_protocol::{
     Signature, Span, Spanned, Spreads, SyntaxShape, Type, Value,
     ast::{Argument, AttributeBlock, Call, Expr, Expression, Pipeline},
     category_from_string,
-    engine::{CommandType, Pending, StateWorkingSet},
+    engine::{CommandType, Declared, Pending, StateWorkingSet},
     eval_const::eval_constant,
     shell_error::generic::GenericError,
 };
@@ -121,10 +121,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     };
     let name = name_expr.as_string()?;
     let name = if is_extern {
-        let name = extern_bound_name(&name);
-        // Calls of it are checked once this statement is parsed (see `check_extern_call`).
-        working_set.add_unread_extern(name.as_bytes().to_vec(), Span::concat(spans));
-        name
+        extern_bound_name(&name)
     } else {
         name
     };
@@ -199,21 +196,24 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
 
     // Another `extern` of the same name in the same block is another reading of it, parsed in
     // its turn (see `parse_extern_inner`).
-    if is_extern
-        && let Some(existing) = working_set.find_predecl_in_current_scope(signature.name.as_bytes())
-        && working_set.get_decl(existing).command_type() == CommandType::External
-    {
-        return Some(existing);
+    let existing = working_set
+        .find_predecl_in_current_scope(signature.name.as_bytes())
+        .filter(|&id| {
+            is_extern && working_set.get_decl(id).command_type() == CommandType::External
+        });
+    let decl_id = existing.unwrap_or_else(|| {
+        let decl = signature.predeclare_with_command_type(command_type);
+        if working_set.add_predecl(decl).is_some() {
+            working_set.error(ParseError::DuplicateCommandDef(spans[name_pos]));
+        }
+        // `add_predecl` pushes the command as the last declaration.
+        DeclId::new(working_set.num_decls() - 1)
+    });
+    if is_extern {
+        // Calls of it are checked once this statement is parsed (see `check_extern_call`).
+        working_set.expect(Declared::Extern(decl_id), Span::concat(spans));
     }
-
-    let decl = signature.predeclare_with_command_type(command_type);
-
-    if working_set.add_predecl(decl).is_some() {
-        working_set.error(ParseError::DuplicateCommandDef(spans[name_pos]));
-    }
-
-    // `add_predecl` pushes the command as the last declaration.
-    Some(DeclId::new(working_set.num_decls() - 1))
+    Some(decl_id)
 }
 
 pub fn parse_for(working_set: &mut StateWorkingSet, lite_command: &LiteCommand) -> Expression {
@@ -414,7 +414,7 @@ pub fn parse_extern(
     let parsed = parse_attributed(working_set, lite_command, |working_set, attributes| {
         parse_extern_inner(working_set, attributes, lite_command, module_name)
     });
-    working_set.read_extern(Span::concat(lite_command.command_parts()));
+    working_set.finish_statement(Span::concat(lite_command.command_parts()));
     parsed
 }
 

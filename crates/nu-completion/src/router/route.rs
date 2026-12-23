@@ -328,9 +328,12 @@ pub(crate) fn route<'w>(
             node_views.push(CallView::bare(&route_key, &globals, &global_rules));
         }
 
-        let (mut node_claims_hole, mut best_parent, mut max_reach) = (false, None, scan_from);
+        // Each view of the node with its sections opened and its words read, and which reads the
+        // most options before the word that may name a child.
+        let mut readings: Vec<RouteReading> = Vec::with_capacity(node_views.len());
+        let (mut node_claims_hole, mut furthest, mut max_reach) = (false, 0, scan_from);
         for view in &node_views {
-            let (opened_view, _) = open_sections_with_leading(
+            let (view, opened) = open_sections_with_leading(
                 view,
                 &node.sections,
                 catalog,
@@ -340,7 +343,7 @@ pub(crate) fn route<'w>(
                 hole,
                 &leading,
             );
-            let scan = Scan::of(&opened_view, catalog, words, spreads, scan_from, hole);
+            let scan = Scan::of(&view, catalog, words, spreads, scan_from, hole);
             let reach = scan
                 .events
                 .iter()
@@ -360,10 +363,10 @@ pub(crate) fn route<'w>(
             {
                 node_claims_hole = true;
             }
-            if best_parent.is_none() || reach > max_reach {
-                max_reach = reach;
-                best_parent = Some((opened_view, scan, reach));
+            if reach > max_reach {
+                (furthest, max_reach) = (readings.len(), reach);
             }
+            readings.push(RouteReading { view, opened, scan });
         }
 
         if at_root && let Some(until) = family_repeat_until(catalog, &family) {
@@ -378,9 +381,7 @@ pub(crate) fn route<'w>(
 
         let mut ancestor_scans: Vec<(&CallView, &Scan)> =
             leading.iter().map(|(lv, ls, _)| (lv, ls)).collect();
-        if let Some((ref pv, ref ps, _)) = best_parent {
-            ancestor_scans.push((pv, ps));
-        }
+        ancestor_scans.extend(readings.get(furthest).map(|r| (&r.view, &r.scan)));
         let parent_depth = route_key.len();
 
         if expand
@@ -401,11 +402,11 @@ pub(crate) fn route<'w>(
                 .and_then(|w| node.match_child(w))
                 .filter(|c| child_available(c, parent_depth, words, hole, &ancestor_scans))
         {
-            if let Some((pview, pscan, reach)) = best_parent {
-                root_cwd = root_cwd.or_else(|| call_cwd(&pview, words, &pscan, hole, None));
-                ancestors.extend(given_options_upto(&pview, atoms, &pscan, reach));
-                if scan_from < reach {
-                    leading.push((pview, pscan, scan_from..reach));
+            if let Some(RouteReading { view, scan, .. }) = readings.into_iter().nth(furthest) {
+                root_cwd = root_cwd.or_else(|| call_cwd(&view, words, &scan, hole, None));
+                ancestors.extend(given_options_upto(&view, atoms, &scan, max_reach));
+                if scan_from < max_reach {
+                    leading.push((view, scan, scan_from..max_reach));
                 }
             }
             // Place nearer ancestor globals ahead of farther ones so closer subcommands win short flags.
@@ -453,23 +454,6 @@ pub(crate) fn route<'w>(
             }
         }
 
-        let readings = node_views
-            .into_iter()
-            .map(|view| {
-                let (view, opened) = open_sections_with_leading(
-                    &view,
-                    &node.sections,
-                    catalog,
-                    words,
-                    spreads,
-                    scan_from,
-                    hole,
-                    &leading,
-                );
-                let scan = Scan::of(&view, catalog, words, spreads, scan_from, hole);
-                RouteReading { view, opened, scan }
-            })
-            .collect();
         let mut keyed = Vec::new();
         node.collect_keyed_sections(&route_key, &mut keyed);
         let unexpanded = node.expand.is_some()

@@ -2,10 +2,10 @@
 //! (`-exec ... ;` / `--until` / `--placeholder`) expectations and completion helpers.
 
 use super::{
-    ActiveSlot, Atom, CallHelp, Note, Part, ReadingHelp, Section, SlotSummary, SyntaxOnlyCatalog,
-    TailDelegation, Verdict, argv_of_atoms, command_delegation, push_offer,
+    ActiveSlot, Atom, CallHelp, Note, ReadingHelp, Section, SlotSummary, SyntaxOnlyCatalog,
+    TailDelegation, Verdict, argv_of_atoms, command_delegation,
     route::{Selector, active_positionals, resolve_route, ruled_out},
-    sub_range, tail_delegation, typed_prefix, unquoted_attached_range,
+    tail_delegation, typed_prefix, unquoted_attached_range,
 };
 use crate::{
     call_view::{
@@ -53,7 +53,7 @@ pub(crate) fn body_range(scan: &Scan, slot: usize, hole: usize, len: usize) -> R
     start..(hole..len).find(|&i| !is_body(i)).unwrap_or(len)
 }
 
-fn body_expectations(
+pub(crate) fn body_expectations(
     until: &[String],
     placeholder: Option<&str>,
     body_words: &[Option<&str>],
@@ -91,43 +91,6 @@ pub(crate) fn placeholder_due(
             .skip(1)
             .all(|w| w.is_some_and(|w| w != ph))
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn push_body_terminators(
-    key: Vec<String>,
-    until: &[String],
-    placeholder: Option<&str>,
-    body_words: &[Option<&str>],
-    atom: &Atom<'_>,
-    range: Range<usize>,
-    typed: &str,
-    fits: &dyn Fn(&str, &str) -> bool,
-    sections: &mut Vec<Section>,
-) {
-    let mut tsec = Section::new(
-        key,
-        Part::Terminator,
-        Some(sub_range(atom, range.clone())),
-        Verdict::Offered,
-    );
-    let ph_due = typed.is_empty() && placeholder_due(until, placeholder, body_words);
-    for (word, is_ph) in body_expectations(until, placeholder, body_words) {
-        if (!ph_due || is_ph) && fits(typed, &word) {
-            let (desc, part) = if is_ph {
-                (
-                    (word == "{}").then(|| "matched path placeholder".to_owned()),
-                    Part::Value,
-                )
-            } else {
-                (None, Part::Terminator)
-            };
-            push_offer(&mut tsec, atom, &range, &word, desc, part);
-        }
-    }
-    if !tsec.offers.is_empty() {
-        sections.push(tsec);
-    }
 }
 
 pub(super) fn describe_call(

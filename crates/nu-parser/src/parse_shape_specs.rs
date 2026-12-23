@@ -1479,19 +1479,6 @@ fn is_provider(working_set: &StateWorkingSet, decl_id: DeclId) -> bool {
         })
 }
 
-/// The table `@name` names in `working_set`: a `$const` table, a provider, or a builtin table.
-pub fn table_named(working_set: &StateWorkingSet, name: &str) -> Option<TableRef> {
-    if name.starts_with('$') {
-        let var_id = working_set.find_variable(name.as_bytes())?;
-        let value = working_set.get_constant(var_id).ok()?;
-        return Some(TableRef::Const(Box::new(record_as_table(value.clone()))));
-    }
-    match working_set.find_decl(name.as_bytes()) {
-        Some(decl_id) => Some(TableRef::Provider(decl_id)),
-        None => BuiltinTable::from_name(name.as_bytes()).map(TableRef::Builtin),
-    }
-}
-
 /// Known columns and types of a table source (from provider `-> table<…>` or `const` list).
 pub fn table_columns(
     working_set: &StateWorkingSet,

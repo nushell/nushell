@@ -59,17 +59,6 @@ pub enum At {
     },
 }
 
-impl At {
-    /// The name that the parameter binds which the word is a value of.
-    pub fn parameter(&self) -> Option<&str> {
-        match self {
-            Self::FlagName => None,
-            Self::FlagValue { flag } => Some(flag),
-            Self::Positional { parameter, .. } => parameter.as_deref(),
-        }
-    }
-}
-
 /// The place of a word in a call, as the declaration of the call reads it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Site {
@@ -80,18 +69,6 @@ pub struct Site {
     /// What the words before this one give the parameters of the call, in the order the
     /// parameters are first given.
     pub arguments: Vec<Given>,
-}
-
-impl Site {
-    /// The byte of the line at which what the call gives `parameter` begins, where a word
-    /// before this one is given to it.
-    pub fn start_of(&self, parameter: &str) -> Option<usize> {
-        let given = self
-            .arguments
-            .iter()
-            .find(|given| given.parameter == parameter)?;
-        Some(given.start)
-    }
 }
 
 impl Call<'_, '_> {

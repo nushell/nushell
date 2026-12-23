@@ -176,32 +176,23 @@ impl Call<'_, '_> {
         Span::new(range.start, range.end)
     }
 
-    /// The value the word of `event` gives, as the program gets it. A value attached to an
-    /// option that is spelled at run time (`--x=$y`) can't be checked when parsing.
-    fn value(&self, event: &Event) -> Option<Value<'_>> {
-        let (text, at) = event_value(self.atoms, event)?;
-        let code = matches!(event.kind, Kind::Attached { .. }) && text.starts_with(['$', '(']);
-        (!code).then_some(Value {
-            text,
+    /// The value the word of `event` gives, as the program gets it.
+    fn value(&self, event: &Event) -> Value<'_> {
+        let (text, at) = event_value(self.atoms, event).unzip();
+        // One attached to an option may be spelled at run time too (`--x=$y`).
+        let attached = matches!(event.kind, Kind::Attached { .. });
+        Value {
+            text: text.filter(|text| !attached || !text.starts_with(['$', '('])),
             atom: event.atom,
-            at,
-        })
-    }
-
-    /// The value word `atom` is as a whole.
-    fn word(&self, atom: usize) -> Option<Value<'_>> {
-        Some(Value {
-            text: Cow::Borrowed(self.atoms[atom].text?),
-            atom,
-            at: Some(0),
-        })
+            at: at.flatten(),
+        }
     }
 }
 
-/// A value of a call: what it says, and the byte of its word's text it is written at, where it is
-/// written there as it says.
+/// A value of a call: what it says, unless that is known only at run time, and the byte of its
+/// word's text it is written at, where it is written there as it says.
 struct Value<'a> {
-    text: Cow<'a, str>,
+    text: Option<Cow<'a, str>>,
     atom: usize,
     at: Option<usize>,
 }
@@ -213,32 +204,6 @@ impl Value<'_> {
         match self.at {
             Some(at) => call.source(self.atom, at + range.start..at + range.end),
             None => call.span(self.atom),
-        }
-    }
-}
-
-/// The errors of one reading of a call.
-#[derive(Default)]
-struct Found {
-    errors: Vec<ParseError>,
-    /// Whether a value was too long to read, which is said once.
-    unread: bool,
-}
-
-impl Found {
-    fn push(&mut self, error: ParseError) {
-        self.errors.push(error);
-    }
-
-    /// Say that the value at `span` is more than the call may read: a reading that can't be read
-    /// is none the call is known to fit.
-    fn spent(&mut self, span: Span) {
-        if !std::mem::replace(&mut self.unread, true) {
-            self.push(ParseError::LabeledError(
-                "Argument too long to check".into(),
-                "`extern --strict` reads no more of the call".into(),
-                span,
-            ));
         }
     }
 }
@@ -302,7 +267,7 @@ impl Checker<'_> {
             leading_help || asks_help(call, &reading.view, &reading.scan, |atom| atom < hole)
         };
         let help = route.readings.iter().any(help_in);
-        let mut errors = Found::default();
+        let mut errors = Vec::new();
         // An option written before a subcommand counts toward the rules of the one reached.
         let mut given = Vec::new();
         for (view, scan, range) in &route.leading {
@@ -322,15 +287,15 @@ impl Checker<'_> {
             let (view, scan, help) = (&reading.view, &reading.scan, help_in(reading));
             let within = |atom: usize| atom < hole;
             let mut written: Vec<usize> = given.iter().filter_map(|g| view.option(g)).collect();
-            let mut found = Found::default();
+            let mut found = Vec::new();
             self.options(call, view, scan, within, help, &mut written, &mut found);
             let events: Vec<&Event> = scan.events.iter().filter(|e| within(e.atom)).collect();
             self.positionals(call, view, &events, route.subcommands, &mut found);
             if !help {
                 obligations(call, view, &events, &written, name, &mut found);
             }
-            if found.errors.is_empty() {
-                return errors.errors;
+            if found.is_empty() {
+                return errors;
             }
             // The reading that knows the flags the call writes is the one it meant, and says
             // what else is wrong: a missing value rather than another reading's unknown flag.
@@ -340,24 +305,16 @@ impl Checker<'_> {
                     .count();
                 (unknown, found.len())
             };
-            if best
-                .as_deref()
-                .is_none_or(|prev| fit(&found.errors) < fit(prev))
-            {
-                best = Some(found.errors);
+            if best.as_deref().is_none_or(|prev| fit(&found) < fit(prev)) {
+                best = Some(found);
             }
         }
-        // A call that none of the forms read fits may fit one of those left out.
-        if route.readings.iter().any(|reading| reading.view.cut) {
-            errors.push(ParseError::LabeledError(
-                "Call too complex to check".into(),
-                "`extern --strict` reads no more of the forms its declaration has".into(),
-                name,
-            ));
-            return errors.errors;
+        // A call that none of the forms read fits may fit one of those left out, so it is the
+        // program's to check.
+        if !route.readings.iter().any(|reading| reading.view.cut) {
+            errors.extend(best.unwrap_or_default());
         }
-        errors.errors.extend(best.unwrap_or_default());
-        errors.errors
+        errors
     }
 
     /// The errors of the options of the words `within` keeps, as `view` reads them in `scan`,
@@ -371,7 +328,7 @@ impl Checker<'_> {
         within: impl Fn(usize) -> bool,
         help: bool,
         written: &mut Vec<usize>,
-        found: &mut Found,
+        found: &mut Vec<ParseError>,
     ) {
         for occurrence in &scan.occurrences {
             let at = scan.events[occurrence.option].atom;
@@ -411,32 +368,30 @@ impl Checker<'_> {
         slot: usize,
         span: Span,
         values: &[&Event],
-        found: &mut Found,
+        found: &mut Vec<ParseError>,
     ) {
         let option = &view.options[slot];
         // A word a glued flag reads (`-O2` of `-O<level>`) is read as its spelling; the words
         // after it that it takes are its values.
         let (spelled, values): (Vec<&Event>, Vec<&Event>) = (values.iter().copied())
             .partition(|event| option.is_glued() && matches!(event.kind, Kind::Attached { .. }));
-        if !spelled.is_empty() {
-            for event in spelled {
-                let Some(word) = call.atoms[event.atom]
-                    .text
-                    .filter(|w| !w.starts_with(['$', '(']))
-                else {
-                    continue;
-                };
-                let word = glued_unquoted(word, event.sub.start);
-                let value = Value {
-                    at: matches!(word, Cow::Borrowed(_)).then_some(0),
-                    text: word,
-                    atom: event.atom,
-                };
-                let compiled = Compiled::for_glued(&self.catalog, &option.flag, &view.join_keys);
-                let label = format!("doesn't read as `{}`", option.flag.text());
-                let read = read_mismatches(&self.catalog, &compiled, &value.text, &mut self.work);
-                report(call, &value, read, &label, found);
-            }
+        for event in spelled {
+            let Some(word) = call.atoms[event.atom]
+                .text
+                .filter(|w| !w.starts_with(['$', '(']))
+            else {
+                continue;
+            };
+            let word = glued_unquoted(word, event.sub.start);
+            let compiled = Compiled::for_glued(&self.catalog, &option.flag, &view.join_keys);
+            let label = format!("doesn't read as `{}`", option.flag.text());
+            let read = read_mismatches(&self.catalog, &compiled, &word, &mut self.work);
+            let value = Value {
+                at: matches!(word, Cow::Borrowed(_)).then_some(0),
+                text: Some(word),
+                atom: event.atom,
+            };
+            report(call, &value, read, &label, found);
         }
         let body: Vec<usize> = (values.iter())
             .filter(|event| matches!(event.kind, Kind::Body { .. }))
@@ -451,14 +406,15 @@ impl Checker<'_> {
             }
             return;
         }
+        // `...$list` may be any number of words, and so all that the option lacks.
+        if values.iter().any(|event| event.kind == Kind::Spread) {
+            return;
+        }
         // What lacks a value is said to, rather than not to read as the words it lacks.
         if values.len() < option.arity.least() {
             return found.push(ParseError::MissingFlagParam(option.name.clone(), span));
         }
-        let values: Vec<Value<'_>> = values
-            .iter()
-            .filter_map(|event| call.value(event))
-            .collect();
+        let values: Vec<Value<'_>> = values.iter().map(|event| call.value(event)).collect();
         match (option.word_holes(), option.value_shape()) {
             (Some(holes), _) if !values.is_empty() => {
                 self.words(call, view, holes, &option.name, &values, found)
@@ -480,7 +436,7 @@ impl Checker<'_> {
         view: &CallView,
         events: &[&Event],
         subcommands: bool,
-        found: &mut Found,
+        found: &mut Vec<ParseError>,
     ) {
         // Where a command takes subcommands and no positionals, the first word that names none is
         // an unknown one; the words after it are its own.
@@ -490,13 +446,9 @@ impl Checker<'_> {
             let span = call.span(ev.atom);
             // The words a grammar of their own reads (`find`'s expression) are checked together,
             // from the first of them.
-            let run = |kind: Kind| -> Option<Vec<usize>> {
-                (at == 0 || events[at - 1].kind != kind).then(|| {
-                    (events[at..].iter())
-                        .take_while(|e| e.kind == kind)
-                        .map(|e| e.atom)
-                        .collect()
-                })
+            let run = |kind: Kind| {
+                (at == 0 || events[at - 1].kind != kind)
+                    .then(|| events[at..].iter().take_while(move |e| e.kind == kind))
             };
             match ev.kind {
                 Kind::Tail { slot }
@@ -504,8 +456,7 @@ impl Checker<'_> {
                 {
                     if let Some(run) = run(ev.kind) {
                         let name = &view.positionals[slot].name;
-                        let values: Vec<Value<'_>> =
-                            run.iter().filter_map(|&atom| call.word(atom)).collect();
+                        let values: Vec<Value<'_>> = run.map(|event| call.value(event)).collect();
                         self.words(call, view, holes, name, &values, found);
                     }
                 }
@@ -514,6 +465,7 @@ impl Checker<'_> {
                         && let Some(command) = handed_to(&self.catalog, shape) =>
                 {
                     if let Some(run) = run(ev.kind) {
+                        let run: Vec<usize> = run.map(|event| event.atom).collect();
                         self.argv(call, &command, &run, found);
                     }
                 }
@@ -537,14 +489,10 @@ impl Checker<'_> {
                     found.push(ParseError::ExtraPositional(view.route.join(" "), span));
                 }
                 Kind::Positional { slot: Some(slot) } => {
-                    if let Some(value) = call.value(ev) {
-                        let read = positional_mismatches(
-                            &self.catalog,
-                            view,
-                            slot,
-                            &value.text,
-                            &mut self.work,
-                        );
+                    let value = call.value(ev);
+                    if let Some(text) = &value.text {
+                        let read =
+                            positional_mismatches(&self.catalog, view, slot, text, &mut self.work);
                         let label = sequence_label(&self.catalog, view, slot);
                         report(call, &value, read, &label, found);
                     }
@@ -555,7 +503,8 @@ impl Checker<'_> {
     }
 
     /// The errors of `values`, which `holes` read as a grammar of their own: they must read as
-    /// it, and each word a hole takes as a value of that hole.
+    /// it, and each word a hole takes as a value of that hole. One known only at run time may be
+    /// any word, and `...$list` any number of them, so words with one aren't checked.
     fn words(
         &mut self,
         call: &Call<'_, '_>,
@@ -563,17 +512,20 @@ impl Checker<'_> {
         holes: &[nu_protocol::Hole],
         name: &str,
         values: &[Value<'_>],
-        found: &mut Found,
+        found: &mut Vec<ParseError>,
     ) {
         let (Some(first), Some(last)) = (values.first(), values.last()) else {
             return;
         };
+        if values.iter().any(|value| call.atoms[value.atom].spread) {
+            return;
+        }
         let span = Span::new(call.span(first.atom).start, call.span(last.atom).end);
-        let words: Vec<Option<&str>> = values.iter().map(|value| Some(&*value.text)).collect();
+        let words: Vec<Option<&str>> = values.iter().map(|value| value.text.as_deref()).collect();
         let compiled = Compiled::for_words(&self.catalog, holes, &view.join_keys);
-        let derivation = match compiled.derive_whole(Input::Words(&words), &mut self.work) {
-            Ok(derivation) => derivation,
-            Err(Overflow) => return found.spent(span),
+        // Words that `work` doesn't let be read are left for the program.
+        let Ok(derivation) = compiled.derive_whole(Input::Words(&words), &mut self.work) else {
+            return;
         };
         if !derivation.complete {
             return found.push(ParseError::LabeledError(
@@ -596,7 +548,13 @@ impl Checker<'_> {
     /// The errors of the words of `run`, the call a rest hands to the extern `command`
     /// (`@(argv-of cargo)`), or to the command they name first where `command` is empty: they
     /// are checked as its call is, when it is declared strict.
-    fn argv(&mut self, call: &Call<'_, '_>, command: &str, run: &[usize], found: &mut Found) {
+    fn argv(
+        &mut self,
+        call: &Call<'_, '_>,
+        command: &str,
+        run: &[usize],
+        found: &mut Vec<ParseError>,
+    ) {
         let Some(&first) = run.first() else {
             return;
         };
@@ -605,7 +563,7 @@ impl Checker<'_> {
             .map(|word| Atom::bare(word, at..at))
             .chain(run.iter().map(|&atom| call.atoms[atom].clone()))
             .collect();
-        found.errors.extend(self.line(&atoms, call.depth + 1));
+        found.extend(self.line(&atoms, call.depth + 1));
     }
 
     /// The errors of `value`, given where `shape` is read: a structured word must read as its
@@ -617,8 +575,11 @@ impl Checker<'_> {
         shape: &SyntaxShape,
         name: Option<&str>,
         value: &Value<'_>,
-        found: &mut Found,
+        found: &mut Vec<ParseError>,
     ) {
+        let Some(text) = &value.text else {
+            return;
+        };
         let form = format_shape_label(&self.catalog, shape);
         let label = match name {
             Some(name) => format!("doesn't read as `{name}`: {form}"),
@@ -629,7 +590,7 @@ impl Checker<'_> {
             &view.join_keys,
             shape,
             name,
-            &value.text,
+            text,
             &mut self.work,
         );
         report(call, value, read, &label, found);
@@ -637,17 +598,15 @@ impl Checker<'_> {
 }
 
 /// Report what `read` says of `value`: a word that doesn't read as its sequence as `label` says.
+/// One too long to be read is left for the program.
 fn report(
     call: &Call<'_, '_>,
     value: &Value<'_>,
     read: Result<Vec<(Range<usize>, Mismatch)>, Overflow>,
     label: &str,
-    found: &mut Found,
+    found: &mut Vec<ParseError>,
 ) {
-    let Ok(mismatches) = read else {
-        return found.spent(value.span(call, 0..value.text.len()));
-    };
-    for (range, mismatch) in mismatches {
+    for (range, mismatch) in read.into_iter().flatten() {
         let span = value.span(call, range);
         found.push(match mismatch {
             Mismatch::Literal(literal) => ParseError::LabeledError(
@@ -708,7 +667,7 @@ fn obligations(
     events: &[&Event],
     written: &[usize],
     name: Span,
-    found: &mut Found,
+    found: &mut Vec<ParseError>,
 ) {
     let given: Vec<usize> = (events.iter())
         .filter_map(|e| match e.kind {
