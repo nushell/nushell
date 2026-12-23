@@ -1,6 +1,9 @@
 use nu_protocol::{
-    ENV_VARIABLE_ID, IntoSpanned, RegId, Span, Spanned, Value,
-    ast::{Assignment, Boolean, CellPath, Expr, Expression, Math, Operator, PathMember, Pattern},
+    ENV_VARIABLE_ID, IntoSpanned, RegId, Span, Spanned, Value, VarId,
+    ast::{
+        Assignment, Boolean, CellPath, Expr, Expression, Math, Operator, PathMember, Pattern,
+        Traverse,
+    },
     engine::StateWorkingSet,
     ir::{Instruction, Literal},
 };
@@ -46,6 +49,7 @@ pub(crate) fn compile_binary_op(
             )?;
         } else {
             // Compiling a plain assignment, where the current left-hand side value doesn't matter
+            let start = builder.here();
             compile_expression(
                 working_set,
                 builder,
@@ -54,6 +58,11 @@ pub(crate) fn compile_binary_op(
                 None,
                 out_reg,
             )?;
+            if let Some(var_id) = lhs.as_bare_var()
+                && is_used_once(working_set, rhs, var_id)
+            {
+                builder.take_variable_since(start, var_id);
+            }
         }
 
         compile_assignment(working_set, builder, lhs, op.span, out_reg)?;
@@ -196,6 +205,18 @@ pub(crate) fn compile_binary_op(
 
         Ok(())
     }
+}
+
+/// Whether `expr` mentions the variable exactly once, including in blocks like `where $it in $x`
+/// that a command runs later.
+fn is_used_once(working_set: &StateWorkingSet, expr: &Expression, var_id: VarId) -> bool {
+    let mut uses = vec![];
+    let find = |expr: &Expression| match expr.expr {
+        Expr::Var(id) if id == var_id => vec![()],
+        _ => vec![],
+    };
+    expr.flat_map(working_set, &find, &mut uses);
+    uses.len() == 1
 }
 
 /// The equivalent plain operator to use for an assignment, if any

@@ -775,6 +775,20 @@ fn eval_instruction<D: DebugContext>(
             }
             Ok(Continue)
         }
+        Instruction::TakeVariable { dst, var_id } => {
+            // The variables of a custom command or closure are gone once an error leaves it. At the
+            // top level they can outlive the error (REPL), and so they can inside `try`.
+            let is_lost_on_error =
+                ctx.stack.recursion_count > 0 && ctx.stack.error_handlers.get_base() == 0;
+            let value = match ctx.stack.get_var_mut(*var_id) {
+                Some(value) if is_lost_on_error => {
+                    std::mem::replace(value, Value::nothing(*span)).with_span(*span)
+                }
+                _ => get_var(ctx, *var_id, *span)?,
+            };
+            ctx.put_value(*dst, value);
+            Ok(Continue)
+        }
         Instruction::StoreVariable { var_id, src } => {
             let value = ctx.collect_reg(*src, *span)?;
             // Perform runtime type checking and conversion for variable assignment
