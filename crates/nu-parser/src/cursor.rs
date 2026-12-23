@@ -686,7 +686,7 @@ impl<'a> Analyzer<'a> {
             };
             return self.here(span, Wants::RowCondition { block_id });
         }
-        if matches!(leaf_role, Role::Pipeline { .. } | Role::BlockBody)
+        if matches!(leaf_role, Role::Pipeline { .. })
             && matches!(
                 leaf.expr,
                 Expr::String(_) | Expr::GlobPattern(..) | Expr::Garbage | Expr::Nothing

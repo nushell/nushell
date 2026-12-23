@@ -209,7 +209,8 @@ impl Command for Ls {
     }
 
     fn signature(&self) -> nu_protocol::Signature {
-        Signature::build("ls")
+        let maybe = |ty| Type::one_of([ty, Type::Nothing]);
+        let signature = Signature::build("ls")
             .input_output_types(vec![(Type::Nothing, Type::table())])
             .columns(
                 None,
@@ -220,20 +221,27 @@ impl Command for Ls {
                     ("modified", Type::Date),
                 ],
             )
-            // On Unix. Elsewhere those the platform doesn't have are not there.
+            // Only a symlink has a target.
             .columns(
                 Some("long"),
-                [
-                    ("target", Type::String),
-                    ("readonly", Type::Bool),
-                    ("mode", Type::String),
-                    ("num_links", Type::Int),
-                    ("inode", Type::Int),
-                    ("user", Type::String),
-                    ("group", Type::String),
-                    ("created", Type::Date),
-                    ("accessed", Type::Date),
-                ],
+                [("target", maybe(Type::String)), ("readonly", Type::Bool)],
+            );
+        // A user or group with no name is its id.
+        #[cfg(unix)]
+        let signature = signature.columns(
+            Some("long"),
+            [
+                ("mode", Type::String),
+                ("num_links", Type::Int),
+                ("inode", Type::Int),
+                ("user", Type::one_of([Type::String, Type::Int])),
+                ("group", Type::one_of([Type::String, Type::Int])),
+            ],
+        );
+        signature
+            .columns(
+                Some("long"),
+                [("created", maybe(Type::Date)), ("accessed", maybe(Type::Date))],
             )
             // LsGlobPattern is similar to string, it won't auto-expand
             // and we use it to track if the user input is quoted.
