@@ -662,13 +662,16 @@ mod tests {
                 };
                 // The parser lets nothing read a column that `input_output_types` leaves out.
                 let rows = given.as_list().unwrap_or(std::slice::from_ref(&given));
-                let left_out = signature.columns.is_empty()
-                    && (get_columns(rows).iter())
-                        .any(|given| declared.own_columns().iter().all(|(name, _)| name != given));
-                if left_out || !given.is_subtype_of(&declared) {
+                let mut left_out = get_columns(rows);
+                left_out.retain(|given| {
+                    signature.columns.is_empty()
+                        && declared.own_columns().iter().all(|(name, _)| name != given)
+                });
+                if !left_out.is_empty() || !given.is_subtype_of(&declared) {
                     return Err(ShellError::TypeMismatch {
                         err_message: format!(
-                            "`{call}` gives {}, not the {declared} it declares",
+                            "`{call}` gives {}, not the {declared} it declares, which leaves out \
+                             {left_out:?}",
                             given.get_type()
                         ),
                         span: Span::test_data(),
