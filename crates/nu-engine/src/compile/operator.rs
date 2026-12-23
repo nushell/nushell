@@ -247,6 +247,10 @@ fn updatable_var(
         {
             ControlFlow::Break(Some(()))
         }
+        // `source` runs the file's block on this stack, where it can assign to the variable too
+        Expr::Call(call) if call.get_parser_info("block_id").is_some() => {
+            ControlFlow::Break(Some(()))
+        }
         _ => ControlFlow::Continue(()),
     });
     assigned_in_rhs.is_none().then_some((var_id, lhs.span))

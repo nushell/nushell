@@ -192,6 +192,15 @@ fn compound_assign_uses_value_before_inner_assign(#[case] code: &str) -> Result 
 }
 
 #[test]
+fn compound_assign_uses_value_before_sourced_assign(playground: Playground) -> Result {
+    playground.file("set_x.nu", "$x = 5; 1")?;
+    test()
+        .cwd(playground.path())
+        .run("mut x = 10; $x += (source set_x.nu); $x")
+        .expect_value_eq(11)
+}
+
+#[test]
 fn compound_assign_keeps_value_on_error() -> Result {
     let code = "
         mut a = [1]
