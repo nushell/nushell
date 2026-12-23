@@ -239,7 +239,7 @@ pub fn evaluate_repl(
     }
     let mut first_prompt = Some(FirstPrompt { banner });
 
-    kitty_protocol_healthcheck(engine_state);
+    let mut kitty_supported = None;
 
     // Setup initial engine_state and stack state
     let mut previous_engine_state = engine_state.clone();
@@ -268,6 +268,7 @@ pub fn evaluate_repl(
                 hostname: hostname.as_deref(),
                 is_hostcommand: &mut is_hostcommand,
                 completion_cache: current_completion_cache,
+                kitty_supported: &mut kitty_supported,
                 first_prompt: first_prompt.take(),
             });
 
@@ -388,6 +389,7 @@ struct LoopContext<'a> {
     is_hostcommand: &'a mut bool,
     /// Completion cache carried across prompts (survives the per-prompt completer rebuild).
     completion_cache: NarrowingCache,
+    kitty_supported: &'a mut Option<bool>,
     /// Set for the iteration that draws the first prompt; `None` afterwards.
     first_prompt: Option<FirstPrompt>,
 }
@@ -867,6 +869,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         hostname,
         is_hostcommand,
         completion_cache,
+        kitty_supported,
         first_prompt,
     } = ctx;
 
@@ -885,7 +888,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     );
 
     // From here until `read_line` returns the line editor owns the terminal: the kitty protocol
-    // probe in the builder below does a round trip in raw mode, then `read_line` draws the prompt.
+    // probe below does a round trip in raw mode, then `read_line` draws the prompt.
     // Let any hook-spawned foreground command finish first, then hold background job output.
     engine_state.wait_for_foreground();
     engine_state.job_output.hold();
@@ -921,8 +924,18 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     );
     let parse_cache = highlighter.parse_cache();
     let terminal_taken = TerminalTaken::new(line_editor.terminal_taken_signal());
+    // Reedline's own guard spans the entire read and cannot pause for a completer.
+    // Own the flag stack entry here and probe only once, on the first enabled prompt.
+    let use_kitty = config.use_kitty_protocol
+        && io::stdout().is_terminal()
+        && *kitty_supported.get_or_insert_with(|| {
+            let supported = reedline::kitty_protocol_available();
+            if !supported {
+                warn!("Terminal doesn't support use_kitty_protocol config");
+            }
+            supported
+        });
     line_editor = line_editor
-        .use_kitty_keyboard_enhancement(config.use_kitty_protocol)
         // try to enable bracketed paste
         // It doesn't work on windows system: https://github.com/crossterm-rs/crossterm/issues/737
         .use_bracketed_paste(cfg!(not(target_os = "windows")) && config.bracketed_paste)
@@ -1114,7 +1127,10 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         line_editor.with_external_printer(JobOutputPrinter(Arc::clone(&engine_state.job_output)));
     let interactive_prompt = build_interactive_prompt(engine_state, &mut line_editor);
     engine_state.wait_for_foreground();
-    let input = line_editor.read_line(&interactive_prompt);
+    let input = {
+        let _kitty = terminal_taken.kitty_scope(use_kitty);
+        line_editor.read_line(&interactive_prompt)
+    };
     write_released_job_output(engine_state);
 
     // This lists all of the stack references that we have cleaned up
@@ -1780,22 +1796,6 @@ fn setup_keybindings(engine_state: &EngineState, line_editor: Reedline) -> Reedl
             report_shell_error(None, engine_state, &e);
             line_editor
         }
-    }
-}
-
-///
-/// Make sure that the terminal supports the kitty protocol if the config is asking for it
-///
-/// Warn (in the log) when `use_kitty_protocol` is on but the terminal lacks support.
-///
-/// The probe is a terminal round trip, and reedline runs its own cached probe before enabling
-/// the protocol, so only pay for this one when the warning could actually be seen.
-fn kitty_protocol_healthcheck(engine_state: &EngineState) {
-    if log::log_enabled!(log::Level::Warn)
-        && engine_state.get_config().use_kitty_protocol
-        && !reedline::kitty_protocol_available()
-    {
-        warn!("Terminal doesn't support use_kitty_protocol config");
     }
 }
 
