@@ -7,9 +7,11 @@ use nu_engine::command_prelude::*;
 #[derive(Clone)]
 pub struct ToKdl;
 
+/// Whether `value` still has the shape of `from kdl` output: a list of records, or one node
+/// row. Records with a missing or extra column stay on `nodes` and get its error.
 fn is_node_rows(value: &Value) -> bool {
     match value {
-        Value::List { vals, .. } => vals.iter().all(value_is_node_row),
+        Value::List { vals, .. } => vals.iter().all(|v| matches!(v, Value::Record { .. })),
         _ => value_is_node_row(value),
     }
 }
@@ -72,14 +74,6 @@ impl Command for ToKdl {
         KdlMetadata::clear(&mut metadata);
         let metadata = metadata.with_content_type(Some("application/x-kdl".to_owned()));
 
-        let format_flag = match call.get_flag::<String>(engine_state, stack, "format")? {
-            Some(s) => {
-                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
-                Some(KdlFormat::parse(&s, flag_span)?)
-            }
-            None => None,
-        };
-
         let spec = match call.get_flag::<i64>(engine_state, stack, "spec")? {
             Some(n) => {
                 let flag_span = call.get_flag_span(stack, "spec").unwrap_or(call.head);
@@ -109,15 +103,18 @@ impl Command for ToKdl {
 
         let value = input.into_value(call_span)?;
 
-        let format = match format_flag {
-            Some(fmt) => fmt,
+        let format = match call.get_flag::<String>(engine_state, stack, "format")? {
+            Some(s) => {
+                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
+                KdlFormat::parse(&s, flag_span)?
+            }
             // `from kdl` asks for `nodes`, but a command in between may have changed the shape.
-            None => match &from_meta {
-                Some(m) if !matches!(m.format, KdlFormat::Nodes) || is_node_rows(&value) => {
-                    m.format
-                }
-                _ => KdlFormat::Jik,
-            },
+            None if from_meta.is_some_and(|m| m.format == KdlFormat::Nodes)
+                && is_node_rows(&value) =>
+            {
+                KdlFormat::Nodes
+            }
+            None => KdlFormat::Jik,
         };
 
         let document = match format {
@@ -556,9 +553,16 @@ mod test {
             .run("'a 1; b x=2' | from kdl | group-by name | to kdl --format jik")?;
         assert_eq!(grouped, grouped_jik);
 
-        // Unmodified `from kdl | to kdl` still round-trips through `nodes` format.
-        let roundtrip: String = nu_test_support::test().run("'a 1; b x=2' | from kdl | to kdl")?;
-        assert_eq!(roundtrip, "a 1\nb x=2\n");
+        // Broken/edited node-row tables must stay on `nodes` and keep erroring rather than
+        // silently serializing as JiK.
+        for cmd in [
+            "'a 1; b x=2' | from kdl | append {name: c, args: [3]} | to kdl",
+            "'a 1; b x=2' | from kdl | insert note x | to kdl",
+            "'a 1; b x=2' | from kdl | update args 5 | to kdl",
+        ] {
+            let err: nu_test_support::Result<String> = nu_test_support::test().run(cmd);
+            assert!(err.is_err(), "expected nodes error for: {cmd}");
+        }
 
         // Explicit `--format nodes` still rejects non-node-row values.
         let err: nu_test_support::Result<String> = nu_test_support::test()
