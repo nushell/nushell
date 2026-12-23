@@ -1,6 +1,7 @@
 use crate::formats::dedupe_headers;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, shell_error::generic::GenericError};
+use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Headers;
@@ -141,6 +142,11 @@ fn replace_headers(
     old_headers: &[String],
     new_headers: &[String],
 ) -> Result<Value, ShellError> {
+    let mut header_map: HashMap<&str, &str> = HashMap::with_capacity(old_headers.len());
+    for (old, new) in old_headers.iter().zip(new_headers.iter()) {
+        header_map.entry(old.as_str()).or_insert(new.as_str());
+    }
+
     rows.into_iter()
         .skip(1)
         .map(|value| {
@@ -151,10 +157,9 @@ fn replace_headers(
                         .into_owned()
                         .into_iter()
                         .filter_map(|(col, val)| {
-                            old_headers
-                                .iter()
-                                .position(|c| c == &col)
-                                .map(|i| (new_headers[i].clone(), val))
+                            header_map
+                                .get(col.as_str())
+                                .map(|&new_col| (new_col.to_owned(), val))
                         })
                         .collect(),
                     span,
