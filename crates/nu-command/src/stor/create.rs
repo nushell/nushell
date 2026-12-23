@@ -1,4 +1,4 @@
-use crate::database::{MEMORY_DB, SQLiteDatabase, get_shared_mem_conn};
+use crate::database::{MEMORY_DB, SQLiteDatabase, get_shared_mem_conn, quote_sqlite_identifier};
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
 use rusqlite::Connection;
@@ -89,44 +89,19 @@ fn process(
         });
     }
     let new_table_name = table_name.unwrap_or("table".into());
+    let quoted_table_name = quote_sqlite_identifier(&new_table_name);
     match columns {
         Some(record) => {
-            let mut create_stmt = format!("CREATE TABLE {new_table_name} ( ");
+            let mut create_stmt = format!("CREATE TABLE {quoted_table_name} ( ");
             for (column_name, column_datatype) in record {
-                match column_datatype.coerce_str()?.to_lowercase().as_ref() {
-                    "int" => {
-                        write!(create_stmt, "{column_name} INTEGER, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "float" => {
-                        write!(create_stmt, "{column_name} REAL, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "str" => {
-                        write!(create_stmt, "{column_name} VARCHAR(255), ")
-                            .expect("writing to a String is infallible");
-                    }
-
-                    "bool" => {
-                        write!(create_stmt, "{column_name} BOOLEAN, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "datetime" => {
-                        write!(
-                            create_stmt,
-                            "{column_name} DATETIME DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')), "
-                        )
-                        .expect("writing to a String is infallible");
-                    }
-                    "json" => {
-                        write!(create_stmt, "{column_name} JSON, ")
-                            .expect("writing to a String is infallible");
-                    }
-                    "jsonb" => {
-                        write!(create_stmt, "{column_name} JSONB, ")
-                            .expect("writing to a String is infallible");
-                    }
-
+                let sql_type = match column_datatype.coerce_str()?.to_lowercase().as_ref() {
+                    "int" => "INTEGER",
+                    "float" => "REAL",
+                    "str" => "VARCHAR(255)",
+                    "bool" => "BOOLEAN",
+                    "datetime" => "DATETIME DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW'))",
+                    "json" => "JSON",
+                    "jsonb" => "JSONB",
                     _ => {
                         return Err(ShellError::UnsupportedInput {
                             msg: "Unsupported column data type. Please use: int, float, str, bool, datetime, json, jsonb".into(),
@@ -135,7 +110,13 @@ fn process(
                             input_span: column_datatype.span(),
                         });
                     }
-                }
+                };
+                write!(
+                    create_stmt,
+                    "{} {sql_type}, ",
+                    quote_sqlite_identifier(&column_name)
+                )
+                .expect("writing to a String is infallible");
             }
             if create_stmt.ends_with(", ") {
                 create_stmt.pop();
