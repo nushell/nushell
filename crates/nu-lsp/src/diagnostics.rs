@@ -63,22 +63,16 @@ impl LanguageServer {
                 .and_then(|cached_file| {
                     let path = Path::new(&*cached_file.name);
                     path.is_file().then(|| {
-                        let target_uri = path_to_uri(path);
-                        let range = if let Some(open_doc) = docs.get_document(&target_uri) {
-                            span_to_range(
-                                &diagnostic_span,
-                                open_doc,
-                                cached_file.covered_span.start,
-                            )
-                        } else {
-                            let text = String::from_utf8_lossy(&cached_file.content).into_owned();
-                            let doc = FullTextDocument::new("nu".to_string(), 0, text);
-                            span_to_range(&diagnostic_span, &doc, cached_file.covered_span.start)
-                        };
+                        let text = String::from_utf8_lossy(&cached_file.content).into_owned();
+                        let doc = FullTextDocument::new("nu".to_string(), 0, text);
                         DiagnosticRelatedInformation {
                             location: Location {
-                                uri: target_uri,
-                                range,
+                                uri: path_to_uri(path),
+                                range: span_to_range(
+                                    &diagnostic_span,
+                                    &doc,
+                                    cached_file.covered_span.start,
+                                ),
                             },
                             message: message.clone(),
                         }
@@ -137,15 +131,6 @@ mod tests {
     use assert_json_diff::assert_json_eq;
     use nu_test_support::prelude::*;
     use rstest::rstest;
-    use std::path::PathBuf;
-
-    struct TempDirGuard(PathBuf);
-
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[rstest]
     #[case::file_with_no_issues("pwd.nu", None, serde_json::json!([]))]
@@ -268,17 +253,9 @@ mod tests {
         );
         assert_eq!(related[0]["location"]["range"]["start"]["line"], 5);
 
-        // 3. Circular import `a.nu` -> `b.nu` -> `a.nu`.
-        let cycle_dir =
-            TempDirGuard(std::env::temp_dir().join(format!("nu-lsp-cycle-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&cycle_dir.0);
-        std::fs::create_dir_all(&cycle_dir.0).unwrap();
-        let a_path = cycle_dir.0.join("a.nu");
-        let b_path = cycle_dir.0.join("b.nu");
-        std::fs::write(&a_path, "use b.nu\n").unwrap();
-        std::fs::write(&b_path, "use a.nu\n").unwrap();
+        // 3. Circular import `cycle_a.nu` -> `cycle_b.nu` -> `cycle_a.nu`.
         let (client, _recv) = initialize_language_server(None, None);
-        let a_uri = path_to_uri(&a_path);
+        let a_uri = path_to_uri(FIXTURES.join("lsp/diagnostics/cycle_a.nu"));
         let notification = open_unchecked(&client, a_uri);
         let diagnostics = notification.params["diagnostics"].as_array().unwrap();
         assert_eq!(diagnostics.len(), 1);
@@ -292,7 +269,7 @@ mod tests {
             related[0]["location"]["uri"]
                 .as_str()
                 .unwrap()
-                .ends_with("/b.nu")
+                .ends_with("/cycle_b.nu")
         );
         assert_eq!(related[0]["location"]["range"]["start"]["line"], 0);
     }

@@ -2206,7 +2206,7 @@ impl FileStack {
     }
 
     /// Returns the span in the root file that initiated the active import chain, if any.
-    pub fn root_import_span(&self) -> Option<Span> {
+    fn root_import_span(&self) -> Option<Span> {
         self.0
             .iter()
             .map(|file| file.import_span)
