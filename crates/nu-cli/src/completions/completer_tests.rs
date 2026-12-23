@@ -363,10 +363,11 @@ fn an_answer_is_kept_while_the_shell_is_as_it_was() {
         ),
         (
             "the directory",
-            // A directory that is absolute everywhere: `/` is not on Windows.
+            // A directory `PWD` may be everywhere: `/` is no absolute path on Windows, and the
+            // temporary directory ends in a separator, which `PWD` must not.
             |_, s| {
-                let dir = std::env::temp_dir();
-                s.add_env_var("PWD".into(), Value::test_string(dir.to_string_lossy()))
+                let dir = env!("CARGO_MANIFEST_DIR");
+                s.add_env_var("PWD".into(), Value::test_string(dir))
             },
             "new",
         ),
