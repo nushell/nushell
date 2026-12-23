@@ -40,8 +40,8 @@ impl PluginCommand for CacheGet {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Get a stored object",
-            example: r#"let df = ([[a b];[1 2] [3 4]] | polars into-df);
-    polars store-ls | get key | first | polars store-get $in"#,
+            example: "let df = ([[a b];[1 2] [3 4]] | polars into-df);
+    polars store-ls | get key | first | polars store-get $in",
             result: Some(
                 NuDataFrame::try_from_series_vec(
                     vec![

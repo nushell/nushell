@@ -721,6 +721,17 @@ pub fn command_not_found(
 
     // Making this a closure allows using return inside instead of nesting if-else's
     let help = (|| {
+        // Whitespace like a non-breaking space looks like a normal space, but the parser
+        // doesn't split on it, so it ends up in the command name. Point it out, since the
+        // name in the error otherwise looks the same as what the user meant to type (#19122).
+        // Skip it when a file with that exact name exists, so the not-executable hint below
+        // still applies to it.
+        if !cwd.join(name).is_file()
+            && let Some(hint) = unusual_whitespace_hint(name)
+        {
+            return hint;
+        }
+
         // The command might be from another module. Try to find it.
         // Note that built-in command categories are not modules,
         // hence this won't find `math sqrt` if the user types `sqrt`.
@@ -795,6 +806,32 @@ pub fn command_not_found(
         help,
         span,
     }
+}
+
+/// Returns a hint if `name` contains whitespace other than ASCII whitespace, such as a
+/// non-breaking space (U+00A0) pasted from a web page.
+///
+/// The hint names the character and suggests the name with that whitespace replaced by
+/// normal spaces, with leading and trailing whitespace removed.
+fn unusual_whitespace_hint(name: &str) -> Option<String> {
+    let c = name
+        .chars()
+        .find(|c| c.is_whitespace() && !c.is_ascii_whitespace())?;
+    let what = if c == '\u{a0}' {
+        "a non-breaking space"
+    } else {
+        "an unusual space character"
+    };
+    let fixed = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fix = if fixed.is_empty() {
+        "Remove it".to_string()
+    } else {
+        format!("Replace it with a normal space: `{fixed}`")
+    };
+    Some(format!(
+        "The command name contains {what} (U+{:04X}). {fix}",
+        c as u32
+    ))
 }
 
 fn suggestion_signatures(engine_state: &EngineState, command_span: Span) -> Vec<Signature> {
@@ -1010,6 +1047,30 @@ mod test {
     #[case("hello.nu", "hello.nu")]
     fn cmd_script_path_uses_backslashes(#[case] typed: &str, #[case] expected: &str) {
         assert_eq!(cmd_script_path(Path::new(typed)), PathBuf::from(expected));
+    }
+
+    #[test]
+    fn unusual_whitespace_hint_names_the_character() {
+        assert_eq!(
+            unusual_whitespace_hint("\u{a0}select").as_deref(),
+            Some(
+                "The command name contains a non-breaking space (U+00A0). \
+                 Replace it with a normal space: `select`"
+            )
+        );
+        assert_eq!(
+            unusual_whitespace_hint("git\u{2003}status").as_deref(),
+            Some(
+                "The command name contains an unusual space character (U+2003). \
+                 Replace it with a normal space: `git status`"
+            )
+        );
+        assert_eq!(
+            unusual_whitespace_hint("\u{a0}").as_deref(),
+            Some("The command name contains a non-breaking space (U+00A0). Remove it")
+        );
+        assert_eq!(unusual_whitespace_hint("select"), None);
+        assert_eq!(unusual_whitespace_hint("my command"), None);
     }
 }
 

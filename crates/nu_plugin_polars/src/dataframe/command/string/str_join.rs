@@ -58,7 +58,7 @@ impl PluginCommand for StrJoin {
         vec![
             Example {
                 description: "Join strings in a column",
-                example: r#"[[a]; [abc] [abc] [abc]] | polars into-df | polars select (polars col a | polars str-join -d ',') | polars collect"#,
+                example: "[[a]; [abc] [abc] [abc]] | polars into-df | polars select (polars col a | polars str-join -d ',') | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![Column::new(
@@ -74,8 +74,8 @@ impl PluginCommand for StrJoin {
             },
             Example {
                 description: "StrJoin strings across two series",
-                example: r#"let other = ([za xs cd] | polars into-df);
-    [abc abc abc] | polars into-df | polars str-join $other"#,
+                example: "let other = ([za xs cd] | polars into-df);
+    [abc abc abc] | polars into-df | polars str-join $other",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![Column::new(

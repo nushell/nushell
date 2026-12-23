@@ -109,7 +109,8 @@ stor open | query db "SELECT data->'baz' AS baz FROM my_table" | update baz {fro
 
         let params = nu_value_to_params(engine_state, params_value, call.head)?;
 
-        let db = SQLiteDatabase::try_from_pipeline(input, call.head)?;
+        let db =
+            SQLiteDatabase::try_from_pipeline(input, call.head, engine_state.signals().clone())?;
         db.query(&sql, params, call.head)
             .map(IntoPipelineData::into_pipeline_data)
     }
