@@ -4783,7 +4783,6 @@ version = "0.118.1"
 dependencies = [
  "crossterm",
  "fancy-regex",
- "filetime",
  "indoc",
  "is_executable",
  "jiff 1.1.0",
@@ -7889,7 +7888,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.54.0"
-source = "git+https://github.com/philocalyst/reedline?branch=feat%2Fcompletion-panel#705e72882bf2b1ec48d8fa834548106408e7592f"
+source = "git+https://github.com/philocalyst/reedline?branch=feat%2Fcompletion-panel#9404eb335e848fc06eefd7a0de4e5d8e4b932f8b"
 dependencies = [
  "arboard",
  "crossterm",
