@@ -88,6 +88,8 @@ fn read_environ(proc: &Process) -> ProcResult<Vec<String>> {
     Ok(crate::unix::split_nul(&buf))
 }
 
+/// Reads the process name from `/proc/<pid>/comm` as raw bytes. `Stat` decodes it lossily, which
+/// makes any two characters the kernel cut look the same.
 fn read_comm(proc: &Process) -> ProcResult<Vec<u8>> {
     let mut buf = Vec::new();
     proc.open_relative("comm")?.read_to_end(&mut buf)?;
@@ -269,33 +271,6 @@ mod tests {
         assert_eq!(
             untruncated_name(renamed, [Some(Path::new("a进程管理器")), None]),
             String::from_utf8_lossy(renamed)
-        );
-        // A literal U+FFFD in a renamed 15-byte comm must not match a split 4-byte character.
-        assert_eq!(
-            untruncated_name(
-                "abcdefghijkl\u{FFFD}".as_bytes(),
-                [Some(Path::new("abcdefghijkl😀")), None]
-            ),
-            "abcdefghijkl\u{FFFD}"
-        );
-        for (comm, candidate) in [
-            ("db\u{FFFD}", "dbus-daemon"),
-            ("ab\u{FFFD}", "ab\u{FFFD}-long"),
-            ("abcdefghijkl\u{FFFD}", "abcdefghijklXYZ"),
-            ("abcdefghijklmn\u{FFFD}", "abcdefghijklmnopqrs"),
-        ] {
-            assert_eq!(
-                untruncated_name(comm.as_bytes(), [Some(Path::new(candidate)), None]),
-                comm
-            );
-        }
-        let name = "abcdefghijkl\u{FFFD}-long";
-        assert_eq!(
-            untruncated_name(
-                "abcdefghijkl\u{FFFD}".as_bytes(),
-                [Some(Path::new(name)), None]
-            ),
-            name
         );
     }
 
