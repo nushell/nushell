@@ -8,7 +8,7 @@ use nu_protocol::{
 /// [`Stack::require_stdin`], waits for any direct child behind unused `input`,
 /// and enables raw mode; [`Drop`] restores the previous raw-mode state on any exit path.
 ///
-/// Output processing stays on in raw mode (see [`enable_raw_mode`]), so a background job that
+/// Output processing stays on in raw mode (see `enable_raw_mode`), so a background job that
 /// prints while the guard is held doesn't stairstep.
 ///
 /// Nested use (for example `input list` while reedline already has raw mode on)

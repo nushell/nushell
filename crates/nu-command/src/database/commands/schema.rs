@@ -39,14 +39,15 @@ impl Command for SchemaDb {
 
     fn run(
         &self,
-        _engine_state: &EngineState,
+        engine_state: &EngineState,
         _stack: &mut Stack,
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let span = call.head;
 
-        let sqlite_db = SQLiteDatabase::try_from_pipeline(input, span)?;
+        let sqlite_db =
+            SQLiteDatabase::try_from_pipeline(input, span, engine_state.signals().clone())?;
         let conn = open_sqlite_db_connection(&sqlite_db, span)?;
         let tables = sqlite_db.get_tables(&conn).map_err(|e| {
             ShellError::Generic(GenericError::new(

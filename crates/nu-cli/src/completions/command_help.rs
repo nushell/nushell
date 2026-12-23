@@ -148,7 +148,7 @@ fn input_of<'a>(code: &'a str, head: &str) -> Option<&'a str> {
 }
 
 fn shape_of(engine_state: &EngineState, text: &str) -> Option<&'static str> {
-    let mut ws = StateWorkingSet::new(engine_state);
+    let mut ws = StateWorkingSet::for_editing(engine_state);
     Some(
         match nu_parser::parse(&mut ws, None, text.as_bytes(), false).output_type() {
             Type::Table(_) => "rows",
@@ -321,7 +321,7 @@ fn arguments<'a>(code: &'a str, name: &[&str]) -> Vec<&'a str> {
 }
 
 fn positionals_given(engine_state: &EngineState, code: &str, decl_id: DeclId) -> usize {
-    let mut ws = StateWorkingSet::new(engine_state);
+    let mut ws = StateWorkingSet::for_editing(engine_state);
     let block = nu_parser::parse(&mut ws, None, code.as_bytes(), false);
     let sig = engine_state.get_decl(decl_id).signature();
     block

@@ -643,7 +643,7 @@ pub(crate) fn answer_line(
     cursor_pos: usize,
 ) -> Option<Answer> {
     let cursor_pos = line.floor_char_boundary(cursor_pos.min(line.len()));
-    let mut ws = StateWorkingSet::new(engine.engine_state);
+    let mut ws = StateWorkingSet::for_editing(engine.engine_state);
     ws.skip_module_load = true;
     let base = ws.next_span_start();
     let block = nu_parser::parse(&mut ws, None, line.as_bytes(), false);

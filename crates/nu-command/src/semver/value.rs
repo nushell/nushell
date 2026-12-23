@@ -12,7 +12,7 @@ use std::ops::Deref;
 
 /// A semantic version value, optionally carrying a display prefix from loose parsing.
 ///
-/// Equality and ordering compare only [`version`]; `prefix` is presentation metadata
+/// Equality and ordering compare only `version`; `prefix` is presentation metadata
 /// (e.g. `"v"` from `v1.2.3` parsed with `--loose`). That means `v1.0.0` and `1.0.0`
 /// compare equal, and command `example` `result:` values that use [`SemverValue`] only
 /// lock the version identity—not the display form. Prefer `display()` / `to text` when
@@ -142,13 +142,21 @@ impl nu_protocol::CustomValue for SemverValue {
         right: &Value,
     ) -> Result<Value, ShellError> {
         match operator {
-            Operator::Comparison(Comparison::In) => {
+            Operator::Comparison(comparison @ (Comparison::In | Comparison::NotIn)) => {
                 if let Value::Custom { val, .. } = right
                     && let Some(range) = val
                         .as_any()
                         .downcast_ref::<super::range::SemverRangeValue>()
                 {
-                    return Ok(Value::bool(range.requirement.matches(&self.version), op));
+                    let matched = range.requirement.matches(&self.version);
+                    return Ok(Value::bool(
+                        if comparison == Comparison::In {
+                            matched
+                        } else {
+                            !matched
+                        },
+                        op,
+                    ));
                 }
                 Err(ShellError::OperatorIncompatibleTypes {
                     op: operator,

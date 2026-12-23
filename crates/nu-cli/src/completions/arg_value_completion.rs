@@ -258,7 +258,7 @@ impl<'a> ArgValueCompletion<'a> {
             return Some((module_id, None));
         }
 
-        let mut temp_working_set = StateWorkingSet::new(working_set.permanent_state);
+        let mut temp_working_set = StateWorkingSet::for_editing(working_set.permanent_state);
         let module_id = parse_module_file_or_dir(&mut temp_working_set, module_name, span, None)?;
 
         Some((module_id, Some(temp_working_set)))

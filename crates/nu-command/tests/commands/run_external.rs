@@ -747,3 +747,25 @@ fn non_executable_shebang_interpreter_error(
         err => Err(err.into()),
     }
 }
+
+#[test]
+fn command_with_non_breaking_space_gets_hint() -> Result {
+    // A non-breaking space before `select` isn't a separator, so it becomes part of the
+    // command name (#19122).
+    let err = test()
+        .run("[{a: 1}] |\u{a0}select a")
+        .expect_shell_error()?;
+
+    match err {
+        ShellError::ExternalCommand { label, help, .. } => {
+            assert_eq!(label, "Command `\u{a0}select` not found");
+            assert_eq!(
+                help,
+                "The command name contains a non-breaking space (U+00A0). \
+                 Replace it with a normal space: `select`"
+            );
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
+}

@@ -1279,7 +1279,7 @@ impl<'engine> CompletionEngine<'engine> {
         untyped: &str,
         from: usize,
     ) -> Vec<SemanticSuggestion> {
-        let mut ws = StateWorkingSet::new(self.engine_state);
+        let mut ws = StateWorkingSet::for_editing(self.engine_state);
         let force_prog = !line.starts_with(['^', '%'])
             && (self.is_remote()
                 || line
@@ -1435,7 +1435,7 @@ impl<'engine> CompletionEngine<'engine> {
         position: usize,
     ) -> (&'s str, StateWorkingSet<'engine>, usize, Arc<Block>) {
         let sliced = &line[..line.floor_char_boundary(position.min(line.len()))];
-        let mut ws = StateWorkingSet::new(self.engine_state);
+        let mut ws = StateWorkingSet::for_editing(self.engine_state);
         let offset = ws.next_span_start();
         let block = parse(&mut ws, Some("completer"), sliced.as_bytes(), false);
         (sliced, ws, offset, block)
@@ -1491,7 +1491,7 @@ impl<'engine> CompletionEngine<'engine> {
         position: usize,
         contents: &str,
     ) -> Vec<SemanticSuggestion> {
-        let mut ws = StateWorkingSet::new(self.engine_state);
+        let mut ws = StateWorkingSet::for_editing(self.engine_state);
         parse(&mut ws, Some(filename), contents.as_bytes(), false);
         let mut delta = ws.render();
         for (_, overlay) in delta.scope.iter_mut().flat_map(|frame| &mut frame.overlays) {
@@ -1580,7 +1580,7 @@ impl<'engine> CompletionEngine<'engine> {
         {
             return None;
         }
-        let mut shorter_ws = StateWorkingSet::new(self.engine_state);
+        let mut shorter_ws = StateWorkingSet::for_editing(self.engine_state);
         let _ = shorter_ws.add_file("completer", contents.as_bytes());
         let shorter = parse_shorter_head_reading(&mut shorter_ws, site.span, None)?;
         let text = Span::new(shorter.span.start, shorter.span.end.max(site.cursor));
