@@ -624,6 +624,9 @@ fn ide_check_reports_module_error_once(playground: Playground) -> TestResult {
         ("module missing/module", "Module not found."),
         ("use no_mod_nu", "Missing mod.nu file."),
         ("use script.nu", "Circular import."),
+        ("overlay use missing/module", "Module not found."),
+        ("overlay use no_mod_nu", "Missing mod.nu file."),
+        ("overlay use script.nu", "Circular import."),
     ] {
         playground.file("script.nu", script)?;
         let output = Command::new(cargo_bin!())
