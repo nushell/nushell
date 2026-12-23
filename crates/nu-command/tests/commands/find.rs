@@ -2,10 +2,7 @@ use nu_test_support::prelude::*;
 use rstest::rstest;
 
 #[rstest]
-#[case::highlighted(
-    "moe",
-    "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mmoe\u{1b}[0m\u{1b}[39m\u{1b}[0m"
-)]
+#[case::default("moe", "moe")]
 #[case::plain("--no-highlight moe", "moe")]
 fn find_with_list_search_with_string(
     #[case] find_args: &str,
@@ -16,11 +13,11 @@ fn find_with_list_search_with_string(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "l",
     [
-        "\u{1b}[39m\u{1b}[0m\u{1b}[41;39ml\u{1b}[0m\u{1b}[39marry\u{1b}[0m",
-        "\u{1b}[39mcur\u{1b}[0m\u{1b}[41;39ml\u{1b}[0m\u{1b}[39my\u{1b}[0m",
+        "larry",
+        "curly",
     ]
 )]
 #[case::plain("--no-highlight l", ["larry", "curly"])]
@@ -33,10 +30,7 @@ fn find_with_list_search_with_char(
 }
 
 #[rstest]
-#[case::highlighted(
-    "-i abc",
-    "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mABC\u{1b}[0m\u{1b}[39m\u{1b}[0m"
-)]
+#[case::default("-i abc", "ABC")]
 #[case::plain("-i --no-highlight abc", "ABC")]
 fn find_with_bytestream_search_with_char(
     #[ignore] playground: Playground,
@@ -52,7 +46,7 @@ fn find_with_bytestream_search_with_char(
 }
 
 #[rstest]
-#[case::highlighted("3", 3)]
+#[case::default("3", 3)]
 #[case::plain("--no-highlight 3", 3)]
 fn find_with_list_search_with_number(
     #[case] find_args: &str,
@@ -63,10 +57,7 @@ fn find_with_list_search_with_number(
 }
 
 #[rstest]
-#[case::highlighted(
-    "toml",
-    "\u{1b}[39mCargo.\u{1b}[0m\u{1b}[41;39mtoml\u{1b}[0m\u{1b}[39m\u{1b}[0m"
-)]
+#[case::default("toml", "Cargo.toml")]
 #[case::plain("--no-highlight toml", "Cargo.toml")]
 fn find_with_string_search_with_string(
     #[case] find_args: &str,
@@ -77,7 +68,7 @@ fn find_with_string_search_with_string(
 }
 
 #[rstest]
-#[case::highlighted("shemp", true)]
+#[case::default("shemp", true)]
 #[case::plain("--no-highlight shemp", true)]
 fn find_with_string_search_with_string_not_found(
     #[case] find_args: &str,
@@ -88,9 +79,9 @@ fn find_with_string_search_with_string_not_found(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "arep",
-    ["\u{1b}[39m\u{1b}[0m\u{1b}[41;39marep\u{1b}[0m\u{1b}[39mas.clu\u{1b}[0m"]
+    ["arepas.clu"]
 )]
 #[case::plain("--no-highlight arep", ["arepas.clu"])]
 fn find_with_filepath_search_with_string(
@@ -102,11 +93,11 @@ fn find_with_filepath_search_with_string(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "arep ami",
     [
-        "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mami\u{1b}[0m\u{1b}[39mgos.txt\u{1b}[0m",
-        "\u{1b}[39m\u{1b}[0m\u{1b}[41;39marep\u{1b}[0m\u{1b}[39mas.clu\u{1b}[0m",
+        "amigos.txt",
+        "arepas.clu",
     ]
 )]
 #[case::plain("--no-highlight arep ami", ["amigos.txt", "arepas.clu"])]
@@ -119,7 +110,7 @@ fn find_with_filepath_search_with_multiple_patterns(
 }
 
 #[rstest]
-#[case::highlighted("a", 2)]
+#[case::default("a", 2)]
 #[case::plain("--no-highlight a", 2)]
 fn find_takes_into_account_linebreaks_in_string(
     #[case] find_args: &str,
@@ -130,11 +121,11 @@ fn find_takes_into_account_linebreaks_in_string(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "--regex ce",
     [
-        "\u{1b}[39mMauri\u{1b}[0m\u{1b}[41;39mce\u{1b}[0m\u{1b}[39m\u{1b}[0m",
-        "\u{1b}[39mLauren\u{1b}[0m\u{1b}[41;39mce\u{1b}[0m\u{1b}[39m\u{1b}[0m",
+        "Maurice",
+        "Laurence",
     ]
 )]
 #[case::plain(
@@ -151,7 +142,7 @@ fn find_with_regex_in_table_keeps_row_if_one_column_matches(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "--regex moe --invert",
     ["Laurence"]
 )]
@@ -169,7 +160,7 @@ fn inverted_find_with_regex_in_table_keeps_row_if_none_of_the_columns_matches(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "r --columns [nickname]",
     ["Laurence"]
 )]
@@ -187,7 +178,7 @@ fn find_in_table_only_keep_rows_with_matches_on_selected_columns(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "r --columns [nickname] --invert",
     ["Maurice"]
 )]
@@ -205,11 +196,11 @@ fn inverted_find_in_table_keeps_row_if_none_of_the_selected_columns_matches(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "Maurice",
     test_table![
         ["name", "nickname", "Age"];
-        ["\u{1b}[39m\u{1b}[0m\u{1b}[41;39mMaurice\u{1b}[0m\u{1b}[39m\u{1b}[0m", "moe", 23],
+        ["Maurice", "moe", 23],
     ]
 )]
 #[case::plain(
@@ -230,13 +221,13 @@ fn find_in_table_keeps_row_with_single_matched_and_keeps_other_columns(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "moe William",
     test_table![
         ["name", "nickname", "Age"];
-        ["Maurice", "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mmoe\u{1b}[0m\u{1b}[39m\u{1b}[0m", 23],
-        ["\u{1b}[39m\u{1b}[0m\u{1b}[41;39mWilliam\u{1b}[0m\u{1b}[39m\u{1b}[0m", "will", 18],
-        ["\u{1b}[39m\u{1b}[0m\u{1b}[41;39mWilliam\u{1b}[0m\u{1b}[39m\u{1b}[0m", "bill", 60],
+        ["Maurice", "moe", 23],
+        ["William", "will", 18],
+        ["William", "bill", 60],
     ]
 )]
 #[case::plain(
@@ -259,11 +250,11 @@ fn find_in_table_keeps_row_with_multiple_matched_and_keeps_other_columns(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "'?'",
     test_table![
         ["d"];
-        ["\u{1b}[39ma\u{1b}[0m\u{1b}[41;39m?\u{1b}[0m\u{1b}[39mb\u{1b}[0m"],
+        ["a?b"],
     ]
 )]
 #[case::plain(
@@ -279,11 +270,11 @@ fn find_with_string_search_with_special_char_1(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "'*'",
     test_table![
         ["d"];
-        ["\u{1b}[39ma\u{1b}[0m\u{1b}[41;39m*\u{1b}[0m\u{1b}[39mb\u{1b}[0m"],
+        ["a*b"],
     ]
 )]
 #[case::plain(
@@ -299,11 +290,11 @@ fn find_with_string_search_with_special_char_2(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "'{1}'",
     test_table![
         ["d"];
-        ["\u{1b}[39ma\u{1b}[0m\u{1b}[41;39m{1}\u{1b}[0m\u{1b}[39mb\u{1b}[0m"],
+        ["a{1}b"],
     ]
 )]
 #[case::plain(
@@ -319,11 +310,11 @@ fn find_with_string_search_with_special_char_3(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "'['",
     test_table![
         ["d"];
-        ["\u{1b}[39ma\u{1b}[0m\u{1b}[41;39m[\u{1b}[0m\u{1b}[39m]b\u{1b}[0m"],
+        ["a[]b"],
     ]
 )]
 #[case::plain(
@@ -339,11 +330,11 @@ fn find_with_string_search_with_special_char_4(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "']'",
     test_table![
         ["d"];
-        ["\u{1b}[39ma[\u{1b}[0m\u{1b}[41;39m]\u{1b}[0m\u{1b}[39mb\u{1b}[0m"],
+        ["a[]b"],
     ]
 )]
 #[case::plain(
@@ -359,11 +350,11 @@ fn find_with_string_search_with_special_char_5(
 }
 
 #[rstest]
-#[case::highlighted(
+#[case::default(
     "'[]'",
     test_table![
         ["d"];
-        ["\u{1b}[39ma\u{1b}[0m\u{1b}[41;39m[]\u{1b}[0m\u{1b}[39mb\u{1b}[0m"],
+        ["a[]b"],
     ]
 )]
 #[case::plain(
@@ -386,19 +377,10 @@ fn find_in_nested_list_dont_match_bracket() -> Result {
 }
 
 #[test]
-fn find_and_highlight_in_nested_list() -> Result {
+fn find_in_nested_list() -> Result {
     test()
         .run(r#"[ [foo bar] [foo baz] ] | find "foo""#)
-        .expect_value_eq(test_value!([
-            [
-                "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mfoo\u{1b}[0m\u{1b}[39m\u{1b}[0m",
-                "bar"
-            ],
-            [
-                "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mfoo\u{1b}[0m\u{1b}[39m\u{1b}[0m",
-                "baz"
-            ],
-        ]))
+        .expect_value_eq(test_value!([["foo", "bar"], ["foo", "baz"],]))
 }
 
 #[test]
@@ -406,4 +388,45 @@ fn errors_without_search_terms() -> Result {
     test()
         .run("[1 2 3] | find")
         .expect_error_code_eq("nu::shell::missing_parameter")
+}
+
+/// The highlighting is only for the display, so the results can be compared and passed on.
+#[test]
+fn results_are_the_original_data() -> Result {
+    test()
+        .run("let found = [[name]; [hello]] | find ell; $found.name.0 == hello")
+        .expect_value_eq(true)
+}
+
+#[rstest]
+#[case::terms("find -i a.b c", r"(?i)a\.b|c", vec![], false)]
+#[case::regex("find --regex 'a.b' -c [x]", "a.b", vec!["x"], false)]
+#[case::last("find --rfind a", "a", vec![], true)]
+fn search_is_stored_in_metadata(
+    #[case] find: &str,
+    #[case] regex: &str,
+    #[case] columns: Vec<&str>,
+    #[case] last_match_only: bool,
+) -> Result {
+    test()
+        .run(format!(
+            "[[x]; [a.b]] | {find} | metadata | get search_highlight"
+        ))
+        .expect_value_eq(test_record! {
+            "regex" => regex,
+            "columns" => columns,
+            "last_match_only" => last_match_only,
+        })
+}
+
+#[rstest]
+#[case::no_highlight("find --no-highlight a")]
+#[case::invert("find --invert b")]
+#[case::only_matching("find --only-matching a")]
+fn nothing_to_highlight(#[case] find: &str) -> Result {
+    test()
+        .run(format!(
+            "[a] | {find} | metadata | get search_highlight? | is-empty"
+        ))
+        .expect_value_eq(true)
 }
