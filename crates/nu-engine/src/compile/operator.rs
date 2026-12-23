@@ -39,7 +39,7 @@ pub(crate) fn compile_binary_op(
 ) -> Result<(), CompileError> {
     if let Operator::Assignment(assign_op) = op.item {
         if let Some(decomposed_op) = decompose_assignment(assign_op) {
-            if let Some((var_id, var_span)) = updatable_var(working_set, lhs, rhs) {
+            if let Some((var_id, var_span, path)) = updatable_var(working_set, lhs, rhs) {
                 // Apply the operator to the variable where it is, so that adding to a list or
                 // string doesn't copy it each time
                 compile_expression(
@@ -55,6 +55,7 @@ pub(crate) fn compile_binary_op(
                         update: Box::new(VarBinaryOp {
                             var_id,
                             var_span,
+                            path: path.to_vec(),
                             op: decomposed_op.into_spanned(op.span),
                         }),
                         rhs: out_reg,
@@ -236,17 +237,25 @@ pub(crate) fn compile_binary_op(
     }
 }
 
-/// The variable a compound assignment can update in place, if `lhs` is just a mutable variable.
+/// The variable a compound assignment can update in place, with its span and the path to update in
+/// it, if `lhs` is a mutable variable or a field of one.
 ///
 /// `$x += ($x = 5; 1)` uses the value from before the inner assignment, so the variable has to be
 /// loaded first if `rhs` assigns to it as well.
-fn updatable_var(
+fn updatable_var<'a>(
     working_set: &StateWorkingSet,
-    lhs: &Expression,
+    lhs: &'a Expression,
     rhs: &Expression,
-) -> Option<(VarId, Span)> {
-    let var_id = lhs.as_bare_var()?;
-    if !working_set.get_variable(var_id).mutable || sources_file(working_set, rhs) {
+) -> Option<(VarId, Span, &'a [PathMember])> {
+    let (var, path) = match &lhs.expr {
+        Expr::FullCellPath(full_path) => (&full_path.head, full_path.tail.as_slice()),
+        _ => (lhs, [].as_slice()),
+    };
+    let var_id = var.as_bare_var()?;
+    if var_id == ENV_VARIABLE_ID
+        || !working_set.get_variable(var_id).mutable
+        || sources_file(working_set, rhs)
+    {
         return None;
     }
     let assigned_in_rhs = rhs.find_map(working_set, &|expr| match &expr.expr {
@@ -258,7 +267,9 @@ fn updatable_var(
         }
         _ => ControlFlow::Continue(()),
     });
-    assigned_in_rhs.is_none().then_some((var_id, lhs.span))
+    assigned_in_rhs
+        .is_none()
+        .then_some((var_id, var.span, path))
 }
 
 /// Whether assigning to `target` changes the variable, including `$x.field` and `[$x, $y]`
