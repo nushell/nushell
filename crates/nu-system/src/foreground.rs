@@ -1,6 +1,9 @@
 use std::sync::Arc;
 #[cfg(unix)]
-use std::sync::{Condvar, Mutex};
+use std::sync::{
+    Condvar, Mutex,
+    atomic::{AtomicU32, Ordering},
+};
 
 use std::io;
 
@@ -61,6 +64,51 @@ impl ForegroundState {
                 inner = self.idle.wait(inner).unwrap_or_else(|e| e.into_inner());
             }
         }
+    }
+
+    /// Spawn `command` in the process group of this pipeline and count it, also if it fails.
+    ///
+    /// The first child creates the group. That and recording the group happen under the lock,
+    /// otherwise externals spawned at the same time, as in `par-each`, each create their own group
+    /// and Ctrl+C only reaches one of them. Children that join a group don't wait for each other.
+    #[cfg(unix)]
+    fn spawn(&self, command: &mut Command, background: bool) -> io::Result<Child> {
+        // The child reads the group from here, so that `command` can be spawned again.
+        let group = Arc::new(AtomicU32::new(0));
+        child_pgroup::prepare_command(command, group.clone(), background);
+
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.count += 1;
+
+        if inner.pgrp != 0 {
+            let existing = inner.pgrp;
+            drop(inner);
+            group.store(existing, Ordering::Relaxed);
+            match command.spawn() {
+                Err(err) if child_pgroup::is_group_gone(&err) => {}
+                child => return child,
+            }
+
+            // All other processes in the group have ended before the child joined it. Another
+            // thread may have replaced the group since. If not, replace it here.
+            inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.pgrp != existing && inner.pgrp != 0 {
+                group.store(inner.pgrp, Ordering::Relaxed);
+                match command.spawn() {
+                    Err(err) if child_pgroup::is_group_gone(&err) => {}
+                    child => return child,
+                }
+            }
+        }
+
+        group.store(0, Ordering::Relaxed);
+        let child = command.spawn()?;
+        inner.pgrp = child.id();
+        if !background {
+            // The child can only do this itself if its stdin is the terminal.
+            child_pgroup::set_foreground(Pid::from_raw(child.id() as i32));
+        }
+        Ok(child)
     }
 
     #[cfg(unix)]
@@ -173,32 +221,10 @@ impl ForegroundChild {
         let uses_dedicated_process_group = interactive || background;
 
         if uses_dedicated_process_group {
-            let mut inner = pipeline_state
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            // Count the child before it's spawned, so the group can't be given up meanwhile.
-            inner.count += 1;
-            let existing_pgrp = inner.pgrp;
-
-            // The first child creates the process group. Keep the lock until it exists, otherwise
-            // externals spawned at the same time, as in `par-each`, each create their own group and
-            // Ctrl+C only reaches one of them. Later children join the group without waiting.
-            let creating_group = (existing_pgrp == 0).then_some(inner);
-
-            child_pgroup::prepare_command(&mut command, existing_pgrp, background);
-            let child = command.spawn();
-
-            if let Ok(child) = &child {
-                child_pgroup::set(child, existing_pgrp, background);
-                if let Some(mut inner) = creating_group {
-                    inner.pgrp = child.id();
-                }
-            } else {
-                drop(creating_group);
+            let child = pipeline_state.spawn(&mut command, background);
+            if child.is_err() {
                 pipeline_state.release(interactive);
             }
-
             child.map(|child| Self {
                 inner: child,
                 pipeline_state: Some(pipeline_state.clone()),
@@ -444,16 +470,21 @@ impl Drop for ForegroundGuard {
 #[cfg(unix)]
 mod child_pgroup {
     use nix::{
+        errno::Errno,
         sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
         unistd::{self, Pid},
     };
     use std::{
-        io::Write,
+        io::{self, Write},
         os::{
             fd::{AsFd, BorrowedFd},
             unix::prelude::CommandExt,
         },
-        process::{Child, Command},
+        process::Command,
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        },
     };
 
     /// Alternative to having to call `std::io::stdin()` just to get the file descriptor of stdin
@@ -484,7 +515,20 @@ mod child_pgroup {
         }
     }
 
-    pub fn prepare_command(external_command: &mut Command, existing_pgrp: u32, background: bool) {
+    /// Returned from `pre_exec` if the group to join has no processes left. `exec` never fails with
+    /// this error.
+    const GROUP_GONE: Errno = Errno::ESRCH;
+
+    pub fn is_group_gone(err: &io::Error) -> bool {
+        err.raw_os_error() == Some(GROUP_GONE as i32)
+    }
+
+    /// Put the command in the process group `group` when it's spawned, or in a new one if it's 0.
+    pub fn prepare_command(
+        external_command: &mut Command,
+        group: Arc<AtomicU32>,
+        background: bool,
+    ) {
         unsafe {
             // Safety:
             // POSIX only allows async-signal-safe functions to be called.
@@ -497,8 +541,9 @@ mod child_pgroup {
 
                 // According to glibc's job control manual:
                 // https://www.gnu.org/software/libc/manual/html_node/Launching-Jobs.html
-                // This has to be done *both* in the parent and here in the child due to race conditions.
-                set_foreground_pid(Pid::this(), existing_pgrp, background);
+                // `Command::spawn` returns once this has run, so the parent doesn't have to set the
+                // group as well.
+                join_group(group.load(Ordering::Relaxed), background)?;
 
                 // `terminal.rs` makes the shell process ignore some signals,
                 //  so we set them to their default behavior for our child
@@ -513,30 +558,31 @@ mod child_pgroup {
         }
     }
 
-    pub fn set(process: &Child, existing_pgrp: u32, background: bool) {
-        set_foreground_pid(
-            Pid::from_raw(process.id() as i32),
-            existing_pgrp,
-            background,
-        );
-    }
-
-    fn set_foreground_pid(pid: Pid, existing_pgrp: u32, background: bool) {
+    fn join_group(existing_pgrp: u32, background: bool) -> io::Result<()> {
         // Safety: needs to be async-signal-safe.
-        // `setpgid` and `tcsetpgrp` are async-signal-safe.
+        // `getpid`, `setpgid` and `tcsetpgrp` are async-signal-safe, and an `io::Error` from an
+        // error number doesn't allocate.
 
         // `existing_pgrp` is 0 when we don't have an existing foreground process in the pipeline.
-        // A pgrp of 0 means the calling process's pid for `setpgid`. But not for `tcsetpgrp`.
+        let pid = Pid::this();
         let pgrp = if existing_pgrp == 0 {
             pid
         } else {
             Pid::from_raw(existing_pgrp as i32)
         };
-        let _ = unistd::setpgid(pid, pgrp);
+        if unistd::setpgid(pid, pgrp).is_err() && existing_pgrp != 0 {
+            return Err(GROUP_GONE.into());
+        }
 
         if !background {
-            let _ = unistd::tcsetpgrp(unsafe { stdin_fd() }, pgrp);
+            set_foreground(pgrp);
         }
+        Ok(())
+    }
+
+    /// Give the terminal to the process group, if stdin is a terminal. Async-signal-safe.
+    pub fn set_foreground(pgrp: Pid) {
+        let _ = unistd::tcsetpgrp(unsafe { stdin_fd() }, pgrp);
     }
 
     /// Reset the foreground process group to the shell
@@ -598,6 +644,32 @@ mod tests {
         assert_eq!(groups, vec![Ok(Pid::from_raw(group as i32)); CHILDREN]);
 
         drop(children);
+        assert_eq!(state.pgrp(), 0);
+    }
+
+    /// A group can lose its last process just before another external joins it. Ctrl+C has to
+    /// reach that external as well.
+    #[test]
+    fn running_children_are_always_in_the_current_group() {
+        let state = Arc::new(ForegroundState::new());
+
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        let mut command = Command::new("cat");
+                        command.stdin(Stdio::piped()).stdout(Stdio::null());
+                        let mut child = ForegroundChild::spawn(command, false, true, &state)
+                            .expect("cat should start");
+                        let group = getpgid(Some(Pid::from_raw(child.pid() as i32)));
+                        assert_eq!(group, Ok(Pid::from_raw(state.pgrp() as i32)));
+                        drop(child.as_mut().stdin.take());
+                        let _ = child.wait();
+                    }
+                });
+            }
+        });
+
         assert_eq!(state.pgrp(), 0);
     }
 

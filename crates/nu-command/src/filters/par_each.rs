@@ -479,9 +479,12 @@ fn parallel_closure_map(
                     .then(|| (index, run_closure_on_value(closure_eval, value, &stop)))
             },
         )
-        .flatten()
+        .while_some()
 }
 
+/// Whether `err` is a Ctrl+C: nushell's own interrupt, or an external ended by SIGINT. Unlike
+/// [`ShellError::is_interrupt`], other signals don't count, so one crashed external doesn't stop
+/// the remaining items.
 fn is_ctrl_c(err: &ShellError) -> bool {
     #[cfg(unix)]
     if let ShellError::TerminatedBySignal { signal, .. } = err {
