@@ -571,7 +571,8 @@ mod tests {
         fn a_long_path_sets_any_past_the_depth_kept() {
             let long = path(&vec!["a"; 100_000]);
             let typed = std::thread::Builder::new()
-                .stack_size(64 * 1024)
+                // As much as Windows gives a thread, and far less than a type 100 000 deep needs.
+                .stack_size(1024 * 1024)
                 .spawn(move || {
                     let set = Type::record().with_cell_path(&long, Type::Int);
                     set.map(|ty| ty.to_string())
