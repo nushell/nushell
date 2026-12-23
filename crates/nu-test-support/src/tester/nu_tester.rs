@@ -7,7 +7,7 @@ use std::{
 
 use nu_cmd_base::hook::eval_repl_hooks;
 use nu_protocol::{
-    Config, FromValue, IntoValue, PipelineData, PipelineExecutionData, Span, Value,
+    Config, Example, FromValue, IntoValue, PipelineData, PipelineExecutionData, Span, Value,
     ast::Block,
     debugger::WithoutDebug,
     engine::{Command, EngineState, Stack, StateDelta, StateWorkingSet},
@@ -590,26 +590,41 @@ impl NuTester {
     /// Test examples of a command.
     #[track_caller]
     pub fn examples(&mut self, command: impl Command + 'static) -> Result {
-        self.examples_of(&command)
+        self.examples_of(&command, |_| false).map(drop)
     }
 
-    /// Test the examples of a command that an engine state holds.
+    /// Test the examples of a command that an engine state holds, but those `skip` leaves out. One
+    /// that shows a result must give it, with the columns of each record in the order shown. One
+    /// that shows none is parsed and compiled only.
     #[track_caller]
-    pub fn examples_of(&mut self, command: &dyn Command) -> Result {
+    pub fn examples_of(
+        &mut self,
+        command: &dyn Command,
+        mut skip: impl FnMut(&Example) -> bool,
+    ) -> Result<Tried> {
         let location = TestLocation(Location::caller());
+        let mut tried = Tried::default();
         for example in command.examples() {
+            if skip(&example) {
+                tried.skipped += 1;
+                continue;
+            }
             let outcome = match example.result {
-                None => self.parse_and_compile(example.example).map(|_| ()),
+                None => {
+                    tried.parsed += 1;
+                    self.parse_and_compile(example.example).map(drop)
+                }
                 Some(expected) => {
-                    self.clone()
-                        .run(example.example)
-                        .and_then(|got| match got == expected {
+                    tried.ran += 1;
+                    self.clone().run(example.example).and_then(|got| {
+                        match got == expected && in_same_order(&got, &expected) {
                             true => Ok(()),
                             false => Err(TestError {
                                 location,
                                 kind: TestErrorKind::UnexpectedValue { expected, got },
                             }),
-                        })
+                        }
+                    })
                 }
             };
             outcome.map_err(|err| TestError {
@@ -623,17 +638,37 @@ impl NuTester {
             })?;
         }
 
-        Ok(())
+        Ok(tried)
+    }
+}
+
+/// How many examples [`NuTester::examples_of`] ran, parsed and compiled only, and left out.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Tried {
+    pub ran: usize,
+    pub parsed: usize,
+    pub skipped: usize,
+}
+
+/// Whether the records in `a` and `b`, which are equal, have their columns in the same order: a
+/// record equals another with the same columns in any order.
+fn in_same_order(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Record { val: a, .. }, Value::Record { val: b, .. }) => {
+            a.columns().eq(b.columns())
+                && a.values().zip(b.values()).all(|(a, b)| in_same_order(a, b))
+        }
+        (Value::List { vals: a, .. }, Value::List { vals: b, .. }) => {
+            a.iter().zip(b).all(|(a, b)| in_same_order(a, b))
+        }
+        _ => true,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::env;
-
-    use nu_protocol::Value;
-
-    use super::test;
 
     #[test]
     fn inherit_rust_toolchain_env_preserves_path() {
@@ -650,5 +685,20 @@ mod tests {
 
         assert_eq!(path.first(), Some(&Value::test_string(marker)));
         assert!(path.ends_with(&inherited));
+    }
+
+    #[test]
+    fn an_example_shows_the_columns_of_its_records_in_order() -> Result {
+        for (shown, holds) in [("{b: 2, a: 1}", true), ("{a: 1, b: 2}", false)] {
+            let mut tester = test();
+            tester.run::<()>(format!(
+                "@example '' {{ {{b: 2, a: 1}} }} --result {shown}\ndef f [] {{}}"
+            ))?;
+            let engine = tester.engine_state.clone();
+            let f = engine.find_decl(b"f", &[]).expect("`f` is defined");
+            let tried = tester.examples_of(engine.get_decl(f), |_| false);
+            assert_eq!(tried.is_ok(), holds, "{shown}");
+        }
+        Ok(())
     }
 }

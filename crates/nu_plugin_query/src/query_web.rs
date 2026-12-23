@@ -214,10 +214,7 @@ pub fn retrieve_tables(
 
     if inspect_mode {
         eprintln!("Passed in Column Headers = {:?}\n", cols);
-        eprintln!(
-            "First 2048 HTML chars = {}\n",
-            html.get(..2047).unwrap_or(html)
-        );
+        eprintln!("First 2048 HTML chars = {}\n", first_chars(html, 2048));
     }
 
     let tables = match WebTable::find_by_headers(html, &cols, inspect_mode) {
@@ -454,6 +451,13 @@ pub fn css(selector: &str, inspect: bool) -> ScraperSelector {
     } else {
         ScraperSelector::parse(selector).expect("Error unwrapping scraperselector::parse")
     }
+}
+
+/// The first `count` characters of `text`, all of it when it has fewer.
+fn first_chars(text: &str, count: usize) -> &str {
+    text.char_indices()
+        .nth(count)
+        .map_or(text, |(end, _)| &text[..end])
 }
 
 #[cfg(test)]
@@ -815,5 +819,12 @@ mod tests {
                 ]
             ]
         )
+    }
+
+    #[test]
+    fn inspect_shows_the_first_2048_characters() {
+        let page = format!("{}é{}", "a".repeat(2046), "b".repeat(4096));
+        assert_eq!(first_chars(&page, 2048), format!("{}éb", "a".repeat(2046)));
+        assert_eq!(first_chars("<p>", 2048), "<p>");
     }
 }
