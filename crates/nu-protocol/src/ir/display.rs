@@ -114,6 +114,10 @@ impl fmt::Display for FmtInstruction<'_> {
                     write!(f, "{:WIDTH$} {dst}, {var}", "load-variable")
                 }
             }
+            Instruction::TakeVariable { dst, var_id } => {
+                let var = FmtVar::new(self.engine_state, *var_id);
+                write!(f, "{:WIDTH$} {dst}, {var}", "take-variable")
+            }
             Instruction::StoreVariable { var_id, src } => {
                 let var = FmtVar::new(self.engine_state, *var_id);
                 write!(f, "{:WIDTH$} {var}, {src}", "store-variable")

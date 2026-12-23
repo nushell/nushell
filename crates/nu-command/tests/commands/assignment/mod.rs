@@ -129,6 +129,54 @@ fn mut_field_assign_compiles_to_update_var_cell_path() -> Result {
     Ok(())
 }
 
+/// `$x = ($x | …)` moves the value out of the variable, so that commands can change it in place.
+#[test]
+fn reassign_compiles_to_take_variable() -> Result {
+    let ir: String = test().run("view ir { mut x = []; $x = ($x | append 1) }")?;
+    assert!(ir.contains("take-variable"), "{ir}");
+    assert!(!ir.contains("load-variable"), "{ir}");
+    Ok(())
+}
+
+/// The variable must never be read, or left behind, while its value is moved out.
+#[rstest]
+#[case::several_commands("$x = ($x | append 2 | insert 2 3)", "[1, 2, 3]")]
+#[case::used_twice("$x = ($x | append ($x | length))", "[1, 1]")]
+#[case::row_condition("$x = ($x | append 2 | where $it in $x)", "[1]")]
+#[case::row_condition_only("$x = ([1 2] | where $it in $x)", "[1]")]
+#[case::copy("let copy = $x; $x = ($x | append 2); $x = $copy", "[1]")]
+#[case::error_in_argument("try { $x = ($x | append (error make {msg: oops})) }", "[1]")]
+#[case::error_in_command("try { $x = ($x | insert a 1) }", "[1]")]
+#[case::break_in_argument("loop { $x = ($x | append (break)) }", "[1]")]
+#[nu_test_support::test]
+fn reassign_keeps_value(#[case] code: &str, #[case] expected: &str) -> Result {
+    // In a custom command, since the value is only copied at the top level.
+    test()
+        .run(format!(
+            "def f [] {{ mut x = [1]; {code}; $x | to nuon }}; f"
+        ))
+        .expect_value_eq(expected)
+}
+
+/// A sourced file runs on the same stack, so it can read the variable as well.
+#[test]
+fn reassign_keeps_value_for_sourced_file(playground: Playground) -> Result {
+    playground.file("read_x.nu", "$x | length")?;
+    test()
+        .cwd(playground.path())
+        .run("def f [] { mut x = [1 2]; $x = ($x | append (source read_x.nu)); $x }; f")
+        .expect_value_eq([1, 2, 2])
+}
+
+/// At the top level, as in the REPL, the variable is still there after an error.
+#[test]
+fn reassign_at_top_level_keeps_value_on_error() -> Result {
+    let mut tester = test();
+    tester.run::<()>("mut x = [1]")?;
+    tester.run("$x = ($x | insert a 1)").expect_shell_error()?;
+    tester.run("$x").expect_value_eq([1])
+}
+
 /// `$x ++= …` and `$x += …` must update the variable without loading a copy of it first.
 #[test]
 fn compound_assign_compiles_to_update_var_binary_op() -> Result {
