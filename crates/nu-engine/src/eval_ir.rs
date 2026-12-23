@@ -1671,9 +1671,11 @@ fn update_var_binary_op(
         .get()
         .then(|| &ctx.engine_state.get_var(var_id).ty);
 
-    // Adding items that fit the type of the variable can't make its value stop fitting. Otherwise
-    // the check below reports the error.
-    let rhs = if expected_ty.is_none_or(|ty| rhs.is_assignable_to(ty))
+    // Adding items that fit the type of the variable can't make its value stop fitting, unless the
+    // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
+    // Otherwise the check below reports the error.
+    let rhs = if expected_ty
+        .is_none_or(|ty| !matches!(ty, Type::OneOf(_)) && rhs.is_assignable_to(ty))
         && let Some(var) = ctx.stack.get_var_mut(var_id)
     {
         match append_in_place(var, &op.item, rhs, span) {

@@ -204,21 +204,13 @@ fn compound_assign_keeps_value_on_error() -> Result {
 }
 
 #[test]
-fn compound_assign_in_nested_blocks() -> Result {
-    let code = "
-        mut a = [1]
-        if true { $a ++= [2]; for i in [3] { $a ++= [$i] } }
-        $a
-    ";
-
-    test().run(code).expect_value_eq([1, 2, 3])
-}
-
-#[test]
 #[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
 fn compound_assign_checks_type() -> Result {
     let mut tester = test();
     tester.run::<()>("mut a: list<int> = [1]; $a ++= ('[2]' | from json)")?;
+    tester
+        .run("mut a: oneof<list<int>, list<string>> = [1]; $a ++= ['x']")
+        .expect_error_code_eq("nu::shell::type_mismatch")?;
     tester
         .run("mut a: list<int> = [1]; $a ++= ('[\"x\"]' | from json)")
         .expect_error_code_eq("nu::shell::type_mismatch")

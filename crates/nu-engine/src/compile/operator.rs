@@ -236,7 +236,7 @@ fn updatable_var(
     lhs: &Expression,
     rhs: &Expression,
 ) -> Option<(VarId, Span)> {
-    let var_id = plain_var(lhs)?;
+    let var_id = lhs.as_bare_var()?;
     if !working_set.get_variable(var_id).mutable {
         return None;
     }
@@ -250,15 +250,6 @@ fn updatable_var(
         _ => ControlFlow::Continue(()),
     });
     assigned_in_rhs.is_none().then_some((var_id, lhs.span))
-}
-
-/// The variable of `$x`, but not of `$x.field`
-fn plain_var(expr: &Expression) -> Option<VarId> {
-    match &expr.expr {
-        Expr::Var(var_id) => Some(*var_id),
-        Expr::FullCellPath(path) if path.tail.is_empty() => plain_var(&path.head),
-        _ => None,
-    }
 }
 
 /// Whether assigning to `target` changes the variable, including `$x.field` and `[$x, $y]`
