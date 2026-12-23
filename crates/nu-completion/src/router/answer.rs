@@ -2,8 +2,8 @@
 //! flags and spread group titles), positionals, tail delegation, and multi-reading merging.
 
 use super::{
-    Atom, Catalog, CommandBody, Deferred, LeafDomain, MAX_JOINED_OPTIONS, Note, Offer, Part,
-    Router, Section, TailDelegation, Verdict, argv_of_atoms, body_range, command_delegation,
+    Answering, Atom, CommandBody, Deferred, LeafDomain, MAX_JOINED_OPTIONS, Note, Offer, Part,
+    Section, TailDelegation, Verdict, argv_of_atoms, body_range, command_delegation,
     describe::{last_terminated, merge_readings},
     leaf_domain, provider_narrows,
     route::{
@@ -13,8 +13,8 @@ use super::{
     sub_range, tail_delegation, typed_prefix, unescape_double_quoted, unquoted_attached_range,
 };
 use crate::{
-    call_view::{CallView, OptionArity, PosKind, PosShape, RuleView, is_sequence_shape},
-    earley::{Compiled, Input},
+    call_view::{CallView, OptionArity, PosKind, PosShape, PositionalView, RuleView},
+    earley::{Input, Reader},
     scan::{
         Kind, Scan, argv_of_words_command, chars_viable, is_leader, is_leaders, spelling_of,
         starts_option,
@@ -25,7 +25,7 @@ use crate::{
 use nu_protocol::{RoutePart, RuleKind, TableRef};
 use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, ops::Range};
 
-impl Router<'_> {
+impl Answering<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn route_call(
         &self,
@@ -39,7 +39,7 @@ impl Router<'_> {
         sections: &mut Vec<Section>,
     ) {
         resolve_route(
-            self.catalog,
+            self.reader,
             atoms,
             base,
             hole,
@@ -96,7 +96,7 @@ impl Router<'_> {
                     .iter()
                     .map(|r| {
                         let call = route.call(r, atoms, words, hole, fits, depth);
-                        let alive = !check_alive || !ruled_out(&call, self.catalog);
+                        let alive = !check_alive || !ruled_out(&call, self.reader);
                         let mut own = Vec::new();
                         self.answer_site(&call, typed_in_hole, &selector_names, &mut own);
                         for sec in &mut own {
@@ -170,7 +170,7 @@ impl Router<'_> {
                 cx,
                 &key,
                 shape,
-                Some(&pos.name),
+                pos.grammar(self.reader),
                 Some(pos.bind_key()),
                 whole,
                 typed.len(),
@@ -178,8 +178,9 @@ impl Router<'_> {
                 selectors,
                 sections,
             ),
-            PosShape::Words(holes) if emit_empty => {
-                self.answer_words(cx, &key, holes, cx.hole..cx.words.len(), at, sections);
+            PosShape::Words(_) if emit_empty => {
+                let grammar = pos.grammar(self.reader);
+                self.answer_words(cx, &key, grammar, cx.hole..cx.words.len(), at, sections);
             }
             PosShape::Words(_) => {}
         }
@@ -209,7 +210,7 @@ impl Router<'_> {
                     .options
                     .get(slot)
                     .and_then(|o| o.value_shape())
-                    .and_then(|s| command_delegation(self.catalog, s))
+                    .and_then(|s| command_delegation(self.reader.catalog, s))
                 else {
                     return;
                 };
@@ -234,13 +235,11 @@ impl Router<'_> {
                     sections,
                 );
             }
-            Some((Kind::Operand { slot }, _))
-                if let Some(holes) = view.options[slot].word_holes() =>
-            {
+            Some((Kind::Operand { slot }, _)) if view.options[slot].word_holes().is_some() => {
                 self.answer_words(
                     cx,
                     &view.option_key(slot),
-                    holes,
+                    view.options[slot].value_grammar(self.reader),
                     cx.operand_run(slot, hole),
                     typed_in_hole,
                     sections,
@@ -261,11 +260,8 @@ impl Router<'_> {
                 let typed = &value[..at];
                 for (other, opt) in view.options.iter().enumerate() {
                     if other == slot
-                        || (opt.is_glued()
-                            && chars_viable(
-                                &Compiled::for_glued(self.catalog, &opt.flag, &view.join_keys),
-                                typed,
-                            ))
+                        || (opt.spelling_grammar(self.reader))
+                            .is_some_and(|grammar| chars_viable(self.reader, grammar, typed))
                     {
                         self.answer_glued(cx, other, at, sections);
                     }
@@ -373,7 +369,7 @@ impl Router<'_> {
                 cx,
                 &key,
                 shape,
-                None,
+                opt.value_grammar(self.reader),
                 Some(&opt.bind_key()),
                 range.clone(),
                 at,
@@ -564,12 +560,19 @@ impl Router<'_> {
         if joined.len() <= MAX_JOINED_OPTIONS {
             for (idx, spelling, joiner) in joined {
                 let opt = &view.options[idx];
-                let items = match opt.value_shape().map(|s| leaf_domain(self.catalog, s)) {
+                let items = match opt
+                    .value_shape()
+                    .map(|s| leaf_domain(self.reader.catalog, s))
+                {
                     Some(LeafDomain::Words(ws)) => ws.into_iter().map(|w| (w, None)).collect(),
                     Some(LeafDomain::System {
                         table,
                         from_table: true,
-                    }) => self.catalog.system(table, self.world).unwrap_or_default(),
+                    }) => self
+                        .reader
+                        .catalog
+                        .system(table, self.world)
+                        .unwrap_or_default(),
                     Some(LeafDomain::Bool) => vec![("true".into(), None), ("false".into(), None)],
                     // A constant's values too: `-W1` of `-W[=]: string@$LEVELS`.
                     Some(LeafDomain::Table(source)) if let TableRef::Const(val) = &source.table => {
@@ -633,15 +636,16 @@ impl Router<'_> {
         };
 
         let pos = &view.positionals[slot];
-        if let PosShape::Words(holes) = &pos.shape {
+        if let PosShape::Words(_) = pos.shape {
             let run_start = scan.tail_start().unwrap_or(hole);
             let key = view.positional_key(slot);
-            let compiled = Compiled::for_words(self.catalog, holes, &view.join_keys);
-            let Some(parsed) = Parsed::words(cx, &key, &compiled, run_start..cx.words.len(), at)
+            let run = run_start..cx.words.len();
+            let Some(parsed) = (pos.grammar(self.reader))
+                .and_then(|grammar| Parsed::words(cx, &key, grammar, run, at))
             else {
                 return;
             };
-            let Ok(parse) = parsed.parse(cx) else {
+            let Ok(parse) = parsed.parse(self.reader, cx) else {
                 return;
             };
             let mut sec = Section::new(key.clone(), Part::OptionName, None, Verdict::Offered);
@@ -652,7 +656,7 @@ impl Router<'_> {
             }
             return;
         }
-        if let Some(command) = argv_of_words_command(view, self.catalog, slot) {
+        if let Some(command) = argv_of_words_command(view, self.reader.catalog, slot) {
             return self.answer_argv_of_words(
                 cx,
                 &command,
@@ -668,10 +672,12 @@ impl Router<'_> {
                 .any(|ev| ev.atom < hole && ev.kind == Kind::Positional { slot: Some(slot) });
         let takes_dashes = match &pos.shape {
             PosShape::Literal(w) => w.starts_with('-'),
-            PosShape::Single(shape) => match leaf_domain(self.catalog, shape) {
-                LeafDomain::Command(id) => rest_started || provider_narrows(self.catalog, id),
+            PosShape::Single(shape) => match leaf_domain(self.reader.catalog, shape) {
+                LeafDomain::Command(id) => {
+                    rest_started || provider_narrows(self.reader.catalog, id)
+                }
                 LeafDomain::Table(src) => {
-                    matches!(src.table, TableRef::Provider(id) if provider_narrows(self.catalog, id))
+                    matches!(src.table, TableRef::Provider(id) if provider_narrows(self.reader.catalog, id))
                 }
                 LeafDomain::Words(ws) => ws.iter().any(|w| w.starts_with('-')),
                 _ => false,
@@ -696,15 +702,15 @@ impl Router<'_> {
         let pos = &cx.view.positionals[slot];
         let key = cx.view.positional_key(slot);
         match &pos.shape {
-            PosShape::Words(holes) => self.answer_words(
+            PosShape::Words(_) => self.answer_words(
                 cx,
                 &key,
-                holes,
+                pos.grammar(self.reader),
                 start..cx.words.len(),
                 typed_in_hole,
                 sections,
             ),
-            PosShape::Single(shape) => match tail_delegation(self.catalog, shape) {
+            PosShape::Single(shape) => match tail_delegation(self.reader.catalog, shape) {
                 Some(TailDelegation::Command(cmd)) => {
                     let start = last_terminated(cx.words, &cmd.until, start, cx.hole)
                         .map_or(start, |i| i + 1);
@@ -753,7 +759,8 @@ impl Router<'_> {
                                     "remote",
                                 ));
                             };
-                            let world = world_key(self.catalog, cx.view, slot, destination);
+                            let world =
+                                world_key(self.reader, &cx.view.positionals[slot], destination);
                             Some(super::World::Named(world.to_owned()))
                         }
                     };
@@ -927,28 +934,17 @@ fn extend_short_cluster(
 
 /// The host `dest` names, where its positional is a sequence with a `host` hole
 /// (`alice@prod:22` is `prod`), and `dest` itself otherwise.
-fn world_key<'d>(catalog: &dyn Catalog, view: &CallView, pos_idx: usize, dest: &'d str) -> &'d str {
-    let PosShape::Single(shape) = &view.positionals[pos_idx].shape else {
-        return dest;
+fn world_key<'d>(reader: &Reader<'_>, positional: &PositionalView, dest: &'d str) -> &'d str {
+    let host = || {
+        let PosShape::Single(_) = positional.shape else {
+            return None;
+        };
+        let grammar = positional.grammar(reader)?;
+        let parse = grammar.parse(reader, Input::Chars(dest), None).ok()?;
+        let host = (parse.readings.iter()).find_map(|r| r.keyed(grammar, "host").next())?;
+        dest.get(host.range.clone())
     };
-    if !is_sequence_shape(catalog, shape) {
-        return dest;
-    }
-    let c = Compiled::chars(
-        catalog,
-        shape,
-        Some(&view.positionals[pos_idx].name),
-        &view.join_keys,
-    );
-    let Ok(parse) = c.parse(Input::Chars(dest), None) else {
-        return dest;
-    };
-    parse
-        .readings
-        .iter()
-        .find_map(|r| r.keyed(&c, "host").next())
-        .and_then(|b| dest.get(b.range.clone()))
-        .unwrap_or(dest)
+    host().unwrap_or(dest)
 }
 
 pub(crate) fn push_offer(

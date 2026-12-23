@@ -12,7 +12,7 @@ use crate::{
         list_words, shape_and_completion, shape_is_inline, shape_join_keys_with, splice_sequence,
         words_are_inline, written,
     },
-    router::{Declarations, TypeDef, command_delegation},
+    router::{Catalog, Declarations, TypeDef, command_delegation},
     table::Table,
 };
 use nu_protocol::{
@@ -20,40 +20,72 @@ use nu_protocol::{
     SpellingPart, SyntaxShape, TableRef, TypeAliasId,
 };
 use std::{
+    cell::{Cell, OnceCell},
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
     fmt,
     ops::Range,
+    rc::Rc,
 };
 
 /// The most symbols a parse reads: the bytes of a word, or the words of a call. The chart has a
 /// set of items at each, so this bounds it by the input it is made for.
 pub const MAX_INPUT: usize = 4096;
-/// The most items a chart holds, however much more work a parse is given.
-pub const MAX_ITEMS: usize = 200_000;
 /// The most readings a parse tells apart.
 pub const MAX_READINGS: usize = 32;
 
-/// How many chart items the parses that share it may still make: what bounds a reading that
-/// is done again as each key is pressed.
+/// What a call is read with: the declarations in sight, and how much work all the reading of it
+/// may still do, which bounds what is done again as each key is pressed.
 ///
-/// It counts what is done and reads no clock, so the same words are read the same way however
-/// busy the machine is, and a reading that gives up is one that can be shown to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Work(usize);
+/// Work is counted in chart items, and in symbols where a grammar is compiled, and reads no
+/// clock: the same words are read the same way however busy the machine is. Every parse and
+/// every compile is given the reader, so none is left out of the count, however deep it is.
+pub struct Reader<'c> {
+    pub catalog: &'c dyn Catalog,
+    work: Cell<usize>,
+}
 
-impl Work {
-    pub const fn of(items: usize) -> Self {
-        Self(items)
+impl<'c> Reader<'c> {
+    /// The work that answering for one call may take.
+    pub const ANSWER: usize = 200_000;
+    /// The work that a line read at every key pressed may take.
+    pub const REPAINT: usize = 20_000;
+
+    pub fn new(catalog: &'c dyn Catalog, work: usize) -> Self {
+        let work = Cell::new(work);
+        Self { catalog, work }
     }
 
-    /// Whether nothing more may be done.
-    pub fn is_spent(self) -> bool {
-        self.0 == 0
+    /// Whether nothing more may be read.
+    pub fn is_spent(&self) -> bool {
+        self.work.get() == 0
     }
 
-    fn spend(&mut self, items: usize) {
-        self.0 = self.0.saturating_sub(items);
+    /// Do `work`. Where less is left, none is after.
+    fn spend(&self, work: usize) -> Result<(), Overflow> {
+        let left = self.work.get().checked_sub(work);
+        self.work.set(left.unwrap_or(0));
+        left.map(drop).ok_or(Overflow)
+    }
+}
+
+/// The grammar a slot of a call is read by, if it takes one: compiled when a word is first read
+/// for the slot, and shared by the copies of it that other readings of the call have.
+#[derive(Clone, Default)]
+pub struct Grammar(Rc<OnceCell<Option<Compiled>>>);
+
+impl Grammar {
+    pub(crate) fn get_or_compile(
+        &self,
+        compile: impl FnOnce() -> Option<Compiled>,
+    ) -> Option<&Compiled> {
+        self.0.get_or_init(compile).as_ref()
+    }
+}
+
+impl fmt::Debug for Grammar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Grammar")
     }
 }
 
@@ -122,6 +154,11 @@ macro_rules! index_id {
 }
 index_id!(HoleId, FlagId, SubId);
 
+impl SubId {
+    /// The table a grammar begins with.
+    pub(crate) const ROOT: Self = Self(0);
+}
+
 /// What a sequence reads: the characters of one word, or whole words.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Granularity {
@@ -154,7 +191,9 @@ pub struct CompiledHole {
     pub name: Option<String>,
     pub lexeme: Lexeme,
     pub shape: SyntaxShape,
-    pub scope_keys: Vec<String>,
+    /// The join keys of the `type` the hole is written in, or `None` for one that shares its
+    /// call's.
+    pub scope_keys: Option<Rc<[String]>>,
     pub inline: bool,
     pub instance: bool,
     pub table_column: Option<String>,
@@ -187,8 +226,8 @@ pub struct CompiledFlag {
     pub part: Option<u32>,
 }
 
-/// A parse gave up: the input or the chart grew past its bounds, or its grammar did when it was
-/// compiled.
+/// A parse gave up: the input grew past [`MAX_INPUT`], the [`Reader`] had no more work to give it,
+/// or its grammar left something out when it was compiled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overflow;
 
@@ -528,45 +567,39 @@ pub struct Compiled {
 
 impl Compiled {
     fn build(
-        catalog: &dyn Declarations,
+        reader: &Reader<'_>,
         mode: Granularity,
-        scope: &[String],
         inline: bool,
-        lower: impl FnOnce(&mut Lower<'_, '_>) -> Vec<Sym>,
+        lower: impl FnOnce(&mut Lower<'_>) -> Vec<Sym>,
     ) -> Self {
         let mut c = Self::default();
-        c.compile_table(catalog, mode, scope, inline, lower);
+        c.compile_table(reader.catalog, mode, None, inline, lower);
+        let prods = c.tables.iter().flat_map(|table| &table.prods);
+        // A grammar that takes more than is left leaves nothing to read by it with.
+        _ = reader.spend(prods.map(|prod| 1 + prod.rhs.len()).sum());
         c
     }
 
-    /// The grammar of a word of `shape`.
-    pub(crate) fn chars(
-        catalog: &dyn Declarations,
+    /// The grammar of a word of `shape`, where that is a sequence.
+    pub(crate) fn of_sequence(
+        reader: &Reader<'_>,
         shape: &SyntaxShape,
         name: Option<&str>,
-        scope_keys: &[String],
-    ) -> Self {
-        let inline = shape_is_inline(catalog, shape);
-        Self::build(catalog, Granularity::Chars, scope_keys, inline, |l| {
-            l.shape(name, shape)
-        })
+    ) -> Option<Self> {
+        let inline = shape_is_inline(reader.catalog, shape);
+        is_sequence_shape(reader.catalog, shape)
+            .then(|| Self::build(reader, Granularity::Chars, inline, |l| l.shape(name, shape)))
     }
 
-    /// The grammar of a word that `flag` reads its value out of.
-    pub fn for_glued(catalog: &dyn Declarations, flag: &FlagSpec, scope_keys: &[String]) -> Self {
-        Self::build(catalog, Granularity::Chars, scope_keys, true, |l| {
-            l.spelling(flag)
-        })
+    /// The grammar of the word `flag` is spelled as, with the holes in it.
+    pub(crate) fn for_spelling(reader: &Reader<'_>, flag: &FlagSpec) -> Self {
+        Self::build(reader, Granularity::Chars, true, |l| l.spelling(flag))
     }
 
     /// The grammar of the words `holes` read.
-    pub fn for_words(
-        catalog: &dyn Declarations,
-        holes: &[ProtoHole],
-        scope_keys: &[String],
-    ) -> Self {
+    pub(crate) fn for_words(reader: &Reader<'_>, holes: &[ProtoHole]) -> Self {
         let inline = words_are_inline(holes);
-        Self::build(catalog, Granularity::Words, scope_keys, inline, |l| {
+        Self::build(reader, Granularity::Words, inline, |l| {
             holes
                 .iter()
                 .flat_map(|h| {
@@ -591,9 +624,9 @@ impl Compiled {
         &mut self,
         catalog: &dyn Declarations,
         mode: Granularity,
-        scope: &[String],
+        scope: Option<Rc<[String]>>,
         inline: bool,
-        lower: impl FnOnce(&mut Lower<'_, '_>) -> Vec<Sym>,
+        lower: impl FnOnce(&mut Lower<'_>) -> Vec<Sym>,
     ) -> SubId {
         let idx = self.tables.len();
         self.tables.push(TableProds::default());
@@ -659,18 +692,24 @@ impl Compiled {
         id
     }
 
-    pub fn parse(&self, input: Input<'_>, cursor: Option<Cursor<'_>>) -> Result<Parse, Overflow> {
-        self.parse_table(SubId(0), input, cursor)
+    pub fn parse(
+        &self,
+        reader: &Reader<'_>,
+        input: Input<'_>,
+        cursor: Option<Cursor<'_>>,
+    ) -> Result<Parse, Overflow> {
+        self.parse_table(reader, SubId::ROOT, input, cursor)
     }
 
     fn parse_table(
         &self,
+        reader: &Reader<'_>,
         sub: SubId,
         input: Input<'_>,
         cur: Option<Cursor<'_>>,
     ) -> Result<Parse, Overflow> {
         let table = &self.tables[sub.index()];
-        let read = |fit| self.run_chart(table, input, cur, MAX_ITEMS, fit)?.finish();
+        let read = |fit| (self.run_chart(reader, table, input, cur, fit)?).finish();
         let parse = read(Fit::Claimed)?;
         // Where a literal claims the start of a word and its alternative doesn't read it
         // (`["//" p: string ":" t: string] | string` of `//x`), it is read again unclaimed.
@@ -692,31 +731,31 @@ impl Compiled {
         Ok(parse)
     }
 
-    /// How `input` is read, which `work` pays for: what is left of it is all the parse may
-    /// do, and a parse that would do more is an [`Overflow`] that leaves it spent.
-    pub fn derive(&self, input: Input<'_>, work: &mut Work) -> Result<Derivation, Overflow> {
-        self.derive_sub(SubId(0), input, work)
-    }
-
-    pub fn derive_sub(
+    /// How `input` is read by table `sub`.
+    pub fn derive(
         &self,
+        reader: &Reader<'_>,
         sub: SubId,
         input: Input<'_>,
-        work: &mut Work,
     ) -> Result<Derivation, Overflow> {
-        self.derive_fit(sub, input, work, Fit::Claimed)
+        self.derive_fit(reader, sub, input, Fit::Claimed)
     }
 
-    /// How `input`, a whole word or the words of a whole call, is read: as [`Self::derive`]
+    /// How table `sub` reads `input`, a whole word or the words of a whole call: as [`Self::derive`]
     /// reads it, or where that isn't complete, with no literal claiming the start of a part. A
     /// word being typed may yet read as the alternative that claims it; a whole one that
     /// doesn't is left to the others (`["//" p: string ":" t: string] | string` of `//x`).
-    pub fn derive_whole(&self, input: Input<'_>, work: &mut Work) -> Result<Derivation, Overflow> {
-        let derivation = self.derive_fit(SubId(0), input, work, Fit::Claimed)?;
+    pub fn derive_whole(
+        &self,
+        reader: &Reader<'_>,
+        sub: SubId,
+        input: Input<'_>,
+    ) -> Result<Derivation, Overflow> {
+        let derivation = self.derive_fit(reader, sub, input, Fit::Claimed)?;
         if derivation.complete {
             return Ok(derivation);
         }
-        let unclaimed = self.derive_fit(SubId(0), input, work, Fit::Unclaimed)?;
+        let unclaimed = self.derive_fit(reader, sub, input, Fit::Unclaimed)?;
         Ok(if unclaimed.complete {
             unclaimed
         } else {
@@ -726,28 +765,24 @@ impl Compiled {
 
     fn derive_fit(
         &self,
+        reader: &Reader<'_>,
         sub: SubId,
         input: Input<'_>,
-        work: &mut Work,
         fit: Fit,
     ) -> Result<Derivation, Overflow> {
         let table = &self.tables[sub.index()];
-        let mut done = 0;
-        let chart = self
-            .run_chart(table, input, None, work.0, fit)
-            .inspect(|chart| done = chart.items);
-        // A parse that overflows has done all it was let to, and one more.
-        work.spend(if chart.is_ok() { done } else { work.0 });
-        Ok(chart?.derivation())
+        Ok(self
+            .run_chart(reader, table, input, None, fit)?
+            .derivation())
     }
 
-    /// The chart of `input`, of no more items than `room` and [`MAX_ITEMS`].
+    /// The chart of `input`, each item of which is work `reader` does.
     fn run_chart<'g, 'i>(
         &'g self,
+        reader: &'g Reader<'g>,
         table: &'g TableProds,
         input: Input<'i>,
         cursor: Option<Cursor<'i>>,
-        room: usize,
         fit: Fit,
     ) -> Result<Chart<'g, 'i>, Overflow> {
         if input.len() > MAX_INPUT || self.cut {
@@ -769,16 +804,15 @@ impl Compiled {
         let mut sets = Vec::with_capacity(input.len() + 1);
         sets.resize_with(input.len() + 1, Set::default);
         let mut chart = Chart {
+            reader,
             c: self,
             t: table,
             input,
             cursor,
             sets,
             envs: Envs::default(),
-            items: 0,
             wilds: Vec::new(),
             wild_ids: HashMap::new(),
-            room: room.min(MAX_ITEMS),
             fit,
         };
         chart.run()?;
@@ -962,15 +996,16 @@ fn compute_leading_literal(t: &TableProds) -> Option<String> {
     }
 }
 
-struct Lower<'a, 'c> {
+struct Lower<'a> {
     c: &'a mut Compiled,
-    catalog: &'c dyn Declarations,
+    catalog: &'a dyn Declarations,
     t: &'a mut TableProds,
-    scope: &'a [String],
+    /// The join keys of the `type` being compiled, or `None` in what shares its call's.
+    scope: Option<Rc<[String]>>,
     inline: bool,
 }
 
-impl<'c> Lower<'_, 'c> {
+impl Lower<'_> {
     /// Lower a part of the form: a hole of the outermost sequence, or of a call's tail. What
     /// is compiled inside it belongs to it, and a part inside a part is not one of its own.
     fn part<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
@@ -984,23 +1019,14 @@ impl<'c> Lower<'_, 'c> {
         lowered
     }
 
-    fn with_scope<'s>(&'s mut self, scope: &'s [String], inline: bool) -> Lower<'s, 'c> {
-        Lower {
-            c: self.c,
-            catalog: self.catalog,
-            t: self.t,
-            scope,
-            inline,
-        }
-    }
-
     fn compile_sub(
         &mut self,
         inline: bool,
-        lower: impl FnOnce(&mut Lower<'_, '_>) -> Vec<Sym>,
+        lower: impl FnOnce(&mut Lower<'_>) -> Vec<Sym>,
     ) -> SubId {
+        let scope = self.scope.clone();
         self.c
-            .compile_table(self.catalog, Granularity::Chars, self.scope, inline, lower)
+            .compile_table(self.catalog, Granularity::Chars, scope, inline, lower)
     }
 
     fn spelling(&mut self, flag: &FlagSpec) -> Vec<Sym> {
@@ -1064,12 +1090,19 @@ impl<'c> Lower<'_, 'c> {
             return nt;
         };
         let (type_scope, type_inline) = if is_union(self.catalog, shape) {
-            (self.scope.to_vec(), self.inline)
+            (self.scope.clone(), self.inline)
         } else {
-            (shape_join_keys_with(self.catalog, shape), false)
+            let keys = shape_join_keys_with(self.catalog, shape);
+            (Some(keys.into()), false)
         };
         self.c.within.push(id);
-        let mut sub = self.with_scope(&type_scope, type_inline);
+        let mut sub = Lower {
+            c: self.c,
+            catalog: self.catalog,
+            t: self.t,
+            scope: type_scope,
+            inline: type_inline,
+        };
         let branches = match shape.strip_completion() {
             SyntaxShape::Sequence(seq) => {
                 let spliced = sub.splice(seq);
@@ -1387,7 +1420,7 @@ impl<'c> Lower<'_, 'c> {
             name: name.map(str::to_owned),
             lexeme,
             shape: shape.clone(),
-            scope_keys: self.scope.to_vec(),
+            scope_keys: self.scope.clone(),
             inline: self.inline,
             instance,
             table_column,
@@ -1624,17 +1657,15 @@ struct Set {
 }
 
 struct Chart<'g, 'i> {
+    reader: &'g Reader<'g>,
     c: &'g Compiled,
     t: &'g TableProds,
     input: Input<'i>,
     cursor: Option<Cursor<'i>>,
     sets: Vec<Set>,
     envs: Envs,
-    items: usize,
     wilds: Vec<(usize, Expect, usize)>,
     wild_ids: HashMap<(usize, Expect, usize), u32>,
-    /// How many items the chart may hold.
-    room: usize,
     fit: Fit,
 }
 
@@ -1664,10 +1695,7 @@ impl<'g, 'i> Chart<'g, 'i> {
         if set.seen.insert(item) {
             set.items.push(item);
             set.links.push(link);
-            self.items += 1;
-            if self.items > self.room {
-                return Err(Overflow);
-            }
+            self.reader.spend(1)?;
         }
         Ok(())
     }
@@ -1723,7 +1751,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                 from: at as u32,
                 prev: k as u32,
             };
-            for (end, binds) in self.matches(at, item, term) {
+            for (end, binds) in self.matches(at, item, term)? {
                 let env = binds
                     .into_iter()
                     .fold(item.env, |env, bind| self.envs.with(env, bind));
@@ -1946,7 +1974,12 @@ impl<'g, 'i> Chart<'g, 'i> {
     }
 
     /// Where `term` may end when it starts at `at`, and what it binds.
-    fn matches(&self, at: usize, item: &Item, term: &Term) -> Vec<(usize, Vec<Bind>)> {
+    fn matches(
+        &self,
+        at: usize,
+        item: &Item,
+        term: &Term,
+    ) -> Result<Vec<(usize, Vec<Bind>)>, Overflow> {
         let ends = |hole: Option<HoleId>, ends: Vec<usize>| -> Vec<(usize, Vec<Bind>)> {
             let binds = |end| hole.and_then(|h| self.bind_hole(h, at, end));
             (ends.into_iter())
@@ -1955,24 +1988,24 @@ impl<'g, 'i> Chart<'g, 'i> {
         };
         let one = |hole, end: Option<usize>| ends(hole, end.into_iter().collect());
         let hole = match term {
-            Term::Lit(s) => return one(None, self.input.match_lit(at, s, true, false)),
+            Term::Lit(s) => return Ok(one(None, self.input.match_lit(at, s, true, false))),
             Term::Flag(f) => {
                 let spelling = &self.c.flag(*f).spelling;
-                return one(None, self.input.match_lit(at, spelling, true, false));
+                return Ok(one(None, self.input.match_lit(at, spelling, true, false)));
             }
-            Term::Text => return ends(None, self.free_ends(at, item, true)),
+            Term::Text => return Ok(ends(None, self.free_ends(at, item, true))),
             Term::Hole(hole) => *hole,
         };
         let next_word = Some(at + 1);
         let word = match self.input {
             Input::Chars(_) => None,
             Input::Words(ws) => match ws[at] {
-                None => return one(Some(hole), next_word),
+                None => return Ok(one(Some(hole), next_word)),
                 word => word,
             },
         };
         let def = self.c.hole(hole);
-        match (&def.lexeme, self.input) {
+        Ok(match (&def.lexeme, self.input) {
             (&Lexeme::Number { fraction }, Input::Chars(s)) => {
                 let len = number_len(&s[at..], fraction);
                 one(Some(hole), (len > 0).then_some(at + len))
@@ -1987,7 +2020,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                     .filter_map(|word| self.input.match_lit(at, word, false, *folds))
                     .collect();
                 if word.is_some() && matched.is_empty() && self.takes_anyway(at) {
-                    return one(Some(hole), next_word);
+                    return Ok(one(Some(hole), next_word));
                 }
                 ends(Some(hole), matched)
             }
@@ -2000,14 +2033,12 @@ impl<'g, 'i> Chart<'g, 'i> {
             (Lexeme::Seq(sub), _) => {
                 let claimed = self.c.free_kind(self.t.mode, term) == Some(Granularity::Words)
                     && self.structure_at(at);
-                let Some(inner) = word
-                    .filter(|_| !claimed)
-                    .and_then(|w| self.c.parse_table(*sub, Input::Chars(w), None).ok())
-                else {
-                    return Vec::new();
+                let Some(word) = word.filter(|_| !claimed) else {
+                    return Ok(Vec::new());
                 };
+                let inner = (self.c).parse_table(self.reader, *sub, Input::Chars(word), None)?;
                 if inner.readings.is_empty() && self.takes_anyway(at) {
-                    return one(Some(hole), next_word);
+                    return Ok(one(Some(hole), next_word));
                 }
                 (inner.readings.into_iter())
                     .map(|reading| {
@@ -2019,7 +2050,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                     })
                     .collect()
             }
-        }
+        })
     }
 
     fn inject(&mut self, at: usize, k: usize, item: &Item, term: &Term) -> Result<(), Overflow> {
@@ -2306,6 +2337,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                     let word = ws[cur.at].unwrap_or("");
                     let at = word.floor_char_boundary(cur.offset.min(word.len()));
                     Some(Box::new(self.c.parse_table(
+                        self.reader,
                         sub,
                         Input::Chars(word),
                         Some(Cursor { at, ..cur }),

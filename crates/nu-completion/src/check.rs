@@ -8,8 +8,10 @@
 //! each of its holes as the values that hole offers.
 
 use crate::{
-    call_view::{CallView, OptionArity, PosKind, PosShape, format_shape_label, is_sequence_shape},
-    earley::{Compiled, Input, Overflow, Read, Unfit, Work, unfit_leaf},
+    call_view::{
+        CallView, OptionArity, OptionView, PosKind, PosShape, PositionalView, format_shape_label,
+    },
+    earley::{Compiled, Input, Lexeme, Overflow, Read, Reader, SubId, Unfit, unfit_leaf},
     router::{
         Atom, Declarations, MAX_DEPTH, Route, RouteReading, Routed, SyntaxOnlyCatalog,
         TailDelegation, again_calls, event_value, route, sub_range, tail_delegation,
@@ -18,10 +20,6 @@ use crate::{
 };
 use nu_protocol::{ParseError, Span, SyntaxShape, did_you_mean};
 use std::{borrow::Cow, ops::Range};
-
-/// The most a call's structured values may take to read, as highlighting allows: what the call,
-/// the calls its words hand on and the command lines it runs one after another share.
-const BUDGET: Work = crate::highlight::BUDGET;
 
 /// Whether a word is left for the program even by `extern --strict`: `--help` reaches every
 /// command, a flag spelled at run time (`-$x`, `--(expr)`) can't be checked when parsing, and
@@ -53,36 +51,28 @@ pub(crate) enum Mismatch {
     Leaf(Unfit),
 }
 
-/// The parts of `text` that are no value where `shape` reads it, each with why: the whole of it
-/// where it doesn't read as its sequence, and else each part of it that is no value of its
-/// hole. An [`Overflow`] where `work` doesn't let it be read, which says nothing of the value.
-pub(crate) fn mismatches(
-    catalog: &dyn Declarations,
-    scope_keys: &[String],
+/// The parts of a value that are none where a reading puts it, each with why: the whole of it
+/// where it doesn't read as its sequence, and else each part of it that is no value of its hole.
+/// An [`Overflow`] where it can't be read, which says nothing of the value.
+pub(crate) type Mismatches = Result<Vec<(Range<usize>, Mismatch)>, Overflow>;
+
+/// The [`Mismatches`] of `text`, a value of `shape`, which is no sequence.
+fn leaf_mismatches(
+    reader: &Reader<'_>,
     shape: &SyntaxShape,
     name: Option<&str>,
     text: &str,
-    work: &mut Work,
-) -> Result<Vec<(Range<usize>, Mismatch)>, Overflow> {
-    if !is_sequence_shape(catalog, shape) {
-        let unfit = unfit_leaf(catalog, shape, name, text);
-        return Ok(unfit
-            .map(|unfit| (0..text.len(), Mismatch::Leaf(unfit)))
-            .into_iter()
-            .collect());
-    }
-    let compiled = Compiled::chars(catalog, shape, name, scope_keys);
-    read_mismatches(catalog, &compiled, text, work)
+) -> Mismatches {
+    let unfit = unfit_leaf(reader.catalog, shape, name, text);
+    Ok(unfit
+        .map(|unfit| (0..text.len(), Mismatch::Leaf(unfit)))
+        .into_iter()
+        .collect())
 }
 
-/// [`mismatches`] of `text`, a word that `compiled` reads.
-fn read_mismatches(
-    catalog: &dyn Declarations,
-    compiled: &Compiled,
-    text: &str,
-    work: &mut Work,
-) -> Result<Vec<(Range<usize>, Mismatch)>, Overflow> {
-    let derivation = compiled.derive_whole(Input::Chars(text), work)?;
+/// The [`Mismatches`] of `text`, a word that table `sub` of `compiled` reads.
+fn read_mismatches(reader: &Reader<'_>, compiled: &Compiled, sub: SubId, text: &str) -> Mismatches {
+    let derivation = compiled.derive_whole(reader, sub, Input::Chars(text))?;
     if !derivation.complete {
         return Ok(vec![(0..text.len(), Mismatch::Unread)]);
     }
@@ -95,7 +85,7 @@ fn read_mismatches(
         });
     let leaves = holes.filter_map(|(hole, range)| {
         let unfit = unfit_leaf(
-            catalog,
+            reader.catalog,
             &hole.shape,
             hole.name.as_deref(),
             text.get(range.clone())?,
@@ -105,23 +95,35 @@ fn read_mismatches(
     Ok(leaves.collect())
 }
 
-/// [`mismatches`] of `text`, given to positional `slot` of `view`: one written as a literal must
-/// be written so. A positional of several words is read by its grammar, and has none here.
-pub(crate) fn positional_mismatches(
-    catalog: &dyn Declarations,
-    view: &CallView,
-    slot: usize,
+/// The [`Mismatches`] of `text`, a word given to `option` as its value.
+pub(crate) fn option_mismatches(
+    reader: &Reader<'_>,
+    option: &OptionView,
     text: &str,
-    work: &mut Work,
-) -> Result<Vec<(Range<usize>, Mismatch)>, Overflow> {
-    let positional = &view.positionals[slot];
+) -> Mismatches {
+    match (option.value_grammar(reader), option.value_shape()) {
+        (Some(grammar), _) => read_mismatches(reader, grammar, SubId::ROOT, text),
+        (None, Some(shape)) => leaf_mismatches(reader, shape, None, text),
+        (None, None) => Ok(Vec::new()),
+    }
+}
+
+/// The [`Mismatches`] of `text`, given to `positional`: one written as a literal must be written
+/// so. A positional of several words is read by its grammar, and has none here.
+pub(crate) fn positional_mismatches(
+    reader: &Reader<'_>,
+    positional: &PositionalView,
+    text: &str,
+) -> Mismatches {
     match &positional.shape {
         PosShape::Literal(literal) if literal != text => {
             Ok(vec![(0..text.len(), Mismatch::Literal(literal.clone()))])
         }
-        PosShape::Single(shape) if tail_delegation(catalog, shape).is_none() => {
-            let name = Some(positional.name.as_str());
-            mismatches(catalog, &view.join_keys, shape, name, text, work)
+        PosShape::Single(shape) if tail_delegation(reader.catalog, shape).is_none() => {
+            match positional.grammar(reader) {
+                Some(grammar) => read_mismatches(reader, grammar, SubId::ROOT, text),
+                None => leaf_mismatches(reader, shape, Some(&positional.name), text),
+            }
         }
         PosShape::Literal(_) | PosShape::Single(_) | PosShape::Words(_) => Ok(Vec::new()),
     }
@@ -139,19 +141,23 @@ fn handed_to(catalog: &dyn Declarations, shape: &SyntaxShape) -> Option<String> 
 }
 
 /// The errors of the call of `atoms` (its head first, spans of the working set), when the
-/// command it reaches is declared `extern --strict`.
+/// command it reaches is declared `extern --strict`. A call that takes more to read than
+/// highlighting allows is left for the program: what is made of a word that is only partly read
+/// says nothing of the call.
 pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> {
-    let mut checker = Checker {
-        catalog: SyntaxOnlyCatalog(catalog),
-        work: BUDGET,
-    };
-    checker.line(atoms, 0)
+    let catalog = SyntaxOnlyCatalog(catalog);
+    let reader = Reader::new(&catalog, Reader::REPAINT);
+    let mut errors = Checker { reader: &reader }.line(atoms, 0);
+    if reader.is_spent() {
+        errors.clear();
+    }
+    errors
 }
 
 struct Checker<'c> {
-    catalog: SyntaxOnlyCatalog<'c>,
-    /// What is left of what the call may do.
-    work: Work,
+    /// What reads the call, the calls its words hand on and the command lines it runs one after
+    /// another.
+    reader: &'c Reader<'c>,
 }
 
 /// A call as it is checked: its words, with the empty one past its end at `hole`.
@@ -212,9 +218,10 @@ impl Checker<'_> {
     /// The errors of the call of `atoms`, `depth` calls in. A call that runs command lines one
     /// after another (`find -exec … ;`) has each of them checked as a call of its own, where what
     /// is said of it is its own.
-    fn line(&mut self, atoms: &[Atom<'_>], depth: usize) -> Vec<ParseError> {
+    fn line(&self, atoms: &[Atom<'_>], depth: usize) -> Vec<ParseError> {
         // Most families declare nothing strict, and a call of one isn't routed at all.
-        let strict = |head: &str| (self.catalog.family(head).iter()).any(|decl| decl.is_strict());
+        let strict =
+            |head: &str| (self.reader.catalog.family(head).iter()).any(|decl| decl.is_strict());
         if depth >= MAX_DEPTH || !atoms.first().and_then(|a| a.text).is_some_and(strict) {
             return Vec::new();
         }
@@ -226,7 +233,7 @@ impl Checker<'_> {
             let hole = atoms.len();
             let words: Vec<Option<&str>> = line.iter().map(|a| a.text).collect();
             let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
-            match route(&self.catalog, &line, &words, &spreads, 0, hole, false) {
+            match route(self.reader, &line, &words, &spreads, 0, hole, false) {
                 Routed::Call(route)
                     if !route.unexpanded && route.readings.iter().any(|r| r.view.strict) =>
                 {
@@ -257,7 +264,7 @@ impl Checker<'_> {
         errors
     }
 
-    fn route(&mut self, route: &Route<'_>, call: &Call<'_, '_>) -> Vec<ParseError> {
+    fn route(&self, route: &Route<'_>, call: &Call<'_, '_>) -> Vec<ParseError> {
         let hole = call.hole;
         // `--help` asks for no more than itself, where it is read as an option: not where it is
         // the value of one, or after `--`.
@@ -321,7 +328,7 @@ impl Checker<'_> {
     /// adding the options they write to `written`.
     #[allow(clippy::too_many_arguments)]
     fn options(
-        &mut self,
+        &self,
         call: &Call<'_, '_>,
         view: &CallView,
         scan: &Scan,
@@ -362,7 +369,7 @@ impl Checker<'_> {
 
     /// The errors of the `values` that option `slot`, written at `span`, is given.
     fn values(
-        &mut self,
+        &self,
         call: &Call<'_, '_>,
         view: &CallView,
         slot: usize,
@@ -376,16 +383,15 @@ impl Checker<'_> {
         let (spelled, values): (Vec<&Event>, Vec<&Event>) = (values.iter().copied())
             .partition(|event| option.is_glued() && matches!(event.kind, Kind::Attached { .. }));
         for event in spelled {
-            let Some(word) = call.atoms[event.atom]
-                .text
-                .filter(|w| !w.starts_with(['$', '(']))
-            else {
+            let (Some(word), Some(grammar)) = (
+                (call.atoms[event.atom].text).filter(|w| !w.starts_with(['$', '('])),
+                option.spelling_grammar(self.reader),
+            ) else {
                 continue;
             };
             let word = glued_unquoted(word, event.sub.start);
-            let compiled = Compiled::for_glued(&self.catalog, &option.flag, &view.join_keys);
             let label = format!("doesn't read as `{}`", option.flag.text());
-            let read = read_mismatches(&self.catalog, &compiled, &word, &mut self.work);
+            let read = read_mismatches(self.reader, grammar, SubId::ROOT, &word);
             let value = Value {
                 at: matches!(word, Cow::Borrowed(_)).then_some(0),
                 text: Some(word),
@@ -400,7 +406,7 @@ impl Checker<'_> {
         if !body.is_empty() {
             if let Some(command) = option
                 .value_shape()
-                .and_then(|s| handed_to(&self.catalog, s))
+                .and_then(|s| handed_to(self.reader.catalog, s))
             {
                 self.argv(call, &command, &body, found);
             }
@@ -416,12 +422,15 @@ impl Checker<'_> {
         }
         let values: Vec<Value<'_>> = values.iter().map(|event| call.value(event)).collect();
         match (option.word_holes(), option.value_shape()) {
-            (Some(holes), _) if !values.is_empty() => {
-                self.words(call, view, holes, &option.name, &values, found)
+            (Some(_), _) if !values.is_empty() => {
+                if let Some(grammar) = option.value_grammar(self.reader) {
+                    self.words(call, grammar, &option.name, &values, found);
+                }
             }
             (_, Some(shape)) => {
+                let read = |text: &str| option_mismatches(self.reader, option, text);
                 for value in &values {
-                    self.value(call, view, shape, None, value, found);
+                    self.value(call, shape, None, value, read, found);
                 }
             }
             _ => {}
@@ -431,7 +440,7 @@ impl Checker<'_> {
     /// The errors of the words of `events` of a call read by `view`, of a command that has
     /// `subcommands` or not, but those of its options.
     fn positionals(
-        &mut self,
+        &self,
         call: &Call<'_, '_>,
         view: &CallView,
         events: &[&Event],
@@ -452,17 +461,18 @@ impl Checker<'_> {
             };
             match ev.kind {
                 Kind::Tail { slot }
-                    if let PosShape::Words(holes) = &view.positionals[slot].shape =>
+                    if let positional = &view.positionals[slot]
+                        && let PosShape::Words(_) = positional.shape
+                        && let Some(grammar) = positional.grammar(self.reader) =>
                 {
                     if let Some(run) = run(ev.kind) {
-                        let name = &view.positionals[slot].name;
                         let values: Vec<Value<'_>> = run.map(|event| call.value(event)).collect();
-                        self.words(call, view, holes, name, &values, found);
+                        self.words(call, grammar, &positional.name, &values, found);
                     }
                 }
                 Kind::Tail { slot }
                     if let PosShape::Single(shape) = &view.positionals[slot].shape
-                        && let Some(command) = handed_to(&self.catalog, shape) =>
+                        && let Some(command) = handed_to(self.reader.catalog, shape) =>
                 {
                     if let Some(run) = run(ev.kind) {
                         let run: Vec<usize> = run.map(|event| event.atom).collect();
@@ -491,9 +501,9 @@ impl Checker<'_> {
                 Kind::Positional { slot: Some(slot) } => {
                     let value = call.value(ev);
                     if let Some(text) = &value.text {
-                        let read =
-                            positional_mismatches(&self.catalog, view, slot, text, &mut self.work);
-                        let label = sequence_label(&self.catalog, view, slot);
+                        let positional = &view.positionals[slot];
+                        let read = positional_mismatches(self.reader, positional, text);
+                        let label = sequence_label(self.reader.catalog, positional);
                         report(call, &value, read, &label, found);
                     }
                 }
@@ -502,14 +512,13 @@ impl Checker<'_> {
         }
     }
 
-    /// The errors of `values`, which `holes` read as a grammar of their own: they must read as
+    /// The errors of `values`, the words that `compiled` reads for the slot of `name`: they must read as
     /// it, and each word a hole takes as a value of that hole. One known only at run time may be
     /// any word, and `...$list` any number of them, so words with one aren't checked.
     fn words(
-        &mut self,
+        &self,
         call: &Call<'_, '_>,
-        view: &CallView,
-        holes: &[nu_protocol::Hole],
+        compiled: &Compiled,
         name: &str,
         values: &[Value<'_>],
         found: &mut Vec<ParseError>,
@@ -522,9 +531,9 @@ impl Checker<'_> {
         }
         let span = Span::new(call.span(first.atom).start, call.span(last.atom).end);
         let words: Vec<Option<&str>> = values.iter().map(|value| value.text.as_deref()).collect();
-        let compiled = Compiled::for_words(&self.catalog, holes, &view.join_keys);
-        // Words that `work` doesn't let be read are left for the program.
-        let Ok(derivation) = compiled.derive_whole(Input::Words(&words), &mut self.work) else {
+        // Words too long to be read are left for the program.
+        let Ok(derivation) = compiled.derive_whole(self.reader, SubId::ROOT, Input::Words(&words))
+        else {
             return;
         };
         if !derivation.complete {
@@ -540,7 +549,12 @@ impl Checker<'_> {
                 && let Some(value) = values.get(piece.range.start)
             {
                 let hole = compiled.hole(id);
-                self.value(call, view, &hole.shape, hole.name.as_deref(), value, found);
+                let (shape, name) = (&hole.shape, hole.name.as_deref());
+                let read = |text: &str| match hole.lexeme {
+                    Lexeme::Seq(sub) => read_mismatches(self.reader, compiled, sub, text),
+                    _ => leaf_mismatches(self.reader, shape, name, text),
+                };
+                self.value(call, shape, name, value, read, found);
             }
         }
     }
@@ -548,13 +562,7 @@ impl Checker<'_> {
     /// The errors of the words of `run`, the call a rest hands to the extern `command`
     /// (`@(argv-of cargo)`), or to the command they name first where `command` is empty: they
     /// are checked as its call is, when it is declared strict.
-    fn argv(
-        &mut self,
-        call: &Call<'_, '_>,
-        command: &str,
-        run: &[usize],
-        found: &mut Vec<ParseError>,
-    ) {
+    fn argv(&self, call: &Call<'_, '_>, command: &str, run: &[usize], found: &mut Vec<ParseError>) {
         let Some(&first) = run.first() else {
             return;
         };
@@ -566,34 +574,25 @@ impl Checker<'_> {
         found.extend(self.line(&atoms, call.depth + 1));
     }
 
-    /// The errors of `value`, given where `shape` is read: a structured word must read as its
-    /// sequence, and each hole of it, as a value of that hole.
+    /// The errors of `value`, which `read` reads as one of `shape`.
     fn value(
-        &mut self,
+        &self,
         call: &Call<'_, '_>,
-        view: &CallView,
         shape: &SyntaxShape,
         name: Option<&str>,
         value: &Value<'_>,
+        read: impl Fn(&str) -> Mismatches,
         found: &mut Vec<ParseError>,
     ) {
         let Some(text) = &value.text else {
             return;
         };
-        let form = format_shape_label(&self.catalog, shape);
+        let form = format_shape_label(self.reader.catalog, shape);
         let label = match name {
             Some(name) => format!("doesn't read as `{name}`: {form}"),
             None => format!("doesn't read as {form}"),
         };
-        let read = mismatches(
-            &self.catalog,
-            &view.join_keys,
-            shape,
-            name,
-            text,
-            &mut self.work,
-        );
-        report(call, value, read, &label, found);
+        report(call, value, read(text), &label, found);
     }
 }
 
@@ -602,7 +601,7 @@ impl Checker<'_> {
 fn report(
     call: &Call<'_, '_>,
     value: &Value<'_>,
-    read: Result<Vec<(Range<usize>, Mismatch)>, Overflow>,
+    read: Mismatches,
     label: &str,
     found: &mut Vec<ParseError>,
 ) {
@@ -648,9 +647,8 @@ fn asks_help(
         .any(|event| within(event.atom) && asks(event))
 }
 
-/// What a positional of `view` that doesn't read as its sequence is said not to read as.
-fn sequence_label(catalog: &dyn Declarations, view: &CallView, slot: usize) -> String {
-    let positional = &view.positionals[slot];
+/// What a value of `positional` that doesn't read as its sequence is said not to read as.
+fn sequence_label(catalog: &dyn Declarations, positional: &PositionalView) -> String {
     match &positional.shape {
         PosShape::Single(shape) => {
             let form = format_shape_label(catalog, shape);

@@ -8,11 +8,11 @@
 
 use crate::{
     call_view::{
-        CallView, OptionArity, OptionView, PosKind, PosShape, is_sequence_shape, list_words,
-        parse_terminators, shape_and_completion,
+        CallView, OptionArity, OptionView, PosKind, PosShape, list_words, parse_terminators,
+        shape_and_completion,
     },
     check::positional_mismatches,
-    earley::{Compiled, Cursor, Input, Lexeme, MAX_ITEMS, Work, begins, leaf_lexeme},
+    earley::{Compiled, Cursor, Input, Lexeme, Reader, begins, leaf_lexeme},
     router::{Declarations, TailDelegation, command_delegation, tail_delegation},
 };
 use nu_protocol::{Completion, FlagValue, SyntaxShape};
@@ -106,12 +106,13 @@ impl Scan {
     /// Scan `words` starting at `from` with active cursor atom `hole`.
     pub fn of(
         view: &CallView,
-        catalog: &dyn Declarations,
+        reader: &Reader<'_>,
         words: &[Option<&str>],
         spreads: &[bool],
         from: usize,
         hole: usize,
     ) -> Self {
+        let catalog = reader.catalog;
         let is_rest = |p: usize| view.positionals[p].kind == PosKind::Rest;
         let mut positionals = positionals_for(view, false);
         let after_term: Vec<usize> = (0..view.positionals.len())
@@ -214,7 +215,7 @@ impl Scan {
                     && (view.option(w).is_some()
                         || !positional.is_some_and(|&p| spells_positional(view, catalog, p, w)))
             }) {
-                if let Some((parts, owes)) = spelled(view, catalog, opt) {
+                if let Some((parts, owes)) = spelled(view, reader, opt) {
                     parts
                         .into_iter()
                         .for_each(|(k, sub)| events.push(atom, k, sub));
@@ -241,7 +242,7 @@ impl Scan {
                     continue;
                 }
                 if !typing && !is_signed_number(opt) {
-                    if let Some(&slot) = positional.filter(|&&p| starts_argv_tail(view, catalog, p, opt)) {
+                    if let Some(&slot) = positional.filter(|&&p| starts_argv_tail(view, reader, p, opt)) {
                         tail = Some(slot);
                         events.push(atom, Kind::Tail { slot }, whole);
                     } else if let Some(&slot) = positional.filter(|&&p| {
@@ -277,7 +278,7 @@ impl Scan {
                 owed = queued.pop_front();
                 continue;
             }
-            match typed_positional(view, catalog, &positionals, pos, said, typing) {
+            match typed_positional(view, reader, &positionals, pos, said, typing) {
                 // A `--` where a command line begins is no part of it (`mosh host -- top`), as
                 // it isn't where options still end at it.
                 Some(&slot)
@@ -478,7 +479,6 @@ fn option_until(view: &CallView, catalog: &dyn Declarations, slot: usize) -> Opt
     (rest || !command.until.is_empty()).then_some(command.until)
 }
 
-/// Whether `compiled` reads `s`, or may once more of it is typed.
 /// How much of `s` is the leading text of the glued option `opt`, written as it is spelled or as
 /// one of its other spellings with the same `=` (or `:`) after it: `--on_error=` of
 /// `--on-error(--on_error)=: T`.
@@ -502,15 +502,16 @@ pub(crate) fn glued_unquoted(word: &str, lead: usize) -> std::borrow::Cow<'_, st
     }
 }
 
-pub(crate) fn chars_viable(compiled: &Compiled, s: &str) -> bool {
+/// Whether `compiled` reads `s`, or may once more of it is typed.
+pub(crate) fn chars_viable(reader: &Reader<'_>, compiled: &Compiled, s: &str) -> bool {
     compiled
-        .parse(Input::Chars(s), Some(Cursor::new(s.len(), 0)))
+        .parse(reader, Input::Chars(s), Some(Cursor::new(s.len(), 0)))
         .is_ok_and(|p| p.complete || p.viable || !p.candidates.is_empty())
 }
 
 fn typed_positional<'p>(
     view: &CallView,
-    catalog: &dyn Declarations,
+    reader: &Reader<'_>,
     positionals: &'p [usize],
     pos: usize,
     word: Option<&str>,
@@ -522,8 +523,8 @@ fn typed_positional<'p>(
         && view.positionals[slot].kind == PosKind::Optional
         && positionals
             .get(at + 1)
-            .is_some_and(|&next| reads_words(view, catalog, next))
-        && !fits_type(view, catalog, slot, word, typing)
+            .is_some_and(|&next| reads_words(view, reader.catalog, next))
+        && !fits_type(view, reader, slot, word, typing)
     {
         at += 1;
     }
@@ -532,29 +533,21 @@ fn typed_positional<'p>(
 
 /// Whether `word` is a value of positional `slot`, or, where it is `typing`, may be once more of
 /// it is typed.
-fn fits_type(
-    view: &CallView,
-    catalog: &dyn Declarations,
-    slot: usize,
-    word: &str,
-    typing: bool,
-) -> bool {
+fn fits_type(view: &CallView, reader: &Reader<'_>, slot: usize, word: &str, typing: bool) -> bool {
     if !typing {
-        let mut work = Work::of(MAX_ITEMS);
-        let read = positional_mismatches(catalog, view, slot, word, &mut work);
+        let read = positional_mismatches(reader, &view.positionals[slot], word);
         return read.is_ok_and(|unfit| unfit.is_empty());
     }
-    match &view.positionals[slot].shape {
+    let positional = &view.positionals[slot];
+    if let PosShape::Single(_) = positional.shape
+        && let Some(grammar) = positional.grammar(reader)
+    {
+        return chars_viable(reader, grammar, word);
+    }
+    match &positional.shape {
         PosShape::Literal(lit) => word == lit,
         PosShape::Words(_) => true,
-        PosShape::Single(shape) if is_sequence_shape(catalog, shape) => {
-            let name = Some(view.positionals[slot].name.as_str());
-            chars_viable(
-                &Compiled::chars(catalog, shape, name, &view.join_keys),
-                word,
-            )
-        }
-        PosShape::Single(shape) => match shape_and_completion(catalog, shape) {
+        PosShape::Single(shape) => match shape_and_completion(reader.catalog, shape) {
             (_, Some(Completion::List(ws))) => list_words(ws).iter().any(|w| w.starts_with(word)),
             (SyntaxShape::Int, _) => {
                 let s = word.strip_prefix('-').unwrap_or(word);
@@ -584,7 +577,7 @@ fn finish_long(view: &CallView, slot: usize, name_len: usize, s_len: usize) -> O
     Some((vec![(Kind::Option { slot }, 0..s_len)], arity.owes(0)))
 }
 
-fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spelled> {
+fn spelled(view: &CallView, reader: &Reader<'_>, s: &str) -> Option<Spelled> {
     let name = spelling_of(s);
     if let Some(slot) = view.option(name).filter(|&i| !view.options[i].is_glued()) {
         return finish_long(view, slot, name.len(), s.len());
@@ -594,14 +587,11 @@ fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spell
         .iter()
         .enumerate()
         .filter(|(_, opt)| opt.is_glued())
-        .filter_map(|(i, opt)| Some((i, opt, glued_lead(opt, s)?)))
-        .filter(|(_, opt, lead)| {
-            chars_viable(
-                &Compiled::for_glued(catalog, &opt.flag, &view.join_keys),
-                &glued_unquoted(s, *lead),
-            )
+        .filter_map(|(i, opt)| {
+            let lead = glued_lead(opt, s)?;
+            let grammar = opt.spelling_grammar(reader)?;
+            chars_viable(reader, grammar, &glued_unquoted(s, lead)).then_some((i, lead))
         })
-        .map(|(i, _, lead)| (i, lead))
         .max_by_key(|(_, lead)| *lead)
     {
         return Some((
@@ -698,20 +688,23 @@ fn reads_words(view: &CallView, catalog: &dyn Declarations, slot: usize) -> bool
     }
 }
 
-fn starts_argv_tail(view: &CallView, catalog: &dyn Declarations, slot: usize, word: &str) -> bool {
+fn starts_argv_tail(view: &CallView, reader: &Reader<'_>, slot: usize, word: &str) -> bool {
+    let catalog = reader.catalog;
     if argv_of_words_command(view, catalog, slot).is_some() {
         return true;
     }
-    let Some(PosShape::Words(holes)) = rest_shape(view, slot) else {
+    let Some(PosShape::Words(_)) = rest_shape(view, slot) else {
         return false;
     };
-    let compiled = Compiled::for_words(catalog, holes, &view.join_keys);
+    let Some(compiled) = view.positionals[slot].grammar(reader) else {
+        return false;
+    };
     let as_cmd = |r: &crate::earley::Reading| {
         r.bindings.iter().any(|b| {
             b.atom == 0 && command_delegation(catalog, &compiled.hole(b.hole).shape).is_some()
         })
     };
     compiled
-        .parse(Input::Words(&[Some(word)]), None)
+        .parse(reader, Input::Words(&[Some(word)]), None)
         .is_ok_and(|p| p.viable && !(p.complete && p.readings.iter().all(as_cmd)))
 }

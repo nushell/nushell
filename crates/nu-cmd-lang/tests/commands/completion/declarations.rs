@@ -1,5 +1,4 @@
 use super::*;
-use nu_completion::highlight::BUDGET;
 use nu_parser::{FlatShape, flatten_block, flatten_block_with_externs};
 use nu_protocol::{
     Completion, Delegation, ElementKind, FlagSpec, FlagValue, GlobalFlags, RefreshPolicy, RuleKind,
@@ -505,21 +504,34 @@ fn highlighting_covers_each_character_once_at_any_cut() {
     }
 }
 
-/// The budget counts the work done and reads no clock: a word within it is read, and one past it is
-/// given up on, however long it is.
+/// Everything a call takes to read is counted together, wherever in it a grammar is read, and by
+/// the work done rather than by a clock. A call that takes too much is neither painted nor
+/// reported, since what is made of half of one says nothing of it.
 #[test]
-fn a_recursive_grammar_is_read_within_a_budget() {
-    let shelf =
-        Shelf::of(r##"type format = [(text | "#{" format "}")*]; extern tmux [-F: format]"##);
-    let highlighted = |opened: usize| {
-        let format = "#{".repeat(opened);
-        let atoms = [
-            Atom::bare("tmux", 0..4),
-            Atom::bare("-F", 5..7),
-            Atom::bare(&format, 8..8 + format.len()),
-        ];
-        nu_completion::highlight(&shelf, &atoms, BUDGET).is_some()
-    };
-    assert!(highlighted(10));
-    assert!(!highlighted(100_000));
+fn a_call_that_takes_too_long_to_read_is_left_alone() {
+    // Each with whether `--unknown` is a word of what it takes.
+    let cases = [
+        ("-F: format", false),
+        (r#""-F<of: format>""#, false),
+        ("-F: [of: format, and: int]", false),
+        ("...words: [(of: format)*]", true),
+    ];
+    for (parameters, known) in cases {
+        let shelf = Shelf::of(&format!(
+            r##"type format = [(text | "#{{" format "}}")*]; extern --strict tmux [{parameters}]"##
+        ));
+        let read = |opened: usize| {
+            let glued = if parameters.starts_with('"') { "" } else { " " };
+            let line = format!("--unknown -F{glued}{}", "#{".repeat(opened));
+            let mut atoms = vec![Atom::bare("tmux", 0..4)];
+            for word in line.split(' ') {
+                let start = atoms.last().map_or(0, |atom| atom.span.end + 1);
+                atoms.push(Atom::bare(word, start..start + word.len()));
+            }
+            let painted = nu_completion::highlight(&shelf, &atoms).is_some();
+            (painted, nu_completion::check(&shelf, &atoms).is_empty())
+        };
+        assert_eq!(read(10), (true, known), "{parameters}");
+        assert_eq!(read(2_000), (false, true), "{parameters}");
+    }
 }
