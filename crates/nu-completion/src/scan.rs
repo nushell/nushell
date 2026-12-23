@@ -584,7 +584,7 @@ fn finish_long(view: &CallView, slot: usize, name_len: usize, s_len: usize) -> O
     Some((vec![(Kind::Option { slot }, 0..s_len)], arity.owes(0)))
 }
 
-fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spelled> {
+pub(crate) fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spelled> {
     let name = spelling_of(s);
     if let Some(slot) = view.option(name).filter(|&i| !view.options[i].is_glued()) {
         return finish_long(view, slot, name.len(), s.len());
