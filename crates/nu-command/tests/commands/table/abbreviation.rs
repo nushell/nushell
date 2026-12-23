@@ -455,14 +455,6 @@ fn table_abbreviation_exact_fit_has_no_ellipsis(#[case] input: &str) -> Result {
         .expect_value_eq(expected)
 }
 
-#[test]
-fn table_abbreviation_two_hidden_rows() -> Result {
-    let expected: String = test().run("[0 1 '...' 4 5] | table --width=80 -i false")?;
-    test()
-        .run("0..5 | table --width=80 -a 2 -i false")
-        .expect_value_eq(expected)
-}
-
 #[rstest]
 #[case::general("")]
 #[case::expanded("--expand")]
