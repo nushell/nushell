@@ -566,4 +566,30 @@ mod spec_tests {
         );
         assert_eq!(document_to_string(doc, KdlSpec::V1), "- null false true\n");
     }
+
+    #[test]
+    fn jik_rejects_duplicate_keys_and_nodes_disambiguates_duplicate_props() {
+        for input in ["- a=1 a=2", "- {\n  a 1\n  a 2\n}", "- a=1 {\n  a 2\n}"] {
+            let doc = parse_kdl_document(input, KdlSpec::V2, Span::test_data()).expect("parse");
+            assert!(
+                jik::jik_document_to_value(&doc, Span::test_data(), false).is_err(),
+                "expected duplicate key error for: {input}"
+            );
+        }
+
+        let doc =
+            parse_kdl_document("node a=1 a=2 a=3", KdlSpec::V2, Span::test_data()).expect("parse");
+        let val = nodes::nodes_document_to_value(&doc, Span::test_data(), false).expect("nodes");
+        let props = val.as_list().expect("list")[0]
+            .as_record()
+            .expect("row")
+            .get("props")
+            .expect("props")
+            .as_record()
+            .expect("props record");
+        assert_eq!(
+            props.columns().map(String::as_str).collect::<Vec<_>>(),
+            vec!["a", "a@2", "a@3"]
+        );
+    }
 }
