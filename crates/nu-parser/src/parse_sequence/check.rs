@@ -2,19 +2,20 @@
 
 use super::{check_extern_positionals, type_spread_only, word_shape};
 use crate::{
-    cursor::native_words,
+    cursor::{call_words, command_words},
     known_external::KnownExternal,
     parse_shape_specs::{resolves_to_sequence, source_name, table_columns},
 };
-use nu_completion::Atom;
+use nu_completion::{Atom, Declarations};
 use nu_protocol::{
     CompareTypes, Completion, DeclId, Delegation, Element, ElementKind, ExternDecl, Flag, FlagSpec,
-    FlagValue, Hole, ParseError, RoutePart, Sequence, Span, Spanned, Spreads, SyntaxShape,
-    TableRef, TableSource, Type, TypeAliasId, TypeReference, TypeUse,
+    FlagValue, Hole, ParseError, RouteAlias, RoutePart, Sequence, Span, Spanned, Spreads,
+    SyntaxShape, TableRef, TableSource, Type, TypeAliasId, TypeReference, TypeUse,
     ast::Call,
-    engine::{Command, Declared, Pending, StateWorkingSet},
+    engine::{Command, Declared, NamesInSight, Pending, PendingCall, StateWorkingSet},
 };
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
@@ -674,13 +675,19 @@ fn declaration_errors<'e>(
 pub(crate) fn finish_block(working_set: &mut StateWorkingSet) {
     let (mut types, mut externs, mut calls) = (Vec::new(), Vec::new(), Vec::new());
     for pending in working_set.take_pending() {
-        match waits_for(working_set, &pending) {
-            Some(frame) => working_set.defer(Some(frame), pending),
-            None => match pending {
-                Pending::Type(id) => types.push(id),
-                Pending::Extern(id, decl) => externs.push((id, decl)),
-                Pending::Call(call, family) => calls.push((call, family)),
-            },
+        let waits_for = match &pending {
+            Pending::Type(id) => {
+                types_wait_for(working_set, &working_set.get_type_alias(*id).types)
+            }
+            Pending::Extern(_, decl) => extern_waits_for(working_set, decl),
+            // What a call reaches is found by checking it.
+            Pending::Call(_) => None,
+        };
+        match (waits_for, pending) {
+            (Some(frame), pending) => working_set.defer(Some(frame), pending),
+            (None, Pending::Type(id)) => types.push(id),
+            (None, Pending::Extern(id, decl)) => externs.push((id, decl)),
+            (None, Pending::Call(call)) => calls.push(call),
         }
     }
     let ws: &StateWorkingSet = working_set;
@@ -708,10 +715,23 @@ pub(crate) fn finish_block(working_set: &mut StateWorkingSet) {
             errors.extend(declaration_errors(ws, &declaration, reading));
         }
     }
-    for (call, family) in &calls {
-        errors.extend(strict_call_errors(ws, &native_words(ws, call, 0), family));
+    let mut waiting = Vec::new();
+    for mut pending in calls {
+        let names = std::mem::take(&mut pending.names);
+        let command = pending.command.iter().map(Spanned::as_str);
+        let words = call_words(ws, command, &pending.call, 0);
+        match strict_call_errors(ws, &words, names) {
+            Ok(found) => errors.extend(found),
+            Err((frame, names)) => {
+                pending.names = names;
+                waiting.push((frame, pending));
+            }
+        }
     }
     working_set.parse_errors.extend(errors);
+    for (frame, pending) in waiting {
+        working_set.defer(Some(frame), Pending::Call(pending));
+    }
 
     let mut projected = HashSet::new();
     for (id, _) in externs {
@@ -721,15 +741,6 @@ pub(crate) fn finish_block(working_set: &mut StateWorkingSet) {
             known.project(working_set);
             *working_set.get_decl_mut(id) = Box::new(known);
         }
-    }
-}
-
-/// The frame of a block that has still to parse a declaration `pending` needs.
-fn waits_for(working_set: &StateWorkingSet, pending: &Pending) -> Option<usize> {
-    match pending {
-        Pending::Type(id) => types_wait_for(working_set, &working_set.get_type_alias(*id).types),
-        Pending::Extern(_, decl) => extern_waits_for(working_set, decl),
-        Pending::Call(_, family) => call_waits_for(working_set, family),
     }
 }
 
@@ -761,102 +772,98 @@ fn extern_waits_for(working_set: &StateWorkingSet, decl: &ExternDecl) -> Option<
     (decl.readings.iter()).find_map(|reading| types_wait_for(working_set, &reading.types))
 }
 
-/// The frame of a block that has still to parse one of the externs of `family`, another reading
-/// of it, or a `type` it names.
-fn call_waits_for(working_set: &StateWorkingSet, family: &[DeclId]) -> Option<usize> {
-    if (working_set.delta.scope.iter()).all(|frame| frame.unread.is_empty()) {
-        return None;
-    }
-    family.iter().find_map(|&id| {
-        let unread = working_set.frame_expecting(Declared::Extern(id));
-        unread.or_else(|| extern_waits_for(working_set, working_set.get_decl(id).as_extern()?))
-    })
-}
-
-/// The command a call of `words` names.
-fn head<'a>(words: &[Atom<'a>]) -> &'a str {
-    words.first().and_then(|word| word.text).unwrap_or_default()
-}
-
-/// The externs of the command `head` that a call written here sees, by name, with those its blocks
-/// have still to parse. One that a block declares is the one its calls reach, whatever a block
-/// around it declares later.
-fn family_in_sight(working_set: &StateWorkingSet, head: &str) -> Vec<DeclId> {
-    let mut family = working_set.extern_family(head.as_bytes());
-    for (declared, _) in working_set
-        .delta
-        .scope
-        .iter()
-        .flat_map(|frame| &frame.unread)
-    {
-        let Declared::Extern(id) = *declared else {
-            continue;
-        };
-        let name = working_set.get_decl(id).name();
-        if name.split(' ').next() == Some(head)
-            && working_set.find_decl(name.as_bytes()) == Some(id)
-            && family.iter().all(|(_, read)| *read != id)
-        {
-            family.push((name.as_bytes(), id));
+/// Check `call`, a call of an extern, as `extern --strict` asks, or leave it for the block that
+/// has still to parse some of what it reaches.
+pub(crate) fn check_extern_call(working_set: &mut StateWorkingSet, call: &Call) {
+    let command = command_words(working_set, call);
+    let words = call_words(working_set, command.iter().copied(), call, 0);
+    match strict_call_errors(working_set, &words, NamesInSight::default()) {
+        Ok(errors) => working_set.parse_errors.extend(errors),
+        Err((frame, names)) => {
+            let pending = PendingCall {
+                call: call.clone(),
+                command: command.iter().map(Spanned::to_owned).collect(),
+                names,
+            };
+            working_set.defer(Some(frame), Pending::Call(Box::new(pending)));
         }
     }
-    family.sort_unstable();
-    family.into_iter().map(|(_, id)| id).collect()
 }
 
-/// Check `call`, a call of an extern, as `extern --strict` asks, or leave it for the block that
-/// has still to parse what the externs of its command declare.
-pub(crate) fn check_extern_call(working_set: &mut StateWorkingSet, call: &Call) {
-    let words = native_words(working_set, call, 0);
-    let family = family_in_sight(working_set, head(&words));
-    if let Some(frame) = call_waits_for(working_set, &family) {
-        working_set.defer(Some(frame), Pending::Call(Box::new(call.clone()), family));
-        return;
-    }
-    let errors = strict_call_errors(working_set, &words, &family);
-    working_set.parse_errors.extend(errors);
-}
-
-/// The errors of the call of `words`, of an extern of `family`, when the command it reaches is
-/// declared `extern --strict`.
+/// The errors of the call of `words` where the command it reaches is declared `extern --strict`,
+/// or the frame of a block that has still to parse some of what it reaches, with what the names
+/// it may reach mean here. Those in `names` mean what they are said to there.
 fn strict_call_errors(
     working_set: &StateWorkingSet,
     words: &[Atom],
-    family: &[DeclId],
-) -> Vec<ParseError> {
-    let catalog = CallCatalog {
+    names: NamesInSight,
+) -> Result<Vec<ParseError>, (usize, NamesInSight)> {
+    let sight = Sight {
         scope: WorkingSetCatalog(working_set),
-        head: head(words),
-        family,
+        names: RefCell::new(names),
     };
-    nu_completion::check(&catalog, words)
-}
-
-/// The declarations that a call of `head` sees: the externs of its own command are those of
-/// `family`, whatever is in scope where it is checked.
-struct CallCatalog<'a> {
-    scope: WorkingSetCatalog<'a>,
-    head: &'a str,
-    family: &'a [DeclId],
-}
-
-impl nu_completion::Declarations for CallCatalog<'_> {
-    fn family(&self, head: &str) -> Vec<Arc<ExternDecl>> {
-        if head != self.head {
-            return self.scope.family(head);
+    let errors = nu_completion::check(&sight, words);
+    let Some(frame) = sight.waits_for() else {
+        return Ok(errors);
+    };
+    // Which of its words are handed on as a command is known once what hands them on is declared.
+    for word in words.iter().filter_map(|word| word.text) {
+        if !sight.externs(word).is_empty() {
+            sight.aliases(word);
         }
-        let declared = self.family.iter().map(|&id| self.scope.0.get_decl(id));
-        declared
-            .filter_map(|decl| decl.as_extern().cloned())
-            .collect()
+    }
+    Err((frame, sight.names.into_inner()))
+}
+
+/// The declarations a call sees where it is written: each name it looks up means what it did
+/// when it was first looked up.
+struct Sight<'a> {
+    scope: WorkingSetCatalog<'a>,
+    names: RefCell<NamesInSight>,
+}
+
+impl Sight<'_> {
+    fn externs(&self, head: &str) -> Vec<DeclId> {
+        let externs = &mut self.names.borrow_mut().externs;
+        (externs.entry(head.to_owned()))
+            .or_insert_with(|| self.scope.externs(head))
+            .clone()
+    }
+
+    /// The innermost frame whose block has still to parse an extern that was looked up, another
+    /// reading of it, or a `type` it names.
+    fn waits_for(&self) -> Option<usize> {
+        let working_set = self.scope.0;
+        if (working_set.delta.scope.iter()).all(|frame| frame.unread.is_empty()) {
+            return None;
+        }
+        let names = self.names.borrow();
+        let externs = names.externs.values().flatten();
+        externs
+            .filter_map(|&id| {
+                let unread = working_set.frame_expecting(Declared::Extern(id));
+                unread.or_else(|| {
+                    extern_waits_for(working_set, working_set.get_decl(id).as_extern()?)
+                })
+            })
+            .max()
+    }
+}
+
+impl Declarations for Sight<'_> {
+    fn family(&self, head: &str) -> Vec<Arc<ExternDecl>> {
+        self.scope.declared(self.externs(head))
     }
 
     fn resolve_type(&self, id: TypeAliasId) -> Option<nu_completion::TypeDef<'_>> {
         self.scope.resolve_type(id)
     }
 
-    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
-        self.scope.aliases(head)
+    fn aliases(&self, head: &str) -> Vec<RouteAlias> {
+        let aliases = &mut self.names.borrow_mut().aliases;
+        (aliases.entry(head.to_owned()))
+            .or_insert_with(|| self.scope.aliases(head))
+            .clone()
     }
 }
 
@@ -1028,7 +1035,7 @@ pub fn head_stem(head: &str) -> &str {
         .unwrap_or(bare)
 }
 
-/// Syntax-only [`nu_completion::Catalog`] over a [`StateWorkingSet`], shared by strict extern
+/// Syntax-only [`Declarations`] over a [`StateWorkingSet`], shared by strict extern
 /// call validation, syntax highlighting, status-line help, and `nu-cli` (never runs providers).
 pub struct WorkingSetCatalog<'a>(pub &'a StateWorkingSet<'a>);
 
@@ -1050,41 +1057,39 @@ impl<'a> WorkingSetCatalog<'a> {
         }
     }
 
-    /// Whether any visible extern family (or shipped fallback) matches `head` or its stem.
-    pub fn has_family(&self, head: &str) -> bool {
+    /// The externs of the command `head`, or where it has none, of its stem.
+    fn externs(&self, head: &str) -> Vec<DeclId> {
         let bare = head.trim_start_matches('^');
-        self.0.has_extern_family(bare.as_bytes())
-            || self.0.has_extern_family(head_stem(bare).as_bytes())
+        let mut family = self.0.extern_family(bare.as_bytes());
+        if family.is_empty() {
+            family = self.0.extern_family(head_stem(bare).as_bytes());
+        }
+        family.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// What those of `externs` that are parsed declare.
+    fn declared(&self, externs: Vec<DeclId>) -> Vec<Arc<ExternDecl>> {
+        (externs.into_iter())
+            .filter_map(|id| self.0.get_decl(id).as_extern().cloned())
+            .collect()
+    }
+
+    /// Whether any extern is declared for the command `head` or its stem.
+    pub fn has_family(&self, head: &str) -> bool {
+        !self.externs(head).is_empty()
     }
 }
 
-impl nu_completion::Declarations for WorkingSetCatalog<'_> {
+impl Declarations for WorkingSetCatalog<'_> {
     fn family(&self, head: &str) -> Vec<Arc<ExternDecl>> {
-        let lookup = |name: &str| -> Vec<Arc<ExternDecl>> {
-            self.0
-                .extern_family(name.as_bytes())
-                .into_iter()
-                .filter_map(|(_, id)| self.0.get_decl(id).as_extern().cloned())
-                .collect()
-        };
-        let bare = head.trim_start_matches('^');
-        let exact = lookup(bare);
-        if !exact.is_empty() {
-            return exact;
-        }
-        let stem = head_stem(bare);
-        if stem != bare {
-            lookup(stem)
-        } else {
-            Vec::new()
-        }
+        self.declared(self.externs(head))
     }
 
     fn resolve_type(&self, id: TypeAliasId) -> Option<nu_completion::TypeDef<'_>> {
         Some(self.type_def(id))
     }
 
-    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    fn aliases(&self, head: &str) -> Vec<RouteAlias> {
         let prefix = format!("{} ", head.trim_start_matches('^'));
         let words = |name: &str| name.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let (mut seen, mut out) = (HashSet::new(), Vec::new());
@@ -1101,7 +1106,10 @@ impl nu_completion::Declarations for WorkingSetCatalog<'_> {
             };
             if call.arguments.is_empty() {
                 let target = self.0.get_decl(call.decl_id).name();
-                out.push((words(&String::from_utf8_lossy(name)), words(target)));
+                out.push(RouteAlias {
+                    name: words(&String::from_utf8_lossy(name)),
+                    target: words(target),
+                });
             }
         });
         out

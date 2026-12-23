@@ -25,7 +25,7 @@ use crate::{
 };
 use nu_protocol::{
     BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, OptionalValue,
-    RuleKind, Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
+    RouteAlias, RuleKind, Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
 };
 use std::{borrow::Cow, collections::BTreeSet, fmt, ops::Range, sync::Arc};
 
@@ -215,9 +215,8 @@ pub trait Declarations {
         None
     }
 
-    /// The aliases named under `head` (`alias "git co" = git checkout`), each as the words of its
-    /// name and of the command it stands for, so that a call names that command by them.
-    fn aliases(&self, _head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    /// The aliases named under `head`, so that a call names by them the commands they stand for.
+    fn aliases(&self, _head: &str) -> Vec<RouteAlias> {
         Vec::new()
     }
 }
@@ -723,7 +722,7 @@ impl Declarations for SyntaxOnlyCatalog<'_> {
     fn resolve_type(&self, id: TypeAliasId) -> Option<TypeDef<'_>> {
         self.0.resolve_type(id)
     }
-    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    fn aliases(&self, head: &str) -> Vec<RouteAlias> {
         self.0.aliases(head)
     }
 }

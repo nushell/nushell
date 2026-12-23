@@ -13,7 +13,7 @@ use crate::{
 };
 use nu_completion::{Atom, script::Quoting};
 use nu_protocol::{
-    BlockId, Flag, ParseError, Signature, Span, SyntaxShape,
+    BlockId, Flag, IntoSpanned, ParseError, Signature, Span, Spanned, SyntaxShape,
     ast::{
         Argument, Attribute, AttributeBlock, Block, Call, Comparison, Expr, Expression,
         ExternalArgument, FlagRef, Operator, PathMember, Pipeline, PipelineRedirection, RecordItem,
@@ -2162,47 +2162,57 @@ pub fn native_words<'a>(
     call: &'a Call,
     base: usize,
 ) -> Vec<Atom<'a>> {
-    let mut atoms = Vec::with_capacity(call.arguments.len() + 3);
-    let head_written = std::str::from_utf8(working_set.get_span_contents(call.head)).ok();
-    let (hs, he) = (
-        call.head.start.saturating_sub(base),
-        call.head.end.saturating_sub(base),
-    );
-    let decl_name = working_set
+    call_words(working_set, command_words(working_set, call), call, base)
+}
+/// The words that name the command of `call`, each where it is written. A name that declares no
+/// extern, an alias of one, stands for the words of the extern's: they are written at its start,
+/// and the last of them is all of it.
+pub(crate) fn command_words<'a>(
+    working_set: &'a StateWorkingSet,
+    call: &Call,
+) -> Vec<Spanned<&'a str>> {
+    let start = call.head.start;
+    let written = std::str::from_utf8(working_set.get_span_contents(call.head)).unwrap_or_default();
+    let declared = working_set
         .find_decl_name(call.decl_id)
         .and_then(|b| std::str::from_utf8(b).ok())
         .or_else(|| Some(working_set.get_decl(call.decl_id).name()).filter(|&n| n != "main"));
-    let via_alias = matches!(
-        (head_written, decl_name),
-        (Some(w), Some(r))
-            if w != r && !working_set.has_extern_family(w.split_whitespace().next().unwrap_or(w).as_bytes())
-    );
-    if let Some(h) = if via_alias {
-        decl_name
-    } else {
-        head_written.or(decl_name)
-    } {
-        if via_alias {
-            let parts: Vec<&str> = h.split_whitespace().collect();
-            for (i, part) in parts.iter().enumerate() {
-                atoms.push(Atom::bare(
-                    part,
-                    if i + 1 == parts.len() { hs..he } else { hs..hs },
-                ));
-            }
-        } else {
-            let mut off = 0usize;
-            for part in h.split_whitespace() {
-                let pos = h[off..].find(part).unwrap_or(0) + off;
-                atoms.push(Atom::bare(part, (hs + pos)..(hs + pos + part.len())));
-                off = pos + part.len();
-            }
-        }
-    } else {
+    let head = written.split_whitespace().next().unwrap_or_default();
+    let stands_for =
+        declared.filter(|&name| name != written && !working_set.has_extern_family(head.as_bytes()));
+    let Some(name) = stands_for else {
+        let mut end = 0;
+        return (written.split_whitespace())
+            .map(|word| {
+                let at = end + written[end..].find(word).unwrap_or_default();
+                end = at + word.len();
+                word.into_spanned(Span::new(start + at, start + end))
+            })
+            .collect();
+    };
+    let mut words: Vec<_> = (name.split_whitespace())
+        .map(|word| word.into_spanned(Span::new(start, start)))
+        .collect();
+    if let Some(last) = words.last_mut() {
+        last.span = call.head;
+    }
+    words
+}
+/// Words of `call` as [`Atom`]s: those of its `command`, and its arguments.
+pub(crate) fn call_words<'a>(
+    working_set: &'a StateWorkingSet,
+    command: impl IntoIterator<Item = Spanned<&'a str>>,
+    call: &'a Call,
+    base: usize,
+) -> Vec<Atom<'a>> {
+    let place = |span: Span| span.start.saturating_sub(base)..span.end.saturating_sub(base);
+    let mut atoms = Vec::with_capacity(call.arguments.len() + 3);
+    atoms.extend((command.into_iter()).map(|word| Atom::bare(word.item, place(word.span))));
+    if atoms.is_empty() {
         atoms.push(Atom {
             text: None,
             spread: false,
-            span: hs..he,
+            span: place(call.head),
             inner: None,
             quoting: Quoting::Bare,
         });

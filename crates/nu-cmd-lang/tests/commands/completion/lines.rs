@@ -1339,13 +1339,15 @@ fn a_call_too_big_to_read_is_left_to_the_program() {
     let spent = format!("t{} bogus", " --p 1:a".repeat(5000));
     let choices =
         |alternative: fn(usize) -> String| Vec::from_iter((1..=7).map(alternative)).join(" ");
+    let ints = choices(|i| format!("(a{i}: int | b{i}: int)"));
     strict(
         &format!(
             r#"type port = [n: int ":" v: string@[a b]]
                extern --strict t [--p*: port, x?: ["ok"]]
-               extern --strict ints [{}]
-               extern --strict words [{}]"#,
-            choices(|i| format!("(a{i}: int | b{i}: int)")),
+               extern --strict ints [{ints}]
+               extern --strict words [{}]
+               extern --strict last [{ints} (--x | y: int)]
+               extern --strict first [(y: int | --x) {ints}]"#,
             choices(|_| r#"("a" | "b")"#.to_owned()),
         ),
         &[
@@ -1358,15 +1360,30 @@ fn a_call_too_big_to_read_is_left_to_the_program() {
             ("ints 1 2 3 4 5 6", 0),
             ("words a a a a a a a", 0),
             ("words b b b b b b b", 0),
+            // But a flag that no form declares is none in those that aren't read either.
+            ("ints --bogus 1 2 3 4 5 6 7", 1),
+            ("last 1 2 3 4 5 6 7 --x", 0),
+            ("first --x 1 2 3 4 5 6 7", 0),
+            ("first --xs 1 2 3 4 5 6 7", 1),
         ],
     );
 }
 
 /// A call is checked against the externs its words reach where it is written, once each of them
-/// and the types they spread are declared.
+/// and the types they spread are declared. So are the words it hands on as a command, though
+/// that they are one is known only later.
 #[test]
 fn a_strict_call_is_checked_against_the_externs_in_sight() {
     let unknown = ["nu::parser::unknown_flag"].as_slice();
+    let handed = |call: &str| {
+        format!(
+            "extern --strict t [--b]
+             extern --strict sudo [...later, ...command: string@command]
+             def f [] {{ extern --strict t [--x]; {call} }}
+             type later = (--user: string)
+             extern --strict late [--y]"
+        )
+    };
     for (source, expected) in [
         (
             "def f [] { extern --strict t [--x]; t --x }; extern --strict t [--b]",
@@ -1390,13 +1407,20 @@ fn a_strict_call_is_checked_against_the_externs_in_sight() {
             "def f [] { t --x }; extern --strict t [...later]; type later = (--b)",
             unknown,
         ),
+        (
+            r#"def f [] { extern --strict "t sub" [...later]; alias "t s" = t sub; t s --x }
+               type later = (--x)"#,
+            &[],
+        ),
+        (&handed("sudo t --x"), &[]),
+        (&handed("sudo t --b"), unknown),
+        (&handed("sudo late --y"), &[]),
+        (&handed("sudo late --b"), unknown),
     ] {
         let errors = parse_source(source).1;
-        let codes = Vec::from_iter(
-            errors
-                .iter()
-                .filter_map(|error| Some(error.code()?.to_string())),
-        );
+        let codes = Vec::from_iter(errors.iter().map(|error| {
+            (error.code()).map_or_else(|| error.to_string(), |code| code.to_string())
+        }));
         assert_eq!(codes, expected, "{source}: {errors:#?}");
     }
 }

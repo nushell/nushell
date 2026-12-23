@@ -16,7 +16,9 @@ use crate::{
     table::Table,
     values::{Call, Given, filter_table_rows, given_options_upto, provider_params},
 };
-use nu_protocol::{Completion, ExternDecl, RoutePart, SyntaxShape, TableRef, TableSource};
+use nu_protocol::{
+    Completion, ExternDecl, RouteAlias, RoutePart, SyntaxShape, TableRef, TableSource,
+};
 use std::{cell::OnceCell, collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
@@ -32,11 +34,7 @@ struct RouteNode {
 
 impl RouteNode {
     /// The routes of `family`, under `head`, with the `aliases` that name them.
-    fn build(
-        head: &str,
-        family: &[Arc<ExternDecl>],
-        aliases: &[(Vec<String>, Vec<String>)],
-    ) -> Self {
+    fn build(head: &str, family: &[Arc<ExternDecl>], aliases: &[RouteAlias]) -> Self {
         let mut root = Self {
             word: head.to_owned(),
             ..Self::default()
@@ -66,7 +64,7 @@ impl RouteNode {
         }
         // An alias that names a subcommand by another last word (`alias "git co" = git
         // checkout`) is a name of that subcommand, as `extern "git checkout(co)"` gives one.
-        for (name, target) in aliases {
+        for RouteAlias { name, target } in aliases {
             let (Some((word, parents)), Some((_, target_parents))) =
                 (name.split_last(), target.split_last())
             else {
