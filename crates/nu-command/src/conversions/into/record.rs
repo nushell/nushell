@@ -1,7 +1,7 @@
 use crate::semver::value::SemverValue;
+use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DurationMaxUnit, format_duration_as_timeperiod};
-use std::collections::{HashMap, hash_map::Entry};
 
 #[derive(Clone)]
 pub struct IntoRecord;
@@ -148,24 +148,10 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
         }
         PipelineData::Value(Value::List { .. }, _) | PipelineData::ListStream(..) => {
             let mut input = input;
-            let mut record = Record::new();
+            // `IndexMap::insert` keeps the position of a repeated key, like `Record::insert`, but
+            // finds it without searching the whole record.
+            let mut record = IndexMap::new();
             let metadata = input.take_metadata();
-
-            // Remember where each key is, so that a repeated key can be replaced without searching
-            // the whole record for every item.
-            let mut positions: HashMap<String, usize> = HashMap::new();
-            let mut insert = |key: String, val: Value| match positions.entry(key) {
-                Entry::Occupied(position) => {
-                    if let Some((_, old)) = record.get_index_mut(*position.get()) {
-                        *old = val;
-                    }
-                }
-                Entry::Vacant(position) => {
-                    let key = position.key().clone();
-                    position.insert(record.len());
-                    record.push(key, val);
-                }
-            };
 
             enum ExpectedType {
                 Record,
@@ -179,10 +165,7 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                     Value::Record { val, .. }
                         if matches!(expected_type, None | Some(ExpectedType::Record)) =>
                     {
-                        // Don't use .extend() unless that gets changed to check for duplicate keys
-                        for (key, val) in val.into_owned() {
-                            insert(key, val);
-                        }
+                        record.extend(val.into_owned());
                         expected_type = Some(ExpectedType::Record);
                     }
                     Value::List { vals, .. }
@@ -191,7 +174,7 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                         if vals.len() == 2 {
                             let mut vals = vals.into_owned();
                             let (val, key) = vals.pop().zip(vals.pop()).expect("length is < 2");
-                            insert(key.coerce_into_string()?, val);
+                            record.insert(key.coerce_into_string()?, val);
                         } else {
                             return Err(ShellError::IncorrectValue {
                                 msg: format!(
@@ -222,7 +205,8 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                     }
                 }
             }
-            Ok(Value::record(record, span).into_pipeline_data_with_metadata(metadata))
+            Ok(Value::record(record.into_iter().collect(), span)
+                .into_pipeline_data_with_metadata(metadata))
         }
         PipelineData::Value(Value::Record { .. }, _) => Ok(input),
         PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
