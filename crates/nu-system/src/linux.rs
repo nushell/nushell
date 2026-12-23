@@ -88,6 +88,15 @@ fn read_environ(proc: &Process) -> ProcResult<Vec<String>> {
     Ok(crate::unix::split_nul(&buf))
 }
 
+fn read_comm(proc: &Process) -> ProcResult<Vec<u8>> {
+    let mut buf = Vec::new();
+    proc.open_relative("comm")?.read_to_end(&mut buf)?;
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    Ok(buf)
+}
+
 /// Lists every process, measuring CPU usage over `interval`. When `long` is false, the details
 /// only `ps --long` shows aren't read, so they are `None`. The command line and executable are
 /// still read when the name needs them.
@@ -131,11 +140,16 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
 
             let status = read_status(&proc).ok();
             // The name restores a name the kernel cut short from the command line or executable.
-            let read_paths = long || may_be_truncated(&stat.comm);
+            // It can be longer than the limit: procfs decodes part of a character as U+FFFD.
+            let read_paths = long || stat.comm.len() >= COMM_MAX_LEN;
             let cmdline = read_paths.then(|| proc.cmdline().ok()).flatten();
             let exe = read_paths.then(|| proc.exe().ok()).flatten();
             let argv0 = cmdline.as_ref().and_then(|cmd| cmd.first()).map(Path::new);
-            let name = untruncated_name(&stat.comm, [argv0, exe.as_deref()]);
+            let name = read_paths
+                .then(|| read_comm(&proc).ok())
+                .flatten()
+                .map(|comm| untruncated_name(&comm, [argv0, exe.as_deref()]))
+                .unwrap_or_else(|| stat.comm.clone());
             let io = long.then(|| proc.io().ok()).flatten();
             let ticks = stat.utime + stat.stime;
 
@@ -181,30 +195,16 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
         .collect()
 }
 
-// procfs decodes a partial UTF-8 character as U+FFFD. Replacing one to three
-// bytes at the kernel limit with that character can add up to two bytes.
-fn may_be_truncated(comm: &str) -> bool {
-    comm.len() == COMM_MAX_LEN
-        || (comm.ends_with(char::REPLACEMENT_CHARACTER)
-            && (COMM_MAX_LEN + 1..=COMM_MAX_LEN + 2).contains(&comm.len()))
-}
-
-/// Try argv[0], then the executable, using the same byte limit and decoding as procfs.
-fn untruncated_name<'a>(comm: &str, paths: impl IntoIterator<Item = Option<&'a Path>>) -> String {
-    let full_name = may_be_truncated(comm)
-        .then(|| {
-            paths
-                .into_iter()
-                .flatten()
-                .filter_map(|path| path.file_name()?.to_str())
-                .find(|name| {
-                    name.as_bytes()
-                        .get(..COMM_MAX_LEN)
-                        .is_some_and(|prefix| String::from_utf8_lossy(prefix) == comm)
-                })
-        })
-        .flatten();
-    full_name.unwrap_or(comm).to_string()
+/// Returns the file name of the first path (argv[0], then the executable) whose first 15 bytes
+/// match `comm`. Returns `comm` decoded lossily if there is none.
+fn untruncated_name<'a>(comm: &[u8], paths: impl IntoIterator<Item = Option<&'a Path>>) -> String {
+    paths
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.file_name()?.to_str())
+        .find(|name| name.as_bytes().get(..COMM_MAX_LEN) == Some(comm))
+        .map(str::to_string)
+        .unwrap_or_else(|| String::from_utf8_lossy(comm).into_owned())
 }
 
 /// Names the state letter in `/proc/<pid>/stat`.
@@ -235,14 +235,14 @@ mod tests {
     fn untruncated_name_restores_cut_names() {
         let argv0 = Path::new("/usr/libexec/gnome-shell-calendar-server");
         assert_eq!(
-            untruncated_name("gnome-shell-cal", [Some(argv0), None]),
+            untruncated_name(b"gnome-shell-cal", [Some(argv0), None]),
             "gnome-shell-calendar-server"
         );
         // argv[0] rewritten by the process: fall back to the executable.
         let exe = Path::new("/usr/lib/systemd/systemd-journald");
         assert_eq!(
             untruncated_name(
-                "systemd-journal",
+                b"systemd-journal",
                 [Some(Path::new("journald: main")), Some(exe)]
             ),
             "systemd-journald"
@@ -257,13 +257,27 @@ mod tests {
             "abcdefghijklm€-extra",
             "abcdefghijklmnö-long",
         ] {
-            let comm = String::from_utf8_lossy(&name.as_bytes()[..COMM_MAX_LEN]);
-            assert_eq!(untruncated_name(&comm, [Some(Path::new(name)), None]), name);
+            let comm = &name.as_bytes()[..COMM_MAX_LEN];
+            assert_eq!(untruncated_name(comm, [Some(Path::new(name)), None]), name);
         }
     }
 
     #[test]
-    fn untruncated_name_checks_the_entire_decoded_prefix() {
+    fn untruncated_name_compares_raw_bytes_across_split_utf8() {
+        // Different trailing cut bytes must not match just because both decode to U+FFFD.
+        let renamed = &"a进程管理员".as_bytes()[..COMM_MAX_LEN];
+        assert_eq!(
+            untruncated_name(renamed, [Some(Path::new("a进程管理器")), None]),
+            String::from_utf8_lossy(renamed)
+        );
+        // A literal U+FFFD in a renamed 15-byte comm must not match a split 4-byte character.
+        assert_eq!(
+            untruncated_name(
+                "abcdefghijkl\u{FFFD}".as_bytes(),
+                [Some(Path::new("abcdefghijkl😀")), None]
+            ),
+            "abcdefghijkl\u{FFFD}"
+        );
         for (comm, candidate) in [
             ("db\u{FFFD}", "dbus-daemon"),
             ("ab\u{FFFD}", "ab\u{FFFD}-long"),
@@ -271,13 +285,16 @@ mod tests {
             ("abcdefghijklmn\u{FFFD}", "abcdefghijklmnopqrs"),
         ] {
             assert_eq!(
-                untruncated_name(comm, [Some(Path::new(candidate)), None]),
+                untruncated_name(comm.as_bytes(), [Some(Path::new(candidate)), None]),
                 comm
             );
         }
         let name = "abcdefghijkl\u{FFFD}-long";
         assert_eq!(
-            untruncated_name("abcdefghijkl\u{FFFD}", [Some(Path::new(name)), None]),
+            untruncated_name(
+                "abcdefghijkl\u{FFFD}".as_bytes(),
+                [Some(Path::new(name)), None]
+            ),
             name
         );
     }
@@ -286,12 +303,12 @@ mod tests {
     fn untruncated_name_keeps_names_that_were_not_cut() {
         // Short names are never cut, even when argv[0] differs.
         assert_eq!(
-            untruncated_name("bash", [Some(Path::new("-bash")), None]),
+            untruncated_name(b"bash", [Some(Path::new("-bash")), None]),
             "bash"
         );
         // A 15 byte name that no path extends stays as it is.
         assert_eq!(
-            untruncated_name("abcdefghijklmno", [Some(Path::new("/bin/other")), None]),
+            untruncated_name(b"abcdefghijklmno", [Some(Path::new("/bin/other")), None]),
             "abcdefghijklmno"
         );
     }
