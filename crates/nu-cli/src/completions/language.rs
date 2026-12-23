@@ -120,7 +120,7 @@ impl<'c> Offer<'c> {
 
     fn columns(&mut self, source: &str) {
         let ws = self.ctx.working_set;
-        if let Some(table) = table_named(ws, source) {
+        if let Some(table) = table_named(ws, source.as_bytes()) {
             for (column, ty) in table_columns(ws, &table).unwrap_or_default() {
                 self.push(column, Some(ty.to_string()), SuggestionKind::CellPath);
             }
@@ -128,7 +128,8 @@ impl<'c> Offer<'c> {
     }
 
     fn values(&mut self, source: &str, key: &str) {
-        let Some(TableRef::Const(value)) = table_named(self.ctx.working_set, source) else {
+        let Some(TableRef::Const(value)) = table_named(self.ctx.working_set, source.as_bytes())
+        else {
             return;
         };
         let Value::List { vals, .. } = *value else {

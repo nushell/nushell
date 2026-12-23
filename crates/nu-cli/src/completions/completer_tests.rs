@@ -692,3 +692,54 @@ fn an_offer_in_a_quoted_word_replaces_all_of_it() {
         assert_eq!(line_taken, taken, "{line}@{cursor}");
     }
 }
+
+/// A child test process owns its stdout, so the flags it writes can be read back without changing
+/// the keyboard mode of the terminal the tests run in.
+#[cfg(unix)]
+#[test]
+fn interactive_completer_suspends_kitty_flags() {
+    const CHILD: &str = "NU_TEST_KITTY_COMPLETER";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    "completions::completer::completer_tests::",
+                    "interactive_completer_suspends_kitty_flags"
+                ),
+                "--no-capture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout} {output:?}");
+        let (push, pop) = ("\x1b[>1u", "\x1b[<1u");
+        let expected = format!("start{push}{pop}ok{push}{pop}okend");
+        assert!(stdout.contains(&expected), "{stdout:?}");
+        return;
+    }
+
+    let (mut engine, mut stack) = (crate::add_cli_context(base_engine()), Stack::new());
+    eval_into(
+        &mut engine,
+        &mut stack,
+        b"
+        @interactive
+        def pick [token] { print --raw -n 'ok'; ['picked'] }
+        def demo [arg: string@pick] {}
+        ",
+        true,
+    );
+    let terminal = TerminalTaken::default();
+    let mut completer =
+        NuCompleter::new(Arc::new(engine), Arc::new(stack)).with_terminal_taken(terminal.clone());
+    print!("start");
+    {
+        let _kitty = terminal.kitty_scope(true);
+        completer.complete_blocking("ls --", 5);
+        assert!(!completer.complete("demo p", 6).suggestions().is_empty());
+    }
+    completer.complete("demo q", 6);
+    print!("end");
+}

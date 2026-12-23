@@ -299,7 +299,10 @@ impl SQLiteDatabase {
         let tables = self.get_tables(conn)?;
 
         for table in tables {
-            conn.execute(&format!("DROP TABLE {}", table.name), [])?;
+            conn.execute(
+                &format!("DROP TABLE {}", quote_sqlite_identifier(&table.name)),
+                [],
+            )?;
         }
 
         Ok(())
@@ -311,7 +314,7 @@ impl SQLiteDatabase {
         filename: String,
     ) -> Result<(), SqliteError> {
         //vacuum main into 'c:\\temp\\foo.db'
-        conn.execute(&format!("vacuum main into '{filename}'"), [])?;
+        conn.execute("VACUUM main INTO ?1", [&filename])?;
 
         Ok(())
     }
@@ -364,13 +367,10 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbColumn>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
-            "SELECT * FROM pragma_table_info('{}');",
-            table.name
-        ))?;
+        let mut column_names = conn.prepare("SELECT * FROM pragma_table_info(?1);")?;
 
         let mut columns: Vec<DbColumn> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_column_info(row))?;
+        let rows = column_names.query_and_then([&table.name], |row| self.get_column_info(row))?;
 
         for row in rows {
             columns.push(row?);
@@ -393,7 +393,7 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbConstraint>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
+        let mut column_names = conn.prepare(
             "
             SELECT
                 p.origin,
@@ -405,14 +405,14 @@ impl SQLiteDatabase {
                 pragma_index_info(s.name) i
             WHERE
                 s.type = 'index'
-                AND tbl_name = '{}'
+                AND tbl_name = ?1
                 AND NOT p.origin = 'c'
             ",
-            table.name
-        ))?;
+        )?;
 
         let mut constraints: Vec<DbConstraint> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_constraint_info(row))?;
+        let rows =
+            column_names.query_and_then([&table.name], |row| self.get_constraint_info(row))?;
 
         for row in rows {
             constraints.push(row?);
@@ -435,13 +435,13 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbForeignKey>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
-            "SELECT p.`from`, p.`to`, p.`table` FROM pragma_foreign_key_list('{}') p",
-            table.name
-        ))?;
+        let mut column_names = conn.prepare(
+            "SELECT p.\"from\", p.\"to\", p.\"table\" FROM pragma_foreign_key_list(?1) p",
+        )?;
 
         let mut foreign_keys: Vec<DbForeignKey> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_foreign_keys_info(row))?;
+        let rows =
+            column_names.query_and_then([&table.name], |row| self.get_foreign_keys_info(row))?;
 
         for row in rows {
             foreign_keys.push(row?);
@@ -464,7 +464,7 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbIndex>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
+        let mut column_names = conn.prepare(
             "
             SELECT
                 m.name AS index_name,
@@ -474,13 +474,12 @@ impl SQLiteDatabase {
                 pragma_index_info(m.name) p
             WHERE
                 m.type = 'index'
-                AND m.tbl_name = '{}'
+                AND m.tbl_name = ?1
             ",
-            table.name,
-        ))?;
+        )?;
 
         let mut indexes: Vec<DbIndex> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_index_info(row))?;
+        let rows = column_names.query_and_then([&table.name], |row| self.get_index_info(row))?;
 
         for row in rows {
             indexes.push(row?);
@@ -1214,7 +1213,7 @@ impl SQLiteQueryBuilder {
 }
 
 /// Quotes one SQLite identifier, escaping each embedded double quote.
-fn quote_sqlite_identifier(identifier: &str) -> String {
+pub(crate) fn quote_sqlite_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
@@ -1916,5 +1915,47 @@ mod test {
             file.read_to_end(&mut out).expect("read temp file");
             assert_eq!(out, payload);
         }
+    }
+
+    #[test]
+    fn sqlite_metadata_drop_and_export_handle_special_characters() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let export_path = temp_dir.path().join("o'brien.db");
+
+        let conn = open_connection_in_memory().expect("open in-memory db");
+        let table_name = "user's-\"data\"";
+        let quoted_table = quote_sqlite_identifier(table_name);
+        conn.execute(
+            &format!("CREATE TABLE {quoted_table} (id INTEGER PRIMARY KEY, \"col-1\" TEXT UNIQUE)"),
+            [],
+        )
+        .expect("create table with special chars");
+        conn.execute(
+            &format!("INSERT INTO {quoted_table} (id, \"col-1\") VALUES (1, 'ok')"),
+            [],
+        )
+        .expect("insert row");
+
+        let db = SQLiteDatabase::new(Path::new(MEMORY_DB), Signals::empty());
+        let tables = db.get_tables(&conn).expect("get_tables");
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].name, table_name);
+
+        let cols = db.get_columns(&conn, &tables[0]).expect("get_columns");
+        assert_eq!(cols.len(), 2);
+        let _constraints = db
+            .get_constraints(&conn, &tables[0])
+            .expect("get_constraints");
+        let _fks = db
+            .get_foreign_keys(&conn, &tables[0])
+            .expect("get_foreign_keys");
+        let _idxs = db.get_indexes(&conn, &tables[0]).expect("get_indexes");
+
+        db.export_in_memory_database_to_file(&conn, export_path.to_string_lossy().into_owned())
+            .expect("export to path with apostrophe");
+        assert!(export_path.exists());
+
+        db.drop_all_tables(&conn).expect("drop_all_tables");
+        assert!(db.get_tables(&conn).expect("tables after drop").is_empty());
     }
 }

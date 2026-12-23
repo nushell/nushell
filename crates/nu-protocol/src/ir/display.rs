@@ -114,6 +114,10 @@ impl fmt::Display for FmtInstruction<'_> {
                     write!(f, "{:WIDTH$} {dst}, {var}", "load-variable")
                 }
             }
+            Instruction::TakeVariable { dst, var_id } => {
+                let var = FmtVar::new(self.engine_state, *var_id);
+                write!(f, "{:WIDTH$} {dst}, {var}", "take-variable")
+            }
             Instruction::StoreVariable { var_id, src } => {
                 let var = FmtVar::new(self.engine_state, *var_id);
                 write!(f, "{:WIDTH$} {var}, {src}", "store-variable")
@@ -249,6 +253,11 @@ impl fmt::Display for FmtInstruction<'_> {
                     "{:WIDTH$} {var}, {cell_path}, {new_value}",
                     "update-var-cell-path"
                 )
+            }
+            Instruction::UpdateVarBinaryOp { update, rhs } => {
+                let var = FmtVar::new(self.engine_state, update.var_id);
+                let op = update.op.item;
+                write!(f, "{:WIDTH$} {var}, {op:?}, {rhs}", "update-var-binary-op")
             }
             Instruction::Jump { index } => {
                 write!(f, "{:WIDTH$} {index}", "jump")

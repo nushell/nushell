@@ -594,6 +594,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_engine::get_columns;
     use nu_protocol::{CompareTypes, DeclId, Example, ShellError, Span, Type, engine::Command};
     use nu_test_support::prelude::*;
 
@@ -691,7 +692,7 @@ mod tests {
                 });
                 at.inspect(|&at| used[at] += 1).is_some()
             };
-            tester.examples_of(command, left_out).map(drop)
+            tester.examples_of(command, left_out)
         });
         let unused = UNRUN_EXAMPLES
             .iter()
@@ -734,7 +735,10 @@ mod tests {
                     Some(switch) => format!("{} --{switch}", command.name()),
                     None => command.name().to_string(),
                 };
-                let given = test().run_as_typed(&call)?;
+                // An alias, for `which` and `scope aliases` to tell of.
+                let mut tester = test();
+                let () = tester.run("alias shorthand = ls")?;
+                let given = tester.run_as_typed(&call)?;
                 // The columns it declares, or else the output its `input_output_types` give.
                 let declared = if signature.columns.is_empty() {
                     match outputs.as_slice() {
@@ -747,7 +751,12 @@ mod tests {
                         .map(|column| (column.name.clone(), column.ty.clone()));
                     Type::Table(columns.collect::<Vec<_>>().into())
                 };
-                if !given.is_subtype_of(&declared) {
+                // The parser lets nothing read a column that `input_output_types` leaves out.
+                let rows = given.as_list().unwrap_or(std::slice::from_ref(&given));
+                let left_out = signature.columns.is_empty()
+                    && (get_columns(rows).iter())
+                        .any(|given| declared.own_columns().iter().all(|(name, _)| name != given));
+                if left_out || !given.is_subtype_of(&declared) {
                     return Err(ShellError::TypeMismatch {
                         err_message: format!(
                             "`{call}` gives {}, not the {declared} it declares",
@@ -759,7 +768,7 @@ mod tests {
                 }
                 // The parser goes by `input_output_types` alone: one variable holds the output
                 // with the switch and without it.
-                test().run(format!("mut held = {}; $held = {call}", command.name()))
+                tester.run(format!("mut held = {}; $held = {call}", command.name()))
             })
         });
     }

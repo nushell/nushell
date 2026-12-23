@@ -7,10 +7,10 @@
 mod check;
 mod reader;
 
-use check::{ParentFlagKind, classify_parent_route_flag};
+use check::{ParentFlagKind, classify_parent_route_flag, stands_for_unread};
 pub use check::{WorkingSetCatalog, head_stem};
 pub(crate) use check::{
-    check_extern_call, check_route_flags, finish_block, frame_reading_type, sequence_of_type_alias,
+    check_extern_call, check_route_flags, finish_block, sequence_of_type_alias,
 };
 
 use crate::{
@@ -526,7 +526,7 @@ fn decode_route_value(
         }
         return value.into_owned().into_spanned(span);
     }
-    if escaped && text.starts_with(b"\"") {
+    if escaped && text.starts_with(b"\\\"") {
         let (value, value_end) = read_outer_escaped_quote(reader, start);
         if value_end == end {
             return value;
@@ -783,8 +783,7 @@ pub(crate) fn type_spread_only(working_set: &StateWorkingSet, id: TypeAliasId) -
 /// block when no command of that name exists), return its [`TypeAliasId`].
 pub(super) fn find_spread_type(working_set: &StateWorkingSet, name: &[u8]) -> Option<TypeAliasId> {
     if let Some(id) = working_set.find_type_alias(name)
-        && (sequence_of_type_alias(working_set, id).is_some()
-            || frame_reading_type(working_set, id).is_some())
+        && (sequence_of_type_alias(working_set, id).is_some() || stands_for_unread(working_set, id))
     {
         return Some(id);
     }
@@ -818,6 +817,7 @@ mod tests {
             ("r##'tool sub'##", "tool, sub"),
             ("\"cmd --mode=fast sub\"", "cmd, --mode = fast, sub"),
             ("'cmd -f=\"a b\" sub'", "cmd, -f = a b, sub"),
+            (r#""cmd -f=\"a b\" sub""#, "cmd, -f = a b, sub"),
             (
                 r#"'cmd --label "foo \"bar\"" sub'"#,
                 r#"cmd, --label = foo "bar", sub"#,

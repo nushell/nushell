@@ -11,7 +11,7 @@ use nu_utils::time::Instant;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
-use nu_system::{ForegroundChild, UnfreezeHandle, kill_by_pid};
+use nu_system::{ForegroundChild, UnfreezeHandle, kill_with_descendants};
 
 use crate::{PipelineData, Signals, shell_error};
 
@@ -241,9 +241,7 @@ impl ThreadJob {
 
         let mut pids = self.pids.lock().expect("PIDs lock was poisoned");
 
-        for pid in pids.iter() {
-            kill_by_pid((*pid).into())?;
-        }
+        kill_with_descendants(pids.iter().copied())?;
 
         pids.clear();
 
@@ -297,7 +295,10 @@ impl FrozenJob {
     pub fn kill(&self) -> shell_error::io::Result<()> {
         #[cfg(unix)]
         {
-            Ok(kill_by_pid(self.unfreeze.pid() as i64)?)
+            // Each process of a frozen pipeline has its own job, but they share a process group.
+            // So only kill this one. The processes it started end once the other entries are
+            // gone too, since the stopped group is then orphaned and the kernel hangs it up.
+            Ok(nu_system::kill_by_pid(self.unfreeze.pid() as i64)?)
         }
 
         // it doesn't happen outside unix.

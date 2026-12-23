@@ -1,4 +1,4 @@
-use crate::{LanguageServer, span_to_range, uri_to_path};
+use crate::{LanguageServer, span_to_range, uri_to_file_path_or_virtual};
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
     CompletionParams, CompletionResponse, CompletionTextEdit, Documentation, InsertTextFormat,
@@ -75,7 +75,7 @@ impl LanguageServer {
             );
             (text, loc)
         };
-        let file_path = uri_to_path(path_uri);
+        let file_path = uri_to_file_path_or_virtual(path_uri);
         let filename = file_path.to_str()?;
 
         let engine_state = self.new_engine_state(Some(path_uri));

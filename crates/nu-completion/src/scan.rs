@@ -134,16 +134,16 @@ impl Scan {
                 events.push(atom, Kind::Tail { slot }, whole);
                 continue;
             }
-            if unproved || spreads.get(atom).copied().unwrap_or(false) {
-                events.push(
-                    atom,
-                    if unproved {
-                        Kind::Unproved
-                    } else {
-                        Kind::Spread
-                    },
-                    whole,
-                );
+            if unproved {
+                events.push(atom, Kind::Unproved, whole);
+                continue;
+            }
+            if spreads.get(atom).copied().unwrap_or(false) {
+                // `...$list` may be all the words that the options still owed some take.
+                for &at in owed.iter().chain(&queued) {
+                    events.occurrences[at].values.push(events.events.len());
+                }
+                events.push(atom, Kind::Spread, whole);
                 unproved = true;
                 continue;
             }

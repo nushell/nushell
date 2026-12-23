@@ -1,4 +1,3 @@
-mod ast;
 mod explain;
 mod metadata;
 mod metadata_access;

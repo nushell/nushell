@@ -101,6 +101,19 @@ If you create a custom command with this name, that will be used instead."
 
         let paths = nu_engine::env::path_str(engine_state, stack, call.head).unwrap_or_default();
 
+        // Resolve the executable path once and reuse it below. `which` is
+        // expensive, especially on Windows where it probes every PATHEXT
+        // extension in every PATH directory, so repeating it for each check
+        // below tripled that cost per external command.
+        let executable_path = which(&expanded_name, &paths, cwd.as_ref());
+
+        // Upper-cased extension of the resolved path, shared by both Windows
+        // checks below.
+        let ext = executable_path
+            .as_ref()
+            .and_then(|path| path.extension())
+            .map(|ext| ext.to_string_lossy().to_uppercase());
+
         // On Windows, the user could have run the cmd.exe built-in commands "assoc"
         // and "ftype" to create a file association for an arbitrary file extension.
         // They then could have added that extension to the PATHEXT environment variable.
@@ -114,38 +127,18 @@ If you create a custom command with this name, that will be used instead."
         // File extensions of .COM, .EXE, .BAT, and .CMD are ignored because Windows
         // can run those files directly. PS1 files are also ignored and that
         // extension is handled in a separate block below.
-        let pathext_script_in_windows = if cfg!(windows) {
-            if let Some(executable) = which(&expanded_name, &paths, cwd.as_ref()) {
-                let ext = executable
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_uppercase();
-
-                !["COM", "EXE", "BAT", "CMD", "PS1"]
-                    .iter()
-                    .any(|c| *c == ext)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let pathext_script_in_windows = cfg!(windows)
+            && executable_path.is_some()
+            && ext
+                .as_deref()
+                .is_none_or(|ext| !matches!(ext, "COM" | "EXE" | "BAT" | "CMD" | "PS1"));
 
         // let's make sure it's a .ps1 script, but only on Windows
-        let (potential_powershell_script, path_to_ps1_executable) = if cfg!(windows) {
-            if let Some(executable) = which(&expanded_name, &paths, cwd.as_ref()) {
-                let ext = executable
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_uppercase();
-                (ext == "PS1", Some(executable))
-            } else {
-                (false, None)
-            }
+        let potential_powershell_script = cfg!(windows) && ext.as_deref() == Some("PS1");
+        let path_to_ps1_executable = if potential_powershell_script {
+            executable_path.clone()
         } else {
-            (false, None)
+            None
         };
 
         // Find the absolute path to the executable. On Windows, set the
@@ -161,9 +154,9 @@ If you create a custom command with this name, that will be used instead."
             // it's automatically installed on all modern windows systems.
             PathBuf::from("powershell.exe")
         } else {
-            // Determine the PATH to be used and then use `which` to find it - though this has no
-            // effect if it's an absolute path already
-            let Some(executable) = which(&expanded_name, &paths, cwd.as_ref()) else {
+            // Use the path resolved above - though this has no effect if it's
+            // an absolute path already
+            let Some(executable) = executable_path else {
                 return Err(command_not_found(
                     &name_str,
                     call.head,
@@ -402,6 +395,7 @@ If you create a custom command with this name, that will be used instead."
                     .map(|it| it.to_string()),
             )),
         )?
+        .with_signals(engine_state.signals())
         .with_stdin_failure(stdin_failure);
 
         Ok(PipelineData::byte_stream(

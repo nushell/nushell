@@ -7,5 +7,5 @@ pub use sqlite::{
     is_memory_db, open_connection_in_memory, open_sqlite_db, values_to_sql,
 };
 
-// Crate-internal re-export for `stor` commands.
-pub(crate) use sqlite::get_shared_mem_conn;
+// Crate-internal re-exports for `stor` and `database` commands.
+pub(crate) use sqlite::{get_shared_mem_conn, quote_sqlite_identifier};

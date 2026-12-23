@@ -1134,24 +1134,21 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
                 _ => {}
             }
         }
-        let provider = self.working_set.find_decl(name).filter(|&id| {
-            !self.working_set.get_decl(id).is_known_external()
-                || BuiltinTable::from_name(name).is_none()
-        });
-        let table = if let Some(decl_id) = provider {
+        let table = match table_named(self.working_set, name) {
             // A command is asked as a completer is, unless it is a provider, whose rows are kept:
             // one that says when they go stale (`@refresh`) or answers with a table, of which a
             // hole without a column reads the one named like it, or `value`.
-            if plain && !is_provider(self.working_set, decl_id) {
+            Some(TableRef::Provider(decl_id))
+                if plain && !is_provider(self.working_set, decl_id) =>
+            {
                 return Some(Completion::Command(decl_id));
             }
-            TableRef::Provider(decl_id)
-        } else if let Some(builtin) = BuiltinTable::from_name(name) {
-            TableRef::Builtin(builtin)
-        } else {
-            self.working_set
-                .error(ParseError::UnknownCommand(name_span));
-            return None;
+            Some(table) => table,
+            None => {
+                self.working_set
+                    .error(ParseError::UnknownCommand(name_span));
+                return None;
+            }
         };
         let source = TableSource {
             table,
@@ -1479,16 +1476,20 @@ fn is_provider(working_set: &StateWorkingSet, decl_id: DeclId) -> bool {
         })
 }
 
-/// The table `@name` names in `working_set`: a `$const` table, a provider, or a builtin table.
-pub fn table_named(working_set: &StateWorkingSet, name: &str) -> Option<TableRef> {
-    if name.starts_with('$') {
-        let var_id = working_set.find_variable(name.as_bytes())?;
+/// The table `@name` names in `working_set`: a `$const` table, a command, or a builtin table,
+/// which an `extern` of its name does not hide.
+pub fn table_named(working_set: &StateWorkingSet, name: &[u8]) -> Option<TableRef> {
+    if name.starts_with(b"$") {
+        let var_id = working_set.find_variable(name)?;
         let value = working_set.get_constant(var_id).ok()?;
         return Some(TableRef::Const(Box::new(record_as_table(value.clone()))));
     }
-    match working_set.find_decl(name.as_bytes()) {
-        Some(decl_id) => Some(TableRef::Provider(decl_id)),
-        None => BuiltinTable::from_name(name.as_bytes()).map(TableRef::Builtin),
+    let builtin = BuiltinTable::from_name(name).map(TableRef::Builtin);
+    match working_set.find_decl(name) {
+        Some(id) if builtin.is_none() || !working_set.get_decl(id).is_known_external() => {
+            Some(TableRef::Provider(id))
+        }
+        _ => builtin,
     }
 }
 

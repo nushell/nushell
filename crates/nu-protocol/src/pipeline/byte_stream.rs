@@ -3,7 +3,9 @@
 //! This module also handles conversions the [`ShellError`] <-> [`io::Error`](std::io::Error),
 //! so remember the usage of [`ShellErrorBridge`] where applicable.
 #[cfg(feature = "os")]
-use crate::process::{ChildPipe, ChildProcess, ExitStatusGuard, check_exit_status_future_ok};
+use crate::process::{
+    ChildPipe, ChildPipeReader, ChildProcess, ExitStatusGuard, check_exit_status_future_ok,
+};
 use crate::{
     IntRange, PipelineData, ShellError, Signals, Span, Type, Value,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
@@ -42,7 +44,7 @@ impl ByteStreamSource {
             #[cfg(feature = "os")]
             ByteStreamSource::Child(mut child) => {
                 child.take_stdout_to_read().map(|stdout| match stdout {
-                    ChildPipe::Pipe(pipe) => SourceReader::File(convert_file(pipe)),
+                    ChildPipe::Pipe(pipe) => SourceReader::Pipe(pipe),
                     ChildPipe::Tee(tee) => SourceReader::Read(tee),
                 })
             }
@@ -76,6 +78,8 @@ impl Debug for ByteStreamSource {
 enum SourceReader {
     Read(Box<dyn Read + Send + 'static>),
     File(File),
+    #[cfg(feature = "os")]
+    Pipe(ChildPipeReader),
 }
 
 impl Read for SourceReader {
@@ -83,6 +87,8 @@ impl Read for SourceReader {
         match self {
             SourceReader::Read(reader) => reader.read(buf),
             SourceReader::File(file) => file.read(buf),
+            #[cfg(feature = "os")]
+            SourceReader::Pipe(pipe) => pipe.read(buf),
         }
     }
 }
@@ -92,6 +98,8 @@ impl Debug for SourceReader {
         match self {
             SourceReader::Read(_) => f.debug_tuple("Read").field(&"..").finish(),
             SourceReader::File(file) => f.debug_tuple("File").field(file).finish(),
+            #[cfg(feature = "os")]
+            SourceReader::Pipe(pipe) => f.debug_tuple("Pipe").field(pipe).finish(),
         }
     }
 }
@@ -1005,10 +1013,10 @@ impl Iterator for Lines {
                     Some(Ok(string))
                 }
                 Err(err) => {
-                    // A file can return the same error forever. read_until already retries
+                    // A file or pipe can return the same error forever. read_until already retries
                     // Interrupted. Other streams can still yield lines after an error.
                     let source = self.reader.get_mut();
-                    if matches!(source, SourceReader::File(_)) {
+                    if !matches!(source, SourceReader::Read(_)) {
                         *source = SourceReader::Read(Box::new(io::empty()));
                     }
                     // As in ChildProcess::check_exit, a failed stdin feed takes precedence
