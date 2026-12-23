@@ -442,12 +442,35 @@ fn flatten_expression_into(
         Expr::Int(_) => output.push((expr.span, FlatShape::Int)),
         Expr::Float(_) => output.push((expr.span, FlatShape::Float)),
         Expr::MatchBlock(arms) => {
-            for arm in arms {
-                flatten_pattern_into(&arm.pattern, output);
-                if let Some(guard) = &arm.guard {
-                    flatten_expression_into(working_set, guard, output);
+            let outer_span = expr.span;
+            let mut last_end = outer_span.start;
+
+            let mut push_segment = |flattened: Vec<(Span, FlatShape)>| {
+                if let Some(inner) = inner_extent(&flattened, outer_span) {
+                    if inner.start > last_end {
+                        output.push((Span::new(last_end, inner.start), FlatShape::Block));
+                    }
+                    if inner.end > last_end {
+                        last_end = inner.end;
+                    }
                 }
-                flatten_expression_into(working_set, &arm.body, output);
+                output.extend(flattened);
+            };
+
+            for arm in arms {
+                let mut flattened_pattern = Vec::new();
+                flatten_pattern_into(&arm.pattern, &mut flattened_pattern);
+                push_segment(flattened_pattern);
+
+                if let Some(guard) = &arm.guard {
+                    push_segment(flatten_expression(working_set, guard));
+                }
+
+                push_segment(flatten_expression(working_set, &arm.body));
+            }
+
+            if last_end < outer_span.end {
+                output.push((Span::new(last_end, outer_span.end), FlatShape::Block));
             }
         }
         Expr::ValueWithUnit(value) => {

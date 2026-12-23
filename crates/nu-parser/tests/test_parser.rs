@@ -5213,13 +5213,149 @@ fn flatten_includes_a_match_guard() {
     let expected = [
         ("match", "shape_internalcall"),
         ("1", "shape_int"),
+        ("{ ", "shape_block"),
         ("$x", "shape_vardecl"),
+        (" if ", "shape_block"),
         ("$x", "shape_variable"),
         (">", "shape_operator"),
         ("0", "shape_int"),
+        (" => ", "shape_block"),
         ("1", "shape_int"),
+        (" }", "shape_block"),
     ]
     .map(|(text, shape)| (text.to_string(), shape.to_string()));
+    assert_eq!(shapes, expected);
+}
+
+#[rstest]
+#[case::arms_with_block_and_comma(
+    br#"match 1 { 1 => { "a" }, _ => "b" }"#,
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("{ ", "shape_block"),
+        ("\"a\"", "shape_string"),
+        (" }", "shape_block"),
+        (", ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("\"b\"", "shape_string"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::inside_closure(
+    b"def f [] { match 1 { _ => 2 } }",
+    &[
+        ("def", "shape_internalcall"),
+        ("f", "shape_string"),
+        ("[]", "shape_signature"),
+        ("{ ", "shape_closure"),
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+        (" }", "shape_closure"),
+    ]
+)]
+#[case::empty_match_block(
+    b"match 1 {}",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{}", "shape_block"),
+    ]
+)]
+#[case::empty_arm_body(
+    b"match 1 { 1 => {}, _ => 2 }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => {}, ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::or_pattern(
+    br#"match 1 { 1 | 2 => "a", _ => "b" }"#,
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        ("2", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("\"a\"", "shape_string"),
+        (", ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("\"b\"", "shape_string"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::nested_match(
+    b"match 1 { _ => { match 2 { _ => 3 } } }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("{ ", "shape_block"),
+        ("match", "shape_internalcall"),
+        ("2", "shape_int"),
+        ("{ ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("3", "shape_int"),
+        (" }", "shape_block"),
+        (" }", "shape_block"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::unclosed_match_block(
+    b"match 1 { 1 => 2",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+    ]
+)]
+fn flatten_match_block_delimiters(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, source, false);
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(text, shape)| (text.to_string(), shape.to_string()))
+        .collect();
     assert_eq!(shapes, expected);
 }
 
