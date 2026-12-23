@@ -291,6 +291,23 @@ fn parameter_read_once_compiles_to_take_variable(
     Ok(())
 }
 
+#[test]
+fn custom_command_parameter_compiles_to_take_variable() -> Result {
+    let ir: String = test().run("def f [x] { $x | append 1 }; view ir f")?;
+    assert!(ir.contains("take-variable"), "{ir}");
+    Ok(())
+}
+
+/// A sourced file runs on the same stack, so it can read a parameter after the block's own read.
+#[test]
+fn moved_parameter_kept_for_sourced_file(playground: Playground) -> Result {
+    playground.file("read_x.nu", "$x | length")?;
+    test()
+        .cwd(playground.path())
+        .run("do {|x| $x | append (source read_x.nu) } [1 2]")
+        .expect_value_eq([1, 2, 2])
+}
+
 /// The value a parameter was given must not change with it.
 #[rstest]
 #[case::append("$x | append 2")]
