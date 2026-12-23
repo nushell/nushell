@@ -176,25 +176,14 @@ fn rename(
                         } else {
                             match &specified_column {
                                 Some(columns) => {
-                                    let missing = if let Some((col, _)) = columns.first()
-                                        && columns.len() == 1
-                                    {
-                                        (!record.contains(col)).then_some(col)
+                                    let present = record
+                                        .columns()
+                                        .filter(|col| columns.contains_key(*col))
+                                        .count();
+                                    let missing = if present < columns.len() {
+                                        columns.keys().find(|col| !record.contains(*col))
                                     } else {
-                                        let mut found = HashSet::with_capacity(columns.len());
-                                        for col in record.columns() {
-                                            if columns.contains_key(col) {
-                                                found.insert(col.as_str());
-                                                if found.len() == columns.len() {
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        if found.len() < columns.len() {
-                                            columns.keys().find(|col| !found.contains(col.as_str()))
-                                        } else {
-                                            None
-                                        }
+                                        None
                                     };
                                     if let Some(missing) = missing {
                                         Err(ShellError::UnsupportedInput {
