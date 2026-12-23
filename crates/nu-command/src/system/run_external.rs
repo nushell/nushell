@@ -512,7 +512,7 @@ fn expand_glob(
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
     // A path given from the root or the home directory stays absolute, like in other shells.
     // A relative one could point somewhere else, for example in a link made by `ln -s`.
-    let is_rooted = Path::new(arg).has_root() || Path::new(arg).starts_with("~");
+    let is_rooted = is_rooted(arg);
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
 
@@ -538,6 +538,13 @@ fn expand_glob(
     } else {
         Ok(vec![fallback()])
     }
+}
+
+/// Whether a glob pattern starts at the root or a home directory, `~` or `~user`. In `~*.txt`, the
+/// `~` is part of a file name.
+fn is_rooted(pattern: &str) -> bool {
+    let first = pattern.split(std::path::is_separator).next().unwrap_or("");
+    Path::new(pattern).has_root() || first.starts_with('~') && !nu_glob::is_glob_with_backend(first)
 }
 
 fn resolve_globbed_path_to_cwd_relative(
@@ -917,6 +924,16 @@ fn escape_cmd_argument(arg: &Spanned<OsString>) -> Result<Cow<'_, OsStr>, ShellE
 mod test {
     use super::*;
     use nu_test_support::{Result, prelude::*};
+
+    #[test]
+    fn rooted_glob_patterns() {
+        for pattern in ["/a/*", "~/*.txt", "~user/*.txt"] {
+            assert!(is_rooted(pattern), "{pattern}");
+        }
+        for pattern in ["a/*", "./*", "~*.txt", "~us?r/*.txt", "a/~/*"] {
+            assert!(!is_rooted(pattern), "{pattern}");
+        }
+    }
 
     #[test]
     fn test_expand_glob(playground: Playground) -> Result {
