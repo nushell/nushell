@@ -48,9 +48,13 @@ impl Command for Du {
                     ("physical", Type::Filesize),
                 ],
             )
+            // Only a directory has directories and files.
             .columns(
                 Some("long"),
-                [("directories", Type::table()), ("files", Type::table())],
+                [
+                    ("directories", Type::one_of([Type::table(), Type::Nothing])),
+                    ("files", Type::one_of([Type::table(), Type::Nothing])),
+                ],
             )
             .allow_variants_without_examples(true)
             .param(
