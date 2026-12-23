@@ -610,7 +610,7 @@ fn write_or_consume_stderr(
                 JobOutputWriter::new(job_output.as_deref(), io::stderr(), |s| s.is_terminal());
             copy_child_pipe(stderr, &mut writer)
         }
-        .map_err(|err| IoError::new(err, span, None))?;
+        .map_err(|err| ShellErrorBridge::unpack(err, span))?;
     }
     Ok(())
 }

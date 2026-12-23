@@ -749,18 +749,24 @@ fn non_executable_shebang_interpreter_error(
 }
 
 /// `sleep` keeps the pipe open after `sh` has exited, so without the interrupt these would wait
-/// for it (#18113). It doesn't inherit stderr, or `complete` would wait for it as well.
+/// for it (#18113). It holds only one of stdout and stderr, or `complete` would wait for the other.
 #[cfg(unix)]
 #[rstest]
-#[case::ignore("| ignore")]
-#[case::ignore_both("out+err>| ignore")]
-#[case::lines("| lines")]
-#[case::collect("| str length")]
-#[case::complete("| complete")]
+#[case::ignore("2>", "SH | ignore")]
+#[case::ignore_both("2>", "SH out+err>| ignore")]
+#[case::lines("2>", "SH | lines")]
+#[case::collect("2>", "SH | str length")]
+#[case::complete("2>", "SH | complete")]
+#[case::do_capture_stderr(">", "do -c { SH } | complete")]
+#[case::save_stderr(">", "SH | save -f /dev/null")]
 #[nu_test_support::test]
 #[deps(NU)]
-fn interrupt_ends_waiting_for_a_pipe_left_open(#[case] reader: &str) -> Result {
-    let code = format!("^sh -c 'sleep 15 2> /dev/null & kill -INT $PPID' {reader}");
+fn interrupt_ends_waiting_for_a_pipe_left_open(
+    #[case] redirect: &str,
+    #[case] pipeline: &str,
+) -> Result {
+    let sh = format!("^sh -c 'sleep 15 {redirect} /dev/null & kill -INT $PPID'");
+    let code = pipeline.replace("SH", &sh);
 
     let start = nu_utils::time::Instant::now();
     let result: CompleteResult = test()
