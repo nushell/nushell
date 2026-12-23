@@ -32,6 +32,7 @@ fn complete(engine_state: Arc<EngineState>, line: &str) {
 #[test]
 fn editing_does_not_read_a_named_pipe(playground: Playground) -> Result {
     playground.file("outer.nu", "source pipe")?;
+    playground.file("m.nu", "export def f [] { source pipe }")?;
     let status = Command::new("mkfifo")
         .arg(playground.path().join("pipe"))
         .status()?;
@@ -55,7 +56,7 @@ fn editing_does_not_read_a_named_pipe(playground: Playground) -> Result {
         "source-env pipe",
         "source outer.nu",
         "run pipe",
-        "use pipe",
+        "use m.nu",
         "if false { source pipe }",
     ] {
         for (name, edit) in edits {
