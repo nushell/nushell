@@ -158,7 +158,7 @@ impl Command for Do {
                                 let mut buf = String::new();
                                 stderr
                                     .read_to_string(&mut buf)
-                                    .map_err(|err| IoError::new(err, span, None))?;
+                                    .map_err(|err| ShellErrorBridge::unpack(err, span))?;
                                 buf
                             }
                         };

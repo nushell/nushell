@@ -73,12 +73,11 @@ fn create_table(input: Vec<Value>, opts: &TableOpts<'_>) -> TableResult {
     let headers = get_columns(&input);
     let with_index = has_index(opts, &headers);
     let with_header = !headers.is_empty();
-    let row_offset = opts.index_offset;
 
     let table = match (with_header, with_index) {
-        (true, true) => create_table_with_header_and_index(input, headers, row_offset, opts)?,
+        (true, true) => create_table_with_header_and_index(input, headers, opts)?,
         (true, false) => create_table_with_header(input, headers, opts)?,
-        (false, true) => create_table_with_no_header_and_index(input, row_offset, opts)?,
+        (false, true) => create_table_with_no_header_and_index(input, opts)?,
         (false, false) => create_table_with_no_header(input, opts)?,
     };
 
@@ -128,7 +127,6 @@ fn create_table_with_header(
 fn create_table_with_header_and_index(
     input: Vec<Value>,
     headers: Vec<String>,
-    row_offset: usize,
     opts: &TableOpts<'_>,
 ) -> Result<Option<NuTable>, ShellError> {
     let priority_columns = resolve_priority_columns(&headers, &opts.width_priority_columns, true);
@@ -152,7 +150,7 @@ fn create_table_with_header_and_index(
         opts.signals.check(&opts.span)?;
         check_value(&item)?;
 
-        let text = get_table_row_index(&item, opts.config, row, row_offset);
+        let text = get_table_row_index(&item, row, opts);
         table.insert((row + first_row, 0), text);
 
         for (col, head) in head.iter().enumerate().skip(1) {
@@ -190,7 +188,6 @@ fn create_table_with_no_header(
 
 fn create_table_with_no_header_and_index(
     input: Vec<Value>,
-    row_offset: usize,
     opts: &TableOpts<'_>,
 ) -> Result<Option<NuTable>, ShellError> {
     let mut table = NuTable::new(input.len(), 1 + 1);
@@ -201,7 +198,7 @@ fn create_table_with_no_header_and_index(
         opts.signals.check(&opts.span)?;
         check_value(&item)?;
 
-        let index = get_table_row_index(&item, opts.config, row, row_offset);
+        let index = get_table_row_index(&item, row, opts);
         let (value, style) = get_string_value(&item, opts);
 
         table.insert((row, 0), index);

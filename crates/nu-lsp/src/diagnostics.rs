@@ -203,6 +203,40 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::untitled("untitled:Untitled-1")]
+    #[case::with_authority("vscode-vfs://github/org/repo/script.nu")]
+    fn publish_diagnostics_for_virtual_document(#[case] uri: &str) {
+        use std::str::FromStr;
+
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let uri = lsp_types::Uri::from_str(uri).unwrap();
+        let notification = crate::tests::open(
+            &client_connection,
+            uri.clone(),
+            Some(String::from("let x = 1\n$missing")),
+        )
+        .expect("server should handle non-file URI without panicking");
+
+        assert_json_eq!(
+            notification,
+            serde_json::json!({
+                "method": "textDocument/publishDiagnostics",
+                "params": {
+                    "uri": uri,
+                    "diagnostics": [{
+                        "range": {
+                            "start": { "line": 1, "character": 0 },
+                            "end": { "line": 1, "character": 8 }
+                        },
+                        "message": "Variable not found.",
+                        "severity": 1
+                    }]
+                }
+            })
+        );
+    }
+
     #[test]
     fn imported_errors_report_on_import_statement_with_related_info() {
         let broken_path = FIXTURES.join("lsp/notifications/issue_11522.nu");

@@ -311,11 +311,28 @@ fn upsert(
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
-    input: PipelineData,
+    mut input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
     let head = call.head;
     let cell_path: CellPath = call.req(engine_state, stack, 0)?;
     let replacement: Value = call.req(engine_state, stack, 1)?;
+
+    // Change one item of a list where it is instead of going through all of them. The stream below
+    // adds new items and reports the error for an item that holds one.
+    if let PipelineData::Value(Value::List { vals, .. }, ..) = &mut input
+        && let Some((&PathMember::Int { val: index, .. }, path)) = cell_path.members.split_first()
+        && vals.get(index).is_some_and(|item| !item.is_error())
+    {
+        let item = &mut vals.to_mut()[index];
+        if let Value::Closure { val, .. } = replacement {
+            let closure = ClosureEvalOnce::try_new(engine_state, stack, *val, head)?;
+            upsert_single_value_by_closure(item, closure, head, path, true)?;
+        } else {
+            item.upsert_data_at_cell_path(path, replacement)?;
+        }
+        return Ok(input);
+    }
+
     let input = input.into_stream_or_original(engine_state);
 
     upsert_recursive(

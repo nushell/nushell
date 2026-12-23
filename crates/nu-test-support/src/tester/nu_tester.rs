@@ -590,7 +590,7 @@ impl NuTester {
     /// Test examples of a command.
     #[track_caller]
     pub fn examples(&mut self, command: impl Command + 'static) -> Result {
-        self.examples_of(&command, |_| false).map(drop)
+        self.examples_of(&command, |_| false)
     }
 
     /// Test the examples of a command that an engine state holds, but those `skip` leaves out. One
@@ -601,31 +601,23 @@ impl NuTester {
         &mut self,
         command: &dyn Command,
         mut skip: impl FnMut(&Example) -> bool,
-    ) -> Result<Tried> {
+    ) -> Result {
         let location = TestLocation(Location::caller());
-        let mut tried = Tried::default();
         for example in command.examples() {
             if skip(&example) {
-                tried.skipped += 1;
                 continue;
             }
             let outcome = match example.result {
-                None => {
-                    tried.parsed += 1;
-                    self.parse_and_compile(example.example).map(drop)
-                }
-                Some(expected) => {
-                    tried.ran += 1;
-                    self.clone().run(example.example).and_then(|got| {
-                        match got == expected && in_same_order(&got, &expected) {
-                            true => Ok(()),
-                            false => Err(TestError {
-                                location,
-                                kind: TestErrorKind::UnexpectedValue { expected, got },
-                            }),
-                        }
-                    })
-                }
+                None => self.parse_and_compile(example.example).map(drop),
+                Some(expected) => self.clone().run(example.example).and_then(|got| {
+                    match got == expected && in_same_order(&got, &expected) {
+                        true => Ok(()),
+                        false => Err(TestError {
+                            location,
+                            kind: TestErrorKind::UnexpectedValue { expected, got },
+                        }),
+                    }
+                }),
             };
             outcome.map_err(|err| TestError {
                 location,
@@ -638,16 +630,8 @@ impl NuTester {
             })?;
         }
 
-        Ok(tried)
+        Ok(())
     }
-}
-
-/// How many examples [`NuTester::examples_of`] ran, parsed and compiled only, and left out.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Tried {
-    pub ran: usize,
-    pub parsed: usize,
-    pub skipped: usize,
 }
 
 /// Whether the records in `a` and `b`, which are equal, have their columns in the same order: a
@@ -696,8 +680,8 @@ mod tests {
             ))?;
             let engine = tester.engine_state.clone();
             let f = engine.find_decl(b"f", &[]).expect("`f` is defined");
-            let tried = tester.examples_of(engine.get_decl(f), |_| false);
-            assert_eq!(tried.is_ok(), holds, "{shown}");
+            let shows = tester.examples_of(engine.get_decl(f), |_| false);
+            assert_eq!(shows.is_ok(), holds, "{shown}");
         }
         Ok(())
     }
