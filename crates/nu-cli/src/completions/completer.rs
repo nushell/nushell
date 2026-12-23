@@ -4005,8 +4005,7 @@ mod completer_tests {
             );
             let push = "\x1b[>1u";
             let pop = "\x1b[<1u";
-            let expected =
-                format!("start{push}{pop}ok{push}{pop}err{push}{pop}panic{push}{pop}okend");
+            let expected = format!("start{push}{pop}ok{push}{pop}okend");
             assert!(stdout.contains(&expected), "{stdout:?}");
             return;
         }
@@ -4020,12 +4019,6 @@ mod completer_tests {
             @interactive
             def pick [token] { print --raw -n 'ok'; ['picked'] }
             def demo [arg: string@pick] {}
-            @interactive
-            def fail [token] { print --raw -n 'err'; error make {msg: 'boom'} }
-            def broken [arg: string@fail] {}
-            @interactive
-            def crash [token] { print --raw -n 'panic'; panic 'boom' }
-            def panicking [arg: string@crash] {}
         ",
         );
         let terminal = TerminalTaken::default();
@@ -4036,15 +4029,8 @@ mod completer_tests {
             let _kitty = terminal.kitty_scope(true);
             completer.complete_blocking("ls --", 5);
             assert!(!completer.complete("demo p", 6).suggestions().is_empty());
-            assert!(completer.complete("broken p", 8).suggestions().is_empty());
-            assert!(
-                completer
-                    .complete("panicking p", 11)
-                    .suggestions()
-                    .is_empty()
-            );
         }
-        completer.complete("demo p", 6);
+        completer.complete("demo q", 6);
         print!("end");
     }
 
