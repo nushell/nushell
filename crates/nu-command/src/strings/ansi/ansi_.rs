@@ -14,6 +14,12 @@ struct AnsiCode {
     code: &'static str,
 }
 
+// Store static escape-sequence literals directly instead of building them at
+// runtime via `LazyLock<Vec<AnsiCode>>` and `nu_ansi_term` calls. That keeps
+// the table in static data with no large initializer closure in `.text` (see
+// #9711) and avoids allocating a `String` for each of the 440 entries on the
+// first `ansi` call, while preserving the order used by `ansi --list` and the
+// 409-item preview cutoff.
 #[rustfmt::skip]
 static CODE_LIST: &[AnsiCode] = &[
     AnsiCode{ short_name: Some("g"), long_name: "green", code: "\x1b[32m"},
