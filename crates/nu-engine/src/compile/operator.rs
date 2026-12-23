@@ -11,7 +11,9 @@ use std::ops::ControlFlow;
 
 use crate::env::is_automatic_env_var;
 
-use super::{BlockBuilder, CompileError, RedirectModes, compile_expression};
+use super::{
+    BlockBuilder, CompileError, RedirectModes, compile_expression, expression::is_read_at_most_once,
+};
 
 /// Compile a binary operation (arithmetic, comparison, boolean, or assignment).
 ///
@@ -75,6 +77,7 @@ pub(crate) fn compile_binary_op(
             )?;
         } else {
             // Compiling a plain assignment, where the current left-hand side value doesn't matter
+            let start = builder.here();
             compile_expression(
                 working_set,
                 builder,
@@ -83,6 +86,12 @@ pub(crate) fn compile_binary_op(
                 None,
                 out_reg,
             )?;
+            if let Some(var_id) = lhs.as_bare_var()
+                && is_read_at_most_once(working_set, var_id, rhs)
+                && !sources_file(working_set, rhs)
+            {
+                builder.take_variable_since(start, var_id);
+            }
         }
 
         compile_assignment(working_set, builder, lhs, op.span, out_reg)?;
@@ -237,7 +246,7 @@ fn updatable_var(
     rhs: &Expression,
 ) -> Option<(VarId, Span)> {
     let var_id = lhs.as_bare_var()?;
-    if !working_set.get_variable(var_id).mutable {
+    if !working_set.get_variable(var_id).mutable || sources_file(working_set, rhs) {
         return None;
     }
     let assigned_in_rhs = rhs.find_map(working_set, &|expr| match &expr.expr {
@@ -245,10 +254,6 @@ fn updatable_var(
             if matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
                 && assigns_to(target, var_id) =>
         {
-            ControlFlow::Break(Some(()))
-        }
-        // `source` runs the file's block on this stack, where it can assign to the variable too
-        Expr::Call(call) if call.get_parser_info("block_id").is_some() => {
             ControlFlow::Break(Some(()))
         }
         _ => ControlFlow::Continue(()),
@@ -264,6 +269,18 @@ fn assigns_to(target: &Expression, var_id: VarId) -> bool {
         Expr::AssignmentPattern(pattern) => pattern.variables().contains(&var_id),
         _ => false,
     }
+}
+
+/// Whether `expr` runs a file with `source`. That runs on the same stack, so the file can use the
+/// variables here, but its block isn't part of the expression.
+fn sources_file(working_set: &StateWorkingSet, expr: &Expression) -> bool {
+    expr.find_map(working_set, &|expr| match &expr.expr {
+        Expr::Call(call) if call.get_parser_info("block_id").is_some() => {
+            ControlFlow::Break(Some(()))
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_some()
 }
 
 /// The equivalent plain operator to use for an assignment, if any

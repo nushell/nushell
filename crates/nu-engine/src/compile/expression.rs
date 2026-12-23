@@ -675,16 +675,20 @@ fn can_skip_collect(working_set: &StateWorkingSet, var_id: VarId, expr: &Express
         }
         _ => starts_with_var(working_set, var_id, expr),
     };
-    if !read_at_head {
-        return false;
-    }
+    // The head read is the one that is allowed.
+    read_at_head && is_read_at_most_once(working_set, var_id, expr)
+}
 
-    let is_read = |expr: &Expression| matches!(expr.expr, Expr::Var(id) if id == var_id);
-    // Count the reads, including those in nested blocks and closures, which would capture it, and
-    // stop at the second one. The head read above is one of them.
+/// Whether `expr` reads the variable at most once, counting reads in nested blocks and closures,
+/// which would capture it. Stops at the second read.
+pub(crate) fn is_read_at_most_once(
+    working_set: &StateWorkingSet,
+    var_id: VarId,
+    expr: &Expression,
+) -> bool {
     let reads = Cell::new(0);
     let second_read = expr.find_map(working_set, &|expr| {
-        if is_read(expr) {
+        if matches!(expr.expr, Expr::Var(id) if id == var_id) {
             reads.set(reads.get() + 1);
             if reads.get() > 1 {
                 return ControlFlow::Break(Some(()));
