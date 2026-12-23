@@ -123,6 +123,9 @@ impl Completer for NuMenuCompleter {
 
         // Mark unconditionally: bare menu sources also keep terminal access for pickers (`input list`, `^fzf`).
         self.terminal_taken.mark();
+        let _kitty = self
+            .interactive
+            .then(|| self.terminal_taken.kitty_scope(false));
         let res = catch_completion_panic(|| {
             eval_block::<WithoutDebug>(&self.engine_state, &mut self.stack, &block, input)
                 .map(|p| p.body)
