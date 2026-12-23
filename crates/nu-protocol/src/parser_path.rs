@@ -150,6 +150,14 @@ impl ParserPath {
         }
     }
 
+    /// Whether `working_set` leaves this file unread because it isn't a regular file.
+    pub fn is_skipped(&self, working_set: &StateWorkingSet) -> bool {
+        match self {
+            ParserPath::RealPath(p) => working_set.skips_file(p),
+            ParserPath::VirtualFile(..) | ParserPath::VirtualDir(..) => false,
+        }
+    }
+
     pub fn parent(&self) -> Option<&Path> {
         match self {
             ParserPath::RealPath(p) => p.parent(),
@@ -201,6 +209,9 @@ impl ParserPath {
         working_set: &'a StateWorkingSet,
     ) -> std::io::Result<Box<dyn std::io::Read + 'a>> {
         match self {
+            ParserPath::RealPath(p) if working_set.skips_file(p) => {
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
             ParserPath::RealPath(p) => {
                 std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn std::io::Read>)
             }

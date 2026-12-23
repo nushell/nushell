@@ -419,7 +419,7 @@ impl LanguageServer {
         uri: &Uri,
         need_extra_info: bool,
     ) -> Option<(Arc<Block>, Span, StateWorkingSet<'a>)> {
-        let mut working_set = StateWorkingSet::new(engine_state);
+        let mut working_set = StateWorkingSet::for_editing(engine_state);
         let docs = self.docs.lock().ok()?;
         let file = docs.get_document(uri)?;
         let file_path = uri_to_file_path_or_virtual(uri);
