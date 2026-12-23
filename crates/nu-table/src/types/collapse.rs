@@ -125,7 +125,7 @@ fn strip_index_column(value: &mut Value, opts: &TableOpts<'_>) -> Option<Vec<Str
     let mut indexes = Vec::with_capacity(vals.len());
 
     for (row, item) in vals.to_mut().iter_mut().enumerate() {
-        let index_text = get_table_row_index(item, opts.config, row, opts.index_offset);
+        let index_text = get_table_row_index(item, row, opts);
         indexes.push(index_text);
 
         if let Value::Record { val, .. } = item {

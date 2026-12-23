@@ -1,6 +1,8 @@
 use crate::{
     MEMORY_DB,
-    database::values::sqlite::{OpenedConnection, open_sqlite_db, values_to_sql},
+    database::values::sqlite::{
+        OpenedConnection, open_sqlite_db, quote_sqlite_identifier, values_to_sql,
+    },
 };
 use itertools::Itertools;
 use nu_engine::command_prelude::*;
@@ -141,14 +143,13 @@ impl Table {
         let first_row_null = record.values().any(Value::is_nothing);
         let columns = get_columns_with_sqlite_types(record, self.span)?;
 
-        let table_exists_query = format!(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='{}';",
-            self.name(),
-        );
-
         let table_count: i64 = self
             .conn
-            .query_row(&table_exists_query, [], |row| row.get(0))
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1;",
+                [self.name()],
+                |row| row.get(0),
+            )
             .map_err(|err| {
                 ShellError::Generic(GenericError::new(
                     format!("{err:#?}"),
@@ -172,8 +173,8 @@ If this is undesirable, you can create the table first with your desired schema.
 
             // create a string for sql table creation
             let create_statement = format!(
-                "CREATE TABLE [{}] ({})",
-                self.table_name,
+                "CREATE TABLE {} ({})",
+                quote_sqlite_identifier(&self.table_name),
                 columns
                     .into_iter()
                     .map(|(col_name, sql_type)| format!("{col_name} {sql_type}"))
@@ -282,10 +283,13 @@ fn insert_in_transaction(
         let val = stream_value.as_record()?;
 
         let insert_statement = format!(
-            "INSERT INTO [{}] ({}) VALUES ({})",
-            table_name,
-            Itertools::intersperse(val.columns().map(|c| format!("`{c}`")), ", ".to_string())
-                .collect::<String>(),
+            "INSERT INTO {} ({}) VALUES ({})",
+            quote_sqlite_identifier(&table_name),
+            Itertools::intersperse(
+                val.columns().map(|c| quote_sqlite_identifier(c)),
+                ", ".to_string(),
+            )
+            .collect::<String>(),
             Itertools::intersperse(itertools::repeat_n("?", val.len()), ", ").collect::<String>(),
         );
 
@@ -396,16 +400,11 @@ fn get_columns_with_sqlite_types(
     record: &Record,
     dst_span: Span,
 ) -> Result<Vec<(String, &'static str)>, ShellError> {
-    let mut columns: Vec<(String, &'static str)> = vec![];
+    let mut columns = Vec::with_capacity(record.len());
 
     for (c, v) in record {
-        if !columns
-            .iter()
-            .map(|name| (format!("`{}`", name.0), name.1))
-            .any(|(name, _)| name == *c)
-        {
-            columns.push((format!("`{c}`"), nu_value_to_sqlite_type(v, dst_span)?));
-        }
+        let sql_type = nu_value_to_sqlite_type(v, dst_span)?;
+        columns.push((quote_sqlite_identifier(c), sql_type));
     }
 
     Ok(columns)

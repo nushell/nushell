@@ -336,8 +336,16 @@ pub enum Pending {
     Type(TypeAliasId),
     /// An `extern` statement: the extern it declares, and the reading it is, as written.
     Extern(DeclId, Arc<ExternDecl>),
-    /// A call of an extern, which `extern --strict` checks.
-    Call(Box<Call>),
+    /// A call of an extern, which `extern --strict` checks: the call, and the externs of its
+    /// command that were in sight where it was written.
+    Call(Box<Call>, Vec<DeclId>),
+}
+
+/// What a statement declares, known by its id before the statement is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declared {
+    Type(TypeAliasId),
+    Extern(DeclId),
 }
 
 #[derive(Debug, Clone)]
@@ -359,17 +367,18 @@ pub struct ScopeFrame {
     /// temporary storage for predeclarations
     pub predecls: DeclNameMap,
 
-    /// Predeclared `type` statements of the block being parsed that have not yet finished
-    /// parsing, keyed by alias name. Each entry holds its reserved [`TypeAliasId`] and the
-    /// statement's span so sequence types can refer to each other in any order and recursively.
+    /// The `type` statements of the block being parsed, keyed by alias name. Each entry holds
+    /// its reserved [`TypeAliasId`] and the statement's span so sequence types can refer to each
+    /// other in any order and recursively. It stays once the statement is parsed: the block
+    /// declares the name, even where the `type` is hidden.
     pub type_predecls: HashMap<Vec<u8>, Vec<(TypeAliasId, Span)>>,
 
     /// What this frame's block declared and called, checked once the block is parsed.
     pub pending: Vec<Pending>,
 
-    /// The `extern` statements of this frame's block that are not parsed yet: the name each
-    /// declares, and its span.
-    pub unread_externs: Vec<(Vec<u8>, Span)>,
+    /// The `type` and `extern` statements of this frame's block that are not parsed yet: what
+    /// each declares, and its span.
+    pub unread: Vec<(Declared, Span)>,
 
     /// Variables that `unlet` hid while this frame was parsed (see
     /// [`StateWorkingSet::hide_variable`](crate::engine::StateWorkingSet::hide_variable)). Only
@@ -392,7 +401,7 @@ impl ScopeFrame {
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
             pending: vec![],
-            unread_externs: vec![],
+            unread: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }
@@ -406,16 +415,15 @@ impl ScopeFrame {
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
             pending: vec![],
-            unread_externs: vec![],
+            unread: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }
     }
 
-    /// Whether `id` is one of this frame's [`Self::type_predecls`], a `type` statement of its
-    /// block that is not parsed yet.
-    pub fn predeclares_type(&self, id: TypeAliasId) -> bool {
-        (self.type_predecls.values().flatten()).any(|(predecl, _)| *predecl == id)
+    /// Whether this frame's block has still to parse a statement that declares `declared`.
+    pub fn is_unread(&self, declared: Declared) -> bool {
+        self.unread.iter().any(|(unread, _)| *unread == declared)
     }
 
     pub fn get_var(&self, var_name: &[u8]) -> Option<&VarId> {

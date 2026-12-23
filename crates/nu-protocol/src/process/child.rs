@@ -1,5 +1,6 @@
+use super::pipe::{ChildPipeReader, OpenPipeInterrupt};
 use crate::{
-    ShellError, Span,
+    ShellError, Signals, Span,
     byte_stream::convert_file,
     engine::{EngineState, FrozenJob, Job, JobOutputWriter},
     shell_error::{bridge::ShellErrorBridge, generic::GenericError, io::IoError},
@@ -11,7 +12,10 @@ use std::{
     fmt::Debug,
     io::{self, IsTerminal, Read, Write},
     sync::mpsc::{self, Receiver, RecvError, TryRecvError},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -196,7 +200,7 @@ impl ExitStatusFuture {
 #[derive(derive_more::Debug)]
 pub enum ChildPipe {
     #[debug("ChildPipe::Pipe")]
-    Pipe(PipeReader),
+    Pipe(ChildPipeReader),
 
     #[debug("ChildPipe::Tee")]
     Tee(Box<dyn Read + Send + 'static>),
@@ -204,7 +208,7 @@ pub enum ChildPipe {
 
 impl From<PipeReader> for ChildPipe {
     fn from(pipe: PipeReader) -> Self {
-        Self::Pipe(pipe)
+        Self::Pipe(pipe.into())
     }
 }
 
@@ -265,6 +269,8 @@ pub struct ChildProcess {
     /// that stops reading early (an interactive viewer) kill a producer that
     /// would otherwise keep the pipeline waiting on its exit status.
     pid: Option<u32>,
+    /// Set once the process has exited, even if others still have its output pipes open.
+    exited: Arc<AtomicBool>,
     stdin: Option<StdinFeed>,
     span: Span,
 }
@@ -353,6 +359,8 @@ impl ChildProcess {
 
         // Create a thread to wait for the exit status.
         let (exit_status_sender, exit_status) = mpsc::channel();
+        let exited = Arc::new(AtomicBool::new(false));
+        let set_exited = exited.clone();
 
         thread::Builder::new()
             .name("exit status waiter".into())
@@ -383,6 +391,7 @@ impl ChildProcess {
                 // Drop `ForegroundChild` before signaling exit so the terminal is already
                 // back with Nu when a waiter unblocks.
                 drop(child);
+                set_exited.store(true, Ordering::Release);
                 exit_status_sender.send(matched)
             })
             .map_err(|err| {
@@ -396,6 +405,7 @@ impl ChildProcess {
 
         let mut this = Self::from_raw(stdout, stderr, Some(exit_status), span);
         this.pid = Some(pid);
+        this.exited = exited;
         Ok(this)
     }
 
@@ -415,6 +425,7 @@ impl ChildProcess {
             )),
             ignore_error: Arc::new(Mutex::new(false)),
             pid: None,
+            exited: Arc::new(AtomicBool::new(false)),
             stdin: None,
             span,
         }
@@ -423,6 +434,25 @@ impl ChildProcess {
     /// The process id, if this child was spawned by the shell.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Lets an interrupt end reads of stdout and stderr once the process has exited.
+    ///
+    /// Something the process left running in the background can keep the pipes open for as long as
+    /// it likes. Without this, there is no way to stop waiting for it. Only works on Unix.
+    pub fn with_signals(mut self, signals: &Signals) -> Self {
+        let interrupt = OpenPipeInterrupt {
+            signals: signals.clone(),
+            child_exited: self.exited.clone(),
+            span: self.span,
+            read_since: 0,
+        };
+        for pipe in [&mut self.stdout, &mut self.stderr].into_iter().flatten() {
+            if let ChildPipe::Pipe(pipe) = pipe {
+                pipe.set_interrupt(interrupt.clone());
+            }
+        }
+        self
     }
 
     /// Reports `failure`, once it's set, as the failure of this child, after the child finishes.
@@ -598,6 +628,7 @@ impl ChildProcess {
             exit_status: self.exit_status.clone(),
             ignore_error: self.ignore_error.clone(),
             pid: None,
+            exited: self.exited.clone(),
             stdin: self.stdin.clone(),
             span: self.span,
         })

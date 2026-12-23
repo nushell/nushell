@@ -1,11 +1,20 @@
 use crate::formats::kdl::{
     KdlFormat, KdlMetadata, KdlSpec, document_to_string, node_rows_to_kdl_document,
-    resolve_non_roundtrip, value_to_jik_document,
+    resolve_non_roundtrip, value_is_node_row, value_to_jik_document,
 };
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
 pub struct ToKdl;
+
+/// Whether `value` still has the shape of `from kdl` output: a list of records, or one node
+/// row. Records with a missing or extra column stay on `nodes` and get its error.
+fn is_node_rows(value: &Value) -> bool {
+    match value {
+        Value::List { vals, .. } => vals.iter().all(|v| matches!(v, Value::Record { .. })),
+        _ => value_is_node_row(value),
+    }
+}
 
 impl Command for ToKdl {
     fn name(&self) -> &str {
@@ -65,17 +74,6 @@ impl Command for ToKdl {
         KdlMetadata::clear(&mut metadata);
         let metadata = metadata.with_content_type(Some("application/x-kdl".to_owned()));
 
-        let format = match call.get_flag::<String>(engine_state, stack, "format")? {
-            Some(s) => {
-                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
-                KdlFormat::parse(&s, flag_span)?
-            }
-            None => from_meta
-                .as_ref()
-                .map(|m| m.format)
-                .unwrap_or(KdlFormat::Jik),
-        };
-
         let spec = match call.get_flag::<i64>(engine_state, stack, "spec")? {
             Some(n) => {
                 let flag_span = call.get_flag_span(stack, "spec").unwrap_or(call.head);
@@ -104,6 +102,20 @@ impl Command for ToKdl {
         let non_roundtrip = resolve_non_roundtrip(serialize, non_roundtrip_flag, engine_state)?;
 
         let value = input.into_value(call_span)?;
+
+        let format = match call.get_flag::<String>(engine_state, stack, "format")? {
+            Some(s) => {
+                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
+                KdlFormat::parse(&s, flag_span)?
+            }
+            // `from kdl` asks for `nodes`, but a command in between may have changed the shape.
+            None if from_meta.is_some_and(|m| m.format == KdlFormat::Nodes)
+                && is_node_rows(&value) =>
+            {
+                KdlFormat::Nodes
+            }
+            None => KdlFormat::Jik,
+        };
 
         let document = match format {
             KdlFormat::Jik => value_to_jik_document(&value, &non_roundtrip, call_span)?,
@@ -521,5 +533,42 @@ mod test {
             r#"'node (custom)42 k=(custom)"x"' | from kdl --format nodes | to kdl --format nodes | $in"#,
         );
         assert_eq!(rendered.as_str().unwrap(), "node (custom)42 k=(custom)x\n");
+    }
+
+    #[test]
+    fn metadata_nodes_format_falls_back_to_jik_when_reshaped() -> nu_test_support::Result {
+        // `chunk-by` preserves `from kdl`'s `nu_kdl` metadata while changing the value shape
+        // from node rows to nested lists, so `to kdl` must fall back to JiK.
+        let chunked: String = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | chunk-by {|r| $r.name} | to kdl")?;
+        let chunked_jik: String = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | chunk-by {|r| $r.name} | to kdl --format jik")?;
+        assert_eq!(chunked, chunked_jik);
+
+        // Same shape as `from kdl | group-by name | to kdl` once `group-by` preserves metadata.
+        let grouped: String = nu_test_support::test().run(
+            "let rows = ('a 1; b x=2' | from kdl);              let meta = ($rows | metadata);              $rows | group-by name | metadata set {|| merge $meta} | to kdl",
+        )?;
+        let grouped_jik: String = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | group-by name | to kdl --format jik")?;
+        assert_eq!(grouped, grouped_jik);
+
+        // Broken/edited node-row tables must stay on `nodes` and keep erroring rather than
+        // silently serializing as JiK.
+        for cmd in [
+            "'a 1; b x=2' | from kdl | append {name: c, args: [3]} | to kdl",
+            "'a 1; b x=2' | from kdl | insert note x | to kdl",
+            "'a 1; b x=2' | from kdl | update args 5 | to kdl",
+        ] {
+            let err: nu_test_support::Result<String> = nu_test_support::test().run(cmd);
+            assert!(err.is_err(), "expected nodes error for: {cmd}");
+        }
+
+        // Explicit `--format nodes` still rejects non-node-row values.
+        let err: nu_test_support::Result<String> = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | chunk-by {|r| $r.name} | to kdl --format nodes");
+        assert!(err.is_err());
+
+        Ok(())
     }
 }
