@@ -692,7 +692,7 @@ mod tests {
                 });
                 at.inspect(|&at| used[at] += 1).is_some()
             };
-            tester.examples_of(command, left_out).map(drop)
+            tester.examples_of(command, left_out)
         });
         let unused = UNRUN_EXAMPLES
             .iter()
