@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn word_starts_after_multibyte_whitespace() {
         let val = Value::test_string("bar");
-        assert_eq!(suggest(val, "foo\u{3000}ba", 8), [("bar".into(), 6, 8)]);
+        assert_eq!(suggest(val, "foo\u{3000}b", 7), [("bar".into(), 6, 7)]);
     }
 
     #[test]
