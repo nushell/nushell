@@ -295,6 +295,7 @@ impl BlockBuilder {
                 new_value,
                 ..
             } => allocate(&[*cell_path, *new_value], &[]),
+            Instruction::UpdateVarBinaryOp { update: _, rhs } => allocate(&[*rhs], &[]),
             Instruction::Jump { index: _ } => Ok(()),
             Instruction::UnwindJump {
                 index: _,

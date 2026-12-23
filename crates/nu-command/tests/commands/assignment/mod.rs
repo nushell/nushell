@@ -1,8 +1,9 @@
 mod concat;
 mod destructure;
 
-use nu_experimental::REORDER_CELL_PATHS;
+use nu_experimental::{ENFORCE_RUNTIME_ANNOTATIONS, REORDER_CELL_PATHS};
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 #[exp(REORDER_CELL_PATHS)]
@@ -126,6 +127,102 @@ fn mut_field_assign_compiles_to_update_var_cell_path() -> Result {
         "expected no UpsertCellPath for simple mut field assign, got:\n{ir}"
     );
     Ok(())
+}
+
+/// `$x ++= …` and `$x += …` must update the variable without loading a copy of it first.
+#[test]
+fn compound_assign_compiles_to_update_var_binary_op() -> Result {
+    let code = "
+        def __compound_assign_ir [] {
+            mut list = []
+            mut text = ''
+            for i in 1..3 { $list ++= [$i]; $text += 'x' }
+            $list
+        }
+        view ir __compound_assign_ir
+    ";
+
+    let ir: String = test().run(code)?;
+    assert_eq!(ir.matches("update-var-binary-op").count(), 2, "{ir}");
+    assert!(!ir.contains(" binary-op"), "{ir}");
+    Ok(())
+}
+
+#[test]
+fn compound_assign_in_loop() -> Result {
+    let code = "
+        mut list = []
+        mut text = ''
+        mut bin = 0x[]
+        mut sum = 0
+        for i in 1..3 { $list ++= [$i]; $text += $'($i)'; $bin ++= 0x[ff]; $sum += $i }
+        [$list $text $bin $sum] | to nuon
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq(r#"[[1, 2, 3], "123", 0x[FFFFFF], 6]"#)
+}
+
+/// Appending in place must not change other variables that share the list.
+#[test]
+fn compound_assign_leaves_copies_alone() -> Result {
+    let code = "
+        mut a = [1]
+        $a ++= [2]
+        let copy = $a
+        $a ++= [3]
+        $a ++= $a
+        [$copy $a] | to nuon
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq("[[1, 2], [1, 2, 3, 1, 2, 3]]")
+}
+
+/// The left side is the value from before anything on the right side is evaluated.
+#[rstest]
+#[case("mut x = 10; $x += ($x = 5; 1); $x")]
+#[case("mut x = 10; $x += (if true { $x = 5; 1 }); $x")]
+#[case("mut x = 10; mut y = 0; $x += ([$x, $y] = [5, 6]; 1); $x")]
+#[nu_test_support::test]
+fn compound_assign_uses_value_before_inner_assign(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(11)
+}
+
+#[test]
+fn compound_assign_uses_value_before_sourced_assign(playground: Playground) -> Result {
+    playground.file("set_x.nu", "$x = 5; 1")?;
+    test()
+        .cwd(playground.path())
+        .run("mut x = 10; $x += (source set_x.nu); $x")
+        .expect_value_eq(11)
+}
+
+#[test]
+fn compound_assign_keeps_value_on_error() -> Result {
+    let code = "
+        mut a = [1]
+        try { $a ++= [(error make {msg: oops})] }
+        try { $a ++= ('x' | into value) }
+        $a
+    ";
+
+    test().run(code).expect_value_eq([1])
+}
+
+#[test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn compound_assign_checks_type() -> Result {
+    let mut tester = test();
+    tester.run::<()>("mut a: list<int> = [1]; $a ++= ('[2]' | from json)")?;
+    tester
+        .run("mut a: oneof<list<int>, list<string>> = [1]; $a ++= ['x']")
+        .expect_error_code_eq("nu::shell::type_mismatch")?;
+    tester
+        .run("mut a: list<int> = [1]; $a ++= ('[\"x\"]' | from json)")
+        .expect_error_code_eq("nu::shell::type_mismatch")
 }
 
 /// An assignment or `let` used as a statement leaves nothing to drain, so the compiler emits no

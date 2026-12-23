@@ -14,7 +14,7 @@ use nu_protocol::{
         Argument, Closure, EngineState, EnvName, ErrorHandler, PatternMismatch, Redirection, Stack,
         StateWorkingSet, TryHandler, env_var_eq,
     },
-    ir::{Call, CallBuilder, DataSlice, Instruction, IrBlock, Literal, RedirectMode},
+    ir::{Call, CallBuilder, DataSlice, Instruction, IrBlock, Literal, RedirectMode, VarBinaryOp},
     shell_error::{
         eval_block_with_input::EvalBlockWithInputError, generic::GenericError, io::IoError,
     },
@@ -1319,6 +1319,9 @@ fn eval_instruction<D: DebugContext>(
                 })
             }
         }
+        Instruction::UpdateVarBinaryOp { update, rhs } => {
+            update_var_binary_op(ctx, update, *rhs, *span)
+        }
         Instruction::Jump { index } => Ok(Branch(*index)),
         Instruction::BranchIf { cond, index } => {
             let data = ctx.take_reg(*cond);
@@ -1648,6 +1651,90 @@ fn binary_op(
     ctx.put_value(lhs_dst, result);
 
     Ok(InstructionResult::Continue)
+}
+
+/// Implements [`Instruction::UpdateVarBinaryOp`]
+fn update_var_binary_op(
+    ctx: &mut EvalContext<'_>,
+    update: &VarBinaryOp,
+    rhs: RegId,
+    span: Span,
+) -> Result<InstructionResult, ShellError> {
+    let VarBinaryOp {
+        var_id,
+        var_span,
+        ref op,
+    } = *update;
+    let rhs = ctx.collect_reg(rhs, op.span)?;
+
+    let expected_ty = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS
+        .get()
+        .then(|| &ctx.engine_state.get_var(var_id).ty);
+
+    // Adding items that fit the type of the variable can't make its value stop fitting, unless the
+    // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
+    // Otherwise the check below reports the error.
+    let rhs = if expected_ty
+        .is_none_or(|ty| !matches!(ty, Type::OneOf(_)) && rhs.is_assignable_to(ty))
+        && let Some(var) = ctx.stack.get_var_mut(var_id)
+    {
+        match append_in_place(var, &op.item, rhs, span) {
+            Ok(()) => return Ok(InstructionResult::Continue),
+            Err(rhs) => rhs,
+        }
+    } else {
+        rhs
+    };
+
+    let lhs = get_var(ctx, var_id, var_span)?;
+    if let Value::Error { error, .. } = lhs {
+        return Err(*error);
+    }
+    if let Value::Error { error, .. } = rhs {
+        return Err(*error);
+    }
+    let mut value =
+        eval_binary_op(ctx.engine_state, &lhs, &op.item, &rhs, op.span)?.with_span(span);
+    if let Some(ty) = expected_ty {
+        value = check_assignment_type(value, ty, op.span)?;
+    }
+    ctx.stack.add_var(var_id, value);
+
+    Ok(InstructionResult::Continue)
+}
+
+/// Append `rhs` to `lhs` without copying `lhs`, if they are of the same kind and `op` joins them.
+/// Gives `rhs` back if not.
+fn append_in_place(lhs: &mut Value, op: &Operator, rhs: Value, span: Span) -> Result<(), Value> {
+    match (&mut *lhs, op, rhs) {
+        (
+            Value::List { vals: lhs, .. },
+            Operator::Math(Math::Concatenate),
+            Value::List { vals: rhs, .. },
+        ) => {
+            if lhs.is_empty() {
+                *lhs = rhs;
+            } else {
+                match rhs.try_into_owned() {
+                    Ok(rhs) => lhs.to_mut().extend(rhs),
+                    Err(rhs) => lhs.to_mut().extend_from_slice(&rhs),
+                }
+            }
+        }
+        (
+            Value::String { val: lhs, .. },
+            Operator::Math(Math::Add | Math::Concatenate),
+            Value::String { val: rhs, .. },
+        ) => lhs.push_str(&rhs),
+        (
+            Value::Binary { val: lhs, .. },
+            Operator::Math(Math::Concatenate),
+            Value::Binary { val: rhs, .. },
+        ) => lhs.to_mut().extend_from_slice(&rhs),
+        (_, _, rhs) => return Err(rhs),
+    }
+    lhs.set_span(span);
+    Ok(())
 }
 
 /// Apply a binary operator to two values.
