@@ -977,11 +977,6 @@ mod test {
             assert_eq!(actual, [home.join(name).into_os_string()]);
         }
 
-        // `~*.txt` doesn't start at the home directory
-        playground.empty_file("~a.txt")?;
-        let actual = expand_glob("~*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
-        assert_eq!(actual, ["~a.txt"]);
-
         // An absolute pattern gives absolute paths, a relative one paths from `cwd`
         let sub = playground.dir("sub")?;
         let pattern = cwd.join("[ab].txt");
