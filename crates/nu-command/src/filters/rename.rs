@@ -176,9 +176,27 @@ fn rename(
                         } else {
                             match &specified_column {
                                 Some(columns) => {
-                                    if let Some(missing) =
-                                        columns.keys().find(|col| !record.contains(*col))
+                                    let missing = if let Some((col, _)) = columns.first()
+                                        && columns.len() == 1
                                     {
+                                        (!record.contains(col)).then_some(col)
+                                    } else {
+                                        let mut found = HashSet::with_capacity(columns.len());
+                                        for col in record.columns() {
+                                            if columns.contains_key(col) {
+                                                found.insert(col.as_str());
+                                                if found.len() == columns.len() {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if found.len() < columns.len() {
+                                            columns.keys().find(|col| !found.contains(col.as_str()))
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    if let Some(missing) = missing {
                                         Err(ShellError::UnsupportedInput {
                                             msg: format!("cannot rename column '{missing}'"),
                                             input: match row {
@@ -246,7 +264,7 @@ fn rename(
 
 /// Reject a rename whose result would use the same column name twice
 fn ensure_unique_columns(record: &Record, span: Span) -> Result<(), ShellError> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(record.len());
     for column in record.columns() {
         if !seen.insert(column) {
             return Err(ShellError::ColumnDefinedTwice {
