@@ -183,9 +183,24 @@ impl RecordView {
         if let Some(column) = target.column
             && !self.is_column_in_view(target.row, column, area, cfg)
         {
-            let cursor = &mut self.get_top_layer_mut().cursor;
-            cursor.x.set_window_start_position(column);
+            // A result right of the view moves it only as far as needed, so that the columns on the
+            // left stay if they fit.
+            let origin = self.get_window_origin().column;
+            let mut start = column;
+            while start > origin + 1 {
+                self.set_window_column(start - 1);
+                if !self.is_column_in_view(target.row, column, area, cfg) {
+                    break;
+                }
+                start -= 1;
+            }
+            self.set_window_column(start);
         }
+    }
+
+    fn set_window_column(&mut self, column: usize) {
+        let cursor = &mut self.get_top_layer_mut().cursor;
+        cursor.x.set_window_start_position(column);
     }
 
     /// Check that a cell is in view with its whole text. Without a row, it is a header.
@@ -236,7 +251,9 @@ impl RecordView {
             }
         };
 
-        shown.map(|info| &info.text) == text
+        // A table with the headers on top draws a line break in a cell as a space.
+        let flat = |text: &String| text.replace('\n', " ");
+        shown.map(|info| flat(&info.text)) == text.map(flat)
     }
 
     /// Lay out the table without showing it, to find out what fits into the area.
@@ -1137,10 +1154,10 @@ mod tests {
             ("col1".into(), (0, 0)),
             // Only down, only right, then both
             (cell(8, 1), (8, 0)),
-            (cell(9, 6), (8, 6)),
+            (cell(9, 6), (8, 3)),
             (cell(1, 0), (1, 0)),
             // Headers stay in view when scrolling down
-            ("col7".into(), (1, 7)),
+            ("col7".into(), (1, 4)),
         ] {
             search(&mut view, &text);
             assert_eq!(draw(&mut view, 40, 7), origin, "{text}");
@@ -1172,6 +1189,18 @@ mod tests {
 
         search(&mut view, &long);
         assert_eq!(draw(&mut view, 40, 7), (0, 1));
+    }
+
+    #[test]
+    fn search_finds_a_cell_with_a_line_break_in_view() {
+        let mut view = view_of(&Value::test_list(vec![Value::test_record(record! {
+            "a" => Value::test_string("aaaa"),
+            "b" => Value::test_string("line1\nline2"),
+        })]));
+        draw(&mut view, 40, 7);
+
+        search(&mut view, "line1\nline2");
+        assert_eq!(draw(&mut view, 40, 7), (0, 0));
     }
 
     #[test]
