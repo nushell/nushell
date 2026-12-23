@@ -1,4 +1,5 @@
 use crate::semver::value::SemverValue;
+use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DurationMaxUnit, format_duration_as_timeperiod};
 
@@ -147,7 +148,9 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
         }
         PipelineData::Value(Value::List { .. }, _) | PipelineData::ListStream(..) => {
             let mut input = input;
-            let mut record = Record::new();
+            // `IndexMap::insert` keeps the position of a repeated key, like `Record::insert`, but
+            // finds it without searching the whole record.
+            let mut record = IndexMap::new();
             let metadata = input.take_metadata();
 
             enum ExpectedType {
@@ -162,10 +165,7 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                     Value::Record { val, .. }
                         if matches!(expected_type, None | Some(ExpectedType::Record)) =>
                     {
-                        // Don't use .extend() unless that gets changed to check for duplicate keys
-                        for (key, val) in val.into_owned() {
-                            record.insert(key, val);
-                        }
+                        record.extend(val.into_owned());
                         expected_type = Some(ExpectedType::Record);
                     }
                     Value::List { vals, .. }
@@ -205,7 +205,8 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                     }
                 }
             }
-            Ok(Value::record(record, span).into_pipeline_data_with_metadata(metadata))
+            Ok(Value::record(record.into_iter().collect(), span)
+                .into_pipeline_data_with_metadata(metadata))
         }
         PipelineData::Value(Value::Record { .. }, _) => Ok(input),
         PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
