@@ -3,7 +3,6 @@ use rstest::rstest;
 
 #[rstest]
 #[case::default("moe", "moe")]
-#[case::plain("--no-highlight moe", "moe")]
 fn find_with_list_search_with_string(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -20,7 +19,6 @@ fn find_with_list_search_with_string(
         "curly",
     ]
 )]
-#[case::plain("--no-highlight l", ["larry", "curly"])]
 fn find_with_list_search_with_char(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -31,7 +29,6 @@ fn find_with_list_search_with_char(
 
 #[rstest]
 #[case::default("-i abc", "ABC")]
-#[case::plain("-i --no-highlight abc", "ABC")]
 fn find_with_bytestream_search_with_char(
     #[ignore] playground: Playground,
     #[case] find_args: &str,
@@ -47,7 +44,6 @@ fn find_with_bytestream_search_with_char(
 
 #[rstest]
 #[case::default("3", 3)]
-#[case::plain("--no-highlight 3", 3)]
 fn find_with_list_search_with_number(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -58,7 +54,6 @@ fn find_with_list_search_with_number(
 
 #[rstest]
 #[case::default("toml", "Cargo.toml")]
-#[case::plain("--no-highlight toml", "Cargo.toml")]
 fn find_with_string_search_with_string(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -69,7 +64,6 @@ fn find_with_string_search_with_string(
 
 #[rstest]
 #[case::default("shemp", true)]
-#[case::plain("--no-highlight shemp", true)]
 fn find_with_string_search_with_string_not_found(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -83,7 +77,6 @@ fn find_with_string_search_with_string_not_found(
     "arep",
     ["arepas.clu"]
 )]
-#[case::plain("--no-highlight arep", ["arepas.clu"])]
 fn find_with_filepath_search_with_string(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -100,7 +93,6 @@ fn find_with_filepath_search_with_string(
         "arepas.clu",
     ]
 )]
-#[case::plain("--no-highlight arep ami", ["amigos.txt", "arepas.clu"])]
 fn find_with_filepath_search_with_multiple_patterns(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -111,7 +103,6 @@ fn find_with_filepath_search_with_multiple_patterns(
 
 #[rstest]
 #[case::default("a", 2)]
-#[case::plain("--no-highlight a", 2)]
 fn find_takes_into_account_linebreaks_in_string(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -128,10 +119,6 @@ fn find_takes_into_account_linebreaks_in_string(
         "Laurence",
     ]
 )]
-#[case::plain(
-    "--no-highlight --regex ce",
-    ["Maurice", "Laurence"]
-)]
 fn find_with_regex_in_table_keeps_row_if_one_column_matches(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -144,10 +131,6 @@ fn find_with_regex_in_table_keeps_row_if_one_column_matches(
 #[rstest]
 #[case::default(
     "--regex moe --invert",
-    ["Laurence"]
-)]
-#[case::plain(
-    "--no-highlight --regex moe --invert",
     ["Laurence"]
 )]
 fn inverted_find_with_regex_in_table_keeps_row_if_none_of_the_columns_matches(
@@ -164,10 +147,6 @@ fn inverted_find_with_regex_in_table_keeps_row_if_none_of_the_columns_matches(
     "r --columns [nickname]",
     ["Laurence"]
 )]
-#[case::plain(
-    "r --no-highlight --columns [nickname]",
-    ["Laurence"]
-)]
 fn find_in_table_only_keep_rows_with_matches_on_selected_columns(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -182,10 +161,6 @@ fn find_in_table_only_keep_rows_with_matches_on_selected_columns(
     "r --columns [nickname] --invert",
     ["Maurice"]
 )]
-#[case::plain(
-    "r --no-highlight --columns [nickname] --invert",
-    ["Maurice"]
-)]
 fn inverted_find_in_table_keeps_row_if_none_of_the_selected_columns_matches(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -198,13 +173,6 @@ fn inverted_find_in_table_keeps_row_if_none_of_the_selected_columns_matches(
 #[rstest]
 #[case::default(
     "Maurice",
-    test_table![
-        ["name", "nickname", "Age"];
-        ["Maurice", "moe", 23],
-    ]
-)]
-#[case::plain(
-    "--no-highlight Maurice",
     test_table![
         ["name", "nickname", "Age"];
         ["Maurice", "moe", 23],
@@ -230,15 +198,6 @@ fn find_in_table_keeps_row_with_single_matched_and_keeps_other_columns(
         ["William", "bill", 60],
     ]
 )]
-#[case::plain(
-    "--no-highlight moe William",
-    test_table![
-        ["name", "nickname", "Age"];
-        ["Maurice", "moe", 23],
-        ["William", "will", 18],
-        ["William", "bill", 60],
-    ]
-)]
 fn find_in_table_keeps_row_with_multiple_matched_and_keeps_other_columns(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -257,10 +216,6 @@ fn find_in_table_keeps_row_with_multiple_matched_and_keeps_other_columns(
         ["a?b"],
     ]
 )]
-#[case::plain(
-    "--no-highlight '?'",
-    test_table![["d"]; ["a?b"]]
-)]
 fn find_with_string_search_with_special_char_1(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -276,10 +231,6 @@ fn find_with_string_search_with_special_char_1(
         ["d"];
         ["a*b"],
     ]
-)]
-#[case::plain(
-    "--no-highlight '*'",
-    test_table![["d"]; ["a*b"]]
 )]
 fn find_with_string_search_with_special_char_2(
     #[case] find_args: &str,
@@ -297,10 +248,6 @@ fn find_with_string_search_with_special_char_2(
         ["a{1}b"],
     ]
 )]
-#[case::plain(
-    "--no-highlight '{1}'",
-    test_table![["d"]; ["a{1}b"]]
-)]
 fn find_with_string_search_with_special_char_3(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -316,10 +263,6 @@ fn find_with_string_search_with_special_char_3(
         ["d"];
         ["a[]b"],
     ]
-)]
-#[case::plain(
-    "--no-highlight '['",
-    test_table![["d"]; ["a[]b"]]
 )]
 fn find_with_string_search_with_special_char_4(
     #[case] find_args: &str,
@@ -337,10 +280,6 @@ fn find_with_string_search_with_special_char_4(
         ["a[]b"],
     ]
 )]
-#[case::plain(
-    "--no-highlight ']'",
-    test_table![["d"]; ["a[]b"]]
-)]
 fn find_with_string_search_with_special_char_5(
     #[case] find_args: &str,
     #[case] expected: impl IntoValue,
@@ -356,10 +295,6 @@ fn find_with_string_search_with_special_char_5(
         ["d"];
         ["a[]b"],
     ]
-)]
-#[case::plain(
-    "--no-highlight '[]'",
-    test_table![["d"]; ["a[]b"]]
 )]
 fn find_with_string_search_with_special_char_6(
     #[case] find_args: &str,

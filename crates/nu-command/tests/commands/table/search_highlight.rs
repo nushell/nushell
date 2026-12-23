@@ -15,6 +15,7 @@ fn run_with_colors(code: &str) -> Result<String> {
 #[case::record("[{a: hello}] | find ell | first | table")]
 #[case::string("'hello' | find ell | table")]
 #[case::after_other_filters("[[a b]; [hello x]] | find ell | first 1 | sort-by a | table")]
+#[case::text_with_content_type("{a: hello} | to json --raw | find ell | table")]
 #[case::colored_input("[$'(ansi blue)hello(ansi reset)'] | find ell | table")]
 #[nu_test_support::test]
 fn highlights_matches(#[case] code: &str) -> Result {
@@ -45,6 +46,19 @@ fn highlights_only_last_match_with_rfind() -> Result {
 fn does_not_highlight(#[case] code: &str) -> Result {
     let shown: String = test().run(code)?;
     assert!(!shown.contains("\x1b"), "{shown:?}");
+    Ok(())
+}
+
+/// The values a closure returns were never searched.
+#[rstest]
+#[case("each")]
+#[case("par-each")]
+#[nu_test_support::test]
+fn new_values_are_not_highlighted(#[case] command: &str) -> Result {
+    let shown = run_with_colors(&format!(
+        "[foo] | find foo | {command} {{ 'food court' }} | table"
+    ))?;
+    assert!(!shown.contains(ON), "{shown:?}");
     Ok(())
 }
 

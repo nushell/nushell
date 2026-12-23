@@ -321,6 +321,11 @@ impl PipelineMetadata {
         );
     }
 
+    /// Forget what to highlight, because the data has been replaced with new values.
+    pub fn clear_search_highlight(&mut self) {
+        self.custom.remove(SEARCH_HIGHLIGHT_METADATA_KEY);
+    }
+
     /// The matches to highlight, if any.
     pub fn search_highlight(&self) -> Option<SearchHighlight> {
         let highlight = self

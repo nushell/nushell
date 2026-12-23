@@ -451,7 +451,10 @@ fn find_in_pipelinedata(
     };
     if pattern.highlight && !pattern.invert {
         // The matches are highlighted when the results are shown. The data stays as it is.
-        metadata.get_or_insert_default().set_search_highlight(
+        let metadata = metadata.get_or_insert_default();
+        // The results are search results now, not the text of a format.
+        metadata.content_type = None;
+        metadata.set_search_highlight(
             head,
             &SearchHighlight {
                 regex: pattern.regex.as_str().to_owned(),

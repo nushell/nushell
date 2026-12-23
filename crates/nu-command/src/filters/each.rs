@@ -181,7 +181,11 @@ they represent."#
             PipelineData::Value(Value::Range { .. }, ..)
             | PipelineData::Value(Value::List { .. }, ..)
             | PipelineData::ListStream(..) => {
-                let metadata = input.take_metadata();
+                let mut metadata = input.take_metadata();
+                // The closure makes new values, which nobody searched.
+                if let Some(metadata) = &mut metadata {
+                    metadata.clear_search_highlight();
+                }
                 let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
 
                 let out = if flatten {
@@ -208,7 +212,11 @@ they represent."#
             PipelineData::Value(Value::Custom { ref val, .. }, ..)
                 if val.is_iterable() && val.type_name() != "matrix" =>
             {
-                let metadata = input.take_metadata();
+                let mut metadata = input.take_metadata();
+                // The closure makes new values, which nobody searched.
+                if let Some(metadata) = &mut metadata {
+                    metadata.clear_search_highlight();
+                }
                 let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
 
                 let out = if flatten {
