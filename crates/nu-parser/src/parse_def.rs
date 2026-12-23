@@ -9,10 +9,7 @@ use crate::{
     parse_keywords::{find_keyword_decl, is_uncallable_name, reject_parser_keyword_name},
     parse_patterns::check_binding_type,
     parse_pipelines::redirecting_builtin_error,
-    parse_sequence::{
-        check_declaration, check_route_flags, extern_bound_name, parse_route,
-        sequence_of_type_alias,
-    },
+    parse_sequence::{check_route_flags, extern_bound_name, parse_route, sequence_of_type_alias},
     parse_shape_specs::BUILTIN_TYPE_NAMES,
     parse_type_alias::is_valid_type_alias_name,
     parser::{
@@ -29,7 +26,7 @@ use nu_protocol::{
     Signature, Span, Spanned, Spreads, SyntaxShape, Type, Value,
     ast::{Argument, AttributeBlock, Call, Expr, Expression, Pipeline},
     category_from_string,
-    engine::{CommandType, StateWorkingSet},
+    engine::{CommandType, Pending, StateWorkingSet},
     eval_const::eval_constant,
     shell_error::generic::GenericError,
 };
@@ -124,7 +121,10 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     };
     let name = name_expr.as_string()?;
     let name = if is_extern {
-        extern_bound_name(&name)
+        let name = extern_bound_name(&name);
+        // Calls of it are checked once this statement is parsed (see `check_extern_call`).
+        working_set.add_unread_extern(name.as_bytes().to_vec(), Span::concat(spans));
+        name
     } else {
         name
     };
@@ -411,9 +411,11 @@ pub fn parse_extern(
     lite_command: &LiteCommand,
     module_name: Option<&[u8]>,
 ) -> (Pipeline, Defined) {
-    parse_attributed(working_set, lite_command, |working_set, attributes| {
+    let parsed = parse_attributed(working_set, lite_command, |working_set, attributes| {
         parse_extern_inner(working_set, attributes, lite_command, module_name)
-    })
+    });
+    working_set.read_extern(Span::concat(lite_command.command_parts()));
+    parsed
 }
 
 /// The name and id of the declaration a definition adds, if it adds one.
@@ -923,9 +925,6 @@ fn parse_extern_inner(
                 decl.aliases.extend(others);
                 apply_extern_attributes(working_set, extern_attributes, &mut decl);
                 check_route_flags(working_set, &decl.route);
-                if let Some(reading) = decl.readings.first() {
-                    check_declaration(working_set, &reading.elements, Some(&decl.route));
-                }
 
                 let mut attr_sig = Signature::new(external_name);
                 let (attribute_vals, examples, refresh) =
@@ -1020,6 +1019,10 @@ fn parse_extern_inner(
         }
     }
 
+    // The reading is checked once its block is parsed, with the `type`s it names complete.
+    if let (Some(decl), Some((_, decl_id))) = (&written_decl, &result) {
+        working_set.defer(None, Pending::Extern(*decl_id, Arc::clone(decl)));
+    }
     if let Some(decl) = written_decl {
         let target = call
             .arguments
@@ -1279,10 +1282,12 @@ fn apply_extern_attributes(
                                         &when_flags,
                                     )?;
                                     // A need is a flag, or a positional the reading declares.
+                                    let resolve = |id| sequence_of_type_alias(working_set, id);
                                     let (positionals, flags): (Vec<_>, Vec<_>) =
                                         needs_flags.iter().cloned().partition(|need| {
+                                            let spreads = &mut Spreads::new(&resolve);
                                             !need.item.starts_with(['-', '+', '/'])
-                                                && reading.declares_positional(&need.item)
+                                                && reading.declares_positional(&need.item, spreads)
                                         });
                                     let mut needs = canonical_declared_flags(
                                         working_set,

@@ -3,14 +3,15 @@
 
 use super::{
     Atom, Catalog, Declarations, Inherited, MAX_DEPTH, attached_slice, command_delegation,
-    event_value_text, last_terminated, typed_prefix,
+    event_value_text, terminated, typed_prefix,
 };
 use crate::{
     call_view::{
         CallView, OptionArity, OptionView, PosKind, PosShape, RuleView, SplicedKind,
-        is_sequence_shape, shape_and_completion, splice_elements, visit_spliced,
+        shape_and_completion, splice_elements, visit_spliced,
     },
-    earley::{Compiled, Input, unfit_leaf},
+    check::{mismatches, positional_mismatches},
+    earley::{MAX_ITEMS, Overflow, Work},
     scan::{Event, Kind, Scan, cluster_mentions_option, positionals_for},
     table::Table,
     values::{Call, Given, filter_table_rows, given_options_upto, provider_params},
@@ -147,9 +148,36 @@ impl RouteNode {
 
 pub(crate) enum Routed<'w> {
     Unknown,
-    Again { sub_start: usize, end: usize },
-    Expanded { at: usize, expansion: Vec<String> },
+    /// The call runs command lines one after another (`tmux a ; b`), each ended by one of the
+    /// words at `ends`: each is read as a call of its own, the words before `head` with its own.
+    Again {
+        head: usize,
+        ends: Vec<usize>,
+    },
+    Expanded {
+        at: usize,
+        expansion: Vec<String>,
+    },
     Call(Route<'w>),
+}
+
+/// The calls of the command lines that [`Routed::Again`] splits `atoms` into at `ends`, in order,
+/// each with the byte of the line before which what is said of it is said of the line before it:
+/// the first is the line up to the first end, and each other is the words before `head` with
+/// those after an end, up to the next.
+pub(crate) fn again_calls<'a, 'w>(
+    atoms: &'a [Atom<'w>],
+    head: usize,
+    ends: &'a [usize],
+) -> impl Iterator<Item = (Vec<Atom<'w>>, usize)> + 'a {
+    let first = ends.first().map(|&end| (atoms[..end].to_vec(), 0));
+    let others = ends.iter().enumerate().filter_map(move |(at, &end)| {
+        let next = ends.get(at + 1).copied().unwrap_or(atoms.len());
+        let own = atoms.get(end + 1..next).filter(|own| !own.is_empty())?;
+        let call = atoms[..head].iter().chain(own).cloned().collect();
+        Some((call, atoms[end].span.end))
+    });
+    first.into_iter().chain(others)
 }
 
 pub(crate) struct Route<'w> {
@@ -217,7 +245,7 @@ impl Route<'_> {
         let call = |reading| self.call(reading, atoms, words, hole, &|_, _| true, depth);
         let possible = match self.readings.as_slice() {
             [_] => None,
-            several => (several.iter().map(call)).find(|c| ruled_out(c, catalog).is_none()),
+            several => (several.iter().map(call)).find(|c| !ruled_out(c, catalog)),
         };
         possible.or_else(|| self.readings.first().map(call))
     }
@@ -232,7 +260,7 @@ pub(crate) struct RouteReading {
 fn family_repeat_until(catalog: &dyn Catalog, family: &[Arc<ExternDecl>]) -> Option<Vec<String>> {
     let mut found = None;
     for r in family.iter().flat_map(|d| &d.readings) {
-        visit_spliced(&splice_elements(catalog, &r.elements), &mut |e| {
+        visit_spliced(&splice_elements(catalog, &r.elements).0, &mut |e| {
             if found.is_none()
                 && let SplicedKind::Hole(h) = &e.kind
                 && h.rest
@@ -260,11 +288,7 @@ fn append_globals(
         o.negated_of = o.negated_of.map(|i| i + offset);
         o
     }));
-    dst_rules.extend(more_rules.into_iter().map(|mut r| {
-        r.group.iter_mut().for_each(|i| *i += offset);
-        r.needs.iter_mut().for_each(|i| *i += offset);
-        r
-    }));
+    dst_rules.extend(more_rules.iter().map(|r| r.moved(|i| Some(i + offset))));
 }
 
 /// Route the call of `words` whose head is word `base`, up to word `hole`.
@@ -342,14 +366,14 @@ pub(crate) fn route<'w>(
             }
         }
 
-        if at_root
-            && let Some(until) = family_repeat_until(catalog, &family)
-            && let Some(end) = last_terminated(words, &until, max_reach, hole)
-        {
-            return Routed::Again {
-                sub_start: max_reach,
-                end,
-            };
+        if at_root && let Some(until) = family_repeat_until(catalog, &family) {
+            let ends: Vec<usize> = terminated(words, &until, max_reach, hole).collect();
+            if !ends.is_empty() {
+                return Routed::Again {
+                    head: max_reach,
+                    ends,
+                };
+            }
         }
 
         let mut ancestor_scans: Vec<(&CallView, &Scan)> =
@@ -623,22 +647,16 @@ pub(crate) fn resolve_route<'a, R>(
     let spreads: Vec<bool> = atoms.iter().map(|a| a.spread).collect();
     match route(catalog, atoms, &words, &spreads, base, hole, expand) {
         Routed::Unknown => None,
-        Routed::Again { sub_start, end } => {
-            let again: Vec<Atom<'_>> = atoms[base..sub_start]
-                .iter()
+        // The command line the hole is in is the one after the last end before it: a call of
+        // its own, no deeper than the one it is a command line of.
+        Routed::Again { head, ends } => {
+            let end = *ends.last()?;
+            let again: Vec<Atom<'_>> = (atoms[base..head].iter())
                 .chain(&atoms[end + 1..])
                 .cloned()
                 .collect();
-            resolve_route(
-                catalog,
-                &again,
-                0,
-                hole - (end + 1) + (sub_start - base),
-                cwd,
-                depth + 1,
-                expand,
-                f,
-            )
+            let hole = hole - (end + 1) + (head - base);
+            resolve_route(catalog, &again, 0, hole, cwd, depth, expand, f)
         }
         Routed::Expanded { at, expansion } => {
             let alias = &atoms[at];
@@ -809,73 +827,67 @@ pub(crate) fn is_written(call: &Call<'_, '_>, typed_in_hole: usize) -> bool {
         )
 }
 
-pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> Option<&'static str> {
-    let (view, words, scan, hole) = (call.view, call.words, call.scan, call.hole);
+/// Whether the words of `call` rule its reading out: a word it has no place for, a value that is
+/// none where the reading puts it, as checking reads it or by the rows a provider last gave, or
+/// options that break its rules. A value too long to read rules nothing out.
+pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> bool {
+    let (view, scan, hole) = (call.view, call.scan, call.hole);
     let cwd = call.cwd();
-    let check_shape = |shape: &SyntaxShape, slot_name: Option<&str>, bind_key: &str, text: &str| {
-        if is_sequence_shape(catalog, shape) {
-            let c = Compiled::chars(catalog, shape, slot_name, &view.join_keys);
-            return (!c.parse(Input::Chars(text), None).is_ok_and(|p| p.complete))
-                .then_some("unreadable-value");
-        }
-        // A word no value of a list or constant is, or no number where one goes.
-        if unfit_leaf(catalog, shape, slot_name, text).is_some() {
-            return Some("unknown-value");
-        }
-        if let Some(Completion::Table(src)) = shape_and_completion(catalog, shape).1
-            && !fits_table_source(
-                src,
-                Some(bind_key),
-                &view.join_keys,
-                text,
-                catalog,
-                cwd,
-                call.declared(catalog),
-            )
-        {
-            return Some("unknown-value");
-        }
-        None
+    let mut work = Work::of(MAX_ITEMS);
+    let unfit = |read: Result<Vec<_>, Overflow>| read.is_ok_and(|unfit| !unfit.is_empty());
+    let unsourced = |shape: &SyntaxShape, bind_key: &str, text: &str| {
+        let Some(Completion::Table(source)) = shape_and_completion(catalog, shape).1 else {
+            return false;
+        };
+        let declared = call.declared(catalog);
+        !fits_table_source(
+            source,
+            Some(bind_key),
+            &view.join_keys,
+            text,
+            catalog,
+            cwd,
+            declared,
+        )
     };
-    for ev in scan.events.iter().filter(|ev| ev.atom != hole) {
-        match ev.kind {
-            Kind::Unknown => return Some("unknown-option"),
-            Kind::Positional { slot: None } => return Some("extra-word"),
-            Kind::Operand { slot } | Kind::Attached { slot }
-                if !(view.options[slot].is_glued() && matches!(ev.kind, Kind::Attached { .. })) =>
-            {
-                if let (Some(shape), Some(text)) = (
-                    view.options[slot].value_shape(),
-                    event_value_text(call.atoms, ev),
-                ) && let Some(r) =
-                    check_shape(shape, None, &view.options[slot].bind_key(), &text)
-                {
-                    return Some(r);
-                }
-            }
-            Kind::Positional { slot: Some(slot) } => {
-                let Some(text) = words[ev.atom] else { continue };
-                let pos = &view.positionals[slot];
-                match &pos.shape {
-                    PosShape::Literal(expected) if text != expected => {
-                        return Some("unreadable-value");
-                    }
-                    PosShape::Single(shape) => {
-                        if let Some(r) = check_shape(shape, Some(&pos.name), pos.bind_key(), text) {
-                            return Some(r);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+    let rules_out = |ev: &Event| match ev.kind {
+        Kind::Unknown | Kind::Positional { slot: None } => true,
+        Kind::Operand { slot } | Kind::Attached { slot }
+            if !(view.options[slot].is_glued() && matches!(ev.kind, Kind::Attached { .. })) =>
+        {
+            let option = &view.options[slot];
+            let (Some(shape), Some(text)) =
+                (option.value_shape(), event_value_text(call.atoms, ev))
+            else {
+                return false;
+            };
+            unfit(mismatches(
+                catalog,
+                &view.join_keys,
+                shape,
+                None,
+                &text,
+                &mut work,
+            )) || unsourced(shape, &option.bind_key(), &text)
         }
-    }
-    (!view
-        .standing(&written_options(scan, hole))
-        .broken
-        .is_empty())
-    .then_some("broken-rule")
+        Kind::Positional { slot: Some(slot) } => {
+            let Some(text) = call.words[ev.atom] else {
+                return false;
+            };
+            let positional = &view.positionals[slot];
+            unfit(positional_mismatches(catalog, view, slot, text, &mut work))
+                || matches!(&positional.shape, PosShape::Single(shape) if unsourced(shape, positional.bind_key(), text))
+        }
+        _ => false,
+    };
+    scan.events
+        .iter()
+        .filter(|ev| ev.atom != hole)
+        .any(rules_out)
+        || !view
+            .standing(&written_options(scan, hole), &[])
+            .broken
+            .is_empty()
 }
 
 fn fits_table_source(

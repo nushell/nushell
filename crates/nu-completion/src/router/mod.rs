@@ -13,8 +13,8 @@ pub use site::{At, Bound, Given, Said, Site};
 
 pub(crate) use crate::script::{unescape_double_quoted, unquoted_attached_range};
 pub(crate) use answer::{push_grouped_offer, push_offer};
-pub(crate) use describe::{body_range, last_terminated, placeholder_due, push_body_terminators};
-pub(crate) use route::{Route, Routed, call_cwd, route};
+pub(crate) use describe::{body_range, placeholder_due, push_body_terminators, terminated};
+pub(crate) use route::{Route, RouteReading, Routed, again_calls, call_cwd, route};
 
 use crate::{
     call_view::{FormPart, list_words, shape_and_completion},
@@ -1060,22 +1060,34 @@ pub(crate) fn attached_slice(word: &str, sub: Range<usize>) -> Option<&str> {
     word.get(unquoted_attached_range(word, sub).0)
 }
 
-/// Extract decoded option operand or attached value text for a non-glued [`Event`].
-pub(crate) fn event_value_text<'a>(atoms: &[Atom<'a>], ev: &Event) -> Option<Cow<'a, str>> {
-    let word = atoms[ev.atom].text;
-    match ev.kind {
-        Kind::Attached { .. } if atoms[ev.atom].quoting == Quoting::Bare => {
-            let word = word?;
-            let (inner, quoting) = unquoted_attached_range(word, ev.sub.clone());
-            let slice = word.get(inner)?;
-            Some(match quoting {
-                Some((Quoting::Double, _, _)) => unescape_double_quoted(slice),
-                _ => Cow::Borrowed(slice),
-            })
+/// What the word of a non-glued [`Event`] gives, as the program gets it: an option's value
+/// attached to its name unquoted, and else the word. With it, the byte of the word's text the
+/// value is written at, where it is written there as it says.
+pub(crate) fn event_value<'a>(
+    atoms: &[Atom<'a>],
+    ev: &Event,
+) -> Option<(Cow<'a, str>, Option<usize>)> {
+    let atom = &atoms[ev.atom];
+    let word = atom.text?;
+    let (range, quoting) = match ev.kind {
+        Kind::Attached { .. } if atom.quoting == Quoting::Bare => {
+            unquoted_attached_range(word, ev.sub.clone())
         }
-        Kind::Attached { .. } => word.and_then(|w| w.get(ev.sub.clone())).map(Cow::Borrowed),
-        _ => word.map(Cow::Borrowed),
-    }
+        Kind::Attached { .. } => (ev.sub.clone(), None),
+        _ => (0..word.len(), None),
+    };
+    let slice = word.get(range.clone())?;
+    Some(match quoting {
+        Some((Quoting::Double, _, _)) if slice.contains('\\') => {
+            (unescape_double_quoted(slice), None)
+        }
+        _ => (Cow::Borrowed(slice), Some(range.start)),
+    })
+}
+
+/// The text of [`event_value`].
+pub(crate) fn event_value_text<'a>(atoms: &[Atom<'a>], ev: &Event) -> Option<Cow<'a, str>> {
+    event_value(atoms, ev).map(|(text, _)| text)
 }
 
 /// Prepend `command`'s whitespace-separated words before `rest`.

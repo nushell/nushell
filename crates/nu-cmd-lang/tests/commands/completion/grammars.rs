@@ -92,14 +92,25 @@ fn a_flag_takes_its_value_in_each_way_it_is_declared_to() {
 fn rules(parameters: &str) -> Vec<String> {
     let shelf = Shelf::of(&format!("extern tool [{parameters}]"));
     let view = &shelf.readings("tool")[0];
-    let rules = view.rules.iter().map(|rule| {
-        let names = rule.group.iter().map(|&i| view.options[i].name.as_str());
-        format!(
-            "{:?} {}",
-            rule.kind,
-            names.collect::<Vec<_>>().join(" ").replace("--", "")
-        )
-    });
+    let names = |options: &[usize]| {
+        let names = options.iter().map(|&i| view.options[i].name.as_str());
+        names.collect::<Vec<_>>().join(" ").replace("--", "")
+    };
+    // A rule of alternatives of several options each shows them, between `|`.
+    let rules = view
+        .rules
+        .iter()
+        .map(|rule| match rule.branches.as_slice() {
+            [] => format!("{:?} {}", rule.kind, names(&rule.group)),
+            branches => {
+                let branches = branches.iter().map(|branch| names(branch));
+                format!(
+                    "{:?} {}",
+                    rule.kind,
+                    branches.collect::<Vec<_>>().join(" | ")
+                )
+            }
+        });
     rules.collect()
 }
 
@@ -115,22 +126,14 @@ fn a_group_says_which_flags_go_together() {
         ("(--a | --b | (--c)?)", &["AtMostOne a b c"]),
         (
             "((--a | --b) --x | --c)",
-            &[
-                "AtMostOne a b",
-                "AtMostOne a c",
-                "AtMostOne b c",
-                "AtMostOne x c",
-                "AtLeastOne a b x c",
-            ],
+            &["AtMostOne a b", "ExactlyOne a b x | c"],
         ),
         ("((--a | --b) --x)?, file: path", &["AtMostOne a b"]),
         (
             "(--[no-]color | --plain)",
             &[
                 "Overrides color no-color",
-                "AtMostOne color plain",
-                "AtMostOne no-color plain",
-                "AtLeastOne color no-color plain",
+                "ExactlyOne color no-color | plain",
             ],
         ),
     ] {

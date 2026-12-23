@@ -728,7 +728,7 @@ pub fn parse_module_block(
     module.track_imported_modules(&nested_imports);
 
     recheck_module_examples(working_set);
-    crate::parse_shape_specs::check_block_types(working_set);
+    crate::parse_sequence::finish_block(working_set);
 
     working_set.bracket_tables.truncate(bracket_tables);
     working_set.module_example_decls = outer_example_decls;

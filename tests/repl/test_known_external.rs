@@ -260,6 +260,6 @@ fn known_external_missing_flag_names_what_would_do() -> TestResult {
         "@requires [--a] [--b --c]
         extern --strict echo [--a, --b, --c]
         echo --a",
-        "needs one of --b | --c (requires)",
+        "`--a` needs --b or --c",
     )
 }

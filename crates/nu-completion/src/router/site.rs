@@ -106,7 +106,7 @@ impl Call<'_, '_> {
         let positional = |slot: Option<usize>| {
             let index = self
                 .before()
-                .filter(|ev| matches!(ev.kind, Kind::Positional { .. } | Kind::Tail { .. }))
+                .filter(|(_, ev)| matches!(ev.kind, Kind::Positional { .. } | Kind::Tail { .. }))
                 .count();
             let positional = slot.map(|slot| &view.positionals[slot]);
             let shape = positional.and_then(|positional| match &positional.shape {
@@ -138,26 +138,26 @@ impl Call<'_, '_> {
         }
     }
 
-    /// The events of the words before the hole.
-    fn before(&self) -> impl Iterator<Item = &Event> {
-        self.scan.events.iter().filter(|ev| ev.atom < self.hole)
+    /// The events of the words before the hole, each with its place among the events.
+    fn before(&self) -> impl Iterator<Item = (usize, &Event)> {
+        (self.scan.events.iter().enumerate()).filter(|(_, ev)| ev.atom < self.hole)
     }
 
     /// What the words before the hole give the parameters of the call. A flag that reads its
     /// value out of its own spelling gives none.
     fn arguments(&self) -> Vec<Given> {
         let view = self.view;
-        let superseded = superseded_switches(view, self.scan);
+        let superseded = superseded_switches(view, self.scan, |atom| atom < self.hole);
         let said = |ev: &Event| match event_value_text(self.atoms, ev) {
             Some(text) => Said::Text(text.into_owned()),
             None => Said::Code(self.atoms[ev.atom].span.clone()),
         };
         let mut arguments: Vec<Given> = Vec::new();
-        for ev in self.before() {
+        for (at, ev) in self.before() {
             let (parameter, bound) = match ev.kind {
                 Kind::Option { slot }
                     if view.options[slot].arity == OptionArity::Switch
-                        && !superseded.contains(&ev.atom) =>
+                        && !superseded.contains(&at) =>
                 {
                     let (option, on) = switch_target(view, slot);
                     (option.bind_key(), Bound::Switch(on))

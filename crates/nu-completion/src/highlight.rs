@@ -12,8 +12,8 @@ use crate::{
     },
     router::{
         Atom, Declarations, LeafDomain, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog,
-        TailDelegation, argv_of_atoms, command_delegation, leaf_domain, route, split_argv_spec,
-        split_subword_argv, sub_range, tail_delegation, unquoted_attached_range,
+        TailDelegation, again_calls, argv_of_atoms, command_delegation, leaf_domain, route,
+        split_argv_spec, split_subword_argv, sub_range, tail_delegation, unquoted_attached_range,
     },
     scan::{Event, Kind},
     script::Quoting,
@@ -102,6 +102,8 @@ impl Painter<'_> {
         }
     }
 
+    /// Paint the call of `atoms`, `depth` calls in, and each command line it runs one after
+    /// another (`tmux a ; b`). Returns whether a family reads it.
     fn call(&mut self, atoms: &[Atom<'_>], depth: usize) -> bool {
         let Some(head) = atoms.first() else {
             return false;
@@ -112,34 +114,29 @@ impl Painter<'_> {
         if depth >= MAX_DEPTH || self.work.is_spent() {
             return false;
         }
-        let end = atoms.last().map_or(0, |a| a.span.end);
-        let mut line: Vec<Atom<'_>> = atoms.to_vec();
-        line.push(Atom::bare("", end..end));
-        let hole = atoms.len();
-        let words: Vec<Option<&str>> = line.iter().map(|a| a.text).collect();
-        let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
-        let catalog = self.catalog;
-        match route(&catalog, &line, &words, &spreads, 0, hole, false) {
-            Routed::Unknown => false,
-            Routed::Again { sub_start, end } => {
-                self.call(&atoms[..end], depth);
-                self.paint(word_span(&atoms[end]), Role::Operator);
-                let again: Vec<Atom<'_>> = atoms[..sub_start]
-                    .iter()
-                    .chain(&atoms[end + 1..])
-                    .cloned()
-                    .collect();
-                if again.len() > sub_start {
-                    self.call(&again, depth);
+        let (mut calls, mut known) = (vec![atoms.to_vec()], false);
+        while let Some(atoms) = calls.pop() {
+            let end = atoms.last().map_or(0, |a| a.span.end);
+            let mut line = atoms.clone();
+            line.push(Atom::bare("", end..end));
+            let hole = atoms.len();
+            let words: Vec<Option<&str>> = line.iter().map(|a| a.text).collect();
+            let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
+            let catalog = self.catalog;
+            match route(&catalog, &line, &words, &spreads, 0, hole, false) {
+                Routed::Unknown => continue,
+                Routed::Again { head, ends } => {
+                    ends.iter()
+                        .for_each(|&end| self.paint(word_span(&atoms[end]), Role::Operator));
+                    let again: Vec<_> = again_calls(&atoms, head, &ends).collect();
+                    calls.extend(again.into_iter().rev().map(|(call, _)| call));
                 }
-                true
+                Routed::Expanded { .. } => {}
+                Routed::Call(route) => self.route(&route, &line, &words, hole, depth),
             }
-            Routed::Expanded { .. } => true,
-            Routed::Call(route) => {
-                self.route(&route, &line, &words, hole, depth);
-                true
-            }
+            known = true;
         }
+        known
     }
 
     fn route(

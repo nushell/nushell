@@ -1,4 +1,4 @@
-use crate::{Span, SyntaxShape};
+use crate::{Span, SyntaxShape, TypeReference};
 
 /// A named type annotation defined with `type Name = <type>`.
 ///
@@ -23,6 +23,8 @@ pub struct TypeAlias {
     pub description: String,
     /// The right-hand side, parsed as it would be in a parameter annotation.
     pub shape: SyntaxShape,
+    /// The `type`s the right-hand side names, where it names them.
+    pub types: Vec<TypeReference>,
     /// The whole `type` statement.
     pub span: Span,
 }
@@ -33,6 +35,7 @@ impl TypeAlias {
             name: name.into(),
             description: String::new(),
             shape,
+            types: Vec::new(),
             span,
         }
     }

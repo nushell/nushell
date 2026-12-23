@@ -8,7 +8,7 @@ mod lines;
 use miette::Diagnostic;
 use nu_completion::{
     Answer, Asked, Atom, CallView, Catalog, Declarations, Deferred, Files, Freshness, Offer,
-    Provided, Router, Table, TypeDef, Verdict, World,
+    Provided, Router, Site, Table, TypeDef, Verdict, World,
 };
 use nu_parser::{WorkingSetCatalog, parse};
 use nu_protocol::{
@@ -142,8 +142,13 @@ impl Shelf {
         self
     }
 
-    /// What `line` offers at its `⌶`, read as the editor reads it.
-    fn answer(&self, line: &str) -> Answer {
+    /// What `read` makes of the words of `line` and the one at its `⌶`, read as the editor reads
+    /// them.
+    fn at<T>(
+        &self,
+        line: &str,
+        read: impl FnOnce(Router<'_>, &[Atom<'_>], usize, usize) -> T,
+    ) -> T {
         let (before, after) = line.split_once('⌶').expect("a cursor");
         let mut ws = StateWorkingSet::new(self.engine_state);
         let base = ws.next_span_start();
@@ -161,7 +166,22 @@ impl Shelf {
             catalog: self,
             world: &World::Local,
         };
-        router.answer(&atoms, hole, typed, &|typed, name| name.starts_with(typed))
+        read(router, &atoms, hole, typed)
+    }
+
+    /// What `line` offers at its `⌶`, read as the editor reads it.
+    fn answer(&self, line: &str) -> Answer {
+        self.at(line, |router, atoms, hole, typed| {
+            router.answer(atoms, hole, typed, &|typed, name| name.starts_with(typed))
+        })
+    }
+
+    /// Where the word at the `⌶` of `line` is, and what the words before it give.
+    fn site(&self, line: &str) -> Site {
+        let site = self.at(line, |router, atoms, hole, typed| {
+            router.site_at(atoms, hole, typed)
+        });
+        site.unwrap_or_else(|| panic!("`{line}` is no declared call"))
     }
 
     /// The values `line` offers and no rule blocks, sorted.
@@ -272,6 +292,18 @@ fn reported(declarations: &EngineState, call: &str) -> Vec<String> {
     let _ = parse(&mut working_set, None, call.as_bytes(), false);
     let errors = working_set.parse_errors.iter();
     errors.map(|error| error.to_string()).collect()
+}
+
+/// The text of the line each error of `call` is reported at, parsed after `declarations`.
+fn reported_at(declarations: &EngineState, call: &str) -> Vec<String> {
+    let mut working_set = StateWorkingSet::new(declarations);
+    let _ = parse(&mut working_set, None, call.as_bytes(), false);
+    let errors = working_set.parse_errors.iter();
+    let text = |error: &ParseError| working_set.get_span_contents(error.span()).to_vec();
+    let text = errors
+        .map(text)
+        .map(|text| String::from_utf8(text).unwrap_or_else(|e| format!("{e}")));
+    text.collect()
 }
 
 /// Checks how many errors are reported of each call, parsed after `declarations`.

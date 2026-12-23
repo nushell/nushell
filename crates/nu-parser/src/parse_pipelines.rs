@@ -182,7 +182,6 @@ pub fn parse_block(
 
     trace!("parsing block: {lite_block:?}");
 
-    let had_outer_type_predecls = !scoped && working_set.has_pending_type_predecls();
     if scoped {
         working_set.enter_scope();
     }
@@ -212,9 +211,7 @@ pub fn parse_block(
         }
     }
 
-    if !had_outer_type_predecls {
-        crate::parse_shape_specs::check_block_types(working_set);
-    }
+    crate::parse_sequence::finish_block(working_set);
 
     // If this is not a subexpression and there are any pipelines where the first element has $in,
     // we can wrap the whole block in collect so that they all reference the same $in
