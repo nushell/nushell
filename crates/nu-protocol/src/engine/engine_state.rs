@@ -2215,12 +2215,7 @@ mod engine_state_tests {
         // Type-alias addition
         let delta = {
             let mut working_set = StateWorkingSet::new(&engine_state);
-            working_set.add_type_alias(TypeAlias {
-                name: "MyInt".to_string(),
-                description: String::new(),
-                shape: SyntaxShape::Int,
-                span: Span::unknown(),
-            });
+            working_set.add_type_alias(TypeAlias::new("MyInt", SyntaxShape::Int, Span::unknown()));
             working_set.render()
         };
         engine_state.merge_delta(delta)?;

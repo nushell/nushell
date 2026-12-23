@@ -19,19 +19,28 @@ use crate::{
 use nu_protocol::{FlagValue, SyntaxShape};
 use std::ops::Range;
 
+/// The words between `start` and `hole` that end a command line begun at `start`, as one of
+/// `until` does.
+pub(crate) fn terminated<'w>(
+    words: &'w [Option<&str>],
+    until: &[String],
+    start: usize,
+    hole: usize,
+) -> impl DoubleEndedIterator<Item = usize> + 'w {
+    let terms = parse_terminators(until);
+    (start..hole).filter(move |&i| {
+        words[i].is_some_and(|w| terms.iter().any(|t| t.ends(w, &words[start..i])))
+    })
+}
+
+/// The last of the words that [`terminated`] gives.
 pub(crate) fn last_terminated(
     words: &[Option<&str>],
     until: &[String],
     start: usize,
     hole: usize,
 ) -> Option<usize> {
-    if until.is_empty() {
-        return None;
-    }
-    let terms = parse_terminators(until);
-    (start..hole)
-        .rev()
-        .find(|&i| words[i].is_some_and(|w| terms.iter().any(|t| t.ends(w, &words[start..i]))))
+    terminated(words, until, start, hole).next_back()
 }
 
 pub(crate) fn body_range(scan: &Scan, slot: usize, hole: usize, len: usize) -> Range<usize> {
@@ -143,7 +152,7 @@ pub(super) fn describe_call(
             let (mut evaluated, mut strays) = (Vec::new(), Vec::new());
             for r in &route.readings {
                 let call = route.call(r, atoms, words, hole, &|_, _| true, depth);
-                let alive = !check_alive || ruled_out(&call, catalog).is_none();
+                let alive = !check_alive || !ruled_out(&call, catalog);
                 if let Some(delegated) = describe_delegated(catalog, &call, at) {
                     return delegated;
                 }

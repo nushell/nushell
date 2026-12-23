@@ -6517,3 +6517,29 @@ fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
         working_set.parse_errors
     );
 }
+
+/// A chain of `let`s, each holding the last, is read one after another: typing the end of it takes
+/// no more stack than one `let` does, and what the first holds isn't known at the end either.
+#[test]
+fn a_chain_of_lets_is_read_one_after_another() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Let));
+    let lets: String = (1..2000)
+        .map(|i| format!("let v{i} = $v{}\n", i - 1))
+        .collect();
+    let source = format!("let v0 = $env.X\n{lets}$v1999");
+    let block = parse(&mut working_set, None, source.as_bytes(), true);
+    assert!(working_set.parse_errors.is_empty());
+    let delta = working_set.render();
+    engine_state.merge_delta(delta).expect("the delta merges");
+    let typed = std::thread::scope(|scope| {
+        let reading = std::thread::Builder::new().stack_size(256 * 1024);
+        let reading = reading.spawn_scoped(scope, || {
+            let working_set = StateWorkingSet::new(&engine_state);
+            flow::Flow::new(&working_set).flowing_into(&block.pipelines, 1)
+        });
+        reading.expect("a thread").join().expect("no overflow")
+    });
+    assert_eq!(typed, Some(Type::Any));
+}

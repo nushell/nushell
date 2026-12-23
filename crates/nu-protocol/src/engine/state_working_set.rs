@@ -619,48 +619,47 @@ impl<'a> StateWorkingSet<'a> {
             .copied()
     }
 
-    /// Whether the current scope frame has predeclared `type` statements awaiting their RHS.
-    pub fn has_pending_type_predecls(&self) -> bool {
-        self.delta.scope.last().is_some_and(|frame| {
-            frame
-                .type_predecls
-                .values()
-                .any(|entries| !entries.is_empty())
-        })
-    }
-
     /// Whether `id` is a predeclared type alias whose statement has not yet finished parsing.
     pub fn is_type_predeclared(&self, id: TypeAliasId) -> bool {
         (self.delta.scope.iter()).any(|frame| frame.predeclares_type(id))
     }
 
-    /// The scope frame that predeclared the type alias `id`, whose block checks its uses once its
-    /// statement is parsed, or the innermost frame when none did.
-    fn frame_predeclaring_type(&mut self, id: TypeAliasId) -> &mut ScopeFrame {
-        match (self.delta.scope.iter()).rposition(|frame| frame.predeclares_type(id)) {
-            Some(at) => &mut self.delta.scope[at],
-            None => self.delta.last_scope_frame_mut(),
-        }
+    /// The innermost frame that predeclares the type alias `id`, whose block parses its statement.
+    pub fn frame_predeclaring_type(&self, id: TypeAliasId) -> Option<usize> {
+        (self.delta.scope.iter()).rposition(|frame| frame.predeclares_type(id))
     }
 
-    /// Record a reference to predeclared alias `id`, to be verified when the scope frame that
-    /// predeclared `id` finishes parsing.
-    pub fn record_forward_type_ref(
-        &mut self,
-        id: TypeAliasId,
-        used_as: super::TypeUse,
-        use_span: Span,
-        def_span: Span,
-    ) {
-        let entry = super::ForwardTypeRef {
-            id,
-            used_as,
-            use_span,
-            def_span,
-        };
-        self.frame_predeclaring_type(id)
-            .forward_type_refs
-            .push(entry);
+    /// Note an `extern` statement of the current block that declares `name` and is not parsed yet.
+    pub fn add_unread_extern(&mut self, name: Vec<u8>, statement: Span) {
+        let frame = self.delta.last_scope_frame_mut();
+        frame.unread_externs.push((name, statement));
+    }
+
+    /// Note the `extern` statement at `statement` as parsed.
+    pub fn read_extern(&mut self, statement: Span) {
+        let frame = self.delta.last_scope_frame_mut();
+        frame.unread_externs.retain(|(_, span)| *span != statement);
+    }
+
+    /// The innermost frame whose block has an `extern` of the command `head`, or of a subcommand
+    /// of it, that is not parsed yet.
+    pub fn frame_reading_extern(&self, head: &[u8]) -> Option<usize> {
+        let names_head = |name: &[u8]| name.split(u8::is_ascii_whitespace).next() == Some(head);
+        (self.delta.scope.iter()).rposition(|frame| {
+            frame
+                .unread_externs
+                .iter()
+                .any(|(name, _)| names_head(name))
+        })
+    }
+
+    /// Leave `pending` to be checked once the block of the frame at `frame` is parsed, or the
+    /// current block when `frame` is `None`.
+    pub fn defer(&mut self, frame: Option<usize>, pending: super::Pending) {
+        let current = self.delta.scope.len().saturating_sub(1);
+        if let Some(frame) = self.delta.scope.get_mut(frame.unwrap_or(current)) {
+            frame.pending.push(pending);
+        }
     }
 
     /// Fill in a predeclared `type` alias (matching `name` and `statement_span` in the current
@@ -693,10 +692,9 @@ impl<'a> StateWorkingSet<'a> {
         }
     }
 
-    /// Drain the forward type references recorded on the current scope frame, to be checked once
-    /// the block's types are parsed.
-    pub fn take_block_type_checks(&mut self) -> Vec<super::ForwardTypeRef> {
-        std::mem::take(&mut self.delta.last_scope_frame_mut().forward_type_refs)
+    /// Take what the current block left to check.
+    pub fn take_pending(&mut self) -> Vec<super::Pending> {
+        std::mem::take(&mut self.delta.last_scope_frame_mut().pending)
     }
 
     pub fn get_module_comments(&self, module_id: ModuleId) -> Option<&[Span]> {

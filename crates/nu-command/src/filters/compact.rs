@@ -9,6 +9,10 @@ impl Command for Compact {
         "compact"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("compact")
             .follows(Follows::Items)

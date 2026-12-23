@@ -10,10 +10,7 @@ mod reader;
 use check::{ParentFlagKind, classify_parent_route_flag};
 pub use check::{WorkingSetCatalog, head_stem};
 pub(crate) use check::{
-    check_declaration, check_route_flags, check_type_alias_spreads,
-    collect_type_alias_spread_errors, lists_parameters, non_sequence_spread_error,
-    parameters_in_word, report_unique_errors, sequence_of_type_alias, spread_kind_error,
-    type_alias_reaches_predeclared,
+    check_extern_call, check_route_flags, finish_block, frame_reading_type, sequence_of_type_alias,
 };
 
 use crate::{
@@ -22,16 +19,16 @@ use crate::{
     parse_shape_specs::{Reader, resolve_for_signature, shape_completion},
 };
 use nu_protocol::{
-    Element, ElementKind, ExternDecl, Flag, FlagSpec, FlagValue, IntoSpanned, ParseError,
-    PositionalArg, Repeat, RoutePart, Sequence, Signature, Span, Spanned, Spreads, SyntaxShape,
-    TypeAliasId, engine::StateWorkingSet,
+    Element, ElementKind, ExternDecl, ExternReading, Flag, FlagSpec, FlagValue, IntoSpanned,
+    ParseError, PositionalArg, Repeat, RoutePart, Sequence, Signature, Span, Spanned, Spreads,
+    SyntaxShape, TypeAliasId, engine::StateWorkingSet,
 };
 use std::sync::Arc;
 
 /// What an element is part of, which decides what a bare word means: the words of a call, or
 /// one word.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Level {
+pub(crate) enum Level {
     /// Among parameters: an extern's body, a `type` written `( … )`, a flag's words, and the
     /// groups in them. A bare word is an untyped positional, as in a signature; a quoted word
     /// that begins with dashes and a name is a flag; `name?:`, `...name:` and `--` are allowed.
@@ -79,7 +76,7 @@ pub(crate) fn word_shape(working_set: &StateWorkingSet, shape: &SyntaxShape) -> 
 /// Parse an `extern` body, the text between its brackets, directly into an [`ExternDecl`].
 ///
 /// The whole body, with every spelling and group, is kept on the declaration's single reading; it
-/// is checked as a whole by [`check_declaration`] once the extern's route is known.
+/// is checked as a whole once its block is parsed, when the `type`s it names are complete.
 pub(crate) fn parse_extern_signature(
     working_set: &mut StateWorkingSet,
     span: Span,
@@ -87,6 +84,7 @@ pub(crate) fn parse_extern_signature(
     let source = working_set.get_span_contents(span).to_vec();
     let mut reader = Reader::new(working_set, &source, span.start);
     let sequence = reader.parse_sequence(None, Level::Params);
+    let types = std::mem::take(&mut reader.types);
     if sequence.branches.len() > 1 {
         working_set.error(ParseError::InvalidSequence(
             "Alternatives at the top of an extern".into(),
@@ -98,43 +96,43 @@ pub(crate) fn parse_extern_signature(
             ),
         ));
     }
-    let body: Vec<Element> = sequence
+    let elements: Vec<Element> = sequence
         .branches
         .into_iter()
         .flat_map(|branch| branch.elements)
         .collect();
-
-    let errors = check_extern_positionals(working_set, &body, true);
-    report_unique_errors(working_set, errors);
-
-    Arc::new(ExternDecl::new(String::new(), vec![], body))
+    for element in &elements {
+        if matches!(&element.kind, ElementKind::Hole(hole) if hole.name.is_none()) {
+            working_set.error(ParseError::InvalidSequence(
+                "A positional of an extern needs a name".into(),
+                element.span,
+                "no name".into(),
+                Some("write `name: TYPE`".into()),
+            ));
+        }
+    }
+    let reading = ExternReading {
+        types,
+        ..ExternReading::new(elements)
+    };
+    Arc::new(ExternDecl {
+        readings: vec![reading],
+        ..ExternDecl::default()
+    })
 }
 
-/// Validate top-level positional ordering (`RequiredAfterOptional` and named extern holes),
-/// splicing `...type` sequence spreads without conflating disjoint alternation branches.
+/// The errors of the order of an extern's positionals (`RequiredAfterOptional`), across its
+/// groups and the `...type` sequence spreads it splices, without conflating disjoint alternation
+/// branches.
 pub(super) fn check_extern_positionals(
     working_set: &StateWorkingSet,
     elements: &[Element],
-    check_unnamed: bool,
 ) -> Vec<ParseError> {
     let resolve = |id| sequence_of_type_alias(working_set, id);
     let mut check = PositionalCheck {
         spreads: Spreads::new(&resolve),
         errors: Vec::new(),
     };
-    if check_unnamed {
-        let unnamed = elements
-            .iter()
-            .filter(|e| matches!(&e.kind, ElementKind::Hole(hole) if hole.name.is_none()));
-        check.errors.extend(unnamed.map(|element| {
-            ParseError::InvalidSequence(
-                "A positional of an extern needs a name".into(),
-                element.span,
-                "no name".into(),
-                Some("write `name: TYPE`".into()),
-            )
-        }));
-    }
     check.elements(elements, &mut Order::default(), None);
     let first_spread = elements
         .iter()
@@ -785,7 +783,7 @@ pub(crate) fn type_spread_only(working_set: &StateWorkingSet, id: TypeAliasId) -
 pub(super) fn find_spread_type(working_set: &StateWorkingSet, name: &[u8]) -> Option<TypeAliasId> {
     if let Some(id) = working_set.find_type_alias(name)
         && (sequence_of_type_alias(working_set, id).is_some()
-            || type_alias_reaches_predeclared(working_set, id))
+            || frame_reading_type(working_set, id).is_some())
     {
         return Some(id);
     }
@@ -935,17 +933,90 @@ mod tests {
     #[test]
     fn spreads_that_double_at_every_level_are_cut_short() {
         let doubling: String = (1..=30)
-            .map(|level| format!("type t{level} = [...t{0} ...t{0}]\n", level - 1))
+            .map(|level| format!("type t{level} = (...t{0} ...t{0})\n", level - 1))
             .collect();
         let src = format!("type t0 = (--a)\n{doubling}extern cmd [...t30]\n");
         let (es, errors) = parse_decls(&src);
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.to_string() == "Spreads that expand too far"),
-            "{errors:#?}"
-        );
+        assert_eq!(messages(&errors), ["Spreads that expand too far"]);
         let cmd = es.get_decl(es.find_decl(b"cmd", &[]).expect("cmd"));
         assert!(cmd.signature().named.iter().any(|flag| flag.long == "a"));
+    }
+
+    /// Types that spread one declared further on, doubling at every level, are checked once
+    /// each, whatever the one further on is: forty levels take no longer than one. A cycle is
+    /// reported once, where it closes.
+    #[test]
+    fn forward_spreads_that_double_are_checked_once_each() {
+        let doubling: String = (1..=40)
+            .map(|level| format!("type t{level} = [...t{0} ...t{0}]\n", level - 1))
+            .collect();
+        for (later, expected) in [
+            (r#"["z"]"#, vec![]),
+            ("[...later]", vec!["Cyclic sequence spread"]),
+        ] {
+            let src = format!("type t0 = [...later]\n{doubling}type later = {later}\n");
+            let (checked, errors) = std::sync::mpsc::channel();
+            std::thread::spawn(move || checked.send(messages(&parse_decls(&src).1)));
+            let errors = errors.recv_timeout(std::time::Duration::from_secs(30));
+            assert_eq!(errors.expect("checked in time"), expected, "{later}");
+        }
+    }
+
+    fn messages(errors: &[ParseError]) -> Vec<String> {
+        errors.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn nested_extern_groups_and_generics_share_a_depth_limit() {
+        let deep = |open: &str, close: &str| (open.repeat(10_000), close.repeat(10_000));
+        let (groups, ungroups) = deep("(", ")");
+        let (lists, unlists) = deep("list<", ">");
+        let (mixed, unmixed) = deep("[(", ")]");
+        let sources = [
+            format!("extern z [{groups}--a{ungroups}]"),
+            format!("extern z [x: {lists}int{unlists}]"),
+            format!("extern z [x: {mixed}a{unmixed}]"),
+            format!("extern z [x: {lists}int]"),
+        ];
+        let read = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || sources.map(|src| messages(&parse_decls(&src).1)))
+            .expect("a thread");
+        for errors in read.join().expect("no overflow") {
+            let deep = errors.iter().filter(|e| *e == "Nested too deep").count();
+            assert_eq!(deep, 1, "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn named_and_anonymous_word_references_agree_in_both_orders() {
+        let later = "type later = (--flag)";
+        for part in ["later", "part: later"] {
+            let word = format!("type word = [{part}]");
+            for src in [format!("{word}\n{later}"), format!("{later}\n{word}")] {
+                let (_, errors) = parse_decls(&src);
+                assert_eq!(messages(&errors), ["Parameters inside a word"], "{src}");
+            }
+        }
+    }
+
+    #[test]
+    fn strict_calls_are_independent_of_definition_order() {
+        for (src, count) in [
+            ("extern --strict t []\ndef r [] { t --bogus }", 1),
+            ("def r [] { t --bogus }\nextern --strict t []", 1),
+            ("t --bogus\nextern --strict t []", 1),
+            (
+                "extern --strict t [--a]\ndef r [] { t --b }\nextern --strict t [--b]",
+                0,
+            ),
+            (
+                "def r [] { t --c }\nextern --strict t [--a]\nextern --strict t [--b]",
+                1,
+            ),
+        ] {
+            let (_, errors) = parse_decls(src);
+            assert_eq!(errors.len(), count, "{src}: {errors:#?}");
+        }
     }
 }

@@ -97,10 +97,10 @@ pub(crate) struct Listed {
 /// [`LISTED_LIFETIME`]. What it lists stands for another machine, so neither the directory nor
 /// the environment here says when it changes.
 fn names_from(ctx: &Context, closure: &Closure, args: &[&str]) -> Listed {
-    let key = tables::closure_key(closure, args);
+    let told = tables::closure_told(ctx.working_set, closure, args);
     let refresh = Refresh::Said(RefreshPolicy::Ttl(LISTED_LIFETIME));
     let engine_state = ctx.working_set.permanent_state;
-    let fetched = tables::fetch(engine_state, &ctx.stack, &ctx.asking, key, refresh, || {
+    let fetched = tables::fetch(engine_state, &ctx.stack, &ctx.asking, told, refresh, || {
         listing(ctx, closure, args)
     });
     let origin = if fetched.kept {

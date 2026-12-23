@@ -6,21 +6,15 @@
 use std::{borrow::Cow, collections::HashSet};
 
 use crate::{
-    known_external::KnownExternal,
     literal::{Quoted, bracket_end, closer, code},
-    parse_sequence::{
-        check_declaration, collect_type_alias_spread_errors, ends_word, is_name_byte, is_separator,
-        lists_parameters, non_sequence_spread_error, parameters_in_word, report_unique_errors,
-        sequence_of_type_alias, spread_kind_error, type_spread_only,
-    },
+    parse_sequence::{Level, ends_word, is_name_byte, is_separator},
     parser::parse_value,
 };
 use nu_protocol::{
-    AttachedCompletion, BuiltinTable, CollectionColumns, Completion, DeclId, Delegation, Element,
-    ElementKind, FixedColumn, Hole, IntoSpanned, ParseError, Sequence, ShellError, SourceToken,
-    Span, Spanned, SyntaxShape, TableRef, TableSource, Type, TypeAliasId, Value,
-    engine::{StateWorkingSet, TypeUse},
-    eval_const::eval_constant,
+    AttachedCompletion, BuiltinTable, CollectionColumns, Completion, DeclId, Delegation,
+    FixedColumn, IntoSpanned, ParseError, Sequence, ShellError, SourceToken, Span, Spanned,
+    SyntaxShape, TableRef, TableSource, Type, TypeAliasId, TypeReference, TypeUse, Value,
+    engine::StateWorkingSet, eval_const::eval_constant,
 };
 use nu_utils::NuCow;
 
@@ -353,6 +347,12 @@ pub(crate) struct Reader<'t, 'a, 'b> {
     /// Where `src` starts among the sources of `working_set`.
     pub(crate) base: usize,
     pub(crate) pos: usize,
+    /// How many brackets the reader is inside, at most [`Reader::MAX_NESTING`].
+    depth: usize,
+    /// What the sequence being read lists: parameters, or the parts of a word.
+    pub(crate) level: Level,
+    /// The `type`s named in what was read, where they are named.
+    pub(crate) types: Vec<TypeReference>,
 }
 
 type SourceTokens = Vec<(Span, SourceToken)>;
@@ -375,7 +375,39 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
             src,
             base,
             pos: 0,
+            depth: 0,
+            level: Level::Params,
+            types: Vec::new(),
         }
+    }
+
+    /// The most brackets (`( … )`, `[ … ]`, `< … >`) a declaration nests. No grammar is written
+    /// deeper, and reading one deeper would take as much stack as it nests.
+    pub(crate) const MAX_NESTING: usize = 32;
+
+    /// Read the brackets opened here with `read`, one level deeper. Brackets past
+    /// [`Self::MAX_NESTING`] are reported and skipped, whatever is inside them, and give the
+    /// span skipped.
+    pub(crate) fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> Result<T, Span> {
+        let open = self.pos;
+        if self.depth == Self::MAX_NESTING {
+            self.pos = self.closing(open).unwrap_or(self.src.len());
+            self.invalid(
+                "Nested too deep",
+                &format!(
+                    "more than {} brackets inside one another",
+                    Self::MAX_NESTING
+                ),
+                open,
+                self.pos,
+                "name an inner part with a `type` of its own",
+            );
+            return Err(self.span(open, self.pos));
+        }
+        self.depth += 1;
+        let read = read(self);
+        self.depth -= 1;
+        Ok(read)
     }
 
     pub(crate) fn peek(&self) -> Option<u8> {
@@ -816,7 +848,8 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
         if !generic {
             return self.resolve_name(name, place);
         }
-        let shape = self.parse_generic(name, place);
+        let shape =
+            (self.nested(|reader| reader.parse_generic(name, place))).unwrap_or(SyntaxShape::Any);
         if place == Place::Value && !self.ends_type() {
             let extra = self.pos;
             self.skip_to_type_end();
@@ -841,21 +874,10 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
             if place == Place::Value {
                 return resolve_for_signature(self.working_set, shape);
             }
-            if place == Place::Alias && !shape.has_completion_syntax() {
-                return shape.clone();
-            }
-            if type_spread_only(self.working_set, id) {
-                self.working_set.error(ParseError::InvalidSequence(
-                    "A list of parameters as a type".into(),
-                    span,
-                    "its `name?:`, `...name:` or `--` go at the top of an extern".into(),
-                    Some(
-                        "spread it there, `extern x [...name]`, rather than typing a word with it"
-                            .into(),
-                    ),
-                ));
-            }
-            return SyntaxShape::TypeRef(id);
+            let expanded =
+                (place == Place::Alias && !shape.has_completion_syntax()).then(|| shape.clone());
+            self.refer(id, span, place, false);
+            return expanded.unwrap_or(SyntaxShape::TypeRef(id));
         }
         // Plugin-defined custom value types, such as `polars_dataframe`, take no type parameters.
         if self.working_set.find_custom_type(name) {
@@ -867,9 +889,8 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
             .find(|(_, definition)| definition.end > span.start);
         let text = || String::from_utf8_lossy(name).into_owned();
         let error = match (predecl, place) {
-            (Some((id, _)), Place::Hole) => return SyntaxShape::TypeRef(id),
-            (Some((id, definition)), Place::Alias) => {
-                (self.working_set).record_forward_type_ref(id, TypeUse::Shape, span, definition);
+            (Some((id, _)), Place::Hole | Place::Alias) => {
+                self.refer(id, span, place, true);
                 return SyntaxShape::TypeRef(id);
             }
             (Some((_, definition)), Place::Value) if definition.contains_span(span) => {
@@ -882,6 +903,18 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
         };
         self.working_set.error(error);
         SyntaxShape::Any
+    }
+
+    /// Note the `type` `id`, named at `span` as a type written in `place`, which is declared
+    /// further on when `ahead`. Whether it may be named so is checked once the block is parsed.
+    fn refer(&mut self, id: TypeAliasId, span: Span, place: Place, ahead: bool) {
+        let used_as = match place {
+            Place::Alias if ahead => TypeUse::Ahead,
+            Place::Alias | Place::Value => TypeUse::Shape,
+            Place::Hole if self.level == Level::Word => TypeUse::Part,
+            Place::Hole => TypeUse::Parameter,
+        };
+        self.types.push(TypeReference { id, span, used_as });
     }
 
     /// `list<T>`, `record<k: T, …>`, `table<k: T, …>`, `oneof<…>`, or an error.
@@ -1353,11 +1386,13 @@ pub(crate) fn lossy(text: &[u8]) -> String {
     String::from_utf8_lossy(text).into_owned()
 }
 
-/// Parse the right-hand side of `type Name = <rhs>`: a type, or a list of parameters `( … )`.
+/// Parse the right-hand side of `type Name = <rhs>`: a type, or a list of parameters `( … )`,
+/// with the `type`s it names. A type in the completion language is kept with its errors, which
+/// are its parts'; another is none.
 pub(crate) fn parse_type_alias_rhs(
     working_set: &mut StateWorkingSet,
     span: Span,
-) -> Option<SyntaxShape> {
+) -> Option<(SyntaxShape, Vec<TypeReference>)> {
     let starting_errors = working_set.parse_errors.len();
     let source = working_set.get_span_contents(span).to_vec();
     let mut reader = Reader::new(working_set, &source, span.start);
@@ -1393,110 +1428,10 @@ pub(crate) fn parse_type_alias_rhs(
         })
     };
     reader.expect_end(Place::Alias);
-    let shape = parsed.item;
-    if !resolves_to_sequence(working_set, &shape) {
-        return (working_set.parse_errors.len() == starting_errors).then_some(shape);
-    }
-    // The type is checked as the hole of a declaration that has nothing else.
-    let hole = Element {
-        kind: ElementKind::Hole(Hole {
-            name: None,
-            optional: false,
-            rest: false,
-            shape,
-            shape_span: parsed.span,
-        }),
-        span: parsed.span,
-        description: String::new(),
-    };
-    check_declaration(working_set, std::slice::from_ref(&hole), None);
-    match hole.kind {
-        ElementKind::Hole(hole) => Some(hole.shape),
-        _ => None,
-    }
-}
-
-fn elements_have_spread(elements: &[Element]) -> bool {
-    elements.iter().any(|el| match &el.kind {
-        ElementKind::Spread(_) => true,
-        ElementKind::Group(g) => g
-            .body
-            .branches
-            .iter()
-            .any(|b| elements_have_spread(&b.elements)),
-        _ => false,
-    })
-}
-
-/// Verify deferred type-alias references after all `type` statements of the current block or
-/// module have been parsed.
-pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
-    let forward_refs = working_set.take_block_type_checks();
-    let mut errors = Vec::new();
-    let mut had_forward_spread = false;
-
-    for forward in forward_refs {
-        let alias = working_set.get_type_alias(forward.id);
-        let name = alias.name.clone();
-        if let TypeUse::Spread { words } = forward.used_as {
-            had_forward_spread = true;
-            match sequence_of_type_alias(working_set, forward.id) {
-                None => errors.push(non_sequence_spread_error(&name, forward.use_span)),
-                Some(sequence) if sequence.words != words => {
-                    errors.push(spread_kind_error(&name, forward.use_span, words))
-                }
-                Some(_) => {}
-            }
-        } else if forward.used_as == TypeUse::Part {
-            if lists_parameters(working_set, &SyntaxShape::TypeRef(forward.id)) {
-                errors.push(parameters_in_word(forward.use_span));
-            }
-        } else if forward.def_span.contains_span(forward.use_span) {
-            if !matches!(alias.shape.strip_completion(), SyntaxShape::Sequence(_)) {
-                errors.push(ParseError::TypeAliasSelfReference(name, forward.use_span));
-            }
-        } else if !resolves_to_sequence(working_set, &SyntaxShape::TypeRef(forward.id)) {
-            errors.push(ParseError::TypeAliasUsedBeforeDefinition(
-                name,
-                forward.use_span,
-                forward.def_span,
-            ));
-        }
-    }
-
-    if had_forward_spread {
-        let mut memo_ok = HashSet::new();
-        for raw_id in working_set.permanent_state.num_type_aliases()..working_set.num_type_aliases()
-        {
-            errors.extend(collect_type_alias_spread_errors(
-                working_set,
-                TypeAliasId::new(raw_id),
-                &mut memo_ok,
-            ));
-        }
-    }
-
-    report_unique_errors(working_set, errors);
-
-    if had_forward_spread {
-        for raw_id in working_set.permanent_state.num_decls()..working_set.num_decls() {
-            let decl_id = DeclId::new(raw_id);
-            let Some(mut known) = KnownExternal::find(working_set, decl_id)
-                .filter(|known| {
-                    (known.decl.readings.iter())
-                        .any(|reading| elements_have_spread(&reading.elements))
-                })
-                .cloned()
-            else {
-                continue;
-            };
-            for reading in &known.decl.readings {
-                check_declaration(working_set, &reading.elements, Some(&known.decl.route));
-            }
-            known.project(working_set);
-            *working_set.get_decl_mut(decl_id) = Box::new(known);
-        }
-    }
+    let types = std::mem::take(&mut reader.types);
+    (resolves_to_sequence(working_set, &parsed.item)
+        || working_set.parse_errors.len() == starting_errors)
+        .then_some((parsed.item, types))
 }
 
 /// A constant record of values and what each means (`{always: "…", never: "…"}`), read as the
@@ -1632,7 +1567,7 @@ pub(crate) fn check_columns(working_set: &mut StateWorkingSet, source: &TableSou
 mod tests {
     use super::*;
     use crate::cursor::tests::test_engine;
-    use nu_protocol::{FlagValue, Signature};
+    use nu_protocol::{ElementKind, FlagValue, Signature};
 
     /// Extra characters after a type's closing `>` are reported from just after it, however its
     /// brackets nest, are quoted, or are commented out (#19890).

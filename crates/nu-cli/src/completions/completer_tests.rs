@@ -108,12 +108,8 @@ const CORPUS: &[&str] = &[
 
 #[test]
 fn placeholders_and_cursor_clamping() {
-    let found = |s: &str| -> Vec<String> {
-        syntax::placeholders(s)
-            .into_iter()
-            .map(|r| s[r].to_owned())
-            .collect()
-    };
+    let found =
+        |s: &str| -> Vec<String> { syntax::placeholders(s).map(|r| s[r].to_owned()).collect() };
     assert_eq!(
         found("git checkout -b <branch> <from-ref>"),
         ["<branch>", "<from-ref>"]
@@ -135,9 +131,20 @@ fn placeholders_and_cursor_clamping() {
         (24, Some("<branch>")),
         (25, None),
     ] {
-        assert_eq!(placeholder_at(line, cur).map(|r| &line[r]), want);
+        assert_eq!(syntax::placeholder_at(line, cur).map(|r| &line[r]), want);
     }
-    assert_eq!(placeholder_at("echo \"a <b> c\"", 9), None);
+    // A placeholder in a string is text, where quotes are read as the lexer reads them.
+    for (line, cur, want) in [
+        ("echo \"a <b> c\"", 9, None),
+        (r#"echo "a \" <b>""#, 13, None),
+        (r#"echo "it's" <b>"#, 13, Some("<b>")),
+    ] {
+        assert_eq!(
+            syntax::placeholder_at(line, cur).map(|r| &line[r]),
+            want,
+            "{line}"
+        );
+    }
     for (src, cur, exp_typed, exp_cur) in
         [("ls é", 4, "ls ", 3), ("ls", 99, "ls", 2), ("", 7, "", 0)]
     {
@@ -598,4 +605,85 @@ fn opening_follows_its_setting() {
     };
     assert_eq!(opening_of(true), Some(true));
     assert_eq!(opening_of(false), Some(false));
+}
+
+/// An answer is the answer of the question it was made for: one made for a line asked before is
+/// not one for the same line asked again since.
+#[test]
+fn an_answer_is_of_the_question_it_was_made_for() {
+    let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+    let (requests, asked) = mpsc::channel();
+    let (answer, answers) = mpsc::channel();
+    completer.worker = Some(Worker {
+        requests,
+        answers,
+        pending: None,
+        asked: 0,
+    });
+    for line in ["ls a", "ls b", "ls a"] {
+        completer.complete(line, line.len());
+    }
+    let questions: Vec<Question> = asked.try_iter().collect();
+    let offer = |value: &str| -> Suggestions {
+        Arc::from([reedline::Suggestion {
+            value: value.into(),
+            ..Default::default()
+        }])
+    };
+    for (question, value) in [(&questions[0], "stale"), (&questions[2], "fresh")] {
+        let answered = (question.1.clone(), offer(value), false);
+        answer.send((question.0, answered)).expect("sent");
+    }
+    let shown = completer.complete("ls a", 4);
+    let shown: Vec<_> = shown
+        .suggestions()
+        .iter()
+        .map(|s| s.value.clone())
+        .collect();
+    assert_eq!(shown, ["fresh"]);
+}
+
+/// Taking an offer in a quoted word replaces all of the word, however its quotes are escaped,
+/// and nothing past a quote that is not closed.
+#[test]
+fn an_offer_in_a_quoted_word_replaces_all_of_it() {
+    for (line, cursor, taken) in [
+        (
+            r#"open "foo bar\"baz.txt" | lines"#,
+            9,
+            r#"open "new" | lines"#,
+        ),
+        (
+            r#"open "foo bar\"baz.txt" | lines"#,
+            10,
+            r#"open "new" | lines"#,
+        ),
+        (
+            r#"open "foo bar\"baz.txt" | lines"#,
+            16,
+            r#"open "new" | lines"#,
+        ),
+        (
+            r#"open --file="my file" | lines"#,
+            16,
+            r#"open --file="new" | lines"#,
+        ),
+        ("open 'my file.txt' | lines", 9, r#"open "new" | lines"#),
+        ("open `my file.txt` | lines", 9, r#"open "new" | lines"#),
+        (r#"open "foo bar | lines"#, 9, r#"open "new" bar | lines"#),
+    ] {
+        let query = CompletionQuery::new(line, cursor);
+        let quote = line.find(['"', '\'', '`']).expect("a quote");
+        let span = reedline::Span::new(quote, cursor);
+        let mut found = vec![SemanticSuggestion::new(
+            "\"new\"",
+            SuggestionKind::File,
+            span,
+        )];
+        query.widen(&mut found);
+        let span = found[0].suggestion.span;
+        let value = &found[0].suggestion.value;
+        let line_taken = format!("{}{value}{}", &line[..span.start], &line[span.end..]);
+        assert_eq!(line_taken, taken, "{line}@{cursor}");
+    }
 }

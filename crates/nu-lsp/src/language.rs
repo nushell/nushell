@@ -5,7 +5,7 @@ use nu_parser::table_columns;
 use nu_protocol::{
     Completion, DeclId, Element, ElementKind, ExternDecl, FlagSpec, FlagValue, Hole, OptionalValue,
     Repeat, RoutePart, Sequence, Span, SpellingPart, SyntaxShape, TableRef, TableSource, TypeAlias,
-    TypeAliasId,
+    TypeAliasId, TypeReference,
     ast::{Block, Call, Expr, path_at},
     engine::StateWorkingSet,
 };
@@ -20,7 +20,6 @@ pub(crate) enum LanguageCall<'a> {
     Type {
         name_span: Span,
         id: TypeAliasId,
-        rhs_span: Span,
     },
 }
 
@@ -44,18 +43,14 @@ pub(crate) fn classify_call<'a>(
         }
         "type" => {
             let name_span = call.positional_iter().next()?.span;
-            let (id, rhs_span) = call.positional_iter().find_map(|e| match &e.expr {
+            let id = call.positional_iter().find_map(|e| match &e.expr {
                 Expr::Keyword(kw) if kw.keyword.as_ref() == b"=" => match kw.expr.expr {
-                    Expr::TypeAlias(id) => Some((id, kw.expr.span)),
+                    Expr::TypeAlias(id) => Some(id),
                     _ => None,
                 },
                 _ => None,
             })?;
-            Some(LanguageCall::Type {
-                name_span,
-                id,
-                rhs_span,
-            })
+            Some(LanguageCall::Type { name_span, id })
         }
         _ => None,
     }
@@ -113,29 +108,30 @@ pub(crate) fn part_at<'a>(
                 Expr::ExternSignature(_) => decl.readings.iter().find_map(|reading| {
                     let mut keys = Vec::new();
                     collect_keys(working_set, &reading.elements, &mut keys, &mut Vec::new());
-                    reading
-                        .elements
-                        .iter()
-                        .find_map(|e| element_at(e, at, &keys))
+                    type_named_at(&reading.types, at).or_else(|| {
+                        (reading.elements.iter()).find_map(|e| element_at(e, at, &keys))
+                    })
                 }),
                 Expr::String(name) => route_at(working_set, decl, name, leaf.span, at),
                 _ => None,
             }
         }
-        LanguageCall::Type {
-            name_span,
-            id,
-            rhs_span,
-        } => {
+        LanguageCall::Type { name_span, id } => {
             if name_span.contains(at) {
                 return Some((Part::Type(id), name_span));
             }
             let alias = working_set.get_type_alias(id);
             let mut keys = Vec::new();
             shape_keys(working_set, &alias.shape, &mut keys, &mut vec![id]);
-            shape_at(&alias.shape, rhs_span, at, &keys, None)
+            type_named_at(&alias.types, at).or_else(|| shape_at(&alias.shape, at, &keys, None))
         }
     }
+}
+
+/// The `type` named at `at`, where one of `types`, those a declaration names, is named there.
+fn type_named_at<'a>(types: &[TypeReference], at: usize) -> Option<(Part<'a>, Span)> {
+    (types.iter().find(|reference| reference.span.contains(at)))
+        .map(|reference| (Part::Type(reference.id), reference.span))
 }
 
 fn collect_keys(
@@ -188,7 +184,7 @@ fn sequence_at<'a>(seq: &'a Sequence, at: usize, keys: &[String]) -> Option<(Par
 }
 
 fn hole_at<'a>(hole: &'a Hole, at: usize, keys: &[String]) -> Option<(Part<'a>, Span)> {
-    shape_at(&hole.shape, hole.shape_span, at, keys, hole.join_key())
+    shape_at(&hole.shape, at, keys, hole.join_key())
 }
 
 fn element_at<'a>(element: &'a Element, at: usize, keys: &[String]) -> Option<(Part<'a>, Span)> {
@@ -205,7 +201,7 @@ fn element_at<'a>(element: &'a Element, at: usize, keys: &[String]) -> Option<(P
             });
             let in_val = match &flag.value {
                 FlagValue::Value(ty) | FlagValue::Variadic(ty) => {
-                    shape_at(&ty.item, ty.span, at, keys, Some(&flag.name()))
+                    shape_at(&ty.item, at, keys, Some(&flag.name()))
                 }
                 FlagValue::Words(holes) => holes.iter().find_map(|h| hole_at(h, at, keys)),
                 FlagValue::Switch | FlagValue::Glued { .. } => None,
@@ -220,14 +216,14 @@ fn element_at<'a>(element: &'a Element, at: usize, keys: &[String]) -> Option<(P
                 ))
             })
         }
-        ElementKind::Spread(spread) => Some((Part::Type(spread.item), spread.span)),
-        ElementKind::Literal(_) | ElementKind::Terminator => None,
+        ElementKind::Spread(_) | ElementKind::Literal(_) | ElementKind::Terminator => None,
     }
 }
 
+/// What `shape` holds at `at`: a source it names. The `type`s it names are found by where they
+/// are named (see [`type_named_at`]).
 fn shape_at<'a>(
     shape: &'a SyntaxShape,
-    span: Span,
     at: usize,
     keys: &[String],
     own: Option<&str>,
@@ -235,7 +231,7 @@ fn shape_at<'a>(
     match shape {
         SyntaxShape::WithCompletion(inner, comp) => {
             if !comp.span.contains(at) {
-                return shape_at(inner, span, at, keys, own);
+                return shape_at(inner, at, keys, own);
             }
             let source = match &comp.item {
                 Completion::Table(src) => src.clone(),
@@ -258,11 +254,10 @@ fn shape_at<'a>(
                 table_span,
             ))
         }
-        SyntaxShape::TypeRef(id) if span.contains(at) => Some((Part::Type(*id), span)),
-        SyntaxShape::List(inner) => shape_at(inner, span, at, keys, own),
+        SyntaxShape::List(inner) => shape_at(inner, at, keys, own),
         SyntaxShape::Record(fields) => fields
             .iter()
-            .find_map(|(k, fs)| shape_at(fs, span, at, keys, Some(k))),
+            .find_map(|(k, fs)| shape_at(fs, at, keys, Some(k))),
         SyntaxShape::Sequence(seq) => sequence_at(seq, at, keys),
         _ => None,
     }
@@ -569,5 +564,36 @@ pub(crate) fn definition(working_set: &StateWorkingSet, part: &Part<'_>) -> Opti
             .flag(spelling)
             .map(|f| f.span),
         Part::Route { .. } | Part::Flag { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A type is found where it is named, in a record's field or a list, and nothing is found
+    /// between the names.
+    #[test]
+    fn nested_record_type_references_resolve_at_their_own_spans() {
+        let src = "type Left = [\"a\"]\ntype Right = [\"b\"]\nextern p [x: record<é: Left, b: list<Right>>]";
+        let engine_state = nu_cmd_lang::create_default_context();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let base = working_set.next_span_start();
+        let block = nu_parser::parse(&mut working_set, None, src.as_bytes(), false);
+        let named = |text: &str| {
+            let at = base + src.rfind(text).expect("in the source");
+            match part_at(&working_set, &block, at) {
+                Some((Part::Type(id), _)) => Some(working_set.get_type_alias(id).name.clone()),
+                _ => None,
+            }
+        };
+        for (text, expected) in [
+            ("Left", Some("Left")),
+            ("Right", Some("Right")),
+            ("é", None),
+            (", b", None),
+        ] {
+            assert_eq!(named(text).as_deref(), expected, "{text}");
+        }
     }
 }

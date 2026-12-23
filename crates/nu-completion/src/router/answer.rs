@@ -22,7 +22,7 @@ use crate::{
     script::{Quoting, encode_for_quoting, quote_word},
     values::{Call, Parsed},
 };
-use nu_protocol::{RoutePart, TableRef};
+use nu_protocol::{RoutePart, RuleKind, TableRef};
 use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, ops::Range};
 
 impl Router<'_> {
@@ -96,7 +96,7 @@ impl Router<'_> {
                     .iter()
                     .map(|r| {
                         let call = route.call(r, atoms, words, hole, fits, depth);
-                        let alive = !check_alive || ruled_out(&call, self.catalog).is_none();
+                        let alive = !check_alive || !ruled_out(&call, self.catalog);
                         let mut own = Vec::new();
                         self.answer_site(&call, typed_in_hole, &selector_names, &mut own);
                         for sec in &mut own {
@@ -468,18 +468,25 @@ impl Router<'_> {
                 written.push(idx);
             }
         }
-        let standing = view.standing(&written);
+        let given: Vec<usize> = (scan.events.iter())
+            .filter(|e| e.atom < hole)
+            .filter_map(|e| match e.kind {
+                Kind::Positional { slot: Some(slot) } | Kind::Tail { slot } => Some(slot),
+                _ => None,
+            })
+            .collect();
+        let standing = view.standing(&written, &given);
         let mut section = Section::new(
             view.route.clone(),
             Part::OptionName,
             Some(replace.clone()),
             Verdict::Offered,
         );
-        section.notes = standing
-            .missing
-            .iter()
-            .map(|(r, g)| Note::MissingObligation(*r, g.iter().map(|s| (*s).to_owned()).collect()))
-            .collect();
+        let missing = (standing.missing.iter())
+            .map(|(r, g)| Note::MissingObligation(*r, g.iter().map(|s| (*s).to_owned()).collect()));
+        let unmet = (standing.unmet.into_iter())
+            .map(|(_, needs)| Note::MissingObligation(RuleKind::Requires, needs));
+        section.notes = missing.chain(unmet).collect();
 
         let (mut valued, mut glued_at_leader) = (Vec::new(), Vec::new());
         for (idx, opt) in view.options.iter().enumerate() {

@@ -43,6 +43,10 @@ impl Command for Open {
         ]
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::ReportedFiles
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("open")
             .input_output_types(vec![

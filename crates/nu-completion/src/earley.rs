@@ -16,8 +16,8 @@ use crate::{
     table::Table,
 };
 use nu_protocol::{
-    Completion, FlagSpec, FlagValue, Hole as ProtoHole, OptionalValue, Repeat, SpellingPart,
-    SyntaxShape, TableRef, TypeAliasId,
+    Completion, FlagSpec, FlagValue, Hole as ProtoHole, OptionalValue, Repeat, Sequence,
+    SpellingPart, SyntaxShape, TableRef, TypeAliasId,
 };
 use std::{
     cmp::Reverse,
@@ -26,8 +26,12 @@ use std::{
     ops::Range,
 };
 
+/// The most symbols a parse reads: the bytes of a word, or the words of a call. The chart has a
+/// set of items at each, so this bounds it by the input it is made for.
 pub const MAX_INPUT: usize = 4096;
+/// The most items a chart holds, however much more work a parse is given.
 pub const MAX_ITEMS: usize = 200_000;
+/// The most readings a parse tells apart.
 pub const MAX_READINGS: usize = 32;
 
 /// How many chart items the parses that share it may still make: what bounds a reading that
@@ -192,7 +196,8 @@ pub struct CompiledFlag {
     pub part: Option<u32>,
 }
 
-/// A parse gave up: the input or the chart grew past its bounds.
+/// A parse gave up: the input or the chart grew past its bounds, or its grammar did when it was
+/// compiled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overflow;
 
@@ -406,7 +411,7 @@ struct Prod {
 }
 
 /// The place of a symbol in the rules of a table: which rule, and where in it.
-type Place = (u32, u16);
+type Place = (u32, u32);
 
 /// What may come first at a place, which a free hole before it stops at.
 #[derive(Clone, Default)]
@@ -535,6 +540,9 @@ pub struct Compiled {
     within: Vec<TypeAliasId>,
     /// The descriptions written on literals, `"!"  # Not`, each literal's first.
     literals: Vec<(String, String)>,
+    /// Whether the grammar leaves out elements of what it was compiled from, which had more
+    /// than splicing takes: it reads nothing, as one that overflows doesn't.
+    cut: bool,
 }
 
 impl Compiled {
@@ -761,7 +769,7 @@ impl Compiled {
         room: usize,
         fit: Fit,
     ) -> Result<Chart<'g, 'i>, Overflow> {
-        if input.len() > MAX_INPUT {
+        if input.len() > MAX_INPUT || self.cut {
             return Err(Overflow);
         }
         let cursor = match input {
@@ -902,7 +910,7 @@ impl Compiled {
             for (i, sym) in prod.rhs.iter().enumerate() {
                 let free = matches!(sym, Sym::T(term) if self.free_kind(t.mode, term) == Some(Granularity::Chars));
                 if free {
-                    let at = (p as u32, i as u16);
+                    let at = (p as u32, i as u32);
                     t.stops.insert(at, after(prod, i, &follows));
                     for (q, k) in places_after(p, prod, i, &next) {
                         let (rule, k) = (&t.prods[q as usize], k as usize);
@@ -945,7 +953,7 @@ fn places_from(
     for (k, sym) in rhs.iter().enumerate().skip(from) {
         match sym {
             Sym::T(_) => {
-                out.insert((p as u32, k as u16));
+                out.insert((p as u32, k as u32));
                 return (out, false);
             }
             Sym::Nt(nt) => {
@@ -1046,7 +1054,8 @@ impl<'c> Lower<'_, 'c> {
                 vec![Sym::Nt(self.type_alias(*id))]
             }
             SyntaxShape::Sequence(seq) if is_words => {
-                self.spliced_seq(&splice_sequence(self.catalog, seq))
+                let spliced = self.splice(seq);
+                self.spliced_seq(&spliced)
             }
             _ => self.word_hole(hole.name(), &hole.shape),
         };
@@ -1081,7 +1090,10 @@ impl<'c> Lower<'_, 'c> {
         self.c.within.push(id);
         let mut sub = self.with_scope(&type_scope, type_inline);
         let branches = match shape.strip_completion() {
-            SyntaxShape::Sequence(seq) => sub.branches(&splice_sequence(sub.catalog, seq)),
+            SyntaxShape::Sequence(seq) => {
+                let spliced = sub.splice(seq);
+                sub.branches(&spliced)
+            }
             shape => vec![sub.shape(None, shape)],
         };
         for rhs in branches {
@@ -1089,6 +1101,14 @@ impl<'c> Lower<'_, 'c> {
         }
         sub.c.within.pop();
         nt
+    }
+
+    /// `seq` with its spreads spliced in. A grammar that leaves elements out reads nothing: what
+    /// it would read is not what is declared.
+    fn splice(&mut self, seq: &Sequence) -> SplicedSeq {
+        let spliced = splice_sequence(self.catalog, seq);
+        self.c.cut |= spliced.cut;
+        spliced
     }
 
     fn spliced_seq(&mut self, seq: &SplicedSeq) -> Vec<Sym> {
@@ -1309,7 +1329,8 @@ impl<'c> Lower<'_, 'c> {
                 vec![Sym::Nt(nt)]
             }
             SyntaxShape::Sequence(seq) => {
-                let inner = self.spliced_seq(&splice_sequence(self.catalog, seq));
+                let spliced = self.splice(seq);
+                let inner = self.spliced_seq(&spliced);
                 self.wrap_capture(name, shape, false, inner)
             }
             SyntaxShape::List(inner) if !matches!(inner.as_ref(), SyntaxShape::Any) => {
@@ -1596,7 +1617,7 @@ impl Envs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Item {
     prod: u32,
-    dot: u16,
+    dot: u32,
     origin: u32,
     /// What was bound when the item was predicted, which the item that waits for it binds too.
     inherited: Env,
@@ -2137,7 +2158,7 @@ impl<'g, 'i> Chart<'g, 'i> {
         prod.lhs == self.t.start
             && item.origin == 0
             && item.wild.is_none()
-            && usize::from(item.dot) == prod.rhs.len()
+            && item.dot as usize == prod.rhs.len()
     }
 
     fn collect_readings<'a>(&self, items: impl IntoIterator<Item = &'a Item>) -> Vec<Reading> {
@@ -2198,7 +2219,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                         let (from, prev) = (from as usize, prev as usize);
                         if let Some(Sym::T(term)) = self.t.prods[item.prod as usize]
                             .rhs
-                            .get(usize::from(item.dot) - 1)
+                            .get(item.dot as usize - 1)
                         {
                             let (read, lit) = match term {
                                 Term::Lit(s) => (Read::Literal, Some(s.as_str())),
@@ -2217,12 +2238,17 @@ impl<'g, 'i> Chart<'g, 'i> {
                         }
                         (set, k) = (from, prev);
                     }
+                    // A child that read nothing has no piece to give, and isn't walked: the chart
+                    // keeps one item for an empty part that a grammar writes many times over
+                    // (`[t0 t0]` of `[("x")?]`, and so on), and a walk down every way to it would
+                    // double at each. The children walked read parts of the input that don't
+                    // overlap, so the walk meets no more items than the chart holds.
                     Link::Completed { parent, child } => {
-                        chains.push((set, child as usize, false));
-                        (set, k) = (
-                            self.sets[set].items[child as usize].origin as usize,
-                            parent as usize,
-                        );
+                        let origin = self.sets[set].items[child as usize].origin as usize;
+                        if origin < set {
+                            chains.push((set, child as usize, false));
+                        }
+                        (set, k) = (origin, parent as usize);
                     }
                     Link::Wild { from, prev } => (set, k) = (from as usize, prev as usize),
                     Link::Predicted { parent: Some(p) } if spine && !complete => {

@@ -10,6 +10,10 @@ impl Command for UniqBy {
         "uniq-by"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("uniq-by")
             .hands_rows()

@@ -16,6 +16,10 @@ impl Command for Glob {
         "glob"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::ReportedFiles
+    }
+
     fn signature(&self) -> Signature {
         let signature = Signature::build("glob")
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::String)))])

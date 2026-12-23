@@ -123,7 +123,13 @@ completions, which is the supported way to develop and test a completer from ins
         // the end.
         let cursor_position = buffer.floor_char_boundary(cursor_position.min(buffer.len()));
         let loaded = Loaded::for_line(engine_state, stack, &buffer[..cursor_position]);
-        let completer = CompletionEngine::new(&loaded, stack).patient();
+        // Run by the line editor, as a binding runs it, it has the terminal.
+        let has_terminal = engine_state.is_interactive && !stack.suppress_stdin;
+        let completer = match has_terminal {
+            true => CompletionEngine::with_terminal(&loaded, stack),
+            false => CompletionEngine::new(&loaded, stack),
+        }
+        .patient();
 
         let is_detailed = call.has_flag(engine_state, stack, "detailed")?;
 
@@ -166,7 +172,7 @@ completions, which is the supported way to develop and test a completer from ins
 
         // Interactive completers require the line editor's terminal.
         if completion_type.is_none()
-            && (!engine_state.is_interactive || stack.suppress_stdin)
+            && !has_terminal
             && completer.interactive_completer_at(&buffer, cursor_position)
         {
             return Err(ShellError::Generic(

@@ -19,6 +19,10 @@ impl Command for Transpose {
         "transpose"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("transpose")
             .input_output_types(vec![

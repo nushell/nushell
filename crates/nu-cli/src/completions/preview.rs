@@ -14,11 +14,11 @@
 use super::{
     Detail, ENV_VAR_SOURCE, SuggestionKind, catch_completion_panic, command_help,
     completer::isolated_stack,
-    host::{LatestSlot, lock, stopped_by},
+    host::{LatestSlot, lock, stop_after, stopped_by},
     kind_name,
     on_demand::{OnDemand, Wait, with_modules},
     report, sources,
-    tables::{RUN_LIMIT, deadlines::stop_after},
+    tables::RUN_LIMIT,
 };
 use crate::status_line::StatusStyles;
 use nu_ansi_term::Style;
@@ -223,7 +223,7 @@ impl Previews {
                 return;
             }
             let expired = Arc::clone(&answer);
-            stop_after(RUN_LIMIT, &run, move |run| {
+            let _ = stop_after(RUN_LIMIT, &run, move |run| {
                 let said = format!("stopped after {} s", RUN_LIMIT.as_secs());
                 expired.make(Some(PanelPreview::new(vec![said])));
                 run.stop();

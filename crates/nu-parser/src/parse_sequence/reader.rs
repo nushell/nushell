@@ -1,16 +1,13 @@
 //! Reading sequences, groups, flags and holes using the shared [`Reader`].
 
-use super::{
-    Level, ends_word, find_spread_type, is_commented_out_parameter, is_name_byte,
-    sequence_of_type_alias, spread_kind_error,
-};
+use super::{Level, ends_word, find_spread_type, is_commented_out_parameter, is_name_byte};
 use crate::{
     literal::short_flag,
     parse_shape_specs::{Place, Reader, lossy},
 };
 use nu_protocol::{
     Branch, Element, ElementKind, FlagSpec, FlagValue, Group, Hole, OptionalValue, ParseError,
-    Repeat, Sequence, Span, Spanned, SpellingPart, SyntaxShape, TypeAliasId, engine::TypeUse,
+    Repeat, Sequence, Span, Spanned, SpellingPart, SyntaxShape, TypeReference, TypeUse,
 };
 use std::ops::Range;
 
@@ -18,6 +15,7 @@ impl Reader<'_, '_, '_> {
     /// Read alternatives up to `close` (or the end): branches separated by `|`.
     pub(super) fn parse_sequence(&mut self, close: Option<u8>, level: Level) -> Sequence {
         let start = self.pos;
+        let outer = std::mem::replace(&mut self.level, level);
         let mut branches = vec![self.parse_branch(close, level)];
         let mut pipes = vec![];
         while self.peek() == Some(b'|') {
@@ -25,6 +23,7 @@ impl Reader<'_, '_, '_> {
             self.pos += 1;
             branches.push(self.parse_branch(close, level));
         }
+        self.level = outer;
         Sequence {
             branches,
             pipes,
@@ -181,12 +180,25 @@ impl Reader<'_, '_, '_> {
         self.parse_enclosed(b')', Level::Params)
     }
 
+    /// The sequence in the brackets opened here, up to `closer`: an empty one where they are
+    /// nested too deep.
     fn parse_enclosed(&mut self, closer: u8, level: Level) -> Sequence {
-        let open = self.pos;
-        self.pos += 1;
-        let body = self.parse_sequence(Some(closer), level);
-        self.expect_closer(open, closer);
-        body
+        let read = self.nested(|reader| {
+            let open = reader.pos;
+            reader.pos += 1;
+            let body = reader.parse_sequence(Some(closer), level);
+            reader.expect_closer(open, closer);
+            body
+        });
+        read.unwrap_or_else(|span| Sequence {
+            branches: vec![Branch {
+                elements: vec![],
+                span,
+            }],
+            pipes: vec![],
+            span,
+            words: level == Level::Params,
+        })
     }
 
     fn expect_closer(&mut self, open: usize, closer: u8) {
@@ -276,21 +288,14 @@ impl Reader<'_, '_, '_> {
         if self.peek() != Some(b':') {
             let spread_span = self.span(start, name_end);
             if let Some(id) = find_spread_type(self.working_set, name.item) {
-                let words = level == Level::Params;
-                if let Some(def_span) = self.predeclared_at(name.item, id) {
-                    self.working_set.record_forward_type_ref(
-                        id,
-                        TypeUse::Spread { words },
-                        spread_span,
-                        def_span,
-                    );
-                } else if sequence_of_type_alias(self.working_set, id)
-                    .is_some_and(|sequence| sequence.words != words)
-                {
-                    let name = String::from_utf8_lossy(name.item);
-                    self.working_set
-                        .error(spread_kind_error(&name, spread_span, words));
-                }
+                let used_as = TypeUse::Spread {
+                    words: level == Level::Params,
+                };
+                (self.types).push(TypeReference {
+                    id,
+                    span: spread_span,
+                    used_as,
+                });
                 if self.peek() == Some(b'@') {
                     self.reject_trailing_completer(
                         "a `...type` spread",
@@ -330,13 +335,6 @@ impl Reader<'_, '_, '_> {
             shape: parsed.item,
             shape_span: parsed.span,
         }))
-    }
-
-    /// Where the `type` `id`, called `name`, is defined, when that is further on.
-    fn predeclared_at(&self, name: &[u8], id: TypeAliasId) -> Option<Span> {
-        self.working_set
-            .find_type_predecls(name)
-            .find_map(|(predecl, span)| (predecl == id).then_some(span))
     }
 
     /// `: TYPE` after a name, or `any` when there is none, and whether a default value follows,
@@ -432,17 +430,6 @@ impl Reader<'_, '_, '_> {
         if level == Level::Word && !typed {
             self.pos = start;
             let parsed = self.parse_type(Place::Hole);
-            // A `type` declared further on is checked once the block is parsed.
-            if let SyntaxShape::TypeRef(id) = parsed.item
-                && let Some(def_span) = self.predeclared_at(name.item, id)
-            {
-                (self.working_set).record_forward_type_ref(
-                    id,
-                    TypeUse::Part,
-                    parsed.span,
-                    def_span,
-                );
-            }
             return ElementKind::Hole(Hole {
                 name: None,
                 optional: false,

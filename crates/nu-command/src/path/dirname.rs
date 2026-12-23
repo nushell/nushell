@@ -18,6 +18,10 @@ impl Command for PathDirname {
         "path dirname"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("path dirname")
             .input_output_types(vec![

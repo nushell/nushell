@@ -10,8 +10,11 @@ type Shared = Arc<dyn Any + Send + Sync>;
 
 /// What completion keeps for a session, shared by every clone of the engine state, so that the
 /// line editor and the `completion` commands see the same: one value of each type completion
-/// keeps there (the rows its sources gave, the worlds destinations were admitted as). The values
-/// are opaque here; the crates that complete own their types.
+/// keeps there (the rows its sources gave, the modules it loads). The values are opaque here;
+/// the crates that complete own their types.
+///
+/// A value holds an engine state only weakly: every engine state of the session holds the value,
+/// and one that the value held would never be let go of.
 #[derive(Clone, Default)]
 pub struct CompletionState {
     shared: Arc<Mutex<HashMap<TypeId, Shared>>>,

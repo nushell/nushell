@@ -51,16 +51,16 @@ const ANSWER_LIFETIME: Duration = Duration::from_secs(30);
 /// resolution of the clock without its modification time changing, so it is read again next time.
 const SETTLE: Duration = Duration::from_secs(2);
 
-/// Whether `completions.cache.live` names the command of the call that `line` ends in: by its
-/// first words, so that `git` names `git checkout` too. Nothing of a live command is kept.
-pub(crate) fn is_live(live: &[String], line: &str) -> bool {
-    // The words of the call, after whatever the line ran before it.
-    let call = line
-        .rsplit(['|', ';', '(', '{', '\n'])
-        .next()
-        .unwrap_or_default();
+/// Whether `completions.cache.live` names the command whose words are `words`, as its call reads
+/// them: by its first words, so that `git` names `git checkout` too. Nothing of a live command is
+/// kept.
+pub(crate) fn is_live(live: &[String], words: &[impl AsRef<str>]) -> bool {
+    let Some((head, rest)) = words.split_first() else {
+        return false;
+    };
     live.iter().any(|name| {
-        let mut words = call.split_whitespace().map(|w| w.trim_start_matches('^'));
+        let head = head.as_ref().trim_start_matches('^').split_whitespace();
+        let mut words = head.chain(rest.iter().map(AsRef::as_ref));
         !name.trim().is_empty() && name.split_whitespace().all(|n| words.next() == Some(n))
     })
 }
@@ -225,6 +225,9 @@ pub(crate) struct AnswerKey {
 struct Answers {
     env: Option<CacheEnv>,
     entries: LruCache<AnswerKey, (Instant, Value)>,
+    /// How many times the answers were forgotten: an answer to a question asked before is not
+    /// kept.
+    forgotten: u64,
 }
 
 impl Answers {
@@ -232,8 +235,13 @@ impl Answers {
     fn live(&mut self, env: CacheEnv) {
         if self.env != Some(env) {
             self.env = Some(env);
-            self.entries.clear();
+            self.forget();
         }
+    }
+
+    fn forget(&mut self) {
+        self.entries.clear();
+        self.forgotten += 1;
     }
 }
 
@@ -271,6 +279,7 @@ impl CompletionCache {
                 answers: Mutex::new(Answers {
                     env: None,
                     entries: LruCache::new(capacity(size)),
+                    forgotten: 0,
                 }),
                 path: Mutex::new(None),
                 listings: Mutex::new(LruCache::new(capacity(LISTINGS))),
@@ -287,7 +296,7 @@ impl CompletionCache {
 
     /// Forget every answer kept, so that each completer is asked again.
     pub(crate) fn forget_answers(&self) {
-        lock(&self.inner.answers).entries.clear();
+        lock(&self.inner.answers).forget();
     }
 
     /// Resize in place; `0` keeps nothing and forgets what was kept. Reapplied each prompt.
@@ -298,7 +307,7 @@ impl CompletionCache {
         match NonZeroUsize::new(size) {
             Some(size) => answers.entries.resize(size),
             None => {
-                answers.entries.clear();
+                answers.forget();
                 answers.env = None;
                 *lock(&inner.path) = None;
                 lock(&inner.listings).clear();
@@ -471,27 +480,46 @@ impl CacheView {
         Some(entries)
     }
 
-    pub(crate) fn answer(&self, key: &AnswerKey, trace: Option<&Trace>) -> Option<Value> {
-        if !self.cache.enabled() {
-            return None;
-        }
+    /// The answer kept for `key`, or what keeps the one that is found for it.
+    pub(crate) fn answer(
+        &self,
+        key: AnswerKey,
+        trace: Option<&Trace>,
+    ) -> Result<Value, Unanswered> {
         let mut answers = lock(&self.cache.inner.answers);
-        answers.live(self.env);
-        let fresh = answers
-            .entries
-            .get(key)
-            .filter(|(at, _)| at.elapsed() < ANSWER_LIFETIME)
-            .map(|(_, value)| value.clone());
-        note(trace, fresh.as_ref().map_or(Lookup::Miss, |_| Lookup::Hit));
-        fresh
-    }
-
-    /// Keeps `value` as the answer for `key` in this environment.
-    pub(crate) fn remember(&self, key: AnswerKey, value: Value) {
         if self.cache.enabled() {
-            let mut answers = lock(&self.cache.inner.answers);
             answers.live(self.env);
-            answers.entries.put(key, (Instant::now(), value));
+            let fresh =
+                (answers.entries.get(&key)).filter(|(at, _)| at.elapsed() < ANSWER_LIFETIME);
+            note(trace, fresh.map_or(Lookup::Miss, |_| Lookup::Hit));
+            if let Some((_, value)) = fresh {
+                return Ok(value.clone());
+            }
+        }
+        Err(Unanswered {
+            view: self.clone(),
+            key,
+            forgotten: answers.forgotten,
+        })
+    }
+}
+
+/// A question the cache had no answer to, for the answer that is found to be kept by.
+pub(crate) struct Unanswered {
+    view: CacheView,
+    key: AnswerKey,
+    forgotten: u64,
+}
+
+impl Unanswered {
+    /// Keep `value` as the answer, unless the answers were forgotten since the question was
+    /// asked: it may be of what was forgotten.
+    pub(crate) fn remember(self, value: Value) {
+        let cache = &self.view.cache;
+        let mut answers = lock(&cache.inner.answers);
+        answers.live(self.view.env);
+        if cache.enabled() && answers.forgotten == self.forgotten {
+            answers.entries.put(self.key, (Instant::now(), value));
         }
     }
 }
@@ -559,9 +587,11 @@ mod tests {
             block: BlockId::new(1),
             before: Arc::from(before),
         };
-        let kept = |view: &CacheView| ["a", "b", "c"].map(|k| view.answer(&key(k), None).is_some());
+        let kept = |view: &CacheView| ["a", "b", "c"].map(|k| view.answer(key(k), None).is_ok());
         for k in ["a", "b", "c"] {
-            here.remember(key(k), Value::test_int(1));
+            if let Err(unanswered) = here.answer(key(k), None) {
+                unanswered.remember(Value::test_int(1));
+            }
         }
         assert_eq!(kept(&here), [false, true, true]);
         assert_eq!(kept(&elsewhere), [false; 3]);
@@ -587,5 +617,29 @@ mod tests {
         cache.learn_usage_from(&history(&["cd", "ls", "pwd", "du"]), |_| false);
         let newest = cache.usage().and_then(|u| u.mark().newest.clone());
         assert_eq!(newest.map(|(_, line)| line).as_deref(), Some("du"));
+    }
+
+    /// An answer found for a question asked before the answers were forgotten is not kept: it
+    /// may be of what was forgotten.
+    #[test]
+    fn an_answer_to_a_question_before_the_answers_were_forgotten_is_not_kept() {
+        let cache = CompletionCache::new(2);
+        let here = CacheView::new(cache.clone(), CacheEnv(0));
+        let key = AnswerKey {
+            block: BlockId::new(1),
+            before: Arc::from("x"),
+        };
+        let asked = || here.answer(key.clone(), None);
+        let Err(before) = asked() else {
+            panic!("nothing is kept yet")
+        };
+        cache.forget_answers();
+        let Err(after) = asked() else {
+            panic!("nothing is kept yet")
+        };
+        before.remember(Value::test_int(1));
+        assert!(asked().is_err());
+        after.remember(Value::test_int(2));
+        assert_eq!(asked().ok(), Some(Value::test_int(2)));
     }
 }

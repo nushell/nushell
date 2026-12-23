@@ -23,6 +23,10 @@ With no cell path, the input is returned unchanged. With one cell path and no sp
 Strings in a spread are single column names: `...[a.b]` looks for a column named `a.b`. To spread nested paths, use cell-path values such as `$.a.b`, or convert with `into cell-path`."
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("get")
             .follows(Follows::Get)

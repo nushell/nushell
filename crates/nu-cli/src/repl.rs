@@ -917,9 +917,9 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .and_then(|v| v.as_str().ok())
         == Some("vscode");
     // The completion modules a line names are loaded while it is edited, and the line painted
-    // again once they land.
+    // again once they land. What they are merged into is held until the line runs.
     let on_demand = OnDemand::of_session(engine_state);
-    on_demand.begin(engine_state, &config, || {
+    let prompting = on_demand.begin(engine_state, &config, || {
         let repaint = line_editor.repaint_signal();
         Box::new(move || repaint.request_repaint())
     });
@@ -1149,6 +1149,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         _ => "",
     };
     on_demand.merge_into(engine_state, edited);
+    drop(prompting);
 
     // This lists all of the stack references that we have cleaned up
     line_editor = line_editor

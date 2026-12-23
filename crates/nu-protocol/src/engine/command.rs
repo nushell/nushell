@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{EngineState, Stack, StateWorkingSet};
 use crate::{
-    Alias, BlockId, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion, Example,
-    ExternDecl, OutDest, PipelineData, RefreshPolicy, ShellError, Signature, Span, Value,
+    Alias, BlockId, CustomExample, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion,
+    Example, ExternDecl, OutDest, PipelineData, RefreshPolicy, ShellError, Signature, Span, Value,
     engine::Call,
 };
 use std::{
@@ -55,6 +55,18 @@ impl Display for CommandType {
     }
 }
 
+/// What a command reads besides its input and arguments, which says how long what it gives stays
+/// the same: completion keeps what its sources give as long as what they run says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    /// Nothing: what it gives follows from what it is handed.
+    Nothing,
+    /// Files, each of which it reports as it reads it ([`EngineState::record_file_read`]).
+    ReportedFiles,
+    /// What is not known: the system, the clock, the network, or files it does not report.
+    Unknown,
+}
+
 pub trait Command: Send + Sync + CommandClone + Any {
     fn name(&self) -> &str;
 
@@ -95,14 +107,15 @@ pub trait Command: Send + Sync + CommandClone + Any {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        Vec::new()
+        (self.custom_examples().iter())
+            .map(CustomExample::to_example)
+            .collect()
     }
 
-    /// For each of [`Self::examples`], in order, the flags and parameters it is about, when it
-    /// says: the help a completion shows where one of them is typed is that example. Empty when
-    /// the examples do not say, and then what they are about is read from their code.
-    fn examples_about(&self) -> Vec<Vec<String>> {
-        Vec::new()
+    /// The `@example`s of a custom command or an extern, each with the flags and parameters it is
+    /// about. [`Self::examples`] gives these where a command doesn't give its own.
+    fn custom_examples(&self) -> &[CustomExample] {
+        &[]
     }
 
     // Related terms to help with command search
@@ -142,6 +155,16 @@ pub trait Command: Send + Sync + CommandClone + Any {
     /// When this command is a completion provider, the `@refresh` policy declared on it.
     fn refresh_policy(&self) -> Option<&RefreshPolicy> {
         None
+    }
+
+    /// What this command reads besides its input and arguments, unless it says. What a keyword
+    /// runs is in the blocks it is given, so it reads nothing of its own.
+    fn reads(&self) -> Reads {
+        if self.is_keyword() {
+            Reads::Nothing
+        } else {
+            Reads::Unknown
+        }
     }
 
     /// The identity of the plugin, if this is a plugin command

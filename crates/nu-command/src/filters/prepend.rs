@@ -8,9 +8,12 @@ impl Command for Prepend {
         "prepend"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("prepend")
-            .follows(Follows::Input)
             .input_output_types(vec![(Type::Any, Type::List(Box::new(Type::Any)))])
             .required(
                 "row",
@@ -78,16 +81,15 @@ only unwrap the outer list, and leave the variable's contents untouched."
                 ])),
             },
             Example {
-                example: "[2 nu 4 shell] | prepend [0 1 rocks]",
+                example: "[2 4] | prepend [0 nu 1 shell]",
                 description: "Prepend ints and strings.",
                 result: Some(Value::test_list(vec![
                     Value::test_int(0),
-                    Value::test_int(1),
-                    Value::test_string("rocks"),
-                    Value::test_int(2),
                     Value::test_string("nu"),
-                    Value::test_int(4),
+                    Value::test_int(1),
                     Value::test_string("shell"),
+                    Value::test_int(2),
+                    Value::test_int(4),
                 ])),
             },
             Example {

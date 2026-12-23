@@ -20,12 +20,10 @@ use nu_protocol::{
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::Read,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     time::{Duration, SystemTime},
 };
 
@@ -48,29 +46,49 @@ pub(crate) enum Wait {
 pub(crate) type Repaint = Box<dyn Fn() + Send + Sync>;
 
 /// The completion modules of a session: where they are, and what was loaded of them for the
-/// line being edited.
+/// line being edited. It holds no engine state but weakly, as every engine state of the session
+/// holds it: what was merged is held by whoever reads it, and by the prompt under way.
 #[derive(Default)]
 pub(crate) struct OnDemand {
-    index: Mutex<Arc<Index>>,
-    indexing: AtomicBool,
+    index: Mutex<Indexed>,
+    /// Told when the index is read.
+    indexed: Condvar,
     prompt: Mutex<Prompt>,
     /// Told when a module lands, or fails to.
     landed: Condvar,
     repaint: Mutex<Option<Repaint>>,
     /// The modules that failed to parse when a line that named them ran: they were reported
-    /// then, and are not tried again.
+    /// then, and are not tried again until they change.
     failed: Mutex<HashSet<Module>>,
+}
+
+/// The index read last, and the directories it is to be of while it is read again.
+#[derive(Default)]
+struct Indexed {
+    index: Arc<Index>,
+    /// The directories that the read under way is of, until it ends: a read that ends finds
+    /// whether it is still of the directories wanted, and else reads them.
+    reading: Option<Vec<PathBuf>>,
 }
 
 /// The modules found in the directories, by the commands they export.
 #[derive(Default)]
 struct Index {
-    /// The directories read, and when each was last modified.
-    read: Vec<(PathBuf, Option<SystemTime>)>,
+    /// What the directories held when they were read.
+    survey: Survey,
     /// The modules of the commands that start with each word.
     modules: HashMap<String, Named>,
     /// The first words of the commands each module declares.
     commands: HashMap<Module, Vec<String>>,
+}
+
+/// What the directories of modules hold, as they were looked at: each directory, and each
+/// directory in it, with when it was last modified, and each module of each, by the directory
+/// it was found in. The index is read again when this changes.
+#[derive(Default, PartialEq)]
+struct Survey {
+    dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    modules: Vec<(usize, Module)>,
 }
 
 /// The modules of the commands that start with one word: the module of the command itself, and
@@ -83,10 +101,13 @@ struct Named {
     under: HashMap<String, Module>,
 }
 
-/// A file of completions: a module that exports its commands.
+/// A file of completions: a module that exports its commands, as the file was when it was
+/// found. A file that changed is another module.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Module {
     path: PathBuf,
+    /// When the file was last modified, and how long it was.
+    version: (Option<SystemTime>, u64),
 }
 
 /// How a module is loaded: with its commands bound by their own names, or by the module's name
@@ -140,8 +161,22 @@ struct Prompt {
     /// The modules that failed to parse over it.
     broken: HashSet<Module>,
     loading: bool,
-    /// Each engine state the deltas were merged into, how many were, and the result.
-    merged: Vec<(Weak<EngineState>, usize, Arc<EngineState>)>,
+    /// Each engine state the deltas were merged into, how many were, and the result, which is
+    /// held by whoever reads it, and by the prompt under way.
+    merged: Vec<(Weak<EngineState>, usize, Weak<EngineState>)>,
+    /// What holds the results for the prompt under way: see [`Prompting`].
+    held: Weak<Held>,
+}
+
+/// The engine states held for a prompt, one for each engine state the deltas were merged into.
+type Held = Mutex<Vec<(Weak<EngineState>, Arc<EngineState>)>>;
+
+/// A prompt under way, which holds the engine states that the modules loaded for it were merged
+/// into, so that the parts of the line editor read one for each module that lands. They are let
+/// go of with it, as the session holds them only weakly.
+#[must_use]
+pub(crate) struct Prompting {
+    _held: Arc<Held>,
 }
 
 /// What a delta parsed over an engine state can be merged into: one with as many
@@ -275,56 +310,99 @@ impl OnDemand {
     /// is under way over another engine state, as for a completer that asks what a line
     /// completes to. What was loaded for the prompt stays.
     fn beside(self: Arc<Self>, base: &EngineState) -> Arc<Self> {
-        let over = lock(&self.prompt).over;
-        let taken = over.is_some_and(|over| over != Stamp::of(base));
-        if !taken || lock(&self.repaint).is_none() {
+        let prompt = lock(&self.prompt);
+        let under_way = prompt.held.strong_count() > 0;
+        let taken = prompt.over.is_some_and(|over| over != Stamp::of(base));
+        drop(prompt);
+        if !taken || !under_way {
             return self;
         }
+        let index = Arc::clone(&lock(&self.index).index);
         Arc::new(Self {
-            index: Mutex::new(Arc::clone(&lock(&self.index))),
+            index: Mutex::new(Indexed {
+                index,
+                reading: None,
+            }),
             failed: Mutex::new(lock(&self.failed).clone()),
             ..Self::default()
         })
     }
 
-    /// Start a prompt: read the directories again, on a thread of their own, when one of them
-    /// changed, and paint the line again with `repaint` whenever a module lands. `repaint` is
-    /// only made when there is a directory to load from.
+    /// Start a prompt: read the directories again, on a thread of their own, where what they
+    /// hold changed, and paint the line again with `repaint` whenever a module lands. `repaint`
+    /// is only made when there is a directory to load from. The prompt holds what is merged for
+    /// it until it is dropped.
     pub(crate) fn begin(
         self: &Arc<Self>,
         engine_state: &EngineState,
         config: &Config,
         repaint: impl FnOnce() -> Repaint,
-    ) {
-        let read = to_read(engine_state, config);
-        *lock(&self.repaint) = (!read.is_empty()).then(repaint);
-        if lock(&self.index).read == read || self.indexing.swap(true, Ordering::AcqRel) {
-            return;
+    ) -> Prompting {
+        let dirs = directories(engine_state, config);
+        *lock(&self.repaint) = (!dirs.is_empty()).then(repaint);
+        let held = Arc::new(Held::default());
+        lock(&self.prompt).held = Arc::downgrade(&held);
+        if lock(&self.index).reading.replace(dirs).is_none() {
+            let this = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name("completion modules".into())
+                .spawn(move || {
+                    this.reindex();
+                    this.repaint();
+                });
+            if spawned.is_err() {
+                lock(&self.index).reading = None;
+                self.indexed.notify_all();
+            }
         }
-        let this = Arc::clone(self);
-        let spawned = std::thread::Builder::new()
-            .name("completion modules".into())
-            .spawn(move || {
-                this.reindex(read);
-                this.indexing.store(false, Ordering::Release);
-                this.repaint();
-            });
-        if spawned.is_err() {
-            self.indexing.store(false, Ordering::Release);
-        }
+        Prompting { _held: held }
     }
 
-    /// Read the directories again where one of them changed, before going on: for a caller
+    /// Read the directories again where what they hold changed, before going on: for a caller
     /// with no prompt to have begun, as `commandline complete` in a script.
     pub(crate) fn read_now(&self, engine_state: &EngineState, config: &Config) {
-        let read = to_read(engine_state, config);
-        if lock(&self.index).read != read {
-            self.reindex(read);
+        let dirs = directories(engine_state, config);
+        let reading = self.index_read().reading.replace(dirs).is_some();
+        if !reading {
+            self.reindex();
         }
     }
 
-    fn reindex(&self, read: Vec<(PathBuf, Option<SystemTime>)>) {
-        *lock(&self.index) = Arc::new(Index::read(read));
+    /// The index once no read of it is under way, waiting for one [no longer](PATIENCE) than for
+    /// a module.
+    fn index_read(&self) -> MutexGuard<'_, Indexed> {
+        let mut indexed = lock(&self.index);
+        while indexed.reading.is_some() {
+            let (waited, timeout) = (self.indexed.wait_timeout(indexed, PATIENCE))
+                .unwrap_or_else(PoisonError::into_inner);
+            indexed = waited;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        indexed
+    }
+
+    /// Read the index of the directories wanted, where what they hold is not what it was read
+    /// of, for as long as others are wanted by the time it is read.
+    fn reindex(&self) {
+        let mut indexed = lock(&self.index);
+        while let Some(wanted) = indexed.reading.clone() {
+            let index = Arc::clone(&indexed.index);
+            drop(indexed);
+            let survey = Survey::of(&wanted);
+            let index = match survey == index.survey {
+                true => index,
+                false => Arc::new(Index::read(survey)),
+            };
+            indexed = lock(&self.index);
+            indexed.index = index;
+            if indexed.reading.as_ref() == Some(&wanted) {
+                indexed.reading = None;
+            }
+        }
+        drop(indexed);
+        self.indexed.notify_all();
     }
 
     fn repaint(&self) {
@@ -342,7 +420,7 @@ impl OnDemand {
         line: &str,
         wait: Wait,
     ) -> Arc<EngineState> {
-        let index = Arc::clone(&lock(&self.index));
+        let index = Arc::clone(&lock(&self.index).index);
         if index.modules.is_empty() {
             return Arc::clone(base);
         }
@@ -433,7 +511,7 @@ impl OnDemand {
     /// and parse those it names that were not, reporting the ones that fail.
     pub(crate) fn merge_into(&self, engine_state: &mut EngineState, line: &str) {
         *lock(&self.repaint) = None;
-        let index = Arc::clone(&lock(&self.index));
+        let index = Arc::clone(&self.index_read().index);
         let loaded = {
             let mut prompt = lock(&self.prompt);
             while prompt.loading {
@@ -481,10 +559,10 @@ impl Prompt {
     fn start_over(&mut self, base: &EngineState) {
         let stamp = Some(Stamp::of(base));
         if self.over != stamp {
-            let loading = self.loading;
             *self = Self {
                 over: stamp,
-                loading,
+                loading: self.loading,
+                held: std::mem::take(&mut self.held),
                 ..Self::default()
             };
         }
@@ -569,25 +647,27 @@ impl Prompt {
             .collect()
     }
 
-    /// `base` with what was loaded merged in, made once for each module that lands.
+    /// `base` with what was loaded merged in, made once for each module that lands while it
+    /// is held.
     fn merged_into(&mut self, base: &Arc<EngineState>) -> Arc<EngineState> {
         if self.loaded.is_empty() {
             return Arc::clone(base);
         }
-        self.merged.retain(|(of, ..)| of.strong_count() > 0);
-        let kept = self
-            .merged
-            .iter()
-            .position(|(of, ..)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(base)));
-        let (from, mut merged) = match kept.map(|at| self.merged.swap_remove(at)) {
-            Some((_, count, merged)) if count == self.loaded.len() => {
-                self.merged
-                    .push((Arc::downgrade(base), count, Arc::clone(&merged)));
-                return merged;
-            }
-            Some((_, count, merged)) => (count, Arc::unwrap_or_clone(merged)),
-            None => (0, EngineState::clone(base)),
-        };
+        self.merged
+            .retain(|(of, _, merged)| of.strong_count() > 0 && merged.strong_count() > 0);
+        let is_base = |of: &Weak<EngineState>| std::ptr::eq(of.as_ptr(), Arc::as_ptr(base));
+        let kept = self.merged.iter().position(|(of, ..)| is_base(of));
+        let kept = kept.map(|at| self.merged.swap_remove(at));
+        let (from, mut merged) =
+            match kept.and_then(|(_, count, kept)| Some((count, kept.upgrade()?))) {
+                Some((count, merged)) if count == self.loaded.len() => {
+                    self.merged
+                        .push((Arc::downgrade(base), count, Arc::downgrade(&merged)));
+                    return merged;
+                }
+                Some((count, merged)) => (count, Arc::unwrap_or_clone(merged)),
+                None => (0, EngineState::clone(base)),
+            };
         let mut count = from;
         for (_, delta) in &self.loaded[from..] {
             if merged.merge_delta(delta.clone()).is_err() {
@@ -597,42 +677,43 @@ impl Prompt {
         }
         let merged = Arc::new(merged);
         self.merged
-            .push((Arc::downgrade(base), count, Arc::clone(&merged)));
+            .push((Arc::downgrade(base), count, Arc::downgrade(&merged)));
+        if let Some(held) = self.held.upgrade() {
+            let mut held = lock(&held);
+            held.retain(|(of, _)| of.strong_count() > 0 && !is_base(of));
+            held.push((Arc::downgrade(base), Arc::clone(&merged)));
+        }
         merged
     }
 }
 
 impl Index {
-    /// Read the modules of the directories of `read`: the `.nu` files in each, and in each of
-    /// its directories. Where two declare a command, or a subcommand's first word, the one in
-    /// the earlier directory wins, and in one directory the one named after the subcommand
-    /// (`cargo-nextest.nu` for `cargo nextest`) and then after the command
+    /// Read the modules that `survey` found. Where two declare a command, or a subcommand's
+    /// first word, the one in the earlier directory wins, and in one directory the one named
+    /// after the subcommand (`cargo-nextest.nu` for `cargo nextest`) and then after the command
     /// (`git-completions.nu`, `git/…`).
-    fn read(read: Vec<(PathBuf, Option<SystemTime>)>) -> Self {
+    fn read(survey: Survey) -> Self {
         type Rank = (usize, bool, bool);
         let mut ranked: HashMap<(String, Option<String>), (Rank, Module)> = HashMap::new();
         let mut heads: HashMap<Module, Vec<String>> = HashMap::new();
-        for (at, (dir, _)) in read.iter().enumerate() {
-            for path in module_files(dir) {
-                let Some(text) = read_module(&path) else {
-                    continue;
-                };
-                let commands = commands(&text);
-                let module = Module { path: path.clone() };
-                let of_module = heads.entry(module.clone()).or_default();
-                for (command, sub) in commands {
-                    if !of_module.iter().any(|head| head == command) {
-                        of_module.push(command.to_owned());
-                    }
-                    let rank = (
-                        at,
-                        !sub.is_some_and(|sub| named_after(&path, &format!("{command}-{sub}"))),
-                        !named_after(&path, command),
-                    );
-                    let key = (command.to_owned(), sub.map(str::to_owned));
-                    if ranked.get(&key).is_none_or(|(kept, _)| rank < *kept) {
-                        ranked.insert(key, (rank, module.clone()));
-                    }
+        for (at, module) in &survey.modules {
+            let Some(text) = read_module(&module.path) else {
+                continue;
+            };
+            let path = &module.path;
+            let of_module = heads.entry(module.clone()).or_default();
+            for (command, sub) in commands(&text) {
+                if !of_module.iter().any(|head| head == command) {
+                    of_module.push(command.to_owned());
+                }
+                let rank = (
+                    *at,
+                    !sub.is_some_and(|sub| named_after(path, &format!("{command}-{sub}"))),
+                    !named_after(path, command),
+                );
+                let key = (command.to_owned(), sub.map(str::to_owned));
+                if ranked.get(&key).is_none_or(|(kept, _)| rank < *kept) {
+                    ranked.insert(key, (rank, module.clone()));
                 }
             }
         }
@@ -653,7 +734,7 @@ impl Index {
             }
         }
         Self {
-            read,
+            survey,
             modules,
             commands: heads,
         }
@@ -672,57 +753,78 @@ fn directories(engine_state: &EngineState, config: &Config) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The directories modules are looked for in, and when each was last modified.
-fn to_read(engine_state: &EngineState, config: &Config) -> Vec<(PathBuf, Option<SystemTime>)> {
-    directories(engine_state, config)
-        .into_iter()
-        .filter_map(|dir| {
-            let modified = fs::metadata(&dir).ok()?.modified().ok();
-            Some((dir, modified))
-        })
-        .collect()
-}
+impl Survey {
+    /// What `dirs` hold now: the `.nu` files in each, and in each of its directories, leaving
+    /// out hidden ones. A file is only looked at here: whether it is a module is told when it
+    /// is read.
+    fn of(dirs: &[PathBuf]) -> Self {
+        let mut survey = Self::default();
+        for (at, dir) in dirs.iter().enumerate() {
+            let Some(listed) = survey.list(dir) else {
+                continue;
+            };
+            for path in listed {
+                match fs::metadata(&path) {
+                    Ok(meta) if meta.is_dir() => {
+                        let nested = survey.list(&path).unwrap_or_default();
+                        survey.add_modules(at, nested);
+                    }
+                    _ => survey.add_modules(at, vec![path]),
+                }
+            }
+        }
+        survey
+    }
 
-/// The `.nu` files of `dir` and of the directories in it, leaving out hidden ones.
-fn module_files(dir: &Path) -> Vec<PathBuf> {
-    let entries = |dir: &Path| -> Vec<PathBuf> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+    /// The paths in `dir`, but hidden ones, and when it was last modified, noted here.
+    fn list(&mut self, dir: &Path) -> Option<Vec<PathBuf>> {
+        let modified = fs::metadata(dir).ok()?.modified().ok();
+        self.dirs.push((dir.to_owned(), modified));
+        let mut listed: Vec<_> = (fs::read_dir(dir).ok()?.flatten())
+            .map(|entry| entry.path())
             .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
+                (path.file_name().and_then(|name| name.to_str()))
                     .is_some_and(|name| !name.starts_with('.'))
             })
             .collect();
-        entries.sort();
-        entries
-    };
-    // A path is loaded as a raw string, which ends at `'#`.
-    let is_module = |path: &PathBuf| {
-        path.extension().is_some_and(|ext| ext == "nu")
-            && path.to_str().is_some_and(|path| !path.contains("'#"))
-    };
-    entries(dir)
-        .into_iter()
-        .flat_map(|path| {
-            if path.is_dir() {
-                entries(&path).into_iter().filter(is_module).collect()
-            } else if is_module(&path) && path.is_file() {
-                vec![path]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect()
+        listed.sort();
+        Some(listed)
+    }
+
+    /// Add those of `paths` that are named as modules of the directory `at`, as they are now.
+    fn add_modules(&mut self, at: usize, paths: Vec<PathBuf>) {
+        // A path is loaded as a raw string, which ends at `'#`.
+        let named = |path: &PathBuf| {
+            path.extension().is_some_and(|ext| ext == "nu")
+                && path.to_str().is_some_and(|path| !path.contains("'#"))
+        };
+        for path in paths.into_iter().filter(named) {
+            let meta = fs::metadata(&path).ok();
+            let version = (meta.as_ref()).map_or((None, 0), |m| (m.modified().ok(), m.len()));
+            self.modules.push((at, Module { path, version }));
+        }
+    }
 }
 
+/// The text of the module at `path`, where it is a regular file of at most [`MAX_MODULE`]
+/// bytes. It is opened without waiting, as a FIFO would wait for a writer, and what was opened
+/// is what is checked.
 fn read_module(path: &Path) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    (meta.len() <= MAX_MODULE)
-        .then(|| fs::read_to_string(path).ok())
-        .flatten()
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_MODULE {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_MODULE + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MAX_MODULE).then_some(text)
 }
 
 /// Whether `path` is named after `command`: `command-completions.nu`, `command.nu`, or a file
@@ -797,7 +899,8 @@ fn is_command_word(word: &str) -> bool {
 impl OnDemand {
     /// Index `dirs` now, as [`OnDemand::begin`] would on a thread of its own.
     pub(crate) fn index_now(&self, dirs: &[&Path]) {
-        self.reindex(dirs.iter().map(|dir| (dir.to_path_buf(), None)).collect());
+        lock(&self.index).reading = Some(dirs.iter().map(|dir| dir.to_path_buf()).collect());
+        self.reindex();
     }
 }
 
@@ -849,7 +952,7 @@ mod tests {
         let dir = modules();
         let on_demand = OnDemand::default();
         on_demand.index_now(&[dir.path()]);
-        let index = Arc::clone(&lock(&on_demand.index));
+        let index = Arc::clone(&lock(&on_demand.index).index);
         let mut found: Vec<_> = index.modules.keys().map(String::as_str).collect();
         found.sort_unstable();
         assert_eq!(
@@ -968,5 +1071,109 @@ mod tests {
                 .iter()
                 .any(|module| module.path.ends_with("broken.nu"))
         );
+    }
+
+    /// `base`, reading the completion modules of `dir`.
+    fn reading(base: &EngineState, dir: &Path) -> Arc<EngineState> {
+        let mut engine = EngineState::clone(base);
+        let mut config = engine.get_config().as_ref().clone();
+        config.completions.modules = vec![dir.display().to_string()];
+        engine.set_config(config);
+        Arc::new(engine)
+    }
+
+    /// What was loaded for a line is held by whoever completes it: a session that is dropped
+    /// with the line leaves no engine state behind.
+    #[test]
+    fn a_dropped_session_leaves_no_engine_behind() {
+        let dir = modules();
+        let base = reading(&engine(), dir.path());
+        let loaded = Loaded::over(&base, &Stack::new(), "tool");
+        assert!(loaded.find_decl(b"tool", &[]).is_some());
+        let merged = Arc::downgrade(&loaded.engine_state);
+        drop((loaded, base));
+        assert!(merged.upgrade().is_none());
+    }
+
+    /// A file named as a module is read only where it is a regular file: a FIFO, which would
+    /// wait for a writer, is left out at every depth.
+    #[cfg(unix)]
+    #[test]
+    fn a_module_that_is_no_regular_file_is_never_read() {
+        let dir = tempfile::tempdir().expect("a directory");
+        fs::create_dir(dir.path().join("tool")).expect("made");
+        fs::write(dir.path().join("tool/tool.nu"), "export extern tool []\n").expect("written");
+        for fifo in ["pipe.nu", "tool/pipe.nu"] {
+            let path = std::ffi::CString::new(dir.path().join(fifo).display().to_string());
+            let path = path.expect("a path");
+            // SAFETY: `path` is a valid string that ends in a nul.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }
+        let (indexed, found) = std::sync::mpsc::channel();
+        let path = dir.path().to_owned();
+        std::thread::spawn(move || {
+            let on_demand = OnDemand::default();
+            on_demand.index_now(&[&path]);
+            let found: Vec<_> = lock(&on_demand.index)
+                .index
+                .modules
+                .keys()
+                .cloned()
+                .collect();
+            let _ = indexed.send(found);
+        });
+        let found = found.recv_timeout(Duration::from_secs(10));
+        assert_eq!(found.expect("indexed without waiting"), ["tool"]);
+    }
+
+    /// The index is read again when a module changes, or one is added, in a directory inside
+    /// one of the directories, which does not change itself.
+    #[test]
+    fn the_index_sees_what_changes_below_its_directories() {
+        let dir = tempfile::tempdir().expect("a directory");
+        fs::create_dir(dir.path().join("tool")).expect("made");
+        let base = reading(&engine(), dir.path());
+        let on_demand = OnDemand::of_session(&base);
+        let commands = |path: &str, text: &str| {
+            fs::write(dir.path().join(path), text).expect("written");
+            on_demand.read_now(&base, base.get_config());
+            let mut found: Vec<_> = lock(&on_demand.index)
+                .index
+                .modules
+                .keys()
+                .cloned()
+                .collect();
+            found.sort_unstable();
+            found
+        };
+        assert_eq!(
+            commands("tool/tool.nu", "export extern tool []\n"),
+            ["tool"]
+        );
+        assert_eq!(
+            commands("tool/more.nu", "export extern more []\n"),
+            ["more", "tool"]
+        );
+        assert_eq!(
+            commands("tool/tool.nu", "export extern tools []\n"),
+            ["more", "tools"]
+        );
+    }
+
+    /// A line that runs while the directories are first read has the modules it names, once
+    /// they are read.
+    #[test]
+    fn a_line_run_during_the_first_index_has_its_modules() {
+        let dir = modules();
+        for at in 0..500 {
+            let path = dir.path().join(format!("many-{at}.nu"));
+            fs::write(path, format!("export extern many{at} []\n")).expect("written");
+        }
+        let base = reading(&engine(), dir.path());
+        let on_demand = OnDemand::of_session(&base);
+        let _prompting = on_demand.begin(&base, base.get_config(), || Box::new(|| {}));
+        let mut engine_state = EngineState::clone(&base);
+        on_demand.merge_into(&mut engine_state, "tool");
+        assert!(engine_state.find_decl(b"tool", &[]).is_some());
     }
 }

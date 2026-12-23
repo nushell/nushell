@@ -11,6 +11,10 @@ impl Command for Reject {
         "reject"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("reject")
             .follows(Follows::Reject)

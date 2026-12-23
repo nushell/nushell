@@ -458,15 +458,15 @@ impl Ranker {
                 return None;
             }
         }
+        let distances = prefix_distances(needle, &hay);
         let distance = (n.saturating_sub(allowed)..=longest)
             .filter(|&len| len > 0 && (!swap_only || len == n))
-            .map(|len| damerau_levenshtein(needle, &hay[..len]))
+            .filter_map(|len| distances.get(len).copied())
             .min()?;
         if distance == 0 || distance > allowed {
             return None;
         }
-        let whole = component.len() <= longest
-            && damerau_levenshtein(needle, &hay[..component.len()]) == distance;
+        let whole = distances.get(component.len()) == Some(&distance);
         let typed = i32::try_from(n).unwrap_or(i32::MAX);
         let typo = if whole {
             WHOLE_TYPO.saturating_mul(typed).min(PREFIX - 1)
@@ -487,8 +487,14 @@ impl Ranker {
 }
 
 /// Optimal string alignment distance (insertions, deletions, substitutions, and adjacent
-/// transpositions), using a rolling 3-row buffer.
+/// transpositions).
 pub(crate) fn damerau_levenshtein<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    prefix_distances(a, b)[b.len()]
+}
+
+/// The [`damerau_levenshtein`] distances from `a` to each prefix of `b`, the empty one first: the
+/// last row of one table, kept in a rolling 3-row buffer.
+fn prefix_distances<T: PartialEq>(a: &[T], b: &[T]) -> Vec<usize> {
     let cols = b.len() + 1;
     let mut rows = vec![0usize; 3 * cols];
     let row = |i: usize| (i % 3) * cols;
@@ -509,7 +515,7 @@ pub(crate) fn damerau_levenshtein<T: PartialEq>(a: &[T], b: &[T]) -> usize {
             rows[this + j] = best;
         }
     }
-    rows[row(a.len()) + b.len()]
+    rows[row(a.len())..][..cols].to_vec()
 }
 
 /// How many slips apart `a` and `b` are, grapheme by grapheme and case aside.
@@ -740,6 +746,14 @@ mod tests {
         ] {
             assert_eq!(dist(a, b), d);
         }
+        let prefixes = |a: &str, b: &str| {
+            prefix_distances(
+                &a.chars().collect::<Vec<_>>(),
+                &b.chars().collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(prefixes("gruop", "group-by"), [5, 4, 3, 2, 2, 1, 2, 3, 4]);
+        assert_eq!(prefixes("", "ab"), [0, 1, 2]);
         assert_eq!(slips("GIT", "gti"), 1);
         assert_eq!(nearest("gti", ["git", "gist", "grep", "gti"]), Some("git"));
         assert_eq!(nearest("zzzz", ["git"]), None);

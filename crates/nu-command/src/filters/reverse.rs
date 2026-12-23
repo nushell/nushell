@@ -10,6 +10,10 @@ impl Command for Reverse {
         "reverse"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("reverse")
             .follows(Follows::Input)

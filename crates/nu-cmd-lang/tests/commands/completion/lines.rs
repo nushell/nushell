@@ -331,12 +331,29 @@ fn a_group_of_one_asks_for_what_it_writes() {
 fn a_flag_may_require_a_positional() {
     strict(
         "@requires [--edit-page] [command]
-         extern --strict tldr [command?: string, --edit-page, --update]",
+         extern --strict tldr [command?: string, --edit-page, --update]
+         @requires [--x] [a]
+         @requires [--x] [b]
+         @requires [--y] [a b]
+         extern --strict t [--x, --y, a?: string, b?: string]
+         type more = (c?: string)
+         @requires [--z] [c]
+         extern --strict s [--z, ...more]",
         &[
             ("tldr --edit-page tar", 0),
             ("tldr --edit-page", 1),
             ("tldr --update", 0),
             ("tldr tar", 0),
+            // Two requirements of one flag are two.
+            ("t --x one two", 0),
+            ("t --x one", 1),
+            ("t one", 0),
+            // One of those a requirement names is enough.
+            ("t --y one", 0),
+            ("t --y", 1),
+            // A positional that a spread gives is one.
+            ("s --z here", 0),
+            ("s --z", 1),
         ],
     );
     rejected(
@@ -1260,4 +1277,159 @@ fn a_strict_call_is_checked_by_its_rules() {
             ("svc", 1),
         ],
     );
+}
+
+/// Types that are each empty or not, doubling at every level, make a grammar a chart reads at
+/// once, whatever its depth: what it read is built from the parts that read something.
+#[test]
+fn a_grammar_of_empty_parts_that_double_is_read_at_once() {
+    let doubling = (1..=35).map(|i| format!("type t{i} = [t{0} t{0}]\n", i - 1));
+    let types = format!("type t0 = [(\"x\")?]\n{}", doubling.collect::<String>());
+    let declarations = parse_ok(&format!("{types}extern --strict z [arg: [\"!\" t35]]"));
+    let (checked, errors) = std::sync::mpsc::channel();
+    std::thread::spawn(move || checked.send(reported(&declarations, "z '!'")));
+    let errors = errors.recv_timeout(std::time::Duration::from_secs(30));
+    assert_eq!(errors.expect("read in time"), Vec::<String>::new());
+}
+
+/// A call that runs command lines one after another is read one line after another, each as a
+/// call of its own: thousands of them take no more stack than one, and the last is checked.
+#[test]
+fn command_lines_one_after_another_are_read_in_turn() {
+    let line = format!("zz{} a --bogus", " a END".repeat(2000));
+    let declarations = parse_ok(
+        "extern --strict a [--x]
+         extern --strict zz [...args: string@(command --until [END] --repeat)]",
+    );
+    let errors = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || reported(&declarations, &line))
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+/// A group whose alternatives are each many flags is one rule, which a call keeps by writing the
+/// flags of one alternative.
+#[test]
+fn alternatives_of_many_flags_are_one_rule() {
+    let flags = |p: &str| (0..200).map(|i| format!("--{p}{i}")).collect::<Vec<_>>();
+    let declaration = format!(
+        "extern --strict z [({} | {})]",
+        flags("a").join(" "),
+        flags("b").join(" ")
+    );
+    assert_eq!(Shelf::of(&declaration).readings("z")[0].rules.len(), 1);
+    strict(
+        &declaration,
+        &[("z --a0 --a199", 0), ("z --b7 --b8", 0), ("z --a0 --b0", 1)],
+    );
+}
+
+/// A value too long to read, or read once the call has spent what it may, is no value known
+/// to fit: strict checking says so, as it does of a short value that doesn't fit.
+#[test]
+fn a_value_too_long_to_read_never_fits() {
+    let long = format!("t {}", "x".repeat(4097));
+    let wide = format!("t {}", "é".repeat(2049));
+    let spent = format!("t{} bogus", " --p 1:a".repeat(5000));
+    strict(
+        r#"type port = [n: int ":" v: string@[a b]]
+           extern --strict t [--p*: port, x?: ["ok"]]"#,
+        &[
+            ("t ok", 0),
+            ("t bogus", 1),
+            (long.as_str(), 1),
+            (wide.as_str(), 1),
+            (spent.as_str(), 1),
+        ],
+    );
+}
+
+/// A positional written as a word is that word.
+#[test]
+fn a_literal_positional_is_its_word() {
+    strict(
+        r#"extern --strict t ["set" x: int]"#,
+        &[("t set 1", 0), ("t bogus 1", 1)],
+    );
+}
+
+/// An option of several words takes them all, though its first is attached to its name, and
+/// one that takes a run of them takes one at least, though an option follows it.
+#[test]
+fn an_option_takes_its_words_attached_or_not() {
+    strict(
+        "extern --strict t [--pair: (a: int, b: int)]
+         extern --strict v [--ids: ...int, --end]",
+        &[
+            ("t --pair 1 2", 0),
+            ("t --pair=1 2", 0),
+            ("t --pair=1", 1),
+            ("t --pair=x 2", 1),
+            ("v --ids 1 --end", 0),
+            ("v --ids --end", 1),
+        ],
+    );
+}
+
+/// `--help` asks for help where it is an option: not as the value of one, nor after `--`, where
+/// what the call lacks is still said.
+#[test]
+fn help_as_a_value_asks_for_nothing() {
+    strict(
+        "extern --strict t [--name: string, a: string, b: string]",
+        &[("t --help", 0), ("t --name --help", 2), ("t -- --help", 1)],
+    );
+}
+
+/// Seven choices of two positionals each take seven words, in each of their forms. A call that
+/// no form read fits may fit one of those past what is read, and is said to be too complex.
+#[test]
+fn seven_binary_choices_still_take_seven_arguments() {
+    let choices = |alternative: &dyn Fn(usize) -> String| -> String {
+        (1..=7).map(alternative).collect::<Vec<_>>().join(" ")
+    };
+    let ints = choices(&|i| format!("(a{i}: int | b{i}: int)"));
+    strict(
+        &format!("extern --strict t [{ints}]"),
+        &[("t 1 2 3 4 5 6 7", 0), ("t 1 2 3 4 5 6", 1)],
+    );
+    let words = choices(&|_| r#"("a" | "b")"#.to_owned());
+    strict_says(
+        &format!("extern --strict u [{words}]"),
+        &[
+            ("u a a a a a a a", None),
+            ("u b b b b b b b", Some("Call too complex to check")),
+        ],
+    );
+}
+
+/// An error in a word is reported at the text it is in, though the word is quoted.
+#[test]
+fn an_error_in_a_quoted_word_is_reported_at_its_text() {
+    let declarations = parse_ok(
+        r#"extern --strict t [--n: int]
+           extern --strict u [--p: [a: int ":" b: int]]"#,
+    );
+    for (call, at) in [
+        (r#"t "--n=é""#, "é"),
+        (r#"t --n="é""#, "é"),
+        (r#"u "--p=1:é""#, "1:é"),
+    ] {
+        assert_eq!(reported_at(&declarations, call), [at], "{call}");
+    }
+}
+
+/// A switch that overrides another leaves those it doesn't override, written in the same word.
+#[test]
+fn an_override_keeps_the_switches_it_does_not_override() {
+    let shelf = Shelf::of("extern t [(-a | -b)*, -v, arg?: string]");
+    for (line, expected) in [("t -av -b ⌶", "v b"), ("t -ab ⌶", "b"), ("t -a ⌶ -b", "a")] {
+        let given: Vec<String> = (shelf.site(line).arguments.into_iter())
+            .map(|given| given.parameter)
+            .collect();
+        assert_eq!(given.join(" "), expected, "{line}");
+    }
 }

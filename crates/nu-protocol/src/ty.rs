@@ -309,31 +309,41 @@ impl Type {
         }
     }
 
+    /// The most records, tables and lists [`Self::with_cell_path`] goes through: what is set
+    /// deeper is `any`, so that what a line writes, however long its paths, is typed no deeper.
+    pub const CELL_PATH_DEPTH: usize = 32;
+
     /// This type with the column at `path` set to `value`, as `insert`, `update` and `upsert`
     /// give it. `None` when that isn't known: when the path goes through a column whose type is
     /// no record, table or list of records.
     pub fn with_cell_path(&self, path: &[PathMember], value: Type) -> Option<Type> {
+        self.set_within(path, value, Self::CELL_PATH_DEPTH)
+    }
+
+    /// [`Self::with_cell_path`], through no more than `depth` records, tables and lists.
+    fn set_within(&self, path: &[PathMember], value: Type, depth: usize) -> Option<Type> {
         let Some((first, rest)) = path.split_first() else {
             return Some(value);
         };
         let PathMember::String { val, .. } = first else {
             return None;
         };
+        let Some(depth) = depth.checked_sub(1) else {
+            return Some(Type::Any);
+        };
         let patch = |cols: &CollectionColumns<Type>| {
             let mut out: Vec<(String, Type)> = cols.iter().cloned().collect();
+            let set = |column: &Type| column.set_within(rest, value.clone(), depth);
             match out.iter_mut().find(|(name, _)| name == val) {
-                Some((_, existing)) => *existing = existing.with_cell_path(rest, value.clone())?,
-                None => {
-                    let column = Type::record().with_cell_path(rest, value.clone())?;
-                    out.push((val.clone(), column));
-                }
+                Some((_, existing)) => *existing = set(existing)?,
+                None => out.push((val.clone(), set(&Type::record())?)),
             }
             Some(CollectionColumns::from(out))
         };
         match self {
             Type::Record(cols) => patch(cols).map(Type::Record),
             Type::Table(cols) => patch(cols).map(Type::Table),
-            Type::List(inner) => inner.with_cell_path(path, value).map(Type::list),
+            Type::List(inner) => inner.set_within(path, value, depth).map(Type::list),
             _ => None,
         }
     }
@@ -553,6 +563,23 @@ mod tests {
             let set = Type::list(record(&[])).with_cell_path(&path(&["a", "b"]), Type::Int);
             let a = record(&[("b", Type::Int)]);
             assert_eq!(set, Some(Type::list(record(&[("a", a)]))));
+        }
+
+        /// However long a path is, what it sets is typed no deeper than the depth kept, so that
+        /// the type is made, shown and dropped in a small stack.
+        #[test]
+        fn a_long_path_sets_any_past_the_depth_kept() {
+            let long = path(&vec!["a"; 100_000]);
+            let typed = std::thread::Builder::new()
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    let set = Type::record().with_cell_path(&long, Type::Int);
+                    set.map(|ty| ty.to_string())
+                });
+            let shown = typed.expect("a thread").join().expect("no overflow");
+            let shown = shown.expect("a record");
+            assert_eq!(shown.matches("record<").count(), Type::CELL_PATH_DEPTH);
+            assert!(shown.contains("a: any>"), "{shown}");
         }
 
         #[test]

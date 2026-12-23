@@ -449,45 +449,44 @@ impl Place<'_> {
     }
 }
 
-/// What a command that an `extern` reads its values from is told: each of `token`, `place` and
-/// `buffer` that it has `wanted`, by its name.
-pub(crate) fn asked_inputs(
+/// What a command that an `extern` reads its values from is told of the place it is `asked`, as
+/// the parameter `name` that it declares: `token`, `place` or `buffer`.
+pub(crate) fn asked_input(
+    name: &str,
     asked: &Asked<'_>,
     buffer: &str,
     piped: Option<&Type>,
-    wanted: DeclaredInputs,
-) -> Vec<(&'static str, Value)> {
+) -> Option<Value> {
     let span = Span::unknown();
     let target = reedline::Span::new(asked.span.start, asked.span.end);
-    let mut inputs = Vec::new();
-    if wanted.token {
-        let kind = if is_flag_text(asked.typed) {
-            "flag"
-        } else {
-            "value"
-        };
-        let token = record! {
-            "text" => Value::string(asked.typed, span),
-            "kind" => Value::string(kind, span),
-            "span" => span_record(target, span),
-        };
-        inputs.push(("token", Value::record(token, span)));
+    match name {
+        "token" => {
+            let kind = if is_flag_text(asked.typed) {
+                "flag"
+            } else {
+                "value"
+            };
+            let token = record! {
+                "text" => Value::string(asked.typed, span),
+                "kind" => Value::string(kind, span),
+                "span" => span_record(target, span),
+            };
+            Some(Value::record(token, span))
+        }
+        "place" => {
+            let words = asked.words.iter().map(|word| Value::string(*word, span));
+            let place = Place {
+                cursor: buffer.len(),
+                target,
+                reading: Reading::declared(&asked.site, buffer, span),
+                command: Value::list(words.collect(), span),
+                piped,
+            };
+            Some(place.into_value(span))
+        }
+        "buffer" => Some(Value::string(buffer, span)),
+        _ => None,
     }
-    if wanted.place {
-        let words = asked.words.iter().map(|word| Value::string(*word, span));
-        let place = Place {
-            cursor: buffer.len(),
-            target,
-            reading: Reading::declared(&asked.site, buffer, span),
-            command: Value::list(words.collect(), span),
-            piped,
-        };
-        inputs.push(("place", place.into_value(span)));
-    }
-    if wanted.buffer {
-        inputs.push(("buffer", Value::string(buffer, span)));
-    }
-    inputs
 }
 
 /// Which of `token`, `place`, and `buffer` a completer asked for. The input record is
@@ -624,6 +623,11 @@ pub(crate) fn legacy_pos(context: &Context) -> Value {
 /// argument (`foo {|x| $x } fil` is `[foo, "{|x| $x }", fil]`, never empty.
 pub(crate) fn command_tokens(context: &Context) -> Value {
     PlaceCommand::of(context).into_value(context.span)
+}
+
+/// The words of the command the cursor is in, as [`command_tokens`] has them.
+pub(crate) fn command_words(context: &Context) -> Vec<String> {
+    PlaceCommand::of(context).0
 }
 
 /// argv of the command the cursor is in. Always non-empty, with a trailing `""`

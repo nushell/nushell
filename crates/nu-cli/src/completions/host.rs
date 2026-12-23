@@ -1,19 +1,26 @@
 //! Off-thread execution primitives for completion, hints, and the status line:
 //! - [`EvalPool`] / [`spawn_eval`]: bounded pool of 32 MiB workers replacing per-miss OS thread
 //!   spawning, each of which ends once it has been idle for [`IDLE`];
+//! - [`run_within`]: a run of a source on that pool, stopped once its time is up, whether a
+//!   worker runs it by then or not, by the one thread of [`stop_after`];
 //! - [`stopped_by`]: an engine whose evaluation ends, with the programs it started, when its run
 //!   is stopped, so that no run keeps a worker of the pool for good;
 //! - [`LatestSlot`]: persistent single-worker latest-wins coalescing runner for per-keystroke UI
 //!   tasks (status line probes, const previews, and history hint validation).
+//!
+//! A job that cannot be run, as where no thread can be started for it, is dropped: what it holds
+//! is let go of, as a [`Ticket`](nu_completion::Ticket) that ends its run with nothing.
 
 use crate::completions::EVALUATION_STACK_SIZE;
-use nu_completion::Stop;
+use nu_completion::{Stop, WeakStop};
 use nu_protocol::{
     Signals,
     engine::{EngineState, ThreadJob},
 };
+use nu_utils::time::Instant;
 use std::{
     collections::VecDeque,
+    io,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -31,6 +38,13 @@ const EVAL_WORKERS: usize = 4;
 const IDLE: Duration = Duration::from_secs(60);
 
 type BgTask = Box<dyn FnOnce() + Send>;
+
+/// What starts the thread of a worker: [`thread::Builder::spawn`], which a test has fail.
+type Spawn = fn(thread::Builder, BgTask) -> io::Result<()>;
+
+fn spawn_thread(builder: thread::Builder, task: BgTask) -> io::Result<()> {
+    builder.spawn(task).map(drop)
+}
 
 /// A lock that a panic elsewhere has not made unusable: completion never fails for a cache.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -80,6 +94,7 @@ pub(crate) struct EvalPool {
     name: &'static str,
     limit: usize,
     shared: Arc<(Mutex<PoolState>, Condvar)>,
+    spawn: Spawn,
 }
 
 impl EvalPool {
@@ -88,9 +103,12 @@ impl EvalPool {
             name,
             limit: limit.max(1),
             shared: Arc::default(),
+            spawn: spawn_thread,
         }
     }
 
+    /// Queue `job` for a worker. Where there is none, and none can be started, the jobs that
+    /// wait are dropped, outside the pool's lock: no worker would run them.
     pub(crate) fn submit(&self, job: impl FnOnce() + Send + 'static) {
         let (mutex, cvar) = &*self.shared;
         let mut state = lock(mutex);
@@ -101,56 +119,173 @@ impl EvalPool {
         }
         drop(state);
 
-        if need_worker {
-            self.spawn_worker();
-        } else {
+        if !need_worker {
             cvar.notify_one();
+        } else if let Err(err) = self.spawn_worker() {
+            log::warn!("no thread for {}: {err}", self.name);
+            let mut state = lock(mutex);
+            state.spawned -= 1;
+            let stranded = match state.spawned {
+                0 => std::mem::take(&mut state.queue),
+                _ => VecDeque::new(),
+            };
+            drop(state);
+            drop(stranded);
         }
     }
 
-    fn spawn_worker(&self) {
+    fn spawn_worker(&self) -> io::Result<()> {
         let shared = Arc::clone(&self.shared);
         let builder = thread::Builder::new().name(self.name.to_owned());
-        let spawned = builder.stack_size(EVALUATION_STACK_SIZE).spawn(move || {
-            let (mutex, cvar) = &*shared;
-            let mut state = lock(mutex);
-            loop {
-                if let Some(task) = state.queue.pop_front() {
-                    drop(state);
-                    let _ = catch_unwind(AssertUnwindSafe(task));
-                    state = lock(mutex);
-                } else {
-                    state.idle += 1;
-                    let waited;
-                    (state, waited) = cvar
-                        .wait_timeout(state, IDLE)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    state.idle -= 1;
-                    if waited.timed_out() && state.queue.is_empty() {
-                        state.spawned -= 1;
-                        return;
+        (self.spawn)(
+            builder.stack_size(EVALUATION_STACK_SIZE),
+            Box::new(move || {
+                let (mutex, cvar) = &*shared;
+                let mut state = lock(mutex);
+                loop {
+                    if let Some(task) = state.queue.pop_front() {
+                        drop(state);
+                        let _ = catch_unwind(AssertUnwindSafe(task));
+                        state = lock(mutex);
+                    } else {
+                        state.idle += 1;
+                        let waited;
+                        (state, waited) = cvar
+                            .wait_timeout(state, IDLE)
+                            .unwrap_or_else(PoisonError::into_inner);
+                        state.idle -= 1;
+                        if waited.timed_out() && state.queue.is_empty() {
+                            state.spawned -= 1;
+                            return;
+                        }
                     }
                 }
-            }
-        });
-        if spawned.is_err() {
-            // The job waits for a worker that the next submit tries to start again. It is not
-            // run here: this may be the editor's thread, and whoever waits for the job gives up
-            // at its budget.
-            let (mutex, cvar) = &*self.shared;
-            let mut state = lock(mutex);
-            state.spawned = state.spawned.saturating_sub(1);
-            drop(state);
-            cvar.notify_one();
+            }),
+        )
+    }
+
+    /// Run `job` for the run that `stop` stops, which `expire` is called with once `limit` has
+    /// passed since now, unless the run ended first: a job that waits for a worker is as late as
+    /// one that runs. A run that nothing could stop in time is not run: `job` is dropped.
+    pub(crate) fn run_within(
+        &self,
+        limit: Duration,
+        stop: &Stop,
+        expire: impl FnOnce(&Stop) + Send + 'static,
+        job: impl FnOnce() + Send + 'static,
+    ) {
+        if stop_after(limit, stop, expire) {
+            self.submit(job);
         }
     }
 }
 
-/// Submit a background completion or usage evaluation to the shared [`EvalPool`].
-pub(crate) fn spawn_eval(job: impl FnOnce() + Send + 'static) {
+/// The shared [`EvalPool`] of background completion and usage evaluation.
+fn pool() -> &'static EvalPool {
     static POOL: OnceLock<EvalPool> = OnceLock::new();
     POOL.get_or_init(|| EvalPool::new("completion eval", EVAL_WORKERS))
-        .submit(job);
+}
+
+/// Submit a background completion or usage evaluation to the shared [`EvalPool`].
+pub(crate) fn spawn_eval(job: impl FnOnce() + Send + 'static) {
+    pool().submit(job);
+}
+
+/// [`EvalPool::run_within`] on the shared pool.
+pub(crate) fn run_within(
+    limit: Duration,
+    stop: &Stop,
+    expire: impl FnOnce(&Stop) + Send + 'static,
+    job: impl FnOnce() + Send + 'static,
+) {
+    pool().run_within(limit, stop, expire, job);
+}
+
+type ExpireFn = Box<dyn FnOnce(&Stop) + Send>;
+
+/// When a run is out of time.
+struct Deadline {
+    at: Instant,
+    /// The run, for as long as it has not ended.
+    run: WeakStop,
+    expire: ExpireFn,
+}
+
+/// The deadlines of runs, and whether the one thread that stops the runs that outlast them,
+/// rather than a thread waiting beside each run, is watching them.
+struct Deadlines {
+    pending: Mutex<(Vec<Deadline>, bool)>,
+    added: Condvar,
+}
+
+static DEADLINES: Deadlines = Deadlines {
+    pending: Mutex::new((Vec::new(), false)),
+    added: Condvar::new(),
+};
+
+/// Have `expire` called with `run` once `after` has passed, unless the run ended first: whether
+/// it will be, as there may be no thread to watch the time.
+#[must_use]
+pub(crate) fn stop_after(
+    after: Duration,
+    run: &Stop,
+    expire: impl FnOnce(&Stop) + Send + 'static,
+) -> bool {
+    let mut pending = lock(&DEADLINES.pending);
+    if !pending.1 {
+        let spawned = thread::Builder::new()
+            .name("completion deadlines".into())
+            .spawn(|| watch(&DEADLINES));
+        match spawned {
+            Ok(_) => pending.1 = true,
+            Err(err) => {
+                log::warn!("no thread to stop sources that outlast their time: {err}");
+                return false;
+            }
+        }
+    }
+    pending.0.push(Deadline {
+        at: Instant::now() + after,
+        run: run.downgrade(),
+        expire: Box::new(expire),
+    });
+    DEADLINES.added.notify_one();
+    true
+}
+
+/// Take from `pending` the runs that are out of time at `now`, with what is called for each,
+/// and forget those that ended.
+fn due(pending: &mut Vec<Deadline>, now: Instant) -> Vec<(Stop, ExpireFn)> {
+    pending.retain(|deadline| deadline.run.upgrade().is_some());
+    (pending.extract_if(.., |deadline| deadline.at <= now))
+        .filter_map(|deadline| Some((deadline.run.upgrade()?, deadline.expire)))
+        .collect()
+}
+
+fn watch(deadlines: &Deadlines) {
+    let mut pending = lock(&deadlines.pending);
+    loop {
+        let now = Instant::now();
+        let expired = due(&mut pending.0, now);
+        if !expired.is_empty() {
+            drop(pending);
+            for (run, expire) in expired {
+                expire(&run);
+            }
+            pending = lock(&deadlines.pending);
+            continue;
+        }
+        let next = pending.0.iter().map(|deadline| deadline.at).min();
+        pending = match next {
+            Some(next) => {
+                (deadlines.added)
+                    .wait_timeout(pending, next.saturating_duration_since(now))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
+            None => (deadlines.added.wait(pending)).unwrap_or_else(PoisonError::into_inner),
+        };
+    }
 }
 
 /// Make `engine` the engine of a run that `stop` stops. What the run evaluates is interrupted
@@ -302,7 +437,9 @@ impl LatestSlot {
         if spawned.is_err() {
             let mut state = lock(&self.inner.state);
             state.spawned = false;
-            state.job = None;
+            let dropped = state.job.take();
+            drop(state);
+            drop(dropped);
             self.inner.idle.notify_all();
         }
     }
@@ -337,6 +474,67 @@ mod tests {
         assert!(!engine.signals().interrupted());
         stop.clone().stop();
         assert!(engine.signals().interrupted());
+    }
+
+    /// A run is due once its time is up, and one that ended is forgotten.
+    #[test]
+    fn a_run_out_of_time_is_due_and_an_ended_one_is_forgotten() {
+        let now = Instant::now();
+        let (late, early, ended) = (Stop::default(), Stop::default(), Stop::default());
+        let deadline = |run: &Stop, after| Deadline {
+            at: now + after,
+            run: run.downgrade(),
+            expire: Box::new(Stop::stop),
+        };
+        let mut pending = vec![
+            deadline(&late, Duration::ZERO),
+            deadline(&early, Duration::from_secs(60)),
+            deadline(&ended, Duration::ZERO),
+        ];
+        drop(ended);
+        for (run, expire) in due(&mut pending, now) {
+            expire(&run);
+        }
+        assert!(late.is_stopped() && !early.is_stopped() && pending.len() == 1);
+    }
+
+    /// A job that no worker can be started for is dropped, with what it holds, and the next one
+    /// starts a worker again.
+    #[test]
+    fn a_job_no_worker_can_run_is_dropped() {
+        static FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let pool = EvalPool {
+            spawn: |builder, task| match FAILS.swap(false, Ordering::Relaxed) {
+                true => Err(io::Error::other("no threads")),
+                false => spawn_thread(builder, task),
+            },
+            ..EvalPool::new("test eval pool", 1)
+        };
+        let held = Arc::new(());
+        let holds = Arc::clone(&held);
+        pool.submit(move || drop(holds));
+        assert_eq!(Arc::strong_count(&held), 1);
+        let (ran, done) = mpsc::channel();
+        pool.submit(move || ran.send(()).expect("sent"));
+        done.recv_timeout(Duration::from_secs(10)).expect("ran");
+    }
+
+    /// A run that waits for a worker is out of time as one that runs is.
+    #[test]
+    fn a_queued_run_expires_without_a_worker() {
+        let pool = EvalPool::new("test eval pool", 1);
+        let (release, busy) = mpsc::channel::<()>();
+        pool.submit(move || {
+            let _ = busy.recv();
+        });
+        let (expired, expiry) = mpsc::channel();
+        let run = Stop::default();
+        let expire = move |_: &Stop| expired.send(()).expect("sent");
+        pool.run_within(Duration::ZERO, &run, expire, || {});
+        expiry
+            .recv_timeout(Duration::from_secs(10))
+            .expect("expired");
+        drop(release);
     }
 
     #[test]

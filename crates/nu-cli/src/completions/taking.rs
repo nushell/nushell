@@ -22,19 +22,9 @@ pub(crate) fn in_a_word(typed: &str) -> bool {
 }
 
 /// How far the word `item` completes goes on past the cursor, in `after`, the text that follows
-/// the cursor on its line. `replaced` is the part of the word before the cursor.
-pub(crate) fn rest_of_word(after: &str, replaced: &str, item: &SemanticSuggestion) -> usize {
-    if let Some(quote) = replaced
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '\'' | '"' | '`'))
-    {
-        let open = !replaced[quote.len_utf8()..].contains(quote);
-        return match after.find(quote) {
-            Some(at) if open && !after[..at].contains('\n') => at + quote.len_utf8(),
-            _ => 0,
-        };
-    }
+/// the cursor on its line, where the word is not quoted: a quoted one is as long as the lexer
+/// reads it.
+pub(crate) fn rest_of_word(after: &str, item: &SemanticSuggestion) -> usize {
     let path = matches!(
         item.detail.kind,
         Some(SuggestionKind::File | SuggestionKind::Directory)
@@ -192,49 +182,18 @@ mod tests {
 
     #[test]
     fn rest_of_word_and_argument_ending() {
-        for (val, kind, after, replaced, expected) in [
-            ("size", SuggestionKind::CellPath, "ze > 1k", "si", 2),
-            ("size", SuggestionKind::CellPath, "ze.b", "si", 2),
-            (
-                "origin/main",
-                SuggestionKind::Value(Type::String),
-                "in/x | y",
-                "origin/ma",
-                4,
-            ),
-            ("src/main.rs", SuggestionKind::File, "in.rs", "src/ma", 5),
-            (
-                "src/main.rs",
-                SuggestionKind::File,
-                "in/lib.rs",
-                "src/ma",
-                2,
-            ),
-            (
-                "src/main/",
-                SuggestionKind::Directory,
-                "in/lib.rs",
-                "src/ma",
-                3,
-            ),
-            (
-                "'my file.txt'",
-                SuggestionKind::File,
-                "le.txt' x",
-                "'my fi",
-                7,
-            ),
-            ("size", SuggestionKind::CellPath, "", "", 0),
+        let string = SuggestionKind::Value(Type::String);
+        for (val, kind, after, expected) in [
+            ("size", SuggestionKind::CellPath, "ze > 1k", 2),
+            ("size", SuggestionKind::CellPath, "ze.b", 2),
+            ("origin/main", string, "in/x | y", 4),
+            ("src/main.rs", SuggestionKind::File, "in.rs", 5),
+            ("src/main.rs", SuggestionKind::File, "in/lib.rs", 2),
+            ("src/main/", SuggestionKind::Directory, "in/lib.rs", 3),
+            ("size", SuggestionKind::CellPath, "", 0),
         ] {
-            assert_eq!(
-                rest_of_word(
-                    after,
-                    replaced,
-                    &SemanticSuggestion::new(val, kind, reedline::Span::default())
-                ),
-                expected,
-                "{val} / {after}"
-            );
+            let item = SemanticSuggestion::new(val, kind, reedline::Span::default());
+            assert_eq!(rest_of_word(after, &item), expected, "{val} / {after}");
         }
 
         let str_kind = SuggestionKind::Value(Type::String);

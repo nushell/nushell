@@ -260,7 +260,14 @@ fn positional_given(pos: &PositionalView, value: &str) -> BoundVal {
     BoundVal::value(pos.bind_key(), value)
 }
 
-pub(crate) fn superseded_switches(view: &CallView, scan: &Scan) -> BTreeSet<usize> {
+/// The events of the switches among those of the words `within` keeps that a later one of them
+/// overrides (`--no-x` after `--x`, `-b` after `-a` of `(-a | -b)*`): of each group of switches
+/// that override one another, the last written wins.
+pub(crate) fn superseded_switches(
+    view: &CallView,
+    scan: &Scan,
+    within: impl Fn(usize) -> bool,
+) -> BTreeSet<usize> {
     let opts = &view.options;
     let group = |slot: usize| -> Option<usize> {
         opts[slot]
@@ -277,36 +284,32 @@ pub(crate) fn superseded_switches(view: &CallView, scan: &Scan) -> BTreeSet<usiz
                     .map(|rule| opts.len() + rule)
             })
     };
-    let switches: Vec<(usize, usize)> = scan
-        .events
-        .iter()
-        .filter_map(|ev| match ev.kind {
+    let mut won = BTreeSet::new();
+    (scan.events.iter().enumerate().rev())
+        .filter(|(_, ev)| within(ev.atom))
+        .filter_map(|(at, ev)| match ev.kind {
             Kind::Option { slot } if !opts[slot].takes_value() && !opts[slot].is_glued() => {
-                Some((ev.atom, group(slot)?))
+                Some((at, group(slot)?))
             }
             _ => None,
         })
-        .collect();
-    switches
-        .iter()
-        .enumerate()
-        .filter(|(i, (_, g))| switches[i + 1..].iter().any(|(_, later)| later == g))
-        .map(|(_, (atom, _))| *atom)
+        .filter(|&(_, group)| !won.insert(group))
+        .map(|(at, _)| at)
         .collect()
 }
 
-/// What the word of `ev` gives an option, but what a grammar reads out of it. A switch that a
-/// later one overrides gives nothing.
+/// What the word of event `at`, `ev`, gives an option, but what a grammar reads out of it. A
+/// switch that a later one overrides gives nothing.
 fn option_said(
     view: &CallView,
     atoms: &[Atom<'_>],
     superseded: &BTreeSet<usize>,
-    ev: &Event,
+    (at, ev): (usize, &Event),
 ) -> Option<BoundVal> {
     match ev.kind {
         Kind::Option { slot } => {
             let opt = &view.options[slot];
-            (!opt.takes_value() && !opt.is_glued() && !superseded.contains(&ev.atom))
+            (!opt.takes_value() && !opt.is_glued() && !superseded.contains(&at))
                 .then(|| switch_given(view, slot))
         }
         Kind::Attached { slot } if view.options[slot].is_glued() => None,
@@ -326,11 +329,10 @@ pub(crate) fn given_options_upto(
     scan: &Scan,
     upto: usize,
 ) -> Given {
-    let superseded = superseded_switches(view, scan);
-    scan.events
-        .iter()
-        .filter(|ev| ev.atom < upto)
-        .filter_map(|ev| option_said(view, atoms, &superseded, ev))
+    let superseded = superseded_switches(view, scan, |atom| atom < upto);
+    (scan.events.iter().enumerate())
+        .filter(|(_, ev)| ev.atom < upto)
+        .filter_map(|event| option_said(view, atoms, &superseded, event))
         .collect()
 }
 
@@ -644,7 +646,7 @@ impl Call<'_, '_> {
 
     fn read_declared(&self, catalog: &dyn Catalog) -> Given {
         let (view, keys) = (self.view, &self.view.join_keys);
-        let superseded = superseded_switches(view, self.scan);
+        let superseded = superseded_switches(view, self.scan, |atom| atom != self.hole);
         let in_words = |holes: &[ProtoHole], run: Range<usize>| {
             if !words_are_inline(holes) {
                 return Given::new();
@@ -670,8 +672,9 @@ impl Call<'_, '_> {
         let mut given = Given::new();
         // Where the words that a grammar has read together end.
         let mut read_to = 0;
-        for ev in self.scan.events.iter().filter(|ev| ev.atom != self.hole) {
-            given.extend(option_said(view, self.atoms, &superseded, ev));
+        for (at, ev) in (self.scan.events.iter().enumerate()).filter(|(_, ev)| ev.atom != self.hole)
+        {
+            given.extend(option_said(view, self.atoms, &superseded, (at, ev)));
             match ev.kind {
                 Kind::Option { slot } if view.options[slot].is_glued() => {
                     if let Some(word) = self.words[ev.atom] {
