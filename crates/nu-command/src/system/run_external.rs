@@ -402,6 +402,7 @@ If you create a custom command with this name, that will be used instead."
                     .map(|it| it.to_string()),
             )),
         )?
+        .with_signals(engine_state.signals())
         .with_stdin_failure(stdin_failure);
 
         Ok(PipelineData::byte_stream(

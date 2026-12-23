@@ -747,3 +747,31 @@ fn non_executable_shebang_interpreter_error(
         err => Err(err.into()),
     }
 }
+
+/// `sleep` keeps the pipe open after `sh` has exited, so without the interrupt these would wait
+/// for it (#18113). It doesn't inherit stderr, or `complete` would wait for it as well.
+#[cfg(unix)]
+#[rstest]
+#[case::ignore("| ignore")]
+#[case::ignore_both("out+err>| ignore")]
+#[case::lines("| lines")]
+#[case::collect("| str length")]
+#[case::complete("| complete")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interrupt_ends_waiting_for_a_pipe_left_open(#[case] reader: &str) -> Result {
+    let redirect = if reader.starts_with("out+err") {
+        ""
+    } else {
+        "2> /dev/null"
+    };
+    let code = format!("^sh -c 'sleep 15 {redirect} & kill -INT $PPID' {reader}");
+
+    let start = nu_utils::time::Instant::now();
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_contains("Operation interrupted", result.stderr);
+    assert!(start.elapsed() < std::time::Duration::from_secs(12));
+    Ok(())
+}
