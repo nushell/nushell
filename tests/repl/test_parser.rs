@@ -1390,6 +1390,28 @@ fn older_than_delegates_to_custom_values() -> Result {
 }
 
 #[test]
+fn semver_not_in_and_range_equality_delegate_to_custom_values() -> Result {
+    test()
+        .run("('1.2.3' | into semver) not-in ('>=2.0.0' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('1.2.3' | into semver) not-in ('>=1.0.0' | into semver-range)")
+        .expect_value_eq(false)?;
+    test()
+        .run("('^1.2' | into semver-range) == ('^1.2' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) != ('~1.2' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) == '^1.2'")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) != '~1.2'")
+        .expect_value_eq(true)
+}
+
+#[test]
 fn proper_missing_param() -> Result {
     let err = test()
         .run("def foo [x y z w] { }; foo a b c")

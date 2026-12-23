@@ -1218,7 +1218,7 @@ impl<'engine> CompletionEngine<'engine> {
         let cursor = line.floor_char_boundary(position.min(line.len()));
         let sliced_line = &line[..cursor];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let offset = working_set.next_span_start();
         let block = parse(
             &mut working_set,
@@ -1252,7 +1252,7 @@ impl<'engine> CompletionEngine<'engine> {
         let safe_position = line.floor_char_boundary(position);
         let sliced_line = &line[..safe_position];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let offset = working_set.next_span_start();
         let block = parse(
             &mut working_set,
@@ -1309,7 +1309,7 @@ impl<'engine> CompletionEngine<'engine> {
         // Parse only up to the cursor.
         let sliced_line = &line[..safe_position];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let span_offset = working_set.next_span_start();
 
         let block = parse(
@@ -1336,7 +1336,7 @@ impl<'engine> CompletionEngine<'engine> {
         position: usize,
         contents: &str,
     ) -> Vec<SemanticSuggestion> {
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
 
         // `parse` must run first: it registers the file and its spans in `working_set`.
         let block = parse(&mut working_set, Some(filename), contents.as_bytes(), false);
@@ -1425,7 +1425,7 @@ impl<'engine> CompletionEngine<'engine> {
         }
 
         // Owns the spans the resolved site borrows.
-        let mut shorter_ws = StateWorkingSet::new(self.engine_state);
+        let mut shorter_ws = StateWorkingSet::for_editing(self.engine_state);
         let _ = shorter_ws.add_file("completer", contents.as_bytes());
         let shorter = parse_shorter_head_reading(&mut shorter_ws, site.span, None)?;
 

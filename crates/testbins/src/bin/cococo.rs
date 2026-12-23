@@ -26,7 +26,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Cross platform echo using println!()
 
             Usage: cococo [ARGS...]
@@ -36,7 +36,7 @@ impl Args {
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

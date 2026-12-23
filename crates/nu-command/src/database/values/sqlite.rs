@@ -237,9 +237,16 @@ impl SQLiteDatabase {
         }
     }
 
-    pub fn try_from_pipeline(input: PipelineData, span: Span) -> Result<Self, ShellError> {
+    /// Reads the database value from the pipeline. It gets the `signals` of the running command,
+    /// since the value may have been opened somewhere else, for example outside of a job.
+    pub fn try_from_pipeline(
+        input: PipelineData,
+        span: Span,
+        signals: Signals,
+    ) -> Result<Self, ShellError> {
         let value = input.into_value(span)?;
-        Self::try_from_value(value)
+        let db = Self::try_from_value(value)?;
+        Ok(Self { signals, ..db })
     }
 
     pub fn into_value(self, span: Span) -> Value {
@@ -253,7 +260,7 @@ impl SQLiteDatabase {
         params: NuSqlParams,
         call_span: Span,
     ) -> Result<Value, ShellError> {
-        let conn = open_sqlite_db(&self.path, call_span)?;
+        let conn = open_sqlite_db(&self.path, call_span, &self.signals)?;
         let stream = run_sql_query(&conn, sql, params, &self.signals, None)
             .map_err(|e| e.into_shell_error(sql.span, "Failed to query SQLite database"))?;
         Ok(stream)
@@ -261,7 +268,7 @@ impl SQLiteDatabase {
 
     /// Opens this database for use. Memory DB access holds the process-wide mutex.
     pub fn open_connection(&self, call_span: Span) -> Result<OpenedConnection, ShellError> {
-        open_sqlite_db(&self.path, call_span)
+        open_sqlite_db(&self.path, call_span, &self.signals)
     }
 
     fn sleeper(attempts: i32) -> bool {
@@ -493,7 +500,7 @@ impl CustomValue for SQLiteDatabase {
     }
 
     fn to_base_value(&self, span: Span) -> Result<Value, ShellError> {
-        let db = open_sqlite_db(&self.path, span)?;
+        let db = open_sqlite_db(&self.path, span, &self.signals)?;
         read_entire_sqlite_db(&db, span, &self.signals)
             .map_err(|e| e.into_shell_error(span, "Failed to read from SQLite database."))
     }
@@ -556,8 +563,13 @@ impl CustomValue for SQLiteDatabase {
 /// Opens a SQLite database for the given path.
 ///
 /// - [`MEMORY_DB`]: returns the process-wide shared connection under a mutex.
-/// - File paths: opens an owned connection with a busy handler.
-pub fn open_sqlite_db(path: &Path, call_span: Span) -> Result<OpenedConnection, ShellError> {
+/// - File paths: opens an owned connection with a busy handler. While another connection has the
+///   database locked, it keeps waiting until `signals` is interrupted.
+pub fn open_sqlite_db(
+    path: &Path,
+    call_span: Span,
+    signals: &Signals,
+) -> Result<OpenedConnection, ShellError> {
     if is_memory_db(path) {
         return Ok(OpenedConnection::Shared(get_shared_mem_conn()?));
     }
@@ -570,14 +582,15 @@ pub fn open_sqlite_db(path: &Path, call_span: Span) -> Result<OpenedConnection, 
             call_span,
         ))
     })?;
-    conn.busy_handler(Some(SQLiteDatabase::sleeper))
-        .map_err(|err| {
-            ShellError::Generic(GenericError::new(
-                "Failed to set busy handler for SQLite database",
-                err.to_string(),
-                call_span,
-            ))
-        })?;
+    let signals = signals.clone();
+    let wait_for_lock = move |attempts| SQLiteDatabase::sleeper(attempts) && !signals.interrupted();
+    conn.busy_handler(Some(wait_for_lock)).map_err(|err| {
+        ShellError::Generic(GenericError::new(
+            "Failed to set busy handler for SQLite database",
+            err.to_string(),
+            call_span,
+        ))
+    })?;
     Ok(OpenedConnection::Owned(conn))
 }
 
@@ -1056,7 +1069,7 @@ impl SQLiteQueryBuilder {
         }
 
         // Preparing the query provides its exact output names without reading rows.
-        let conn = open_sqlite_db(&self.db_path, Span::unknown()).ok()?;
+        let conn = open_sqlite_db(&self.db_path, Span::unknown(), &self.signals).ok()?;
         let stmt = conn.prepare(&self.build_sql()).ok()?;
         let output_names: Vec<_> = stmt.column_names().collect();
         let expressions = self.sql_select.as_deref().map(split_select_expressions);
@@ -1154,7 +1167,7 @@ impl SQLiteQueryBuilder {
     }
 
     pub fn execute(&self, call_span: Span) -> Result<PipelineData, ShellError> {
-        let conn = open_sqlite_db(&self.db_path, call_span)?;
+        let conn = open_sqlite_db(&self.db_path, call_span, &self.signals)?;
         let sql = self.build_sql();
         let query = Spanned {
             item: sql,
@@ -1172,7 +1185,7 @@ impl SQLiteQueryBuilder {
     }
 
     pub fn count(&self, call_span: Span) -> Result<i64, ShellError> {
-        let conn = open_sqlite_db(&self.db_path, call_span)?;
+        let conn = open_sqlite_db(&self.db_path, call_span, &self.signals)?;
         let table = quote_sqlite_identifier(&self.table_name);
         let mut sql = format!("SELECT COUNT(*) FROM {table}");
         if let Some(where_clause) = &self.sql_where {
@@ -1831,9 +1844,9 @@ mod test {
     #[test]
     fn open_sqlite_db_memory_uses_shared_connection() {
         let path = Path::new(MEMORY_DB);
-        let a = open_sqlite_db(path, Span::test_data()).expect("open a");
+        let a = open_sqlite_db(path, Span::test_data(), &Signals::empty()).expect("open a");
         drop(a);
-        let b = open_sqlite_db(path, Span::test_data()).expect("open b");
+        let b = open_sqlite_db(path, Span::test_data(), &Signals::empty()).expect("open b");
         // Second open after drop should re-lock the same process-wide connection.
         let one: i64 = b
             .query_row("SELECT 1", [], |row| row.get(0))

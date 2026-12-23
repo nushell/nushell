@@ -19,3 +19,6 @@ bench = false
 serde = { workspace = true }
 serde_json = { workspace = true }
 interprocess = { workspace = true }
+
+[lints]
+workspace = true

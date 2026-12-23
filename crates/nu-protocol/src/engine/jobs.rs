@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
 };
@@ -25,6 +25,9 @@ pub struct Jobs {
     // ID, so job IDs alone cannot determine which frozen job is most recent.
     frozen_job_ids: Vec<JobId>,
     jobs: HashMap<JobId, Job>,
+
+    // Notified whenever jobs are removed from the table.
+    job_removed: Arc<Condvar>,
 }
 
 impl Default for Jobs {
@@ -33,6 +36,7 @@ impl Default for Jobs {
             next_job_id: 1,
             frozen_job_ids: Vec::new(),
             jobs: HashMap::default(),
+            job_removed: Arc::default(),
         }
     }
 }
@@ -69,7 +73,15 @@ impl Jobs {
 
     pub fn remove_job(&mut self, id: JobId) -> Option<Job> {
         self.frozen_job_ids.retain(|frozen_id| *frozen_id != id);
-        self.jobs.remove(&id)
+        let job = self.jobs.remove(&id);
+        self.job_removed.notify_all();
+        job
+    }
+
+    /// Notified whenever jobs are removed from the table. Wait on it with the guard of the mutex
+    /// that holds this table.
+    pub fn job_removed(&self) -> Arc<Condvar> {
+        self.job_removed.clone()
     }
 
     pub fn add_job(&mut self, job: Job) -> JobId {
@@ -131,6 +143,7 @@ impl Jobs {
             .fold(None, |acc, x| acc.or(x));
 
         self.jobs.clear();
+        self.job_removed.notify_all();
 
         if let Some(err) = first_err {
             Err(err)
