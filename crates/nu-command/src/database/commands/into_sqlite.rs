@@ -120,7 +120,7 @@ impl Table {
         };
 
         // create the sqlite database table
-        let conn = open_sqlite_db(&db_path, span)?;
+        let conn = open_sqlite_db(&db_path, span, engine_state.signals())?;
 
         Ok(Self {
             conn,
