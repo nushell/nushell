@@ -595,7 +595,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{DeclId, Type, engine::Command};
+    use nu_protocol::{CompareTypes, DeclId, ShellError, Span, Type, engine::Command};
     use nu_test_support::prelude::*;
 
     /// Commands that give columns once an index is there, or a key is pressed.
@@ -615,13 +615,15 @@ mod tests {
     fn commands_give_the_columns_they_declare() {
         each_command(|command| {
             let signature = command.signature();
-            let unpiped = signature.input_output_types.iter();
-            let mut unpiped = unpiped
+            let outputs: Vec<&Type> = (signature.input_output_types.iter())
                 .filter(|(input, _)| *input == Type::Nothing)
-                .peekable();
-            let gives_columns = unpiped.peek().is_some()
+                .map(|(_, output)| output)
+                .collect();
+            let gives_columns = !outputs.is_empty()
                 && (!signature.columns.is_empty()
-                    || unpiped.all(|(_, output)| !output.own_columns().is_empty()));
+                    || outputs
+                        .iter()
+                        .all(|output| !output.own_columns().is_empty()));
             if !gives_columns
                 || !signature.required_positional.is_empty()
                 || NEEDS_SETUP.contains(&command.name())
@@ -641,21 +643,32 @@ mod tests {
                     Some(switch) => format!("{} --{switch}", command.name()),
                     None => command.name().to_string(),
                 };
-                test().run::<Value>(&call)?;
-                if signature.columns.is_empty() {
-                    return Ok(());
+                let given: Value = test().run(&call)?;
+                // The columns it declares, or else the output its `input_output_types` give.
+                let declared = if signature.columns.is_empty() {
+                    match outputs.as_slice() {
+                        [output] => (*output).clone(),
+                        outputs => Type::one_of(outputs.iter().map(|ty| (*ty).clone())),
+                    }
+                } else {
+                    let columns = (signature.columns.iter())
+                        .filter(|column| [None, switch].contains(&column.flag.as_deref()))
+                        .map(|column| (column.name.clone(), column.ty.clone()));
+                    Type::Table(columns.collect::<Vec<_>>().into())
+                };
+                if !given.is_subtype_of(&declared) {
+                    return Err(ShellError::TypeMismatch {
+                        err_message: format!(
+                            "`{call}` gives {}, not the {declared} it declares",
+                            given.get_type()
+                        ),
+                        span: Span::test_data(),
+                    }
+                    .into());
                 }
-                // The parser goes by `input_output_types` alone: it lets each column through, and
-                // one variable hold the output with the switch and without it.
-                let given = signature.columns.iter();
-                let columns = given
-                    .filter(|column| [None, switch].contains(&column.flag.as_deref()))
-                    .map(|column| (column.name.clone(), column.ty.clone()));
-                let table = Type::Table(columns.collect::<Vec<_>>().into());
-                test().run(format!(
-                    "def f []: {table} -> nothing {{ ignore }}; {call} | f; mut held = {}; $held = {call}",
-                    command.name()
-                ))
+                // The parser goes by `input_output_types` alone: one variable holds the output
+                // with the switch and without it.
+                test().run(format!("mut held = {}; $held = {call}", command.name()))
             })
         });
     }
