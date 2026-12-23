@@ -77,6 +77,18 @@ pub(crate) fn compile_call(
         let resolved_help_decl = Some(call.decl_id);
 
         let decl_name = decl.name();
+        // A command can be in scope by several names (`use spam; use spam prefix`), so the name
+        // it was called by comes first. An alias is called by a name that isn't the command's.
+        let name_in_scope = || {
+            let called_by = working_set.get_span_contents(call.head);
+            let name = if working_set.find_decl(called_by) == Some(call.decl_id) {
+                Some(called_by)
+            } else {
+                working_set.find_decl_name(call.decl_id)
+            };
+            name.and_then(|name| std::str::from_utf8(name).ok())
+                .unwrap_or(decl_name) // fall back to decl's name
+        };
         // Prefer the overlay-visible name (e.g. "spam prefix" for module-qualified lookups).
         // However, if the block's own signature name was rewritten (e.g. "main" → "script.nu"
         // for script files), the overlay may contain *multiple* keys for the same DeclId,
@@ -88,16 +100,10 @@ pub(crate) fn compile_call(
                 // Block signature was intentionally rewritten; use the canonical block name.
                 block_sig_name
             } else {
-                working_set
-                    .find_decl_name(call.decl_id) // check for name in scope
-                    .and_then(|name| std::str::from_utf8(name).ok())
-                    .unwrap_or(decl_name)
+                name_in_scope()
             }
         } else {
-            working_set
-                .find_decl_name(call.decl_id) // check for name in scope
-                .and_then(|name| std::str::from_utf8(name).ok())
-                .unwrap_or(decl_name) // fall back to decl's name
+            name_in_scope()
         };
         return compile_help(
             working_set,

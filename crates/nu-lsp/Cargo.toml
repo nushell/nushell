@@ -37,6 +37,7 @@ nu-test-support = { path = "../nu-test-support" }
 
 assert-json-diff = "2.0"
 rstest = { workspace = true, default-features = false }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

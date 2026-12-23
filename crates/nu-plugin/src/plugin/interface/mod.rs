@@ -786,6 +786,7 @@ impl EngineInterface {
             EngineCallResponse::PipelineData(PipelineData::Value(Value::String { val, .. }, _)) => {
                 Ok(val)
             }
+            EngineCallResponse::Error(err) => Err(err),
             _ => Err(ShellError::PluginFailedToDecode {
                 msg: "Received unexpected response type for EngineCall::GetHelp".into(),
             }),
@@ -839,6 +840,7 @@ impl EngineInterface {
             EngineCallResponse::PipelineData(PipelineData::Value(Value::Binary { val, .. }, _)) => {
                 Ok(val.into_owned())
             }
+            EngineCallResponse::Error(err) => Err(err),
             _ => Err(ShellError::PluginFailedToDecode {
                 msg: "Received unexpected response type for EngineCall::GetSpanContents".into(),
             }),

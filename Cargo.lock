@@ -5116,9 +5116,11 @@ dependencies = [
  "nu-table",
  "nu-utils",
  "ratatui",
+ "serde",
  "serde_json",
  "strip-ansi-escapes",
  "tui-tree-widget",
+ "typetag",
  "unicode-width 0.2.2",
 ]
 
@@ -5196,6 +5198,7 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "tempfile",
  "url",
 ]
 
@@ -5349,7 +5352,6 @@ dependencies = [
  "chrono-humanize",
  "derive_more 2.1.1",
  "fancy-regex",
- "heck",
  "humantime",
  "indexmap 2.14.1",
  "indoc",

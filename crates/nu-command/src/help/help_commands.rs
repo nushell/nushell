@@ -1,6 +1,7 @@
 use crate::filters::find_internal;
 use nu_engine::{command_prelude::*, get_full_help};
 use nu_protocol::DeclId;
+use std::collections::HashSet;
 
 #[derive(Clone)]
 pub struct HelpCommands;
@@ -85,22 +86,7 @@ pub fn help_commands(
         if let Some(decl) = decl_id {
             let cmd = engine_state.get_decl(decl);
 
-            // Get the canonical signature for this declaration so we can detect when the
-            // user asked for a module-qualified name (e.g. `clip prefix`) and adjust the
-            // Usage line in the generated help text accordingly.
-            let sig = engine_state.get_signature(cmd).update_from_command(cmd);
-
-            let mut help_text = get_full_help(cmd, engine_state, stack, head);
-
-            // If the requested name differs from the signature's base name (module-qualified
-            // request), replace the first occurrence of the usage call name so help shows
-            // the qualified form the user asked for.
-            if name != sig.name {
-                let search = format!("> {}", sig.name);
-                let replace = format!("> {}", name);
-                help_text = help_text.replacen(&search, &replace, 1);
-            }
-
+            let help_text = help_text_for_name(cmd, &name, engine_state, stack, head);
             Ok(Value::string(help_text, call.head).into_pipeline_data())
         } else {
             Err(ShellError::CommandNotFound {
@@ -110,43 +96,58 @@ pub fn help_commands(
     }
 }
 
+/// The help text of `cmd`, with the usage line showing `name`, the name it was asked for by.
+///
+/// A module's command is called by its module-qualified name (e.g. `clip prefix`), but its
+/// signature only has the name it was defined with (`prefix`, or `main` for the module itself).
+pub(super) fn help_text_for_name(
+    cmd: &dyn Command,
+    name: &str,
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    head: Span,
+) -> String {
+    let sig = engine_state.get_signature(cmd).update_from_command(cmd);
+    let help_text = get_full_help(cmd, engine_state, stack, head);
+
+    if name == sig.name {
+        return help_text;
+    }
+    // Match the whole usage line with its indentation, so that a `> name` in the description
+    // is left alone.
+    let usage = format!(":\n  > {}\n", sig.call_signature());
+    help_text.replacen(&usage, &usage.replacen(&sig.name, name, 1), 1)
+}
+
 fn find_decl_with_alias_resolution(engine_state: &EngineState, name: &[u8]) -> Option<DeclId> {
-    let name_str = String::from_utf8_lossy(name);
-    let parts: Vec<&str> = name_str.split_whitespace().collect();
+    let mut name = std::borrow::Cow::Borrowed(name);
+    let mut visited = HashSet::new();
 
-    if parts.is_empty() {
-        return None;
-    }
-
-    if let Some(decl_id) = engine_state.find_decl(name, &[]) {
-        return Some(decl_id);
-    }
-
-    if let Some(first_decl_id) = engine_state.find_decl(parts[0].as_bytes(), &[]) {
-        let first_decl = engine_state.get_decl(first_decl_id);
-
-        // If it's an alias, try to resolve with remaining parts
-        if let Some(alias) = first_decl.as_alias()
-            && let nu_protocol::ast::Expression {
-                expr: nu_protocol::ast::Expr::Call(call),
-                ..
-            } = &alias.wrapped_call
-        {
-            let aliased_decl = engine_state.get_decl(call.decl_id);
-            let aliased_name = aliased_decl.name();
-
-            // If we have more parts, try to find "aliased_name + remaining parts"
-            if parts.len() > 1 {
-                let full_name = format!("{} {}", aliased_name, parts[1..].join(" "));
-                return find_decl_with_alias_resolution(engine_state, full_name.as_bytes());
-            } else {
-                // Just the alias, return the aliased command
-                return Some(call.decl_id);
-            }
+    loop {
+        if let Some(decl_id) = engine_state.find_decl(&name, &[]) {
+            return Some(decl_id);
         }
-    }
 
-    None
+        let text = String::from_utf8_lossy(&name);
+        let mut parts = text.split_whitespace();
+        let first = engine_state.find_decl(parts.next()?.as_bytes(), &[])?;
+        // A shadowing alias can keep adding words, e.g. `alias str = str trim`.
+        // Track the declaration, since the expanded name may never repeat.
+        if !visited.insert(first) {
+            return None;
+        }
+
+        let alias = engine_state.get_decl(first).as_alias()?;
+        let nu_protocol::ast::Expr::Call(call) = &alias.wrapped_call.expr else {
+            return None;
+        };
+        let remaining = parts.collect::<Vec<_>>();
+        if remaining.is_empty() {
+            return Some(call.decl_id);
+        }
+        let target = engine_state.get_decl(call.decl_id).name();
+        name = std::borrow::Cow::Owned(format!("{target} {}", remaining.join(" ")).into_bytes());
+    }
 }
 
 fn build_help_commands(engine_state: &EngineState, span: Span) -> PipelineData {

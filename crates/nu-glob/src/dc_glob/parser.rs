@@ -308,7 +308,9 @@ fn node_character_class<'a, 'b>((mut string, out): NodeInput<'a, 'b>) -> NodeRes
                 return Err((original_string, out));
             };
             string = next_string;
-            let ch_class = if string.first() == Some(&b'-') {
+            // A '-' right before the closing ']' is a literal member, not a range.
+            let ch_class = if string.first() == Some(&b'-') && !matches!(string.get(1), Some(&b']'))
+            {
                 // This is a range, due to the - char
                 string = &string[1..];
                 let Some((end_char, next_string)) = get_utf8_char(string) else {

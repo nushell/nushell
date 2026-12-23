@@ -325,6 +325,19 @@ metadata = { repo = "https://example.com", keywords = ["alpha", "beta"] }
 }
 
 #[test]
+fn save_leaves_out_null_fields_of_opened_toml(playground: Playground) -> Result {
+    playground.file("sample.toml", "# kept\na = 1\nb = 2\n")?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("open sample.toml | update b null | insert c null | save -f out.toml")?;
+
+    let actual = fs::read_to_string(playground.path().join("out.toml"))?;
+    assert_eq!(actual, "# kept\na = 1\n");
+    Ok(())
+}
+
+#[test]
 fn save_preserves_toml_array_of_tables_comments(playground: Playground) -> Result {
     playground.file(
         "sample.toml",

@@ -1,4 +1,4 @@
-use crate::repl::tests::run_test_contains;
+use crate::repl::tests::{run_test, run_test_contains};
 
 const TEST_SCRIPT: &str = r#"
     def test1 [] {
@@ -34,4 +34,12 @@ fn test_three_level_alias() {
     let input = format!("{TEST_SCRIPT}\n t3a");
     let expected = "This is test 3";
     run_test_contains(&input, expected).unwrap();
+}
+
+/// An alias that reads `$in` works when it is used again inside its own arguments, even when
+/// it was defined in the same source (#7562).
+#[test]
+fn alias_with_in_nested_in_its_own_arguments() {
+    let input = r#"alias e = if ($in == 1) { "one" }; 2 | e else { 1 | e }"#;
+    run_test(input, "one").unwrap();
 }

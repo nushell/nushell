@@ -76,6 +76,7 @@ mod loop_;
 mod ls;
 mod match_;
 mod math;
+mod matrix;
 mod merge;
 mod merge_deep;
 mod mktemp;

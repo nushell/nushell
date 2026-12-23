@@ -820,7 +820,7 @@ impl EngineState {
     }
 
     /// Flatten the env vars of the active overlays, with each variable in it once (see
-    /// [`merge_env_vars`])
+    /// `merge_env_vars`)
     pub fn render_env_vars(&self) -> HashMap<&str, &Value> {
         let overlays = self
             .env_overlay_names()
@@ -1213,7 +1213,7 @@ impl EngineState {
     /// Resolve the history file path using the already-resolved config dirs.
     ///
     /// Returns `None` when history is disabled or the history path is set to
-    /// [`HistoryPath::Disabled`].
+    /// [`HistoryPath::Disabled`](crate::HistoryPath::Disabled).
     pub fn history_path(&self) -> Option<std::path::PathBuf> {
         self.history_config()?
             .file_path(&self.config_dirs.config_home)

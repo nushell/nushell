@@ -489,9 +489,14 @@ impl Expression {
             | Expr::Closure(block_id)
             | Expr::RowCondition(block_id)
             | Expr::Subexpression(block_id) => {
-                if block_id.get() < working_set.permanent_state.num_blocks() {
-                    // For aliased blocks, duplicate to avoid panics
-                    // TODO: consider making them mutable in the future
+                // An alias's expansions all share its blocks, even when the alias was defined in
+                // this working set, so changing one in place would bind `$in` for every other
+                // expansion (#7562). Blocks that may be shared are duplicated instead.
+                if block_id.get()
+                    < working_set
+                        .alias_blocks_end
+                        .max(working_set.permanent_state.num_blocks())
+                {
                     let mut block = Block::clone(working_set.get_block(*block_id));
                     block.replace_in_variable(working_set, new_var_id);
                     *block_id = working_set.add_block(Arc::new(block));

@@ -1096,6 +1096,23 @@ fn menu_dropdown_item_submits_record() -> Result {
 }
 
 #[test]
+fn menu_dropdown_border_clicks_are_ignored() -> Result {
+    let action: String = test().run(
+        r#"tui menu [{name: "&File", items: ["&Open" "&Quit"]}] | tui table | tui debug --keys "alt+f,click:0,1" | get action"#,
+    )?;
+    assert_eq!(action, "render");
+    let action: String = test().run(
+        r#"tui menu [{name: "&File", items: ["&Open" "&Quit"]}] | tui table | tui debug --keys "alt+f,click:0,4,q" | get action"#,
+    )?;
+    assert_eq!(action, "quit");
+    let selected: String = test().run(
+        r#"tui menu [{name: "&File", items: ["&Open" "&Quit"]}] | tui table | tui debug --keys "alt+f,click:2,3" | get selected.item"#,
+    )?;
+    assert_eq!(selected, "Quit");
+    Ok(())
+}
+
+#[test]
 fn menu_action_is_a_hook() -> Result {
     let rows: i64 = test().run(
         r#"
