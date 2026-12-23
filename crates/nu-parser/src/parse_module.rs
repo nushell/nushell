@@ -1246,20 +1246,14 @@ pub fn parse_module(
             return (pipeline, None);
         }
 
-        if let Some(module_id) = parse_module_file_or_dir(
+        // Reports its own error when it returns `None`.
+        let module_id = parse_module_file_or_dir(
             working_set,
             module_name_or_path.as_bytes(),
             module_name_or_path_span,
             None,
-        ) {
-            return (pipeline, Some(module_id));
-        } else {
-            working_set.error(ParseError::ModuleNotFound(
-                module_name_or_path_span,
-                module_name_or_path,
-            ));
-            return (pipeline, None);
-        }
+        );
+        return (pipeline, module_id);
     }
 
     if spans.len() < split_id + 2 {
@@ -1542,10 +1536,7 @@ pub fn parse_use(
             module_id,
         )
     } else {
-        working_set.error(ParseError::ModuleNotFound(
-            import_pattern.head.span,
-            String::from_utf8_lossy(&import_pattern.head.name).to_string(),
-        ));
+        // `parse_module_file_or_dir` already reported the error.
         return (
             Pipeline::from_vec(vec![Expression::new(
                 working_set,

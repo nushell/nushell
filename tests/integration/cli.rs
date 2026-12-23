@@ -1,4 +1,5 @@
 use assert_cmd::cargo_bin;
+use nu_test_support::prelude::*;
 use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -609,6 +610,39 @@ fn ide_check_missing_file_reports_error() -> TestResult {
     assert!(stderr.contains("Could not read file"));
     assert!(stderr.contains("File not found"));
     assert!(stderr.contains("does not exist"));
+
+    Ok(())
+}
+
+/// A module that can't be loaded is reported once, by the error that says why.
+#[test]
+fn ide_check_reports_module_error_once(playground: Playground) -> TestResult {
+    playground.dir("no_mod_nu")?;
+
+    for (script, message) in [
+        ("use missing/module", "Module not found."),
+        ("module missing/module", "Module not found."),
+        ("use no_mod_nu", "Missing mod.nu file."),
+        ("use script.nu", "Circular import."),
+    ] {
+        playground.file("script.nu", script)?;
+        let output = Command::new(cargo_bin!())
+            .current_dir(playground.path())
+            .args(["--no-config-file", "--no-std-lib", "--ide-check", "5"])
+            .arg("script.nu")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let errors: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.contains(r#""severity":"Error""#))
+            .collect();
+
+        assert_eq!(errors.len(), 1, "`{script}` reported: {errors:?}");
+        assert!(
+            errors[0].contains(message),
+            "`{script}` reported: {errors:?}"
+        );
+    }
 
     Ok(())
 }
