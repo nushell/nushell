@@ -138,7 +138,8 @@ fn renamed_columns_are_offered_under_their_new_names(#[case] line: &str, #[case]
 /// Columns that a command only has with a flag, or that are those of the machine, are read from
 /// what the command gives.
 #[rstest]
-#[case::with_a_flag("ls --long | get ⌶", &["mode", "name"])]
+// `readonly` is a column of `ls --long` everywhere; `mode` is one on Unix only.
+#[case::with_a_flag("ls --long | get ⌶", &["readonly", "name"])]
 #[case::of_the_machine("sys host | get ⌶", &["hostname"])]
 fn columns_are_read_from_what_a_command_gives(#[case] line: &str, #[case] columns: &[&str]) {
     shell().at(line).includes(columns);
