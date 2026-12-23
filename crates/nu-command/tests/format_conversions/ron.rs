@@ -250,3 +250,56 @@ fn ron_content_type() -> Result {
 
     test().run(code).expect_value_eq("application/x-ron")
 }
+
+#[test]
+fn ron_preserves_integral_float() -> Result {
+    test()
+        .run("'2.0' | from ron | describe")
+        .expect_value_eq("float")
+}
+
+#[test]
+fn ron_preserves_large_integer() -> Result {
+    let code = "
+        '9007199254740993'
+        | from ron
+        | $in == 9007199254740993
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn ron_preserves_large_float() -> Result {
+    test()
+        .run("'1e20' | from ron | describe")
+        .expect_value_eq("float")
+}
+
+#[test]
+fn ron_rejects_unsigned_integer_overflow() -> Result {
+    let code = "'18446744073709551615' | from ron";
+
+    assert!(test().run::<Value>(code).is_err());
+    Ok(())
+}
+
+#[test]
+fn ron_preserves_large_numeric_map_key() -> Result {
+    let code = r#"
+        '{9007199254740993: "hello"}'
+        | from ron
+        | get "9007199254740993"
+        | $in == "hello"
+    "#;
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn ron_rejects_duplicate_record_keys() -> Result {
+    let code = r#"'{"1": "a", 1: "b"}' | from ron"#;
+
+    assert!(test().run::<Value>(code).is_err());
+    Ok(())
+}

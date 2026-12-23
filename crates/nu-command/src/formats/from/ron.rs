@@ -61,14 +61,23 @@ fn convert_ron_to_value(value: &RonValue, span: Span) -> Result<Value, ShellErro
     match value {
         RonValue::Bool(b) => Ok(Value::bool(*b, span)),
         RonValue::Char(c) => Ok(Value::string(c.to_string(), span)),
-        RonValue::Number(n) => {
-            let num = n.into_f64();
-            if num.fract() == 0.0 {
-                Ok(Value::int(num as i64, span))
-            } else {
-                Ok(Value::float(num, span))
+        RonValue::Number(n) => match *n {
+            ron::Number::F32(f) => Ok(Value::float(f64::from(f.get()), span)),
+            ron::Number::F64(f) => Ok(Value::float(f.get(), span)),
+            ron::Number::I64(i) => Ok(Value::int(i, span)),
+            ron::Number::U64(u) => {
+                i64::try_from(u)
+                    .map(|i| Value::int(i, span))
+                    .map_err(|_| ShellError::CantConvert {
+                        to_type: "int".into(),
+                        from_type: "u64".into(),
+                        span,
+                        help: Some(format!("{u} is larger than the largest int")),
+                    })
             }
-        }
+            // I8 through U32 fit in an f64 exactly
+            other => Ok(Value::int(other.into_f64() as i64, span)),
+        },
         RonValue::String(s) => Ok(Value::string(s.clone(), span)),
         RonValue::Option(opt) => match opt {
             Some(v) => convert_ron_to_value(v, span),
@@ -83,30 +92,35 @@ fn convert_ron_to_value(value: &RonValue, span: Span) -> Result<Value, ShellErro
             Ok(Value::list(v, span))
         }
         RonValue::Map(map) => {
-            let record_fields: Result<Record, ShellError> = map
-                .iter()
-                .map(|(k, v)| {
-                    let key_str: Result<String, ShellError> = match k {
-                        RonValue::String(s) => Ok(s.clone()),
-                        RonValue::Char(c) => Ok(c.to_string()),
-                        RonValue::Number(i) => Ok(i.into_f64().to_string()),
-                        RonValue::Bool(b) => Ok(b.to_string()),
-                        _ => Err(ShellError::InvalidValue {
+            let mut record = Record::new();
+
+            for (k, v) in map.iter() {
+                let key = match k {
+                    RonValue::String(s) => s.clone(),
+                    RonValue::Char(c) => c.to_string(),
+                    RonValue::Number(_) => convert_ron_to_value(k, span)?.coerce_into_string()?,
+                    RonValue::Bool(b) => b.to_string(),
+                    _ => {
+                        return Err(ShellError::InvalidValue {
                             valid: "key".into(),
                             actual: format!("{:?}", k),
                             span,
-                        }),
-                    };
-                    match key_str {
-                        Ok(o) => Ok((o, convert_ron_to_value(v, span)?)),
-                        Err(e) => Err(e),
+                        });
                     }
-                })
-                .collect();
-            match record_fields {
-                Ok(r) => Ok(Value::record(r, span)),
-                Err(e) => Err(e),
+                };
+
+                if record.contains(&key) {
+                    return Err(ShellError::InvalidValue {
+                        valid: "unique record key".into(),
+                        actual: key,
+                        span,
+                    });
+                }
+
+                record.push(key, convert_ron_to_value(v, span)?);
             }
+
+            Ok(Value::record(record, span))
         }
         RonValue::Unit => Ok(Value::nothing(span)),
     }
