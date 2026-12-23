@@ -173,34 +173,37 @@ impl ForegroundChild {
         let uses_dedicated_process_group = interactive || background;
 
         if uses_dedicated_process_group {
-            let existing_pgrp = pipeline_state.pgrp();
+            let mut inner = pipeline_state
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Count the child before it's spawned, so the group can't be given up meanwhile.
+            inner.count += 1;
+            let existing_pgrp = inner.pgrp;
+
+            // The first child creates the process group. Keep the lock until it exists, otherwise
+            // externals spawned at the same time, as in `par-each`, each create their own group and
+            // Ctrl+C only reaches one of them. Later children join the group without waiting.
+            let creating_group = (existing_pgrp == 0).then_some(inner);
+
             child_pgroup::prepare_command(&mut command, existing_pgrp, background);
-            command
-                .spawn()
-                .map(|child| {
-                    child_pgroup::set(&child, existing_pgrp, background);
+            let child = command.spawn();
 
-                    let mut inner = pipeline_state
-                        .inner
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    inner.count += 1;
-                    if inner.pgrp == 0 {
-                        inner.pgrp = child.id();
-                    }
-                    drop(inner);
+            if let Ok(child) = &child {
+                child_pgroup::set(child, existing_pgrp, background);
+                if let Some(mut inner) = creating_group {
+                    inner.pgrp = child.id();
+                }
+            } else {
+                drop(creating_group);
+                pipeline_state.release(interactive);
+            }
 
-                    Self {
-                        inner: child,
-                        pipeline_state: Some(pipeline_state.clone()),
-                        interactive,
-                    }
-                })
-                .inspect_err(|_e| {
-                    if interactive && existing_pgrp == 0 {
-                        child_pgroup::reset();
-                    }
-                })
+            child.map(|child| Self {
+                inner: child,
+                pipeline_state: Some(pipeline_state.clone()),
+                interactive,
+            })
         } else {
             command.spawn().map(|child| Self {
                 inner: child,
@@ -547,5 +550,63 @@ mod child_pgroup {
                 "ERROR: reset foreground id failed, tcsetpgrp result: {e:?}"
             );
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use nix::unistd::getpgid;
+    use std::{process::Stdio, sync::Barrier, thread};
+
+    /// `par-each` starts externals from several threads at once. Ctrl+C has to reach all of them.
+    #[test]
+    fn children_spawned_at_the_same_time_share_a_group() {
+        const CHILDREN: usize = 8;
+        let state = Arc::new(ForegroundState::new());
+        let start = Barrier::new(CHILDREN);
+
+        let mut children: Vec<_> = thread::scope(|scope| {
+            let threads: Vec<_> = (0..CHILDREN)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut command = Command::new("cat");
+                        command.stdin(Stdio::piped()).stdout(Stdio::null());
+                        start.wait();
+                        ForegroundChild::spawn(command, false, true, &state)
+                            .expect("cat should start")
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().expect("spawning should not panic"))
+                .collect()
+        });
+
+        let group = state.pgrp();
+        let groups: Vec<_> = children
+            .iter()
+            .map(|child| getpgid(Some(Pid::from_raw(child.pid() as i32))))
+            .collect();
+        for child in &mut children {
+            drop(child.as_mut().stdin.take());
+            let _ = child.wait();
+        }
+
+        assert_ne!(group, 0);
+        assert_eq!(groups, vec![Ok(Pid::from_raw(group as i32)); CHILDREN]);
+
+        drop(children);
+        assert_eq!(state.pgrp(), 0);
+    }
+
+    #[test]
+    fn failed_spawn_leaves_the_state_idle() {
+        let state = Arc::new(ForegroundState::new());
+        let command = Command::new("this-command-does-not-exist");
+        assert!(ForegroundChild::spawn(command, false, true, &state).is_err());
+        assert_eq!(state.pgrp(), 0);
+        state.wait();
     }
 }
