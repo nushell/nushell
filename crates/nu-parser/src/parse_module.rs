@@ -822,6 +822,7 @@ fn parse_module_file(
             working_set.error(e);
             return None;
         }
+        working_set.record_file_import_span(new_span);
 
         // These bindings say where to find files, not what names mean (#11801).
         let dirs_vars = [crate::parse_source::LIB_DIRS_VAR, "NU_PLUGIN_DIRS"]

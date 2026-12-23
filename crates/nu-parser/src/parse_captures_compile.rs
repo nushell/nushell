@@ -772,6 +772,7 @@ fn block_source_matches_disk(working_set: &StateWorkingSet, block: &Block) -> bo
     working_set
         .files()
         .filter(|file| file.covered_span == span)
+        .filter(|file| !working_set.skips_file(file.name.as_ref().as_ref()))
         .all(|file| match std::fs::read(file.name.as_ref()) {
             Ok(contents) => contents == *file.content,
             // Virtual files and already-removed files aren't on disk to compare; leave those to

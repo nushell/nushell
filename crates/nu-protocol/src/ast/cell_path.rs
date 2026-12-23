@@ -365,7 +365,7 @@ impl CellPath {
         }
     }
 
-    /// Like [`fallback_span`] but allows chaining.
+    /// Like [`fallback_span`](Self::fallback_span) but allows chaining.
     ///
     /// This method is often used in parsing of data formats and therefore is constructed newly
     /// where chaining is more ergonomic.

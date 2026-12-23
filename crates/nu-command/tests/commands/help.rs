@@ -1080,3 +1080,19 @@ fn table_still_shows_relative_dates() -> Result {
     assert_contains_not("2025", &outcome);
     Ok(())
 }
+
+#[rstest]
+#[case::same_name(r#"alias open = open --raw; help commands "open foo""#)]
+#[case::growing_name(r#"alias str = str trim; help commands "str foo""#)]
+fn help_commands_alias_resolution_terminates(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(err, ShellError::CommandNotFound { .. }));
+    Ok(())
+}
+
+#[test]
+fn help_commands_resolves_alias_subcommand() -> Result {
+    let text: String = test().run(r#"alias st = str; help commands "st trim" | ansi strip"#)?;
+    assert_contains("st trim", &text);
+    Ok(())
+}
