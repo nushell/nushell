@@ -760,12 +760,7 @@ fn non_executable_shebang_interpreter_error(
 #[nu_test_support::test]
 #[deps(NU)]
 fn interrupt_ends_waiting_for_a_pipe_left_open(#[case] reader: &str) -> Result {
-    let redirect = if reader.starts_with("out+err") {
-        ""
-    } else {
-        "2> /dev/null"
-    };
-    let code = format!("^sh -c 'sleep 15 {redirect} & kill -INT $PPID' {reader}");
+    let code = format!("^sh -c 'sleep 15 2> /dev/null & kill -INT $PPID' {reader}");
 
     let start = nu_utils::time::Instant::now();
     let result: CompleteResult = test()
@@ -774,4 +769,26 @@ fn interrupt_ends_waiting_for_a_pipe_left_open(#[case] reader: &str) -> Result {
     assert_contains("Operation interrupted", result.stderr);
     assert!(start.elapsed() < std::time::Duration::from_secs(12));
     Ok(())
+}
+
+#[test]
+fn command_with_non_breaking_space_gets_hint() -> Result {
+    // A non-breaking space before `select` isn't a separator, so it becomes part of the
+    // command name (#19122).
+    let err = test()
+        .run("[{a: 1}] |\u{a0}select a")
+        .expect_shell_error()?;
+
+    match err {
+        ShellError::ExternalCommand { label, help, .. } => {
+            assert_eq!(label, "Command `\u{a0}select` not found");
+            assert_eq!(
+                help,
+                "The command name contains a non-breaking space (U+00A0). \
+                 Replace it with a normal space: `select`"
+            );
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
 }

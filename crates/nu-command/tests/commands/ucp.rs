@@ -1485,3 +1485,33 @@ fn linking_does_not_change_source_mode(
     assert_eq!(fs::metadata(&source)?.permissions().mode() & 0o777, 0o755);
     Ok(())
 }
+
+#[rstest]
+#[case::dot(".", "cp -r src/. dst")]
+#[case::quoted(".", "cp -r 'src/.' dst")]
+#[case::trailing_separator(".", "cp -r src/./ dst")]
+#[case::parent_of_subdirectory(".", "cp -r src/sub/.. dst")]
+#[case::new_destination(".", "cp -r src/. new; mv new/* new/.hidden dst")]
+#[case::current_directory("src", "cp -r . ../dst")]
+#[case::parent_directory("src/sub", "cp -r .. ../../dst")]
+#[case::ndots("src/sub/deep", "cp -r ... ../../../dst")]
+#[case::quoted_ndots("src/sub/deep", "cp -r '...' ../../../dst")]
+#[nu_test_support::test]
+fn copies_directory_contents_for_source_ending_with_dots(
+    #[case] cwd: &str,
+    #[case] command: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file("src/.hidden", "hidden")?;
+    playground.file("src/sub/a.txt", "a")?;
+    playground.dir("src/sub/deep")?;
+    playground.dir("dst")?;
+
+    let () = test().cwd(playground.path().join(cwd)).run(command)?;
+
+    let dst = playground.path().join("dst");
+    assert_eq!(fs::read_to_string(dst.join(".hidden"))?, "hidden");
+    assert_eq!(fs::read_to_string(dst.join("sub/a.txt"))?, "a");
+    assert_eq!(fs::read_dir(&dst)?.count(), 2);
+    Ok(())
+}

@@ -67,7 +67,8 @@ impl Read for ChildPipeReader {
 
 #[cfg(unix)]
 impl OpenPipeInterrupt {
-    /// The most a pipe can hold by default. The child can't have left more than this behind.
+    /// Linux's default `pipe-max-size`, the most a child without privileges can make a pipe hold.
+    /// The child can't have left more than this behind.
     const MAX_LEFT_IN_PIPE: usize = 1024 * 1024;
 
     /// Wait until `pipe` has data or is closed. Fails if interrupted after the child has exited,
