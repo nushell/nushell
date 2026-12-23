@@ -1,4 +1,5 @@
 mod griddle;
+mod paged_stream;
 mod table;
 
 pub use griddle::Griddle;
