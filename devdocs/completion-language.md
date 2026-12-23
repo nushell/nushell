@@ -376,8 +376,10 @@ hole of any other type ends at the first literal: `[host: string (":" port: int)
 
 Two parts in a row whose boundary nothing marks are an error (`AdjacentParts`): two `text`
 holes, or a `string` a command offers before another, as in `[file: path format: string]`, where
-no character says where the path ends. A literal between them marks it; when they are words of
-their own, they are parameters, `(file: path, format: string)`.
+no character says where the path ends. The parts a `type` spread there begins or ends with
+count, and so do those around a group a word may leave out: `[text (":" int)? text]` is one as
+well. A literal between them marks it; when they are words of their own, they are parameters,
+`(file: path, format: string)`.
 
 ### Lists inside a word
 
@@ -1036,8 +1038,11 @@ reading fits, the errors are those of the reading that knows the flags the call 
 reading's unknown flag. Where a command takes subcommands and no positionals, a word that names
 none is an unknown subcommand, and the words after it are its own. A word where a subcommand goes
 that names none may be an `@expand` alias, which only a run of its provider can read, so such a
-call isn't checked. Nor is what is too big to read, a value of more than 4 096 bytes or a call with
-more readings than [the limits](#constants) let be read: that is left to the program.
+call isn't checked. Nor is what is too big to read, a word of more than 4 096 bytes that a
+sequence (`[ … ]`) reads or a call that takes more work to read than [the limits](#constants) let
+it: that is left to the program. So is a call that fits none of the first 64 forms its groups of
+alternatives make, unless it has a flag that no form declares, which is an error. A value checked
+against a list or a constant is checked at any length.
 
 ### Declaration errors
 
@@ -1093,7 +1098,7 @@ word, or deleting from it, costs a match, not a new scan.
 |---|---|
 | the programs on `PATH` | a `PATH` directory is modified |
 | the entries of a directory (up to 64 directories) | it is modified |
-| what a custom completer returned, for the same line before the word (up to `cache.answers`, 100) | 30 seconds have passed, or `PATH`, the working directory, the set of commands or the config changes |
+| what a custom completer returned, for the same line before the word (up to `cache.answers`, 100) | 30 seconds have passed, or the environment (as for a provider, below), the working directory or the set of commands changes |
 | what a delegated line's `paths` and `commands` closures returned | about 30 seconds |
 | the rows of each provider (`@provider.column`) and of the pipelines value completions read (up to `cache.sources`, 256, and `cache.cells`, 250 000) | its `@refresh` says, or as below |
 
@@ -1240,7 +1245,7 @@ What completion keeps is bounded:
 | Built-in lists | hosts (30 s), processes (2 s), users and groups (5 min) | the list |
 | Examples index | 1, rebuilt when commands change | the examples of every command, `@example`s included |
 | History usage index | 1 | how often and how lately each command, argument and directory was used |
-| Background threads | up to 4 that run providers, each ending once idle for a minute, plus one each for completion, the status line preview and history hints | a 32 MiB stack each, reserved address space of which only the pages used are resident |
+| Background threads | up to 4 that run providers, each ending once idle for a minute, plus one each for completion, the status line preview, history hints and, where there are modules to load on demand, two for them | a 32 MiB stack each, reserved address space of which only the pages used are resident |
 
 Each extern is kept once: the command it declares and the call that declared it share one copy
 of its declaration.
@@ -1312,25 +1317,20 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 
 | Limit | Value | Constant |
 |---|---|---|
-| Highlighting work per call | 20 000 chart items | `nu_completion::highlight::BUDGET` |
+| Work of reading a call, to highlight or check it / to answer for it | 20 000 / 200 000 chart items and grammar symbols, all parses and grammars of the call together | `earley::Reader::REPAINT` / `ANSWER` |
 | Foreground wait, editor / script | 100 ms / 10 s | `tables::FOREGROUND`, `tables::RUN_LIMIT` |
 | Longest provider run | 10 s | `tables::RUN_LIMIT` |
 | TTL of untraced, external and failed sources | `cache.untraced` (2 s) | `CompletionCacheConfig::untraced` |
 | Provider workers | 4 (32 MiB stack), ending after a minute idle | `host::EVAL_WORKERS`, `completions::EVALUATION_STACK_SIZE`, `host::IDLE` |
-| Kept sources / cells | `cache.sources` / `cache.cells` (256 / 250 000, LRU) | `TableCache::set_limits`, defaults `refresh::CAPACITY`, `refresh::CELLS` |
-| Traced file reads per run | 64 | `refresh::TRACED_READS` |
-| Entries of a watched directory | 2 048 | `refresh::DIRECTORY_ENTRIES` |
+| Kept sources / cells | `cache.sources` / `cache.cells` (256 / 250 000, LRU) | `TableCache::set_limits`, defaults `refresh::shelf::CAPACITY`, `CELLS` |
+| Traced file reads per run | 64 | `refresh::reads::TRACED_READS` |
+| Entries of a watched directory | 2 048 | `refresh::reads::DIRECTORY_ENTRIES` |
 | Streamed updates per editor request | 4, 50 ms slices | `completer::STREAMED`, `STREAM_SLICE` |
 | Rows / values of a kept source | 2 000 / 100 000 | `data::ROWS`, `data::CELLS` |
 | Rows / cells of a table in `nu-completion` | 4 096 / 100 000 | `table::MAX_ROWS`, `table::MAX_CELLS` |
 | Spreads followed / spliced elements | 4 096 / 4 096 | `Spreads::BUDGET`, `call_view::MAX_SPLICED_ELEMENTS` |
 | Readings of mixed groups / per parse | 64 / 32 | `call_view::BODY_VARIANTS`, `earley::MAX_READINGS` |
-| Chart items / input length | 200 000 / 4 096 bytes of a word or words of a call | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
+| Input length | 4 096 bytes of a word or words of a call | `earley::MAX_INPUT` |
 | Delegation depth | 8 | `router::MAX_DEPTH` |
 | Custom answers / directory listings | `cache.answers` (100) / 64 | `CompletionCacheConfig::answers`, `cache::LISTINGS` |
 | A module read for its commands / waited for | 4 MiB / 5 s | `on_demand::MAX_MODULE`, `on_demand::PATIENCE` |
-
-### Known engine gaps
-
-- Nested `Lexeme::Seq` sub-charts and `Compiled::for_words` construction are not charged to
-  `highlight::BUDGET`.
