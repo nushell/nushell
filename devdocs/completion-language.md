@@ -1189,6 +1189,12 @@ use std/completions
 completions fetch git docker vscode
 ```
 
+`generate completions` is not built in any longer. It wrote modules like these from carapace's
+JSON, fish and zsh scripts, man pages and `--help` text, formats that change with the tools that
+write them, so it lives in nu_scripts now, as
+`custom-completions/auto-generate/generator`: `use custom-completions/auto-generate/generator *`
+gives it back, with the same name and flags.
+
 `debug complete` loads the modules of the line it completes, as the prompt would, and reads the
 directories itself where no prompt has, as in a script.
 
@@ -1319,7 +1325,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | Rows / cells of a table in `nu-completion` | 4 096 / 100 000 | `table::MAX_ROWS`, `table::MAX_CELLS` |
 | Spreads followed / spliced elements | 4 096 / 4 096 | `Spreads::BUDGET`, `call_view::MAX_SPLICED_ELEMENTS` |
 | Readings of mixed groups / per parse | 64 / 32 | `call_view::BODY_VARIANTS`, `earley::MAX_READINGS` |
-| Chart items / input length | 200 000 / 4 096 | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
+| Chart items / input length | 200 000 / 4 096 bytes of a word or words of a call | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
 | Delegation depth | 8 | `router::MAX_DEPTH` |
 | Custom answers / directory listings | `cache.answers` (100) / 64 | `CompletionCacheConfig::answers`, `cache::LISTINGS` |
 | A module read for its commands / waited for | 4 MiB / 5 s | `on_demand::MAX_MODULE`, `on_demand::PATIENCE` |
