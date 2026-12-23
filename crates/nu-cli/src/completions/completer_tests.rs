@@ -363,7 +363,11 @@ fn an_answer_is_kept_while_the_shell_is_as_it_was() {
         ),
         (
             "the directory",
-            |_, s| s.add_env_var("PWD".into(), Value::test_string("/")),
+            // A directory that is absolute everywhere: `/` is not on Windows.
+            |_, s| {
+                let dir = std::env::temp_dir();
+                s.add_env_var("PWD".into(), Value::test_string(dir.to_string_lossy()))
+            },
             "new",
         ),
         (
