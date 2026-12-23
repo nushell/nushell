@@ -1,6 +1,6 @@
 use crate::{
-    DeclId, ExternDecl, ModuleId, OverlayId, RoutePart, Span, TypeAliasId, VarId, ast::Call,
-    engine::Command,
+    DeclId, ExternDecl, ModuleId, OverlayId, RouteAlias, RoutePart, Span, Spanned, TypeAliasId,
+    VarId, ast::Call, engine::Command,
 };
 use rustc_hash::FxBuildHasher;
 use std::{
@@ -336,9 +336,27 @@ pub enum Pending {
     Type(TypeAliasId),
     /// An `extern` statement: the extern it declares, and the reading it is, as written.
     Extern(DeclId, Arc<ExternDecl>),
-    /// A call of an extern, which `extern --strict` checks: the call, and the externs of its
-    /// command that were in sight where it was written.
-    Call(Box<Call>, Vec<DeclId>),
+    /// A call of an extern, which `extern --strict` checks.
+    Call(Box<PendingCall>),
+}
+
+/// A call of an extern to be checked in a block around the one it is written in. What it names
+/// is what it named there.
+#[derive(Debug, Clone)]
+pub struct PendingCall {
+    pub call: Call,
+    /// The words that name its command.
+    pub command: Vec<Spanned<String>>,
+    pub names: NamesInSight,
+}
+
+/// What the commands that a call names mean where it is written, by name.
+#[derive(Debug, Clone, Default)]
+pub struct NamesInSight {
+    /// The externs of a command.
+    pub externs: HashMap<String, Vec<DeclId>>,
+    /// The aliases that name subcommands of a command.
+    pub aliases: HashMap<String, Vec<RouteAlias>>,
 }
 
 /// What a statement declares, known by its id before the statement is parsed.

@@ -1687,7 +1687,8 @@ impl<'a> StateWorkingSet<'a> {
 
     /// All visible `KnownExternal` declarations in the active overlays whose family head is
     /// `head` (respecting `hide`, `overlay hide`, `use ... as`, and shadowing by a `def`, which
-    /// [`Self::find_decl`] resolves).
+    /// [`Self::find_decl`] resolves), and those that the blocks being parsed have still to
+    /// declare, which are no `KnownExternal`s yet.
     pub fn extern_family<'s>(&'s self, head: &[u8]) -> Vec<(&'s [u8], DeclId)> {
         let mut removed_overlays = Vec::new();
         let mut seen: HashSet<&[u8]> = HashSet::new();
@@ -1723,12 +1724,22 @@ impl<'a> StateWorkingSet<'a> {
         {
             visit(overlay_frame);
         }
+        for (declared, _) in self.delta.scope.iter().flat_map(|frame| &frame.unread) {
+            if let Declared::Extern(decl_id) = *declared
+                && let name = self.get_decl(decl_id).name().as_bytes()
+                && name.split(|b| *b == b' ').next() == Some(head)
+                && self.find_decl(name) == Some(decl_id)
+                && found.insert(decl_id)
+            {
+                out.push((name, decl_id));
+            }
+        }
 
         out.sort_unstable();
         out
     }
 
-    /// Whether any visible extern owns command family `head`.
+    /// Whether command family `head` has any extern, visible or still to be declared.
     pub fn has_extern_family(&self, head: &[u8]) -> bool {
         !self.extern_family(head).is_empty()
     }
@@ -2566,6 +2577,24 @@ mod tests {
         assert_eq!(working_set.extern_family(b"find").len(), 1);
         assert_eq!(working_set.extern_family(b"main"), []);
         assert_eq!(working_set.extern_family(b"ps").len(), 1);
+    }
+
+    /// An extern that the block being parsed declares further on is in its family already, until
+    /// what declares it turns out to declare none.
+    #[test]
+    fn an_extern_still_to_be_declared_is_in_its_family() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_predecl(Signature::new("git log").predeclare());
+        let log = working_set.find_decl(b"git log").unwrap();
+        let statement = Span::new(0, 1);
+        working_set.expect(Declared::Extern(log), statement);
+
+        let name: &[u8] = b"git log";
+        assert_eq!(working_set.extern_family(b"git"), [(name, log)]);
+        assert_eq!(working_set.extern_family(b"log"), []);
+        working_set.finish_statement(statement);
+        assert_eq!(working_set.extern_family(b"git"), []);
     }
 
     #[test]
