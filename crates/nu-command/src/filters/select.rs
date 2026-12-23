@@ -283,47 +283,45 @@ fn select(
         input
     };
 
+    let column_names: Vec<String> = columns.iter().map(CellPath::to_column_name).collect();
+
     match input {
         PipelineData::Value(v, metadata, ..) => {
             let span = v.span();
             match v {
                 Value::List {
                     vals: input_vals, ..
-                } => {
-                    let column_names: Vec<String> =
-                        columns.iter().map(|path| path.to_column_name()).collect();
-                    Ok(input_vals
-                        .into_iter()
-                        .map(move |input_val| {
-                            if !columns.is_empty() {
-                                let mut record = Record::with_capacity(columns.len());
-                                for (path, name) in columns.iter().zip(&column_names) {
-                                    match input_val.follow_cell_path(&path.members) {
-                                        Ok(fetcher) => {
-                                            record.push(name.clone(), fetcher.into_owned());
-                                        }
-                                        Err(e) => return Value::error(e, call_span),
+                } => Ok(input_vals
+                    .into_iter()
+                    .map(move |input_val| {
+                        if !columns.is_empty() {
+                            let mut record = Record::with_capacity(columns.len());
+                            for (path, name) in columns.iter().zip(&column_names) {
+                                match input_val.follow_cell_path(&path.members) {
+                                    Ok(fetcher) => {
+                                        record.push(name.clone(), fetcher.into_owned());
                                     }
+                                    Err(e) => return Value::error(e, call_span),
                                 }
-
-                                Value::record(record, span)
-                            } else {
-                                input_val.clone()
                             }
-                        })
-                        .into_pipeline_data_with_metadata(
-                            call_span,
-                            engine_state.signals().clone(),
-                            metadata,
-                        ))
-                }
+
+                            Value::record(record, span)
+                        } else {
+                            input_val.clone()
+                        }
+                    })
+                    .into_pipeline_data_with_metadata(
+                        call_span,
+                        engine_state.signals().clone(),
+                        metadata,
+                    )),
                 _ => {
                     if !columns.is_empty() {
                         let mut record = Record::with_capacity(columns.len());
 
-                        for cell_path in columns {
+                        for (cell_path, name) in columns.into_iter().zip(column_names) {
                             let result = v.follow_cell_path(&cell_path.members)?;
-                            record.push(cell_path.to_column_name(), result.into_owned());
+                            record.push(name, result.into_owned());
                         }
 
                         Ok(Value::record(record, call_span)
@@ -334,32 +332,24 @@ fn select(
                 }
             }
         }
-        PipelineData::ListStream(stream, metadata, ..) => {
-            let column_names: Vec<String> =
-                columns.iter().map(|path| path.to_column_name()).collect();
-            Ok(stream
-                .map(move |x| {
-                    if !columns.is_empty() {
-                        let mut record = Record::with_capacity(columns.len());
-                        for (path, name) in columns.iter().zip(&column_names) {
-                            match x.follow_cell_path(&path.members) {
-                                Ok(value) => {
-                                    record.push(name.clone(), value.into_owned());
-                                }
-                                Err(e) => return Value::error(e, call_span),
+        PipelineData::ListStream(stream, metadata, ..) => Ok(stream
+            .map(move |x| {
+                if !columns.is_empty() {
+                    let mut record = Record::with_capacity(columns.len());
+                    for (path, name) in columns.iter().zip(&column_names) {
+                        match x.follow_cell_path(&path.members) {
+                            Ok(value) => {
+                                record.push(name.clone(), value.into_owned());
                             }
+                            Err(e) => return Value::error(e, call_span),
                         }
-                        Value::record(record, call_span)
-                    } else {
-                        x
                     }
-                })
-                .into_pipeline_data_with_metadata(
-                    call_span,
-                    engine_state.signals().clone(),
-                    metadata,
-                ))
-        }
+                    Value::record(record, call_span)
+                } else {
+                    x
+                }
+            })
+            .into_pipeline_data_with_metadata(call_span, engine_state.signals().clone(), metadata)),
         _ => Ok(PipelineData::empty()),
     }
 }
