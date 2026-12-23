@@ -7,7 +7,7 @@ use nu_protocol::{
     CompareTypes, DeclId, ENV_VARIABLE_ID, Flag, IntoPipelineData, IntoSpanned, LabeledError,
     ListStream, OutDest, PipelineData, PipelineExecutionData, PositionalArg, Range, Record, RegId,
     ShellError, Signals, Signature, Span, Spanned, Type, Value, VarId,
-    ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator},
+    ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     combined_type_string,
     debugger::{DebugContext, WithDebug, WithoutDebug},
     engine::{
@@ -1697,22 +1697,27 @@ fn update_var_binary_op(
     let VarBinaryOp {
         var_id,
         var_span,
+        ref path,
         ref op,
     } = *update;
     let rhs = ctx.collect_reg(rhs, op.span)?;
 
+    // The type of a field is unknown if the type of the variable doesn't mention it
     let expected_ty = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS
         .get()
-        .then(|| &ctx.engine_state.get_var(var_id).ty);
+        .then(|| ctx.engine_state.get_var(var_id).ty.follow_cell_path(path))
+        .flatten();
 
     // Adding items that fit the type of the variable can't make its value stop fitting, unless the
     // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
     // Otherwise the check below reports the error.
     let rhs = if expected_ty
+        .as_deref()
         .is_none_or(|ty| !matches!(ty, Type::OneOf(_)) && rhs.is_assignable_to(ty))
         && let Some(var) = ctx.stack.get_var_mut(var_id)
+        && let Some(lhs) = existing_value_mut(var, path)
     {
-        match append_in_place(var, &op.item, rhs, span) {
+        match append_in_place(lhs, &op.item, rhs, span) {
             Ok(()) => return Ok(InstructionResult::Continue),
             Err(rhs) => rhs,
         }
@@ -1720,7 +1725,10 @@ fn update_var_binary_op(
         rhs
     };
 
-    let lhs = get_var(ctx, var_id, var_span)?;
+    let mut lhs = get_var(ctx, var_id, var_span)?;
+    if !path.is_empty() {
+        lhs = lhs.follow_cell_path(path)?.into_owned();
+    }
     if let Value::Error { error, .. } = lhs {
         return Err(*error);
     }
@@ -1730,9 +1738,14 @@ fn update_var_binary_op(
     let mut value =
         eval_binary_op(ctx.engine_state, &lhs, &op.item, &rhs, op.span)?.with_span(span);
     if let Some(ty) = expected_ty {
-        value = check_assignment_type(value, ty, op.span)?;
+        value = check_assignment_type(value, &ty, op.span)?;
     }
-    ctx.stack.add_var(var_id, value);
+    if path.is_empty() {
+        ctx.stack.add_var(var_id, value);
+    } else {
+        ctx.stack
+            .upsert_var_cell_path(var_id, path, value, op.span)?;
+    }
 
     Ok(InstructionResult::Continue)
 }
@@ -1745,6 +1758,24 @@ fn is_unshared(value: &Value) -> bool {
         Value::String { .. } => true,
         _ => false,
     }
+}
+
+/// The value at `path`, if every part of the path exists and leads to exactly one value. A column
+/// of a table, for example, has many.
+fn existing_value_mut<'a>(value: &'a mut Value, path: &[PathMember]) -> Option<&'a mut Value> {
+    path.iter()
+        .try_fold(value, |value, member| match (value, member) {
+            (
+                Value::Record { val, .. },
+                PathMember::String {
+                    val: name, casing, ..
+                },
+            ) => val.to_mut().cased_mut(*casing).get_mut(name),
+            (Value::List { vals, .. }, PathMember::Int { val: index, .. }) => {
+                vals.to_mut().get_mut(*index)
+            }
+            _ => None,
+        })
 }
 
 /// Append `rhs` to `lhs` without copying `lhs`, if they are of the same kind and `op` joins them.
