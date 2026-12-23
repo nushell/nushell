@@ -273,7 +273,7 @@ fn assigns_to(target: &Expression, var_id: VarId) -> bool {
 
 /// Whether `expr` runs a file with `source`. That runs on the same stack, so the file can use the
 /// variables here, but its block isn't part of the expression.
-fn sources_file(working_set: &StateWorkingSet, expr: &Expression) -> bool {
+pub(crate) fn sources_file(working_set: &StateWorkingSet, expr: &impl Traverse) -> bool {
     expr.find_map(working_set, &|expr| match &expr.expr {
         Expr::Call(call) if call.get_parser_info("block_id").is_some() => {
             ControlFlow::Break(Some(()))

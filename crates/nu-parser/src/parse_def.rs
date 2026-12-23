@@ -543,8 +543,9 @@ fn parse_def_inner(
             expr: Expr::Closure(block_id),
             ..
         }) => {
-            compile_block_with_id(working_set, *block_id);
+            // The compiler looks at the parameters.
             *working_set.get_block_mut(*block_id).signature = sig;
+            compile_block_with_id(working_set, *block_id);
         }
         Some(arg) => working_set.error(ParseError::Expected(
             "definition body closure { ... }",
