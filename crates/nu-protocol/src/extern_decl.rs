@@ -716,6 +716,13 @@ impl ExternDecl {
     }
 }
 
+/// An alias that names a subcommand (`alias "git co" = git checkout`), as the words of both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteAlias {
+    pub name: Vec<String>,
+    pub target: Vec<String>,
+}
+
 /// Part of an `extern`'s declared route name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RoutePart {
