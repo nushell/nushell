@@ -9,9 +9,7 @@ fn ron_roundtrip_string() -> Result {
         | $in == "hello world"
     "#;
 
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -23,9 +21,7 @@ fn ron_roundtrip_integer() -> Result {
         | $in == 42
     ";
 
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -37,9 +33,7 @@ fn ron_roundtrip_float() -> Result {
         | $in == 3.14
     ";
 
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -51,9 +45,7 @@ fn ron_roundtrip_boolean() -> Result {
         | $in == true
     ";
 
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -64,9 +56,7 @@ fn ron_roundtrip_record() -> Result {
         | from ron
         | $in == {a: 1 b: 2 c: 'qwe'}
     ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -77,9 +67,7 @@ fn ron_roundtrip_list() -> Result {
         | from ron
         | $in == [1 2 3 4]
     ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -90,9 +78,7 @@ fn ron_roundtrip_empty() -> Result {
         | from ron
         | $in == []
     ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -103,9 +89,7 @@ fn ron_roundtrip_complex() -> Result {
         | from ron
         | $in == {a: 1 b: [2 3] c: {d: 4 e: 5} f: "hello" g: true h: null}
     "#;
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -115,9 +99,7 @@ fn ron_explicit_map_to_nushell_record() -> Result {
         | from ron
         | $in == {a: 1 b: [2 3]}
     "#;
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -127,9 +109,7 @@ fn ron_option_some() -> Result {
         | from ron
         | $in == 42
     ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -139,9 +119,7 @@ fn ron_option_none() -> Result {
         | from ron
         | $in == null
     ";
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -157,9 +135,7 @@ fn ron_integration_record_pipeline() -> Result {
         | $in == ['Ada']
     "#;
 
-    let outcome: bool = test().run(code)?;
-    assert!(outcome);
-    Ok(())
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
