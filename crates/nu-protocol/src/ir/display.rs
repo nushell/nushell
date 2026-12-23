@@ -254,6 +254,11 @@ impl fmt::Display for FmtInstruction<'_> {
                     "update-var-cell-path"
                 )
             }
+            Instruction::UpdateVarBinaryOp { update, rhs } => {
+                let var = FmtVar::new(self.engine_state, update.var_id);
+                let op = update.op.item;
+                write!(f, "{:WIDTH$} {var}, {op:?}, {rhs}", "update-var-binary-op")
+            }
             Instruction::Jump { index } => {
                 write!(f, "{:WIDTH$} {index}", "jump")
             }

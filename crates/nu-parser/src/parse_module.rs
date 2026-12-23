@@ -1241,25 +1241,14 @@ pub fn parse_module(
             Type::Any,
         )]);
 
-        if working_set.skip_module_load {
-            working_set.skipped_module_load = true;
-            return (pipeline, None);
-        }
-
-        if let Some(module_id) = parse_module_file_or_dir(
+        // Reports its own error when it returns `None`, unless the load was skipped.
+        let module_id = parse_module_file_or_dir(
             working_set,
             module_name_or_path.as_bytes(),
             module_name_or_path_span,
             None,
-        ) {
-            return (pipeline, Some(module_id));
-        } else {
-            working_set.error(ParseError::ModuleNotFound(
-                module_name_or_path_span,
-                module_name_or_path,
-            ));
-            return (pipeline, None);
-        }
+        );
+        return (pipeline, module_id);
     }
 
     if spans.len() < split_id + 2 {
@@ -1509,17 +1498,6 @@ pub fn parse_use(
             module,
             module_id,
         )
-    } else if working_set.skip_module_load {
-        working_set.skipped_module_load = true;
-        return (
-            Pipeline::from_vec(vec![Expression::new(
-                working_set,
-                Expr::Call(call),
-                call_span,
-                Type::Any,
-            )]),
-            vec![],
-        );
     } else if let Some(module_id) = parse_module_file_or_dir(
         working_set,
         &import_pattern.head.name,
@@ -1542,10 +1520,7 @@ pub fn parse_use(
             module_id,
         )
     } else {
-        working_set.error(ParseError::ModuleNotFound(
-            import_pattern.head.span,
-            String::from_utf8_lossy(&import_pattern.head.name).to_string(),
-        ));
+        // `parse_module_file_or_dir` already reported the error, or the load was skipped.
         return (
             Pipeline::from_vec(vec![Expression::new(
                 working_set,
@@ -2075,9 +2050,6 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
                     module_id,
                     true,
                 )
-            } else if working_set.skip_module_load {
-                working_set.skipped_module_load = true;
-                return pipeline;
             } else if let Some(module_id) = parse_module_file_or_dir(
                 working_set,
                 overlay_name.as_bytes(),
@@ -2094,7 +2066,7 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
                     true,
                 )
             } else {
-                working_set.error(ParseError::ModuleOrOverlayNotFound(overlay_name_span));
+                // `parse_module_file_or_dir` already reported the error, or the load was skipped.
                 return pipeline;
             }
         };

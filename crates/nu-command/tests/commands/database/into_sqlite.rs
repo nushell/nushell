@@ -50,6 +50,25 @@ fn into_sqlite_schema(playground: Playground) -> Result {
 }
 
 #[test]
+fn into_sqlite_quotes_table_and_column_identifiers(playground: Playground) -> Result {
+    let db_path = playground.path().join("special.db");
+    let () = test().run_with_data(
+        r#"let db = $in; [{'a`b': 1, 'col"q': 'ok'}] | into sqlite $db -t "t'1]""#,
+        db_path.clone(),
+    )?;
+
+    let conn = rusqlite::Connection::open(db_path).expect("open test database");
+    let (number, text): (i64, String) = conn
+        .query_row(r#"SELECT "a`b", "col""q" FROM "t'1]""#, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("select from quoted table");
+    assert_eq!(number, 1);
+    assert_eq!(text, "ok");
+    Ok(())
+}
+
+#[test]
 fn into_sqlite_values(playground: Playground) -> Result {
     insert_test_rows(
         playground.path(),
