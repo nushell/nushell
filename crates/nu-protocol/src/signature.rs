@@ -1272,8 +1272,9 @@ pub struct CustomExample {
     /// is `None`.
     pub result: Option<Value>,
     /// The flags and parameters the example is about, as `@example --for` names them: the help
-    /// shown where one of them is typed is this example.
-    pub about: Option<Vec<String>>,
+    /// shown where one of them is typed is this example. Empty when it doesn't say, and then what
+    /// it is about is read from its code.
+    pub about: Vec<String>,
 }
 
 impl FromValue for CustomExample {
@@ -1297,10 +1298,7 @@ impl FromValue for CustomExample {
             description,
             // A derived `Option` field would turn `--result null` into `None`.
             result: record.remove("result"),
-            about: record
-                .remove("for")
-                .map(Vec::<String>::from_value)
-                .transpose()?,
+            about: (record.remove("for").map(Vec::from_value).transpose()?).unwrap_or_default(),
         })
     }
 }
@@ -1370,17 +1368,8 @@ impl Command for BlockCommand {
         self.attributes.clone()
     }
 
-    fn examples(&self) -> Vec<Example<'_>> {
-        self.examples
-            .iter()
-            .map(CustomExample::to_example)
-            .collect()
-    }
-
-    fn examples_about(&self) -> Vec<Vec<String>> {
-        (self.examples.iter())
-            .map(|example| example.about.clone().unwrap_or_default())
-            .collect()
+    fn custom_examples(&self) -> &[CustomExample] {
+        &self.examples
     }
 
     fn search_terms(&self) -> Vec<&str> {
