@@ -946,6 +946,36 @@ mod chrono_compat {
     }
 }
 
+/// Check FromValue/IntoValue, jiff is default
+mod jiff_compat {
+    use super::*;
+    use crate::{FromValue, IntoValue, Span, Value};
+
+    #[test]
+    fn from_value() {
+        let now = DateTime::now();
+
+        let value = Value::date(now, Span::test_data());
+
+        let result: ZonedDateTime = FromValue::from_value(value).unwrap();
+
+        assert_eq!(now.to_zoned(), result);
+    }
+
+    #[test]
+    fn into_value() {
+        let now = ZonedDateTime::now();
+
+        let value = now.clone().into_value(Span::test_data());
+
+        let result = value.as_date().unwrap().to_zoned();
+
+        assert_eq!(now, result);
+
+        assert_eq!(Span::test_data(), value.span());
+    }
+}
+
 fn zone(name: &str) -> TimeZone {
     time_zone_named(name).expect("test zone exists")
 }
