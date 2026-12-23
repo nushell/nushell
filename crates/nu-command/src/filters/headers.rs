@@ -156,10 +156,15 @@ fn replace_headers(
                     record
                         .into_owned()
                         .into_iter()
-                        .filter_map(|(col, val)| {
-                            header_map
-                                .get(col.as_str())
-                                .map(|&new_col| (new_col.to_owned(), val))
+                        .enumerate()
+                        .filter_map(|(idx, (col, val))| {
+                            // Rows usually keep the header row's column order,
+                            // so try the same position before hashing.
+                            let new_col = match (old_headers.get(idx), new_headers.get(idx)) {
+                                (Some(old), Some(new)) if *old == col => new.as_str(),
+                                _ => header_map.get(col.as_str()).copied()?,
+                            };
+                            Some((new_col.to_owned(), val))
                         })
                         .collect(),
                     span,
