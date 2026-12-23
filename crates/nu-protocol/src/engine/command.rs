@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{EngineState, Stack, StateWorkingSet};
 use crate::{
-    Alias, BlockId, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion, Example,
-    ExternDecl, OutDest, PipelineData, RefreshPolicy, ShellError, Signature, Span, Value,
+    Alias, BlockId, CustomExample, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion,
+    Example, ExternDecl, OutDest, PipelineData, RefreshPolicy, ShellError, Signature, Span, Value,
     engine::Call,
 };
 use std::{
@@ -95,14 +95,15 @@ pub trait Command: Send + Sync + CommandClone + Any {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        Vec::new()
+        (self.custom_examples().iter())
+            .map(CustomExample::to_example)
+            .collect()
     }
 
-    /// For each of [`Self::examples`], in order, the flags and parameters it is about, when it
-    /// says: the help a completion shows where one of them is typed is that example. Empty when
-    /// the examples do not say, and then what they are about is read from their code.
-    fn examples_about(&self) -> Vec<Vec<String>> {
-        Vec::new()
+    /// The `@example`s of a custom command or an extern, each with the flags and parameters it is
+    /// about. [`Self::examples`] gives these where a command doesn't give its own.
+    fn custom_examples(&self) -> &[CustomExample] {
+        &[]
     }
 
     // Related terms to help with command search

@@ -1,9 +1,15 @@
-use crate::{DeclId, ModuleId, OverlayId, RoutePart, Span, TypeAliasId, VarId, engine::Command};
+use crate::{
+    DeclId, ExternDecl, ModuleId, OverlayId, RoutePart, Span, TypeAliasId, VarId, ast::Call,
+    engine::Command,
+};
 use rustc_hash::FxBuildHasher;
 use std::{
     collections::HashMap,
     ops::Deref,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// The longest name ever inserted into any [`DeclNameMap`] in this process.
@@ -321,27 +327,17 @@ impl<'a> VisibilityStack<'a> {
     }
 }
 
-/// A reference to a predeclared type alias before its statement finished parsing (outside a
-/// [`SyntaxShape::Sequence`](crate::SyntaxShape::Sequence)), checked once the block's types have
-/// their final shapes.
+/// What a block declared or called that is checked once every declaration it can see is
+/// complete: when the block is parsed, or later, with the outer block a declaration it needs is
+/// in.
 #[derive(Debug, Clone)]
-pub struct ForwardTypeRef {
-    pub id: TypeAliasId,
-    pub used_as: TypeUse,
-    pub use_span: Span,
-    pub def_span: Span,
-}
-
-/// How a type alias is named where it is used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TypeUse {
-    /// `...name`, the elements of a sequence type spread into another sequence: a list of
-    /// parameters, or the shape of a word.
-    Spread { words: bool },
-    /// `name`, as the type of a value.
-    Shape,
-    /// `name` inside `[ … ]`, as the type of a part of a word.
-    Part,
+pub enum Pending {
+    /// A `type` statement.
+    Type(TypeAliasId),
+    /// An `extern` statement: the extern it declares, and the reading it is, as written.
+    Extern(DeclId, Arc<ExternDecl>),
+    /// A call of an extern, which `extern --strict` checks.
+    Call(Box<Call>),
 }
 
 #[derive(Debug, Clone)]
@@ -368,9 +364,12 @@ pub struct ScopeFrame {
     /// statement's span so sequence types can refer to each other in any order and recursively.
     pub type_predecls: HashMap<Vec<u8>, Vec<(TypeAliasId, Span)>>,
 
-    /// References to predeclared types outside a sequence, verified after the block's `type`
-    /// statements are parsed so non-sequence forward and recursive aliases still report errors.
-    pub forward_type_refs: Vec<ForwardTypeRef>,
+    /// What this frame's block declared and called, checked once the block is parsed.
+    pub pending: Vec<Pending>,
+
+    /// The `extern` statements of this frame's block that are not parsed yet: the name each
+    /// declares, and its span.
+    pub unread_externs: Vec<(Vec<u8>, Span)>,
 
     /// Variables that `unlet` hid while this frame was parsed (see
     /// [`StateWorkingSet::hide_variable`](crate::engine::StateWorkingSet::hide_variable)). Only
@@ -392,7 +391,8 @@ impl ScopeFrame {
             removed_overlays: vec![],
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
-            forward_type_refs: vec![],
+            pending: vec![],
+            unread_externs: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }
@@ -405,7 +405,8 @@ impl ScopeFrame {
             removed_overlays: vec![],
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
-            forward_type_refs: vec![],
+            pending: vec![],
+            unread_externs: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }

@@ -130,6 +130,30 @@ impl<'r, 's> Spreads<'r, 's> {
     }
 }
 
+/// A `type` named in a declaration: which one, where its name is written, and as what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeReference {
+    pub id: TypeAliasId,
+    pub span: Span,
+    pub used_as: TypeUse,
+}
+
+/// What a declaration names a `type` as, which decides what the `type` may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeUse {
+    /// `...name`, its elements spread into a list of parameters (`words`) or a word's shape.
+    Spread { words: bool },
+    /// The type of a parameter or of a flag's value, which lists no parameters only the top of
+    /// an extern takes.
+    Parameter,
+    /// The type of a part of a word, which lists no parameters at all.
+    Part,
+    /// What a `type` is written as, by a `type` further on, which is a sequence.
+    Ahead,
+    /// What a `type` is written as, by one already declared.
+    Shape,
+}
+
 /// One alternative of a [`Sequence`]: its elements in order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Branch {
@@ -508,6 +532,9 @@ pub struct ExternReading {
     pub extra_description: String,
     pub strict: bool,
     pub elements: Vec<Element>,
+    /// The `type`s the elements name, where they name them.
+    #[serde(default)]
+    pub types: Vec<TypeReference>,
     pub rules: Vec<ExternRule>,
     pub complete: Option<CommandWideCompleter>,
     /// The flags of this reading that may follow the command's subcommands: `@global`.
@@ -548,18 +575,16 @@ impl ExternReading {
         flags
     }
 
-    /// Whether the reading declares a positional named `name` (`command` of `[command?: string]`).
-    pub fn declares_positional(&self, name: &str) -> bool {
-        fn within(elements: &[Element], name: &str) -> bool {
-            elements.iter().any(|element| match &element.kind {
-                ElementKind::Hole(hole) => hole.name.as_ref().is_some_and(|n| n.item == name),
-                ElementKind::Group(group) => {
-                    (group.body.branches.iter()).any(|branch| within(&branch.elements, name))
-                }
-                _ => false,
-            })
+    /// Whether the reading declares a positional named `name` (`command` of `[command?: string]`),
+    /// in its groups or in the `type`s it spreads, as `spreads` finds them.
+    pub fn declares_positional(&self, name: &str, spreads: &mut Spreads<'_, '_>) -> bool {
+        let mut found = false;
+        for element in &self.elements {
+            element.visit_with(spreads, &mut |element| {
+                found |= matches!(&element.kind, ElementKind::Hole(hole) if hole.name() == Some(name));
+            });
         }
-        within(&self.elements, name)
+        found
     }
 
     pub fn flags_with<'a>(&'a self, spreads: &mut Spreads<'_, 'a>) -> Vec<&'a FlagSpec> {
