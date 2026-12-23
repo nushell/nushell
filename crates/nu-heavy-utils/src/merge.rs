@@ -38,7 +38,7 @@
 //! # }
 //! ```
 
-use nu_protocol::{Record, ShellError, Span, Type, Value};
+use nu_protocol::{Record, ShellError, Span, Value};
 
 type Table = Vec<Value>;
 
@@ -226,12 +226,12 @@ impl Merge for Value {
 ///
 /// Ensures that both arguments are records, tables, or lists of non-matching records.
 pub fn typecheck(lhs: &Value, rhs: &Value, head: Span) -> Result<(), ShellError> {
-    match (lhs.get_type(), rhs.get_type()) {
-        (Type::Record { .. }, Type::Record { .. }) => Ok(()),
-        (_, _) if is_list_of_records(lhs) && is_list_of_records(rhs) => Ok(()),
-        other => Err(ShellError::OnlySupportsThisInputType {
+    match (lhs, rhs) {
+        (Value::Record { .. }, Value::Record { .. }) => Ok(()),
+        _ if is_list_of_records(lhs) && is_list_of_records(rhs) => Ok(()),
+        _ => Err(ShellError::OnlySupportsThisInputType {
             exp_input_type: "input and argument to be both record or both table".to_string(),
-            wrong_type: format!("{} and {}", other.0, other.1).to_string(),
+            wrong_type: format!("{} and {}", lhs.get_type(), rhs.get_type()),
             dst_span: head,
             src_span: lhs.span(),
         }),
@@ -242,15 +242,8 @@ pub fn typecheck(lhs: &Value, rhs: &Value, head: Span) -> Result<(), ShellError>
 ///
 /// This includes tables and non-tables.
 fn is_list_of_records(val: &Value) -> bool {
-    match val {
-        list @ Value::List { .. } if matches!(list.get_type(), Type::Table { .. }) => true,
-        // we want to include lists of records, but not lists of mixed types
-        Value::List { vals, .. } => vals
-            .iter()
-            .map(Value::get_type)
-            .all(|val| matches!(val, Type::Record { .. })),
-        _ => false,
-    }
+    matches!(val, Value::List { vals, .. }
+        if vals.iter().all(|val| matches!(val, Value::Record { .. })))
 }
 
 #[cfg(test)]
