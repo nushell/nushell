@@ -117,7 +117,7 @@ impl Command for ToYamlLike {
         ) {
             // matching the spanned is way less comprehendible here, so we expect spans instead
             (false, None | Some(Some("error"))) => NonRoundtrip::Error,
-            (true, None | Some(Some("lossy"))) => NonRoundtrip::Lossy {
+            (true, None) | (_, Some(Some("lossy"))) => NonRoundtrip::Lossy {
                 engine_state: Box::new(engine_state.clone()),
             },
             (false, Some(Some("null") | None)) => NonRoundtrip::Null,
@@ -137,13 +137,6 @@ impl Command for ToYamlLike {
                     right_span: non_roundtrip.expect("non_roundtrip is some").span,
                 });
             }
-        };
-
-        match call.has_flag(engine_state, stack, "serialize")? {
-            true => NonRoundtrip::Lossy {
-                engine_state: Box::new(engine_state.clone()),
-            },
-            false => NonRoundtrip::Null,
         };
 
         let defaults = SerializeOptions::default();
@@ -183,5 +176,16 @@ mod tests {
         ";
 
         test().run(code).expect_value_eq("application/yaml")
+    }
+
+    #[test]
+    fn test_non_roundtrip_lossy_without_serialize() -> Result {
+        let lossy: String = test().run("{|| 1 } | to yaml --non-roundtrip lossy")?;
+        let serialize: String = test().run("{|| 1 } | to yaml --serialize")?;
+        assert_eq!(lossy, serialize);
+
+        let yml_lossy: String = test().run("{|| 1 } | to yml --non-roundtrip lossy")?;
+        assert_eq!(yml_lossy, serialize);
+        Ok(())
     }
 }

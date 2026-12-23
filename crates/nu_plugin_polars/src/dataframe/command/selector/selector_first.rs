@@ -49,10 +49,10 @@ impl PluginCommand for SelectorFirst {
             },
             Example {
                 description: "Create a new column from the first column using with-column",
-                example: r#"[[a b c]; [1 2 3] [4 5 6]]
+                example: "[[a b c]; [1 2 3] [4 5 6]]
                     | polars into-df
                     | polars with-column ((polars selector first) * 10 | polars as a_times_10)
-                    | polars collect"#,
+                    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

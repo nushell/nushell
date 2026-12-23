@@ -1,15 +1,16 @@
 //! Orchestration of a running TUI: focus, pages, data resolution, hooks,
 //! mouse routing, and the result record. Widget-specific behaviour lives in
 //! `widgets/*`; the session only applies the [`Effect`]s they return.
-use crate::app::{TuiApp, widget_to_record};
+use crate::app::{TuiApp, merge_context, widget_to_record};
 use crate::filter::Filter;
-use crate::hooks::{self, HookOutcome, call_closure};
+use crate::hooks::{self, HookAction, HookOutcome, call_closure};
+use crate::image::Images;
 use crate::keys::{KeyPress, normalize_bind, single_char};
 use crate::layout::{SplitterHandle, assign_areas, subtree_ids};
 use crate::stream::trim_front;
-use crate::theme::Theme;
+use crate::theme::{FileFacts, FileKind, FileStyle, Theme};
 use crate::tree::TreeRow;
-use crate::widget::{Effect, Widget, WidgetKind, WidgetState};
+use crate::widget::{Effect, PreviewState, Size, Widget, WidgetKind, WidgetState};
 use crate::widgets::label::Slot;
 use crate::widgets::split::{SplitDir, SplitWidget};
 use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
@@ -22,11 +23,13 @@ use nu_protocol::{Config, Record, Span, Value};
 use nu_utils::get_ls_colors;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -53,9 +56,9 @@ pub enum Rows<'a> {
 #[derive(Debug)]
 pub struct SharedRows {
     rows: Vec<Value>,
-    /// Where each row sits in the unfiltered list. `None` when the rows do
-    /// not come from filtering a list (a tree's nodes).
-    sources: Option<Vec<usize>>,
+    /// Where each row sits in the unfiltered list, ascending. A tree's
+    /// unfiltered list is its open nodes (see [`TreeRow::source`]).
+    sources: Vec<usize>,
 }
 
 impl Rows<'_> {
@@ -63,7 +66,7 @@ impl Rows<'_> {
     /// when shown row `i` is row `i` of that list.
     fn sources(&self) -> Option<&[usize]> {
         match self {
-            Rows::Shared(shared) => shared.sources.as_deref(),
+            Rows::Shared(shared) => Some(&shared.sources),
             Rows::Borrowed(_) => None,
         }
     }
@@ -116,6 +119,16 @@ pub struct Page {
 enum DialogDrag {
     Move { grab_x: u16, grab_y: u16 },
     Resize,
+}
+
+/// A hook that wants the terminal, from `{action: suspend}`.
+#[derive(Debug, Clone)]
+pub struct Suspend {
+    pub hook: Closure,
+    /// Where its output starts; the TUI stays on screen round it.
+    pub area: Option<Rect>,
+    /// What followed it in a list of actions, applied after the hook.
+    pub rest: Vec<HookOutcome>,
 }
 
 /// The floating window of `tui run --dialog`.
@@ -194,12 +207,21 @@ pub struct Session {
     /// Data produced for widgets that follow a source (`--from`, a source
     /// closure).
     derived: HashMap<String, Value>,
-    /// The (source id, source row, pane size) each derived value was
-    /// computed from, so unchanged selections do not re-run closures and a
-    /// resize does.
-    derived_key: HashMap<String, (String, Value, (u16, u16))>,
+    /// The (source id, source row, pane size, view context) each derived
+    /// value was computed from, so unchanged selections do not re-run
+    /// closures, and a resize or a context write does. Only a preview's
+    /// closure sees the context; for other widgets it is nothing.
+    derived_key: HashMap<String, (String, Value, (u16, u16), Value)>,
     pub page: usize,
     pub focused: Option<String>,
+    /// The chords of a bind sequence typed so far (`m` of `m s`). The key
+    /// panel lists what can follow; a key that continues no bind drops it.
+    pub pending: Vec<String>,
+    /// A hook waiting for the terminal (`{action: suspend}`); the runtime
+    /// takes it, hands the terminal over, and runs it.
+    pub suspend: Option<Suspend>,
+    /// What the last layout covered: the screen, or the dialog's content.
+    pub laid_out: Rect,
     pub areas: HashMap<String, Rect>,
     pub handles: Vec<SplitterHandle>,
     pub tab_areas: Vec<Rect>,
@@ -213,18 +235,75 @@ pub struct Session {
     pub stream_live: bool,
     /// A hook replaced the shared data, so streamed rows no longer go there.
     data_from_hook: bool,
+    /// An `--on-select` hook is running (see [`Effect::Selected`]).
+    in_on_select: bool,
     pub dialog: Option<DialogFrame>,
+    /// The frame of the TUI whose hook opened this one as a dialog, drawn
+    /// dimmed behind the dialog (see [`crate::runtime::run`]).
+    pub underlay: Option<ratatui::buffer::Buffer>,
     pub theme: Theme,
+    /// `LS_COLORS`, for the path cells no `file_styles` rule colors.
     pub ls_colors: LsColors,
+    /// `$env.config.ls.use_ls_colors`.
     pub use_ls_colors: bool,
     /// Last failure from a hook or source closure; shown on the status bar.
     pub error: Option<String>,
+    /// The graphics protocol previews encode images with. `None` until
+    /// [`Session::enable_images`], or when `$env.config.tui.image_protocol`
+    /// is `none`: previews then describe an image instead of drawing it.
+    pub images: Option<Images>,
     /// Filtered rows per widget, kept until data, a filter, or a selection
     /// changes. A frame asks for rows several times; a 100k-row list must
     /// not be filtered and cloned each time.
     rows_cache: RefCell<HashMap<String, Rc<SharedRows>>>,
     /// Flattened tree rows per tree widget, kept on the same terms.
     tree_cache: RefCell<HashMap<String, Rc<Vec<TreeRow>>>>,
+}
+
+/// The file one path cell stands for. Every path cell builds one each frame,
+/// so the disk is asked at most once for each fact, and only when a color, a
+/// rule or an icon needs it.
+pub struct FileMeta<'a> {
+    row: &'a Value,
+    disk: PathBuf,
+    lstat: OnceCell<Option<Metadata>>,
+    target: OnceCell<Option<Metadata>>,
+    rule: OnceCell<Option<&'a FileStyle>>,
+}
+
+impl FileMeta<'_> {
+    /// The file's own metadata: a symlink's, not its target's.
+    fn lstat(&self) -> Option<&Metadata> {
+        self.lstat
+            .get_or_init(|| self.disk.symlink_metadata().ok())
+            .as_ref()
+    }
+
+    /// The metadata of what the path leads to. Only a symlink costs a
+    /// second look at the disk; `None` for one with no target.
+    fn target(&self) -> Option<&Metadata> {
+        match self.lstat() {
+            Some(meta) if meta.is_symlink() => self
+                .target
+                .get_or_init(|| std::fs::metadata(&self.disk).ok())
+                .as_ref(),
+            meta => meta,
+        }
+    }
+}
+
+/// The file's mode as `ls -l` shows it. Windows has none.
+fn mode_string(meta: &Metadata) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(umask::Mode::from(meta.permissions().mode()).to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
 }
 
 impl Session {
@@ -249,7 +328,7 @@ impl Session {
         let paths = app.paths();
         let (theme, ls_colors, use_ls_colors) = match &engine {
             Some((engine_state, stack)) => (
-                Theme::from_config(engine_state, stack),
+                Theme::from_config(engine_state, stack, &app.theme),
                 create_lscolors(engine_state, stack),
                 stack.get_config(engine_state).ls.use_ls_colors,
             ),
@@ -272,11 +351,17 @@ impl Session {
             engine,
             stream_live: false,
             data_from_hook: false,
+            in_on_select: false,
             dialog: None,
+            pending: Vec::new(),
+            suspend: None,
+            laid_out: Rect::default(),
+            underlay: None,
             theme,
             ls_colors,
             use_ls_colors,
             error: None,
+            images: None,
             rows_cache: RefCell::new(HashMap::new()),
             tree_cache: RefCell::new(HashMap::new()),
         };
@@ -469,13 +554,16 @@ impl Session {
             return Rows::Shared(Rc::clone(rows));
         }
         match self.kind(id) {
-            Some(WidgetKind::Tree(_)) => self.share_rows(
-                id,
-                SharedRows {
-                    rows: self.tree_rows(id).iter().map(|r| r.value.clone()).collect(),
-                    sources: None,
-                },
-            ),
+            Some(WidgetKind::Tree(_)) => {
+                let nodes = self.tree_rows(id);
+                self.share_rows(
+                    id,
+                    SharedRows {
+                        rows: nodes.iter().map(|r| r.value.clone()).collect(),
+                        sources: nodes.iter().map(|r| r.source).collect(),
+                    },
+                )
+            }
             Some(_) => self.filtered(id, self.source_rows(id)),
             None => Rows::Borrowed(&[]),
         }
@@ -503,7 +591,7 @@ impl Session {
                 .iter()
                 .filter_map(|&i| rows.get(i).cloned())
                 .collect(),
-            sources: Some(sources),
+            sources,
         };
         self.share_rows(id, shared)
     }
@@ -609,8 +697,9 @@ impl Session {
     /// The table, tree, or select each follower follows, keyed by follower
     /// id. A follower follows its `--from`, unless that names itself, a
     /// widget that is not a table, tree, or select, or one whose `--from`
-    /// chain leads back to it. Every other follower takes the focused one,
-    /// else the nearest in an enclosing container, else the first visible,
+    /// chain leads back to it. Every other follower takes the focused one
+    /// (for a focused search box, the one its arrow keys move), else the
+    /// nearest in an enclosing container, else the first visible,
     /// else the first on a hidden tab page. It skips one that follows it,
     /// directly or along a chain, so followers never follow each other in a
     /// loop. A follower missing from the map has nothing to
@@ -645,8 +734,14 @@ impl Session {
         };
         /// The ids one tier offers a follower, best first.
         type Tier<'a> = &'a dyn Fn(&str) -> Vec<String>;
+        let focused = match &self.focused {
+            Some(id) if matches!(self.kind(id), Some(WidgetKind::Search(_))) => {
+                self.current_source()
+            }
+            focused => focused.clone(),
+        };
         let tiers: [Tier; 4] = [
-            &|_| self.focused.iter().cloned().collect(),
+            &|_| focused.iter().cloned().collect(),
             &nearest,
             &|_| self.visible_ids(),
             &|_| self.app.iter().map(|w| w.id.clone()).collect(),
@@ -716,16 +811,18 @@ impl Session {
         let scoped: Vec<&Widget> = sources
             .iter()
             .copied()
-            .filter(|w| {
-                self.focused.is_some()
-                    && self.scoping_search(&w.id).as_ref() == self.focused.as_ref()
-            })
+            .filter(|w| self.focus_filters(&w.id))
             .collect();
         let pool = if scoped.is_empty() { sources } else { scoped };
         pool.iter()
             .find(|w| self.row_of(&w.id).is_some())
             .or(pool.first())
             .map(|w| w.id.clone())
+    }
+
+    /// Whether the focused widget is the search box that filters `id`.
+    fn focus_filters(&self, id: &str) -> bool {
+        self.focused.is_some() && self.scoping_search(id) == self.focused
     }
 
     /// What `selected` holds on submit: the focused widget's selection, or
@@ -739,8 +836,73 @@ impl Session {
         self.current_selection()
     }
 
+    /// Draw images with `images` from now on, and give every preview the
+    /// Kitty id it transmits under.
+    /// Called before the first layout pass, so nothing is encoded twice.
+    pub fn enable_images(&mut self, mut images: Images) {
+        self.change_previews(|preview| preview.kitty_id = Some(images.alloc_id()));
+        self.images = Some(images);
+    }
+
+    /// Apply `change` to every preview's state, and forget what each one
+    /// shows so the next refresh reads it again.
+    fn change_previews(&mut self, mut change: impl FnMut(&mut PreviewState)) {
+        for widget in self.app.iter() {
+            if !matches!(widget.kind, WidgetKind::Preview(_)) {
+                continue;
+            }
+            if let Some(preview) = self
+                .states
+                .get_mut(&widget.id)
+                .and_then(WidgetState::as_preview_mut)
+            {
+                change(preview);
+            }
+            self.derived_key.remove(&widget.id);
+        }
+    }
+
+    /// Collect images whose decode-and-encode threads finished (see
+    /// [`crate::widget::PreviewState::poll_image`]) and say whether any
+    /// arrived. `wait` blocks for every running job.
+    pub fn poll_images(&mut self, wait: bool) -> bool {
+        let mut arrived = false;
+        for preview in self
+            .states
+            .values_mut()
+            .filter_map(WidgetState::as_preview_mut)
+        {
+            arrived |= preview.poll_image(wait);
+        }
+        arrived
+    }
+
+    /// How long the event loop may sleep before the next
+    /// [`Self::poll_images`]; `None` when no job is running.
+    pub fn image_wait(&self) -> Option<Duration> {
+        self.states
+            .values()
+            .filter_map(WidgetState::as_preview)
+            .filter_map(PreviewState::image_wait)
+            .min()
+    }
+
+    /// The Kitty ids this run allocated, to delete from the terminal when
+    /// it ends. Deleting an id that was never transmitted is harmless, so no widget
+    /// tracks whether it showed anything.
+    pub fn kitty_ids_to_free(&self) -> Vec<u32> {
+        if !self.images.as_ref().is_some_and(Images::is_kitty) {
+            return Vec::new();
+        }
+        self.app
+            .iter()
+            .filter_map(|w| self.state(&w.id)?.as_preview()?.kitty_id)
+            .collect()
+    }
+
     /// Recompute every widget that follows a source whose highlighted row
-    /// changed. Runs a few passes so chains (tree → table → preview) settle.
+    /// changed, and every `tui image` whose pane changed size. Runs a few
+    /// passes so chains (tree → table → preview) settle.
     pub fn refresh_derived(&mut self) {
         self.rederive(false);
     }
@@ -752,7 +914,7 @@ impl Session {
         let ids: Vec<String> = self
             .app
             .iter()
-            .filter(|w| w.follows_source())
+            .filter(|w| w.follows_source() || w.is_fixed_image())
             .map(|w| w.id.clone())
             .collect();
         let sources = self.sources();
@@ -795,23 +957,57 @@ impl Session {
         Some(stack)
     }
 
+    /// What a preview's `--on-change` hook returns for the state record:
+    /// nothing without a hook or an engine, and a hook error is reported
+    /// like any other.
+    fn on_change(&mut self, hook: Option<&Closure>) -> Value {
+        let span = Span::unknown();
+        let (Some(closure), Some((engine_state, stack))) = (hook, self.engine.clone()) else {
+            return Value::nothing(span);
+        };
+        let state = self.state_record(span);
+        match call_closure(&engine_state, &stack, closure.clone(), state)
+            .and_then(|data| data.into_value(span))
+        {
+            Ok(part @ (Value::Record { .. } | Value::Nothing { .. })) => part,
+            Ok(other) => {
+                self.error = Some(format!(
+                    "--on-change must return a record, not {}",
+                    other.get_type()
+                ));
+                Value::nothing(span)
+            }
+            Err(err) => {
+                self.error = Some(truncate_chars(&err.to_string(), 80));
+                Value::nothing(span)
+            }
+        }
+    }
+
     /// Recompute what `id` shows from the highlighted row of `source`, if
     /// that row or the pane size changed, or when `force` is set. Checks on
     /// `id` count rows of the data it showed, so they are cleared when it
     /// now shows another row's data; a resize keeps them.
     fn refresh_one(&mut self, id: &str, source: Option<&str>, force: bool) -> bool {
         let row = source.and_then(|src| self.row_of(src));
-        let key = (
+        let Some(widget) = self.widget(id).cloned() else {
+            return false;
+        };
+        let mut key = (
             source.unwrap_or_default().to_string(),
             row.clone()
                 .unwrap_or_else(|| Value::nothing(Span::unknown())),
             self.inner_size(id),
+            match widget.kind {
+                WidgetKind::Preview(_) => self.view_context(id),
+                _ => Value::nothing(Span::unknown()),
+            },
         );
         let old = self.derived_key.get(id);
         if !force && old == Some(&key) {
             return false;
         }
-        if old.is_some_and(|(src, row, _)| (src, row) != (&key.0, &key.1)) {
+        if old.is_some_and(|(src, row, ..)| (src, row) != (&key.0, &key.1)) {
             match self.states.get_mut(id) {
                 Some(WidgetState::Tree(tree)) => tree.checked.clear(),
                 Some(state) => {
@@ -822,19 +1018,44 @@ impl Session {
                 None => {}
             }
         }
-        self.derived_key.insert(id.to_string(), key);
-        let Some(widget) = self.widget(id).cloned() else {
-            return false;
-        };
         let stack = self.closure_stack(id);
         if let WidgetKind::Preview(preview) = &widget.kind {
+            let shown = preview.shown_row(row.as_ref()).cloned();
+            let changed = self
+                .state(id)
+                .is_some_and(|state| preview.file_changed(state, shown.as_ref(), &self.cwd));
+            if changed {
+                // A new file: the pane's part of the context starts over
+                // from what `--on-change` returns, and the key takes it so
+                // the closure runs once for it.
+                if let Some(state) = self
+                    .states
+                    .get_mut(id)
+                    .and_then(WidgetState::as_preview_mut)
+                {
+                    state.row = shown;
+                }
+                let part = self.on_change(preview.on_change.as_ref());
+                self.set_view_context(id, part);
+                key.3 = self.view_context(id);
+            }
             let Some(mut state) = self.states.remove(id) else {
                 return false;
             };
-            preview.refresh(&mut state, row.as_ref(), self, stack.as_ref());
+            preview.refresh(
+                id,
+                &mut state,
+                row.as_ref(),
+                changed,
+                self,
+                stack.as_ref(),
+                &key.3,
+            );
             self.states.insert(id.to_string(), state);
+            self.derived_key.insert(id.to_string(), key);
             return true;
         }
+        self.derived_key.insert(id.to_string(), key);
         let closure = widget.source.as_ref().and_then(|s| s.closure.clone());
         let value = match (closure, &self.engine, stack, row) {
             (Some(closure), Some((engine_state, _)), Some(stack), Some(row)) => {
@@ -865,7 +1086,14 @@ impl Session {
         let Some(mut list) = self.state(id).and_then(WidgetState::as_list).cloned() else {
             return;
         };
-        list.clamp(&self.rows(id), self.source_rows(id).len());
+        // Counting a tree's open nodes takes a second flatten. Its highlight
+        // does without the bound: that only matters while nothing is shown,
+        // and the clamp after it puts the highlight on a node again.
+        let total = match self.kind(id) {
+            Some(WidgetKind::Tree(_)) => usize::MAX,
+            _ => self.source_rows(id).len(),
+        };
+        list.clamp(&self.rows(id), total);
         if let Some(slot) = self.states.get_mut(id).and_then(WidgetState::as_list_mut) {
             *slot = list;
         }
@@ -966,7 +1194,15 @@ impl Session {
     /// longer adds to it, or `ls | tui table | tui run --refresh 1sec { ls }`
     /// would show the listing twice.
     pub fn replace_data(&mut self, value: Value) {
-        self.app.data = as_rows(value);
+        self.set_data(value);
+        self.rederive(true);
+    }
+
+    /// [`Session::replace_data`] without re-running the closures that
+    /// follow a list, for a caller that moves a highlight before they run.
+    /// Returns the data it replaced.
+    fn set_data(&mut self, value: Value) -> Value {
+        let old = std::mem::replace(&mut self.app.data, as_rows(value));
         self.data_from_hook = true;
         for state in self.states.values_mut() {
             if let Some(tree) = state.as_tree_mut() {
@@ -995,16 +1231,126 @@ impl Session {
         }
         self.invalidate_rows();
         self.clamp_all_lists();
-        self.rederive(true);
+        old
+    }
+
+    /// A hook's `{action: select}`: replace the data when `data` is given,
+    /// then move the highlight of list `id` to row `index` (see
+    /// [`Session::move_highlight`]). Closures that follow a list run once,
+    /// after both, and `--on-select` runs when the highlight moved or new
+    /// data put another row under it. A select that fails leaves the data
+    /// as it was.
+    fn select_row(
+        &mut self,
+        id: Option<String>,
+        index: usize,
+        data: Option<Value>,
+    ) -> Result<(), String> {
+        let replaced = data.is_some();
+        // What `set_data` changes, so a failed select can put it back.
+        let saved = data.map(|data| {
+            let states = self.states.clone();
+            let from_hook = self.data_from_hook;
+            (self.set_data(data), from_hook, states)
+        });
+        let (id, moved) = match self.move_highlight(id, index) {
+            Ok(found) => found,
+            Err(err) => {
+                if let Some((data, from_hook, states)) = saved {
+                    self.app.data = data;
+                    self.data_from_hook = from_hook;
+                    self.states = states;
+                    self.invalidate_rows();
+                }
+                return Err(err);
+            }
+        };
+        if replaced {
+            self.rederive(true);
+        }
+        if moved || replaced {
+            self.apply(vec![Effect::Selected(id)]);
+        }
+        Ok(())
+    }
+
+    /// Move the highlight of list `id` (the focused list, else the first
+    /// visible one, when `None`) to `index`, counted as `values.<id>.index`
+    /// counts: rows of the unfiltered data for a table or select, shown
+    /// nodes for a tree. A row a search filter hides puts the highlight on
+    /// the first shown row after it (see [`Rows::nearest`]). The scroll
+    /// offset follows, as it does for a key, so the next key moves the
+    /// highlight rather than the view. Returns the list's id and whether
+    /// the highlight moved. On an error nothing has changed.
+    fn move_highlight(
+        &mut self,
+        id: Option<String>,
+        index: usize,
+    ) -> Result<(String, bool), String> {
+        let id = match id {
+            Some(id) => id,
+            None => self
+                .current_source()
+                .ok_or("select: there is no table, tree, or select to move")?,
+        };
+        // Rows of room, as each widget's keys count them: a table's header
+        // takes a line besides the border.
+        let (total, chrome) = match self.kind(&id) {
+            Some(WidgetKind::Tree(_)) => (self.tree_rows(&id).len(), 2),
+            Some(WidgetKind::Table(_)) => (self.source_rows(&id).len(), 3),
+            Some(kind) if kind.is_row_source() => (self.source_rows(&id).len(), 2),
+            _ => return Err(format!("select: `{id}` is not a table, tree, or select")),
+        };
+        if index >= total {
+            return Err(format!(
+                "select: row {index} is out of range, `{id}` has {total} rows"
+            ));
+        }
+        // A tree's `index` counts shown nodes, its highlight open ones.
+        let index = match self.kind(&id) {
+            Some(WidgetKind::Tree(_)) => self.rows(&id).source(index).unwrap_or(index),
+            _ => index,
+        };
+        let Some(list) = self.states.get_mut(&id).and_then(WidgetState::as_list_mut) else {
+            return Err(format!("select: `{id}` is not a table, tree, or select"));
+        };
+        let before = list.highlight;
+        list.highlight = index;
+        self.clamp_list(&id);
+        let page = crate::widgets::inner_rows(self.areas.get(&id), chrome);
+        let rows = self.rows(&id);
+        let mut list = self
+            .state(&id)
+            .and_then(WidgetState::as_list)
+            .cloned()
+            .unwrap_or_default();
+        list.ensure_visible(&rows, page);
+        drop(rows);
+        let moved = list.highlight != before;
+        if let Some(slot) = self.states.get_mut(&id).and_then(WidgetState::as_list_mut) {
+            *slot = list;
+        }
+        Ok((id, moved))
     }
 
     /// Run a hook closure with the state record and apply what it returns.
     pub fn run_hook(&mut self, closure: Closure) {
+        let outcome = self.hook_outcome(closure);
+        self.apply_outcome(outcome);
+    }
+
+    /// Run a hook closure with the state record. Nothing happens without an
+    /// engine (unit tests).
+    fn hook_outcome(&mut self, closure: Closure) -> HookOutcome {
         let Some((engine_state, stack)) = self.engine.clone() else {
-            return;
+            return HookOutcome::Nothing;
         };
         let state = self.state_record(Span::unknown());
-        match hooks::run_hook(&engine_state, &stack, closure, state) {
+        hooks::run_hook(&engine_state, &stack, closure, state)
+    }
+
+    fn apply_outcome(&mut self, outcome: HookOutcome) {
+        match outcome {
             HookOutcome::Nothing => self.error = None,
             HookOutcome::Data(value) => {
                 self.error = None;
@@ -1017,8 +1363,189 @@ impl Session {
                 })
             }
             HookOutcome::Quit => self.quit(),
+            HookOutcome::Action(action) => {
+                self.error = None;
+                self.apply_action(action);
+            }
+            HookOutcome::Many(items) => {
+                // The first error stays up: an item after it that works
+                // would clear it.
+                let mut error = None;
+                let mut items = items.into_iter();
+                while let Some(item) = items.next() {
+                    if self.outcome.is_some() {
+                        break;
+                    }
+                    // A suspended hook runs once the runtime has handed the
+                    // terminal over; what follows it waits its turn.
+                    if let Some(suspend) = &mut self.suspend {
+                        suspend.rest.push(item);
+                        suspend.rest.extend(items);
+                        break;
+                    }
+                    self.apply_outcome(item);
+                    error = error.or_else(|| self.error.clone());
+                }
+                if error.is_some() {
+                    self.error = error;
+                }
+            }
+            HookOutcome::Select { id, index, data } => {
+                self.error = None;
+                if let Err(err) = self.select_row(id, index, data) {
+                    self.error = Some(truncate_chars(&err, 80));
+                }
+            }
             HookOutcome::Error(err) => self.error = Some(truncate_chars(&err, 80)),
         }
+    }
+
+    /// Change one widget as a hook asked. A wrong id or widget kind is
+    /// reported like a hook error.
+    fn apply_action(&mut self, action: HookAction) {
+        let not_a = |id: &str, kind: &str| Some(format!("`{id}` is not a {kind}"));
+        match action {
+            HookAction::Focus(id) => {
+                if self.kind(&id).is_some_and(WidgetKind::is_focusable) {
+                    self.apply(vec![Effect::Focus(id)]);
+                } else {
+                    self.error = not_a(&id, "focusable widget");
+                }
+            }
+            HookAction::Resize(id, mut sizes) => {
+                match self.states.get_mut(&id).and_then(WidgetState::as_split_mut) {
+                    Some(split) => {
+                        // One size per child, whatever the hook sent.
+                        sizes.resize(split.sizes.len(), Size::Fill(1));
+                        split.sizes = sizes;
+                    }
+                    None => self.error = not_a(&id, "split"),
+                }
+            }
+            HookAction::Context(id, value) => {
+                if let Some(id) = &id
+                    && self.widget(id).is_none()
+                {
+                    self.error = not_a(id, "widget");
+                } else {
+                    self.patch_context(id.as_deref(), value);
+                    // The view context is in the derived key, so only the
+                    // closures that see a change run again.
+                    self.refresh_derived();
+                }
+            }
+            HookAction::Scroll(id, line) => {
+                let height = crate::widgets::inner_rows(self.areas.get(&id), 2);
+                match self
+                    .states
+                    .get_mut(&id)
+                    .and_then(WidgetState::as_preview_mut)
+                {
+                    Some(preview) => preview.scroll_to(line, height),
+                    None => self.error = not_a(&id, "preview"),
+                }
+            }
+            HookAction::Suspend { hook, area } => {
+                let area = area.map(|id| (self.areas.get(&id).copied(), id));
+                match area {
+                    Some((None, id)) => self.error = not_a(&id, "widget on screen"),
+                    area => {
+                        self.suspend = Some(Suspend {
+                            hook,
+                            area: area.and_then(|(rect, _)| rect),
+                            rest: Vec::new(),
+                        })
+                    }
+                }
+            }
+            HookAction::Columns(id, columns) => {
+                let widget = self
+                    .paths
+                    .get(&id)
+                    .and_then(|path| self.app.at_path_mut(path));
+                match widget.map(|w| &mut w.kind) {
+                    Some(WidgetKind::Table(table)) => table.columns = columns,
+                    _ => self.error = not_a(&id, "table"),
+                }
+            }
+        }
+    }
+
+    /// Run a suspended hook, the terminal being its to use, and apply what
+    /// it returns, then the actions that followed it in its list. The state
+    /// record gains `area` when the hook has one,
+    /// with the whole laid-out `screen` inside it for margins.
+    pub fn run_suspended(&mut self, suspend: Suspend) {
+        let Some((engine_state, stack)) = self.engine.clone() else {
+            return;
+        };
+        let span = Span::unknown();
+        let mut state = self.result_fields(span, None);
+        if let Some(area) = suspend.area {
+            let int = |n: u16| Value::int(i64::from(n), span);
+            let rect = |r: Rect| {
+                nu_protocol::record! {
+                    "x" => int(r.x),
+                    "y" => int(r.y),
+                    "width" => int(r.width),
+                    "height" => int(r.height),
+                }
+            };
+            let mut area = rect(area);
+            area.insert("screen", Value::record(rect(self.laid_out), span));
+            state.insert("area", Value::record(area, span));
+        }
+        let outcome = hooks::run_hook(
+            &engine_state,
+            &stack,
+            suspend.hook,
+            Value::record(state, span),
+        );
+        // One list, so an error from the hook stays up past what follows.
+        let mut items = vec![outcome];
+        items.extend(suspend.rest);
+        self.apply_outcome(HookOutcome::Many(items));
+    }
+
+    /// Forget every preview's picture so it is decoded and sent again:
+    /// the terminal was lent to something else, which may have cleared them.
+    pub fn reset_images(&mut self) {
+        self.change_previews(|preview| preview.image = None);
+        self.refresh_derived();
+    }
+
+    /// What a pending bind sequence can still become: the rest of each
+    /// reachable chord with its label, for the key panel. A bind scoped
+    /// to the focused widget hides a global one on the same keys.
+    pub fn pending_keys(&self) -> Vec<(String, String)> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        let prefix = format!("{} ", self.pending.join(" "));
+        let mut keys: Vec<(String, String)> = Vec::new();
+        let scoped_first = self
+            .app
+            .binds
+            .iter()
+            .filter(|b| b.when.is_some() && b.when == self.focused)
+            .chain(self.app.binds.iter().filter(|b| b.when.is_none()));
+        for bind in scoped_first {
+            if let Some(rest) = bind.chord.strip_prefix(&prefix)
+                && !keys.iter().any(|(key, _)| key == rest)
+            {
+                keys.push((rest.to_string(), bind.label.clone().unwrap_or_default()));
+            }
+        }
+        keys.sort();
+        keys
+    }
+
+    /// Where the status line is, if the app has one.
+    pub fn status_area(&self) -> Option<Rect> {
+        self.app
+            .iter()
+            .find(|w| matches!(&w.kind, WidgetKind::Label(l) if l.slot == Slot::Status))
+            .and_then(|w| self.areas.get(&w.id).copied())
     }
 
     // ----- events -------------------------------------------------------
@@ -1027,6 +1554,7 @@ impl Session {
     /// their pane size, so they run after layout, and again after a resize
     /// changes it.
     pub fn layout(&mut self, area: Rect) {
+        self.laid_out = area;
         assign_areas(self, area);
         self.refresh_derived();
     }
@@ -1050,6 +1578,9 @@ impl Session {
         });
     }
 
+    /// Where widgets go: all of `frame`, or inside the dialog's border. A
+    /// dialog keeps a minimum size, so on a small terminal it runs past the
+    /// screen; the area stops at `frame`, or widgets would draw outside it.
     pub fn dialog_content_area(&self, frame: Rect) -> Rect {
         let Some(dialog) = &self.dialog else {
             return frame;
@@ -1061,6 +1592,7 @@ impl Session {
             width: area.width.saturating_sub(2),
             height: area.height.saturating_sub(2),
         }
+        .intersection(frame)
     }
 
     pub fn handle_event(&mut self, event: &Event) {
@@ -1096,14 +1628,49 @@ impl Session {
             return;
         }
         let capturing = self.is_capturing();
-        if let Some(bind) = self
-            .app
-            .binds
-            .iter()
-            .find(|b| b.chord == key.chord && (!capturing || key.has_modifier()))
-        {
-            let closure = bind.closure.clone();
-            self.apply(vec![Effect::Hook(closure)]);
+        // The chords typed so far: a pending sequence plus this key.
+        let in_sequence = !self.pending.is_empty();
+        let typed = if in_sequence {
+            format!("{} {}", self.pending.join(" "), key.chord)
+        } else {
+            key.chord.clone()
+        };
+        // A bind without a modifier does not fire while typing, unless it
+        // continues a sequence already begun. A bind scoped to the focused
+        // widget beats a global one on the same chord. A scoped bind whose
+        // hook returns nothing passes the key on.
+        let (bind, continues) = if in_sequence || !capturing || key.has_modifier() {
+            let candidates = || {
+                self.app
+                    .binds
+                    .iter()
+                    .filter(|b| b.when.is_none() || b.when == self.focused)
+            };
+            let exact = candidates()
+                .find(|b| b.when.is_some() && b.chord == typed)
+                .or_else(|| candidates().find(|b| b.chord == typed))
+                .cloned();
+            let longer = format!("{typed} ");
+            (exact, candidates().any(|b| b.chord.starts_with(&longer)))
+        } else {
+            (None, false)
+        };
+        if let Some(bind) = bind {
+            self.pending.clear();
+            let scoped = bind.when.is_some();
+            let outcome = self.hook_outcome(bind.closure);
+            let pass_on = scoped && matches!(outcome, HookOutcome::Nothing);
+            self.apply_outcome(outcome);
+            if !pass_on {
+                return;
+            }
+        } else if continues {
+            // A longer sequence starts this way: wait for its next key.
+            self.pending.push(key.chord);
+            return;
+        } else if in_sequence {
+            // Nothing continues the sequence: it ends, taking this key with it.
+            self.pending.clear();
             return;
         }
         // Page digits win over a `--capture-keys` table, but not over typing.
@@ -1125,22 +1692,37 @@ impl Session {
             self.apply(effects);
             return;
         }
-        // Arrow keys with nothing useful focused move the first list.
+        // Movement keys the focused widget passed on move a list. A search box
+        // moves the one whose selection Enter submits and keeps the focus, so
+        // typing goes on; from anywhere else the first list takes the focus.
         if matches!(
             key.chord.as_str(),
             "up" | "k" | "down" | "j" | "pageup" | "pagedown" | "home" | "end"
-        ) && let Some(id) = self.first_scrollable()
+        ) && let Some(id) = capturing
+            .then(|| self.current_source())
+            .flatten()
+            .or_else(|| self.first_scrollable())
         {
-            self.focused = Some(id.clone());
+            if !capturing {
+                self.focused = Some(id.clone());
+            }
             if let Some(effects) = self.dispatch_key(&id, &key) {
                 self.apply(effects);
             }
         }
     }
 
+    /// The first visible list or log, one the focused search box filters
+    /// before any other.
     fn first_scrollable(&self) -> Option<String> {
-        self.visible_widgets()
-            .find(|w| w.kind.is_scrollable())
+        let scrollable: Vec<&Widget> = self
+            .visible_widgets()
+            .filter(|w| w.kind.is_scrollable())
+            .collect();
+        scrollable
+            .iter()
+            .find(|w| self.focus_filters(&w.id))
+            .or(scrollable.first())
             .map(|w| w.id.clone())
     }
 
@@ -1164,7 +1746,11 @@ impl Session {
 
     fn global_key(&mut self, key: &KeyPress) -> Option<Vec<Effect>> {
         let chord = key.chord.as_str();
-        if let Some(id) = self.search_bound_to(chord) {
+        // A search box passes its movement keys on while typing goes on, so
+        // a `--bind` on one of them must not take it from the list.
+        if !self.is_capturing()
+            && let Some(id) = self.search_bound_to(chord)
+        {
             return Some(vec![Effect::Focus(id)]);
         }
         // Alt+mnemonic opens a menu-bar item from anywhere.
@@ -1242,10 +1828,16 @@ impl Session {
                 }
                 Effect::FocusNext => self.focus_step(1),
                 Effect::FocusPrev => self.focus_step(-1),
-                Effect::LeaveText => {
-                    self.focused = self.after_text_input().or_else(|| self.focused.clone());
-                    self.refresh_derived();
-                }
+                Effect::LeaveText => match self.after_text_input() {
+                    Some(id) => {
+                        self.focused = Some(id);
+                        self.refresh_derived();
+                    }
+                    // The text input is the only widget, as in a dialog that
+                    // asks for one value: Esc quits, as it does elsewhere.
+                    None if self.focusable_ids().len() <= 1 => self.quit(),
+                    None => {}
+                },
                 Effect::Submit(selected) => {
                     self.outcome = Some(Outcome {
                         action: Action::Submit,
@@ -1261,8 +1853,15 @@ impl Session {
                 Effect::Quit => self.quit(),
                 Effect::Selected(id) => {
                     self.refresh_derived();
-                    if let Some(closure) = self.widget(&id).and_then(|w| w.on_select.clone()) {
+                    // A select returned by an `--on-select` hook moves the
+                    // highlight but runs no `--on-select` hook itself, or a
+                    // hook that moves its own list would recurse.
+                    if !self.in_on_select
+                        && let Some(closure) = self.widget(&id).and_then(|w| w.on_select.clone())
+                    {
+                        self.in_on_select = true;
                         self.run_hook(closure);
+                        self.in_on_select = false;
                     }
                 }
                 Effect::Query => {
@@ -1556,11 +2155,130 @@ impl Session {
             .map(|(engine_state, stack)| StyleComputer::from_config(engine_state, stack))
     }
 
-    fn is_path_column(&self, column: &str, row: &Value) -> bool {
-        if self.app.path_columns.iter().any(|c| c == column) {
+    /// Whether `column` holds paths: one the data marks, `name` beside a
+    /// `type` (as `ls` gives), or one of the table's own `--path-columns`.
+    pub fn is_path_column(&self, column: &str, row: &Value, path_columns: &[String]) -> bool {
+        if path_columns
+            .iter()
+            .chain(&self.app.path_columns)
+            .any(|c| c == column)
+        {
             return true;
         }
         column == "name" && row.as_record().ok().and_then(|r| r.get("type")).is_some()
+    }
+
+    /// The file a path cell stands for: the row's `name` when `path` is its
+    /// file name (a `--path-columns` column of bare names beside the full
+    /// paths `ls` gives), else `path` under `cwd`. The disk is not asked.
+    /// ANSI codes a cell carries (`ansi`, `nu-highlight`) are no part of the
+    /// file's name.
+    fn disk_path(&self, row: &Value, path: &str) -> PathBuf {
+        let path = nu_utils::strip_ansi_unlikely(path);
+        let path: &str = &path;
+        row.as_record()
+            .ok()
+            .and_then(|r| r.get("name"))
+            .and_then(|name| name.as_str().ok())
+            .map(|name| self.cwd.join(&*nu_utils::strip_ansi_unlikely(name)))
+            .filter(|named| named.file_name() == Some(path.as_ref()))
+            .unwrap_or_else(|| self.cwd.join(path))
+    }
+
+    /// The file behind the path `path` in `row`, not yet looked at.
+    fn file_at<'a>(&self, row: &'a Value, path: &str) -> FileMeta<'a> {
+        FileMeta {
+            row,
+            disk: self.disk_path(row, path),
+            lstat: OnceCell::new(),
+            target: OnceCell::new(),
+            rule: OnceCell::new(),
+        }
+    }
+
+    /// The file behind the cell of `row` under `column`; `None` for a cell
+    /// that is not a path. `path_columns` are the table's `--path-columns`.
+    /// A row that is not a record is its own cell, as [`Session::styled_cell`]
+    /// reads it: a list of paths shows under the single `item` column.
+    pub fn file_meta<'a>(
+        &self,
+        row: &'a Value,
+        column: &str,
+        path_columns: &[String],
+    ) -> Option<FileMeta<'a>> {
+        if !self.is_path_column(column, row, path_columns) {
+            return None;
+        }
+        let path = match row {
+            Value::Record { val, .. } => val.get(column)?,
+            other => other,
+        };
+        Some(self.file_at(row, path.as_str().ok()?))
+    }
+
+    /// What the `file_styles` rules see of the file a path cell stands
+    /// for. The disk decides where the file exists: its kind and, through a
+    /// symlink, its target's mode. A row not on disk goes by its `type`
+    /// column (`ls` gives `dir` or, with `--mime-type`, the mime). The mime
+    /// is that column's where it holds one, else the name's guess.
+    fn file_facts<'a>(&self, file: &FileMeta<'a>) -> FileFacts<'a> {
+        let row_type = file
+            .row
+            .as_record()
+            .ok()
+            .and_then(|r| r.get("type"))
+            .and_then(|t| t.as_str().ok());
+        let target = file.target();
+        let kind = match (file.lstat(), target) {
+            (Some(meta), None) if meta.is_symlink() => FileKind::Orphan,
+            (Some(meta), _) if meta.is_symlink() => FileKind::Symlink,
+            (_, Some(target)) if target.is_dir() => FileKind::Dir,
+            (None, _) if row_type == Some("dir") => FileKind::Dir,
+            _ => FileKind::File,
+        };
+        let mime = match row_type {
+            _ if kind == FileKind::Dir => None,
+            Some(mime) if mime.contains('/') => Some(mime),
+            _ => mime_guess::from_path(&file.disk).first_raw(),
+        };
+        FileFacts {
+            kind,
+            mime,
+            ext: file
+                .disk
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_lowercase()),
+            mode: target.and_then(mode_string),
+        }
+    }
+
+    /// The `file_styles` rule for the file a path cell stands for, found
+    /// once. With no rules, the file is not looked at.
+    fn file_style<'a>(&'a self, file: &FileMeta<'a>) -> Option<&'a FileStyle> {
+        *file.rule.get_or_init(|| {
+            self.theme
+                .has_file_styles()
+                .then(|| self.theme.file_style(&self.file_facts(file)))
+                .flatten()
+        })
+    }
+
+    /// Style of a path cell: `LS_COLORS`', or `value_style`, the one its
+    /// value has anywhere else, when `$env.config.ls.use_ls_colors` is off.
+    /// What the file's `file_styles` rule sets goes over that. `value_style`
+    /// is only called when its style is the one shown: it may run a
+    /// `color_config` closure, and this runs for every path cell each frame.
+    fn path_style<'a>(&'a self, file: &FileMeta<'a>, value_style: impl FnOnce() -> Style) -> Style {
+        let base = if self.use_ls_colors {
+            self.theme
+                .path_cell(&file.disk, &self.ls_colors, || file.lstat())
+        } else {
+            value_style()
+        };
+        match self.file_style(file) {
+            Some(rule) => self.theme.rule_cell(rule, base),
+            None => base,
+        }
     }
 
     pub fn format_value(&self, value: &Value) -> String {
@@ -1576,12 +2294,14 @@ impl Session {
         }
     }
 
-    /// Text and style of one table cell.
-    pub fn styled_cell(
-        &self,
+    /// Text and style of one table cell. `file` is the cell's
+    /// [`Session::file_meta`]: a path cell is styled as its file.
+    pub fn styled_cell<'a>(
+        &'a self,
         row: &Value,
         column: &str,
         computer: Option<&StyleComputer>,
+        file: Option<&FileMeta<'a>>,
     ) -> (String, Style) {
         let value = match row {
             Value::Record { val, .. } => val
@@ -1591,33 +2311,46 @@ impl Session {
             other => other.clone(),
         };
         let text = self.format_value(&value);
-        if self.use_ls_colors
-            && self.is_path_column(column, row)
-            && let Some(path) = value.as_str().ok()
-        {
-            return (text, self.theme.path_cell(path, &self.cwd, &self.ls_colors));
-        }
-        let style = match computer {
+        let value_style = || match computer {
             Some(computer) => self.theme.value_cell(&value, computer),
             None => self.theme.text(),
+        };
+        let style = match file {
+            Some(file) => self.path_style(file, value_style),
+            None => value_style(),
         };
         (text, style)
     }
 
-    /// Style of a tree node or list item: `LS_COLORS` for paths, else the
-    /// value's type color. `computer` comes from [`Session::style_computer`],
-    /// built once per frame rather than per row.
-    pub fn row_style(&self, row: &Value, computer: Option<&StyleComputer>) -> Style {
-        if self.use_ls_colors
-            && self.is_path_column("name", row)
-            && let Some(path) = crate::widgets::preview::row_path(row)
-        {
-            return self.theme.path_cell(&path, &self.cwd, &self.ls_colors);
+    /// The file icon `--icons` puts before a path cell: its rule's `icon`,
+    /// else devicons' as `table --icons` and `grid --icons` draw.
+    pub fn path_icon<'a>(&'a self, file: &FileMeta<'a>) -> ratatui::text::Span<'static> {
+        let icon = devicons::icon_for_file(&file.disk, &None);
+        match self.file_style(file).filter(|rule| rule.icon().is_some()) {
+            Some(rule) => ratatui::text::Span::styled(
+                format!("{} ", rule.icon().unwrap_or_default()),
+                self.theme.rule_icon(rule, icon.color),
+            ),
+            None => {
+                ratatui::text::Span::styled(format!("{} ", icon.icon), self.theme.icon(icon.color))
+            }
         }
-        match computer {
+    }
+
+    /// Style of a tree node or list item: a path's colors for paths, else
+    /// the value's type color. `computer` comes from
+    /// [`Session::style_computer`], built once per frame rather than per row.
+    pub fn row_style(&self, row: &Value, computer: Option<&StyleComputer>) -> Style {
+        let value_style = || match computer {
             Some(computer) => self.theme.value_cell(row, computer),
             None => self.theme.text(),
+        };
+        if self.is_path_column("name", row, &[])
+            && let Some(path) = crate::widgets::preview::row_path(row)
+        {
+            return self.path_style(&self.file_at(row, &path), value_style);
         }
+        value_style()
     }
 
     // ----- results ------------------------------------------------------
@@ -1634,25 +2367,43 @@ impl Session {
     }
 
     pub fn status_text(&self) -> String {
-        let extra = self.live_status_bits();
+        self.status_segments().join("  ")
+    }
+
+    /// The status bar's pieces: the `--status` label's text, then the live
+    /// bits (error, focus, filter, rows, page, keys).
+    pub fn status_segments(&self) -> Vec<String> {
         let label = self.app.widgets.iter().find_map(|w| match &w.kind {
             WidgetKind::Label(l) if l.slot == Slot::Status => Some(l.text(&w.id, self)),
             _ => None,
         });
-        match label {
-            Some(text) if !extra.is_empty() => format!("{text}  {extra}"),
-            Some(text) => text,
-            None => extra,
+        let mut segments = self.live_status_bits();
+        if let Some(text) = label {
+            // Reset after the label, or a color it leaves on runs into the hints.
+            let text = if segments.is_empty() {
+                text
+            } else {
+                format!("{text}\x1b[0m")
+            };
+            segments.insert(0, text);
         }
+        segments
     }
 
-    fn live_status_bits(&self) -> String {
+    fn live_status_bits(&self) -> Vec<String> {
         let mut bits = Vec::new();
         if let Some(err) = &self.error {
             bits.push(format!("error:{err}"));
         }
         if let Some(id) = &self.focused {
             bits.push(format!("focus:{id}"));
+            if let Some(hint) = self
+                .widget(id)
+                .zip(self.state(id))
+                .and_then(|(w, state)| w.kind.hint(id, state, self))
+            {
+                bits.push(hint);
+            }
         }
         let query = self.active_query();
         if !query.is_empty() {
@@ -1674,13 +2425,115 @@ impl Session {
                 page.title
             ));
         }
-        bits.push("tab:focus  [:page  q:quit".into());
-        bits.join("  ")
+        // Hints for the keys that do something here, unless a `tui bind`
+        // took the key.
+        let bound = |chord: &str| self.app.binds.iter().any(|b| b.chord == chord);
+        let mut hints = Vec::new();
+        if self.focusable_ids().len() > 1 && !bound("tab") {
+            hints.push("tab:focus");
+        }
+        if pages.len() > 1 && !bound("[") {
+            hints.push("[:page");
+        }
+        if !bound("q") {
+            hints.push("q:quit");
+        }
+        if !hints.is_empty() {
+            bits.push(hints.join("  "));
+        }
+        bits
+    }
+
+    /// The app context's shared keys: the record without `views`. Nothing
+    /// when there is no context.
+    pub fn shared_context(&self) -> Value {
+        match self.app.context.as_record() {
+            Ok(root) => {
+                let mut shared = root.clone();
+                shared.remove("views");
+                Value::record(shared, Span::unknown())
+            }
+            Err(_) => Value::nothing(Span::unknown()),
+        }
+    }
+
+    /// The context a widget's closure sees as `$ctx`, and `values.<id>`
+    /// reports: the shared keys with its own `views.<id>` laid over.
+    pub fn view_context(&self, id: &str) -> Value {
+        match self.own_view_context(id) {
+            Some(own) if !own.is_nothing() => merge_context(&self.shared_context(), own.clone()),
+            _ => self.shared_context(),
+        }
+    }
+
+    /// `views.<id>` of the app context: the part only that widget sees.
+    fn own_view_context(&self, id: &str) -> Option<&Value> {
+        self.app
+            .context
+            .as_record()
+            .ok()?
+            .get("views")?
+            .as_record()
+            .ok()?
+            .get(id)
+    }
+
+    /// Replace `views.<id>` of the app context, making the records on the
+    /// way as needed. Nothing removes it, and a `views` it leaves empty, so
+    /// a pane with no context of its own leaves no trace in an app that
+    /// never set one.
+    fn set_view_context(&mut self, id: &str, value: Value) {
+        if value.is_nothing() && self.own_view_context(id).is_none() {
+            return;
+        }
+        let span = Span::unknown();
+        let mut root = self.app.context.as_record().cloned().unwrap_or_default();
+        let mut views = root
+            .remove("views")
+            .and_then(|views| views.as_record().ok().cloned())
+            .unwrap_or_default();
+        if value.is_nothing() {
+            views.remove(id);
+        } else {
+            views.insert(id, value);
+        }
+        if !views.is_empty() {
+            root.insert("views", Value::record(views, span));
+        }
+        self.app.context = if root.is_empty() {
+            Value::nothing(span)
+        } else {
+            Value::record(root, span)
+        };
+    }
+
+    /// `{action: context}`: merge `patch` into the app context, or with an
+    /// id into that widget's `views.<id>`.
+    fn patch_context(&mut self, id: Option<&str>, patch: Value) {
+        match id {
+            Some(id) => {
+                let current = self
+                    .own_view_context(id)
+                    .cloned()
+                    .unwrap_or_else(|| Value::nothing(Span::unknown()));
+                self.set_view_context(id, merge_context(&current, patch));
+            }
+            None => self.app.context = merge_context(&self.app.context, patch),
+        }
+    }
+
+    /// Whether a `tui label --status` bar shows the status line.
+    pub fn has_status_bar(&self) -> bool {
+        self.app
+            .widgets
+            .iter()
+            .any(|w| matches!(&w.kind, WidgetKind::Label(l) if l.slot == Slot::Status))
     }
 
     /// The state record every hook receives and `tui run` returns:
-    /// `{action, focused, selected, page, values, rows, live}`. `values`
-    /// holds every widget's state by id.
+    /// `{action, focused, selected, page, values, rows, live, context}`.
+    /// `values` holds every widget's state by id; `context` is the app's
+    /// record (`tui context`, `{action: context}`).
     pub fn state_record(&self, span: Span) -> Value {
         Value::record(self.result_fields(span, None), span)
     }
@@ -1716,6 +2569,7 @@ impl Session {
             Value::int(as_list(&self.app.data).len() as i64, span),
         );
         rec.insert("live", Value::bool(self.stream_live, span));
+        rec.insert("context", self.app.context.clone());
         if let Some(screen) = screen {
             rec.insert("screen", Value::string(screen, span));
         }
@@ -1918,6 +2772,8 @@ mod tests {
                 capture_keys: false,
                 multi: false,
                 index: false,
+                icons: false,
+                path_columns: Vec::new(),
             }),
         )
     }
@@ -1963,7 +2819,7 @@ mod tests {
             id,
             WidgetKind::Preview(PreviewWidget {
                 max_bytes: 1024,
-                transform: None,
+                ..PreviewWidget::default()
             }),
         )
     }
@@ -1997,6 +2853,30 @@ mod tests {
             vec![search("search-0", Some("/")), table("table-0", &["name"])],
             rows(&["alpha", "beta", "gamma"]),
         )
+    }
+
+    #[test]
+    fn a_status_label_color_stops_before_the_hints() {
+        use ratatui::style::{Color, Style};
+        // No reset after `keys`: without one the red would run into the hints.
+        let status = Widget::new(
+            "s",
+            WidgetKind::Label(LabelWidget {
+                text: "\x1b[31mkeys".into(),
+                slot: Slot::Status,
+            }),
+        );
+        let session = Session::new(app(vec![status, table("t", &["name"])], rows(&["a"])));
+        let text = crate::widgets::ansi_to_text(&session.status_text(), Style::default());
+        let fg_of = |needle: &str| {
+            text.lines[0]
+                .spans
+                .iter()
+                .find(|s| s.content.contains(needle))
+                .map(|s| s.style.fg)
+        };
+        assert_eq!(fg_of("keys"), Some(Some(Color::Red)), "{text:?}");
+        assert_eq!(fg_of("rows:1"), Some(None), "{text:?}");
     }
 
     fn press(session: &mut Session, code: KeyCode, mods: KeyModifiers) {
@@ -2176,6 +3056,8 @@ mod tests {
                 capture_keys: true,
                 multi: false,
                 index: false,
+                icons: false,
+                path_columns: Vec::new(),
             }),
         ));
         app(widgets, rows)
@@ -2370,6 +3252,124 @@ mod tests {
         assert_eq!(cell.bg, Color::Rgb(1, 2, 3));
         assert_eq!(cell.fg, Color::Reset, "not the backdrop's muted fg");
         assert_eq!(buffer.cell((0, 0)).map(|c| c.bg), Some(Color::Rgb(4, 5, 6)));
+    }
+
+    #[test]
+    fn table_cells_draw_ansi_colors_as_styles() {
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+        // The cyan row is second, so the selection style doesn't cover it.
+        let data = rows(&["plain", "\x1b[36mcyan\x1b[0m"]);
+        for colored in [true, false] {
+            let mut session = Session::new(app(vec![table("table-0", &["name"])], data.clone()));
+            session.theme.colored = colored;
+            let mut terminal = Terminal::new(TestBackend::new(40, 8)).expect("terminal");
+            terminal
+                .draw(|f| crate::render::render(f, &mut session))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let area = buffer.area;
+            let (x, y) = (area.top()..area.bottom())
+                .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (x..x + 4)
+                        .filter_map(|x| buffer.cell((x, y)))
+                        .map(|c| c.symbol())
+                        .collect::<String>()
+                        == "cyan"
+                })
+                .expect("cyan drawn without its escapes");
+            let fg = buffer.cell((x, y)).map(|c| c.fg);
+            let expected = if colored { Color::Cyan } else { Color::Reset };
+            assert_eq!(fg, Some(expected), "colored: {colored}");
+        }
+    }
+
+    #[test]
+    fn a_filtered_tree_draws_the_highlight_on_its_node() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let fruit = ["apple", "banana", "cherry", "date"];
+        let tree = WidgetKind::Tree(TreeWidget {
+            walk: false,
+            column: "name".into(),
+            multi: false,
+        });
+        let mut session = Session::new(app(
+            vec![search("search-0", None), Widget::new("tree-0", tree)],
+            Value::test_list(fruit.map(Value::test_string).to_vec()),
+        ));
+        session.focused = Some("search-0".into());
+        // `e` hides banana; Down moves from apple to cherry.
+        key(&mut session, 'e');
+        press(&mut session, KeyCode::Down, KeyModifiers::NONE);
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).expect("terminal");
+        terminal
+            .draw(|f| crate::render::render(f, &mut session))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let style_of = |name: &str| {
+            let cells = |y| (0..40).filter_map(move |x| buffer.cell((x, y)));
+            let (y, at) = (0..10)
+                .find_map(|y| {
+                    let line: Vec<&str> = cells(y).map(|c| c.symbol()).collect();
+                    let at = (0..line.len()).find(|&x| line[x..].concat().starts_with(name))?;
+                    Some((y, at))
+                })
+                .unwrap_or_else(|| panic!("{name} is not drawn"));
+            cells(y).nth(at).map(|c| c.style())
+        };
+        assert_eq!(style_of("apple"), style_of("date"));
+        assert_ne!(style_of("cherry"), style_of("apple"));
+    }
+
+    #[test]
+    fn status_bar_draws_ansi_colors_as_styles() {
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+        for colored in [true, false] {
+            let status = Widget::new(
+                "status",
+                WidgetKind::Label(LabelWidget {
+                    text: "\x1b[31mred\x1b[0m".into(),
+                    slot: Slot::Status,
+                }),
+            );
+            let mut session = Session::new(app(vec![status], Value::test_nothing()));
+            session.theme.colored = colored;
+            let mut terminal = Terminal::new(TestBackend::new(40, 4)).expect("terminal");
+            terminal
+                .draw(|f| crate::render::render(f, &mut session))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..40)
+                .filter_map(|x| buffer.cell((x, 3)))
+                .map(|c| c.symbol())
+                .collect();
+            assert!(line.starts_with(" red "), "colored: {colored}: {line:?}");
+            let fg = buffer.cell((1, 3)).map(|c| c.fg);
+            let expected = if colored {
+                Color::Red
+            } else {
+                session.theme.status().fg.unwrap_or(Color::Reset)
+            };
+            assert_eq!(fg, Some(expected), "colored: {colored}");
+        }
+    }
+
+    #[test]
+    fn a_nested_dialog_shows_the_tui_that_opened_it_around_it() {
+        // The outer TUI's last frame, with text above and below the dialog.
+        let mut outer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 40, 12));
+        outer.set_string(0, 0, "outer title", Style::default());
+        outer.set_string(0, 11, "outer status", Style::default());
+        let mut session = Session::new(table_app());
+        session.enable_dialog(Rect::new(0, 0, 40, 12), Some(20), Some(6));
+        let alone = crate::render::render_to_string(&mut session, 40, 12).expect("render");
+        assert!(!alone.contains("outer"), "{alone}");
+
+        session.underlay = Some(outer);
+        let nested = crate::render::render_to_string(&mut session, 40, 12).expect("render");
+        let lines: Vec<&str> = nested.lines().collect();
+        assert_eq!(lines.first().copied(), Some("outer title"), "{nested}");
+        assert_eq!(lines.last().copied(), Some("outer status"), "{nested}");
     }
 
     #[test]
@@ -2778,6 +3778,8 @@ mod tests {
             capture_keys: true,
             multi: false,
             index: false,
+            icons: false,
+            path_columns: Vec::new(),
         });
         let mut session = Session::new(app(
             vec![
@@ -2862,6 +3864,24 @@ mod tests {
         );
         key(&mut session, 'q');
         assert!(session.outcome.is_some());
+    }
+
+    #[test]
+    fn click_on_dropdown_border_closes_it_without_submitting() {
+        for (x, y) in [(2, 1), (2, 4), (0, 2), (7, 3)] {
+            let mut session = Session::new(menu_app());
+            session.layout(frame());
+            press(&mut session, KeyCode::Char('f'), KeyModifiers::ALT);
+            click(&mut session, x, y);
+            assert!(session.outcome.is_none(), "border cell ({x}, {y})");
+            assert!(
+                !session
+                    .state("menu-0")
+                    .and_then(WidgetState::as_menu)
+                    .is_some_and(|m| m.open),
+                "border cell ({x}, {y})"
+            );
+        }
     }
 
     #[test]
@@ -3019,6 +4039,8 @@ mod tests {
                     capture_keys: false,
                     multi: true,
                     index: false,
+                    icons: false,
+                    path_columns: Vec::new(),
                 }),
             )],
             Value::test_nothing(),
@@ -3301,6 +4323,8 @@ mod tests {
                 capture_keys: false,
                 multi: true,
                 index: false,
+                path_columns: Vec::new(),
+                icons: false,
             }),
         );
         follower.source = Some(Source {
@@ -3334,5 +4358,200 @@ mod tests {
         // New data under the source's highlight is another row.
         session.replace_data(rows(&["other", "second"]));
         assert_eq!(checks(&session), 0);
+    }
+
+    /// An engine that colors without a terminal, with `ls_colors` set.
+    fn colored_engine(config: Config, ls_colors: &str) -> (EngineState, Stack) {
+        use nu_protocol::UseAnsiColoring;
+        let mut engine_state = EngineState::new();
+        // No terminal here; the tests are about the colors, not `auto`.
+        engine_state.set_config(Config {
+            use_ansi_coloring: UseAnsiColoring::True,
+            ..config
+        });
+        let mut stack = Stack::new();
+        stack.add_env_var("LS_COLORS".into(), Value::test_string(ls_colors));
+        (engine_state, stack)
+    }
+
+    #[test]
+    fn path_cells_follow_ls_colors_under_file_styles_rules() {
+        use nu_protocol::record;
+        use ratatui::style::{Color, Modifier};
+        let s = Value::test_string;
+        let row = Value::test_record(record! { "name" => s("."), "type" => s("dir") });
+        let cell = |config: Config, rules: Vec<Value>| {
+            let mut app = table_app();
+            app.theme
+                .insert("file_styles".into(), Value::test_list(rules));
+            // The temp directory is sticky and world-writable on Linux, which
+            // `LS_COLORS` colors by `tw`, `ow` or `st` rather than `di`.
+            let engine = colored_engine(config, "di=31:tw=31:ow=31:st=31");
+            let session = Session::with_engine(app, std::env::temp_dir(), Some(engine));
+            let computer = session.style_computer();
+            let file = session.file_meta(&row, "name", &[]);
+            session
+                .styled_cell(&row, "name", computer.as_ref(), file.as_ref())
+                .1
+        };
+        let rule = |rule| vec![Value::test_record(rule)];
+        assert_eq!(cell(Config::default(), Vec::new()).fg, Some(Color::Red));
+        // A rule changes only what it sets.
+        let blue = rule(record! { "kind" => s("dir"), "fg" => s("blue") });
+        assert_eq!(cell(Config::default(), blue).fg, Some(Color::Blue));
+        let icon = rule(record! { "kind" => s("dir"), "icon" => s("x") });
+        assert_eq!(cell(Config::default(), icon).fg, Some(Color::Red));
+        let underline = rule(record! { "kind" => s("dir"), "attr" => s("u") });
+        let style = cell(Config::default(), underline);
+        assert_eq!(
+            (style.fg, style.add_modifier),
+            (Some(Color::Red), Modifier::UNDERLINED)
+        );
+        // With `LS_COLORS`, the value's own style is never asked for: a
+        // `color_config` closure would run for every path cell each frame.
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let mut asked = false;
+        session.path_style(&session.file_at(&row, "."), || {
+            asked = true;
+            Style::default()
+        });
+        assert!(!asked);
+        // Without `LS_COLORS`, a path is a string like any other.
+        let mut config = Config::default();
+        config.ls.use_ls_colors = false;
+        config.color_config.insert("string".into(), s("purple"));
+        assert_eq!(cell(config, Vec::new()).fg, Some(Color::Magenta));
+    }
+
+    #[test]
+    fn a_path_cell_not_on_disk_does_not_take_the_rows_file() {
+        use nu_protocol::record;
+        use ratatui::style::Color;
+        let s = Value::test_string;
+        let row = Value::test_record(record! {
+            "name" => s("."),
+            "type" => s("dir"),
+            "dest" => s("no-such-file.bak"),
+        });
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let style = |column| {
+            let file = session.file_meta(&row, column, &["dest".into()]);
+            session.styled_cell(&row, column, None, file.as_ref()).1
+        };
+        assert_eq!(style("name").fg, Some(Color::Red));
+        assert_eq!(style("dest"), session.theme.text());
+    }
+
+    #[test]
+    fn a_path_cell_with_ansi_codes_is_styled_as_its_file() {
+        use nu_protocol::record;
+        use ratatui::style::Color;
+        let s = Value::test_string;
+        let row = Value::test_record(record! {
+            "name" => s("\x1b[1m.\x1b[0m"),
+            "type" => s("dir"),
+        });
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let file = session.file_meta(&row, "name", &[]);
+        let style = session.styled_cell(&row, "name", None, file.as_ref()).1;
+        assert_eq!(style.fg, Some(Color::Red));
+    }
+
+    /// A list of plain strings marked as paths (`metadata set --path-columns
+    /// [item]`) has no record to read the cell from: the row is the cell.
+    #[test]
+    fn a_string_row_in_a_path_column_is_styled_as_its_file() {
+        use ratatui::style::Color;
+        let row = Value::test_string(".");
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let file = session.file_meta(&row, "item", &["item".into()]);
+        assert!(file.is_some());
+        let style = session.styled_cell(&row, "item", None, file.as_ref()).1;
+        assert_eq!(style.fg, Some(Color::Red));
+    }
+
+    /// Every path cell is styled each frame, so each look at the disk the
+    /// cell does not need is one a slow mount pays for many times a second.
+    #[test]
+    fn the_disk_is_asked_only_for_what_a_path_cell_shows() {
+        use nu_protocol::record;
+        use ratatui::style::Color;
+        let s = Value::test_string;
+        let ls_colors = "di=31:tw=31:ow=31:st=31:*.png=33";
+        let png = Value::test_record(record! { "name" => s("pic.png"), "type" => s("file") });
+        let dir = Value::test_record(record! { "name" => s("."), "type" => s("dir") });
+        let session = |engine, rules: Vec<Value>| {
+            let mut app = table_app();
+            app.theme
+                .insert("file_styles".into(), Value::test_list(rules));
+            Session::with_engine(app, std::env::temp_dir(), Some(engine))
+        };
+
+        // The name decides the color: the file is not looked at.
+        let colored = session(colored_engine(Config::default(), ls_colors), Vec::new());
+        let file = colored.file_meta(&png, "name", &[]).expect("a path cell");
+        let style = colored.styled_cell(&png, "name", None, Some(&file)).1;
+        assert_eq!(style.fg, Some(Color::Yellow));
+        assert!(file.lstat.get().is_none());
+
+        // A rule and a color share one look, and only a symlink has a
+        // target to look at too.
+        let rule = Value::test_record(record! { "kind" => s("dir"), "attr" => s("u") });
+        let ruled = session(colored_engine(Config::default(), ls_colors), vec![rule]);
+        let file = ruled.file_meta(&dir, "name", &[]).expect("a path cell");
+        let style = ruled.styled_cell(&dir, "name", None, Some(&file)).1;
+        assert_eq!(style.fg, Some(Color::Red));
+        assert!(file.lstat.get().is_some());
+        assert!(file.target.get().is_none());
+
+        // With colors off and no rules there is nothing to look for. Off is
+        // set, not left to `auto`: a test run with a terminal (a console on
+        // Windows CI) would turn the colors on.
+        let mut engine_state = EngineState::new();
+        engine_state.set_config(Config {
+            use_ansi_coloring: nu_protocol::UseAnsiColoring::False,
+            ..Config::default()
+        });
+        let mut stack = Stack::new();
+        stack.add_env_var("LS_COLORS".into(), s(ls_colors));
+        let plain = session((engine_state, stack), Vec::new());
+        let file = plain.file_meta(&dir, "name", &[]).expect("a path cell");
+        plain.styled_cell(&dir, "name", None, Some(&file));
+        assert!(file.lstat.get().is_none() && file.target.get().is_none());
+    }
+
+    #[test]
+    fn highlighted_row_keeps_the_path_cells_attributes_to_itself() {
+        use nu_protocol::record;
+        use ratatui::style::{Color, Modifier};
+        use ratatui::{Terminal, backend::TestBackend};
+        let s = Value::test_string;
+        let row = record! { "name" => s("."), "type" => s("dir"), "tag" => s("tag") };
+        let app = app(
+            vec![table("table-0", &["name", "tag"])],
+            Value::test_list(vec![Value::test_record(row)]),
+        );
+        let engine = colored_engine(Config::default(), "di=4;31:tw=4;31:ow=4;31:st=4;31");
+        let mut session = Session::with_engine(app, std::env::temp_dir(), Some(engine));
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).expect("terminal");
+        terminal
+            .draw(|f| crate::render::render(f, &mut session))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        // Below the frame and the header.
+        let cell = |symbol: &str| {
+            (0..buffer.area.width)
+                .filter_map(|x| buffer.cell((x, 2)))
+                .find(|cell| cell.symbol() == symbol)
+                .expect("drawn")
+        };
+        let (name, tag) = (cell("."), cell("t"));
+        assert_eq!((name.fg, tag.fg), (Color::Red, Color::Red));
+        assert!(name.modifier.contains(Modifier::UNDERLINED));
+        assert!(!tag.modifier.contains(Modifier::UNDERLINED));
     }
 }

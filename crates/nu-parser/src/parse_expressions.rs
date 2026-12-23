@@ -54,11 +54,18 @@ pub fn is_math_expression_like(working_set: &mut StateWorkingSet, span: Span) ->
 }
 
 /// Whether the token reads as a literal value: a number, a filesize, a duration, a datetime, a
-/// binary literal or a range.
+/// binary literal, a range, or a boolean/nothing keyword.
 ///
 /// The call site reads the head word this way before it looks it up as a command, so a name
 /// that this accepts can never be called: the value wins at the call site.
 pub(crate) fn is_literal_like(working_set: &mut StateWorkingSet, span: Span) -> bool {
+    if matches!(
+        working_set.get_span_contents(span),
+        b"true" | b"false" | b"null"
+    ) {
+        return true;
+    }
+
     let starting_error_count = working_set.parse_errors.len();
 
     // A token that a literal parser accepts is a value. So is one it rejects as an invalid
@@ -230,6 +237,7 @@ fn parse_list_expression_lexed(
                     );
                     let elem_ty = match &spread_arg.ty {
                         Type::List(elem_ty) => *elem_ty.clone(),
+                        Type::Range => Type::Number,
                         _ => Type::Any,
                     };
                     let span = Span::new(curr_span.start, curr_span.start + 3);
@@ -847,28 +855,27 @@ pub fn parse_closure_expression(
         }) => {
             // We've found a parameter list
             let start_point = span.start;
-            let mut token_iter = output.iter().enumerate().skip(1);
-            let mut end_span = None;
-            let mut amt_to_skip = 1;
+            let closing_pipe =
+                output
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find_map(|(idx, token)| match token {
+                        Token {
+                            contents: TokenContents::Pipe,
+                            span,
+                        } => Some((idx, *span)),
+                        _ => None,
+                    });
 
-            for token in &mut token_iter {
-                if let Token {
-                    contents: TokenContents::Pipe,
-                    span,
-                } = token.1
-                {
-                    end_span = Some(span);
-                    amt_to_skip += token.0;
-                    break;
-                }
-            }
-
-            let end_point = if let Some(span) = end_span {
-                span.end
+            let (end_point, amt_to_skip) = if let Some((idx, span)) = closing_pipe {
+                (span.end, idx + 1)
             } else {
                 let open = Span::new(start_point, start_point.saturating_add(1).min(end));
                 working_set.error(ParseError::unclosed("|", open, Span::new(end, end)));
-                end
+                // The unclosed signature consumes the rest of the closure, so skip all
+                // remaining tokens rather than re-parsing them as the closure body.
+                (end, output.len())
             };
 
             let signature_span = Span::new(start_point, end_point);
@@ -892,6 +899,18 @@ pub fn parse_closure_expression(
         ),
         _ => (None, 0),
     };
+
+    // A `def` takes its parameters from its `[...]` list and replaces the body's signature with
+    // it, so a closure parameter list on the body would be silently dropped (#9737).
+    if working_set.def_body_span == Some(span)
+        && let Some((_, sig_span)) = &signature
+    {
+        working_set.error(ParseError::IncorrectValue(
+            "closure parameters".into(),
+            *sig_span,
+            "Declare the command's parameters in the [...] list after its name, like `def foo [x: int] { ... }`".into(),
+        ));
+    }
 
     // TODO: Finish this
     if let SyntaxShape::Closure(Some(v)) = shape
@@ -1103,15 +1122,20 @@ pub fn parse_value(
         SyntaxShape::Boolean | SyntaxShape::Any if bytes == b"false" => {
             Expression::new(working_set, Expr::Bool(false), span, Type::Bool)
         }
+        // A `string` parameter should accept keyword-like bare words as text. `null`
+        // stays reserved so it can still mean an omitted/absent flag value.
+        SyntaxShape::String if matches!(bytes, b"true" | b"false") => {
+            parse_string(working_set, span)
+        }
         SyntaxShape::Filepath
         | SyntaxShape::Directory
         | SyntaxShape::GlobPattern
+        | SyntaxShape::String
         // TODO: this serves for backward compatibility.
-        // As a consequence, for commands like `def foo [foo: string] {}`,
+        // As a consequence, for commands like `def foo [foo: path] {}`,
         // it forbids usage like `foo true`, have to call it explicitly with `foo "true"`.
         // On the other hand, given current `SyntaxShape` based `parse_value`, `foo 10.0` doesn't raise any error.
         // We want to fix this discrepancy in the future.
-        | SyntaxShape::String
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
@@ -1569,8 +1593,16 @@ fn parse_math_operand(
 
     // Find where the negated operand ends: at the first operator that binds looser than `not`,
     // or anything else that isn't an operator. Operands in between may start with `not` too.
+    // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
+    let operand_end = |working_set: &StateWorkingSet, at: usize| match spans
+        .get(at)
+        .map(|span| working_set.get_span_contents(*span))
+    {
+        Some(b"if" | b"match") | None => spans.len(),
+        Some(_) => at + 1,
+    };
     let start = *idx;
-    let mut end = start + 1;
+    let mut end = operand_end(working_set, start);
     while let Some(&op_span) = spans.get(end)
         && operator_from_bytes(working_set.get_span_contents(op_span))
             .is_some_and(|op| op.precedence() > NOT_PRECEDENCE)
@@ -1579,14 +1611,7 @@ fn parse_math_operand(
         while end < spans.len() && is_not(working_set, spans[end]) {
             end += 1;
         }
-        // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
-        end = match spans
-            .get(end)
-            .map(|span| working_set.get_span_contents(*span))
-        {
-            Some(b"if" | b"match") | None => spans.len(),
-            Some(_) => end + 1,
-        };
+        end = operand_end(working_set, end);
     }
 
     let mut operand =
@@ -1676,18 +1701,19 @@ pub fn parse_math_expression(
         }
 
         let content = working_set.get_span_contents(spans[idx]);
-        // allow `if` to be a special value for assignment.
-
-        if content == b"if" || content == b"match" {
+        // `if` and `match` consume the rest of the expression, but must still go through the
+        // precedence-collapse loop below so higher- or equal-precedence operations fold first.
+        let rhs = if content == b"if" || content == b"match" {
             let rhs = parse_call(working_set, &spans[idx..], spans[0], None);
-            expr_stack.push(op);
-            expr_stack.push(rhs);
-            break;
-        }
-        let Some(rhs) =
-            parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
-        else {
-            return garbage(working_set, spans[spans.len() - 1]);
+            idx = spans.len();
+            rhs
+        } else {
+            let Some(rhs) =
+                parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
+            else {
+                return garbage(working_set, spans[spans.len() - 1]);
+            };
+            rhs
         };
 
         // Parsing power must be right-associative unlike most operations which are left
@@ -1777,6 +1803,7 @@ pub fn parse_math_expression(
 /// Command heads that `parse_expression` treats specially when they appear in a pipeline.
 enum HeadKind {
     Builtin,
+    Source,
     Assign,
     Overlay,
     Where,
@@ -1811,6 +1838,8 @@ pub fn parse_expression(
 
         let point = equals + 1;
         let rhs_starts_with_dollar = name[point..].starts_with(b"$");
+        let rhs_is_interpolation =
+            name[point..].starts_with(b"$\"") || name[point..].starts_with(b"$'");
         let starting_error_count = working_set.parse_errors.len();
 
         let rhs = if spans[pos].start + point < spans[pos].end {
@@ -1832,11 +1861,15 @@ pub fn parse_expression(
         let lhs_span = Span::new(spans[pos].start, spans[pos].start + point - 1);
         let lhs = parse_string_strict(working_set, lhs_span);
 
-        if starting_error_count == working_set.parse_errors.len() {
+        if starting_error_count == working_set.parse_errors.len()
+            || (rhs_is_interpolation && pos + 1 < spans.len())
+        {
             shorthand.push((lhs, rhs));
             pos += 1;
         } else {
-            working_set.parse_errors.truncate(starting_error_count);
+            if !rhs_is_interpolation {
+                working_set.parse_errors.truncate(starting_error_count);
+            }
             break;
         }
     }
@@ -1858,8 +1891,9 @@ pub fn parse_expression(
         // need an owned name.
         let head = working_set.get_span_contents(spans[pos]);
         let head_kind = match head {
-            b"def" | b"extern" | b"for" | b"module" | b"type" | b"use" | b"source" | b"alias"
-            | b"export" | b"export-env" | b"hide" => HeadKind::Builtin,
+            b"def" | b"extern" | b"for" | b"module" | b"type" | b"use" | b"alias" | b"export"
+            | b"export-env" | b"hide" => HeadKind::Builtin,
+            b"source" => HeadKind::Source,
             b"const" | b"mut" => HeadKind::Assign,
             b"overlay" => HeadKind::Overlay,
             b"where" => HeadKind::Where,
@@ -1878,6 +1912,10 @@ pub fn parse_expression(
                     spans[0],
                 ));
 
+                parse_call(working_set, &spans[pos..], spans[0], input_type)
+            }
+            HeadKind::Source => {
+                working_set.error(ParseError::SourceInPipeline(spans[0]));
                 parse_call(working_set, &spans[pos..], spans[0], input_type)
             }
             HeadKind::Assign => {

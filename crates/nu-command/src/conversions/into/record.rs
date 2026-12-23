@@ -1,4 +1,5 @@
 use crate::semver::value::SemverValue;
+use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DurationMaxUnit, format_duration_as_timeperiod};
 
@@ -100,6 +101,24 @@ impl Command for IntoRecord {
                 })),
             },
             Example {
+                description: "convert a date with a time zone to record. The offset tells apart \
+                              the two 1:30s of the day the clocks go back.",
+                example: "2025-11-02T01:30-05:00[America/New_York] | into record",
+                result: Some(Value::test_record(record! {
+                    "year" =>     Value::test_int(2025),
+                    "month" =>    Value::test_int(11),
+                    "day" =>      Value::test_int(2),
+                    "hour" =>     Value::test_int(1),
+                    "minute" =>   Value::test_int(30),
+                    "second" =>   Value::test_int(0),
+                    "millisecond" => Value::test_int(0),
+                    "microsecond" => Value::test_int(0),
+                    "nanosecond" => Value::test_int(0),
+                    "timezone" => Value::test_string("America/New_York"),
+                    "offset" => Value::test_string("-05:00"),
+                })),
+            },
+            Example {
                 description: "convert date components to table columns.",
                 example: "2020-04-12T22:10:57+02:00 | into record | transpose | transpose -r",
                 result: None,
@@ -129,7 +148,9 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
         }
         PipelineData::Value(Value::List { .. }, _) | PipelineData::ListStream(..) => {
             let mut input = input;
-            let mut record = Record::new();
+            // `IndexMap::insert` keeps the position of a repeated key, like `Record::insert`, but
+            // finds it without searching the whole record.
+            let mut record = IndexMap::new();
             let metadata = input.take_metadata();
 
             enum ExpectedType {
@@ -144,10 +165,7 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                     Value::Record { val, .. }
                         if matches!(expected_type, None | Some(ExpectedType::Record)) =>
                     {
-                        // Don't use .extend() unless that gets changed to check for duplicate keys
-                        for (key, val) in val.into_owned() {
-                            record.insert(key, val);
-                        }
+                        record.extend(val.into_owned());
                         expected_type = Some(ExpectedType::Record);
                     }
                     Value::List { vals, .. }
@@ -187,7 +205,8 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
                     }
                 }
             }
-            Ok(Value::record(record, span).into_pipeline_data_with_metadata(metadata))
+            Ok(Value::record(record.into_iter().collect(), span)
+                .into_pipeline_data_with_metadata(metadata))
         }
         PipelineData::Value(Value::Record { .. }, _) => Ok(input),
         PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
@@ -198,26 +217,33 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
     }
 }
 
+/// The date's wall-clock fields and `timezone`: the zone's IANA name, or the offset as `+05:30`
+/// for a date without a zone. A date with a zone also gets its `offset`, which tells
+/// `into datetime` which of the two times a clock change repeats the record names.
 fn parse_date_into_record(date: nu_protocol::DateTime, span: Span) -> Value {
     let parts = date.parts();
     let nanosecond = i64::from(parts.nanosecond);
-    // `%Z` is the offset as `+05:30`, which `into datetime` reads back.
-    let timezone = date.format("%Z").unwrap_or_default();
-    Value::record(
-        record! {
-            "year" => Value::int(parts.year.into(), span),
-            "month" => Value::int(parts.month.into(), span),
-            "day" => Value::int(parts.day.into(), span),
-            "hour" => Value::int(parts.hour.into(), span),
-            "minute" => Value::int(parts.minute.into(), span),
-            "second" => Value::int(parts.second.into(), span),
-            "millisecond" => Value::int(nanosecond / 1_000_000, span),
-            "microsecond" => Value::int(nanosecond / 1_000 % 1_000, span),
-            "nanosecond" => Value::int(nanosecond % 1_000, span),
-            "timezone" => Value::string(timezone, span),
-        },
-        span,
-    )
+    // `%Z` is the offset, seconds included, for a date without a zone.
+    let offset = date.without_time_zone().format("%Z").unwrap_or_default();
+    let mut record = record! {
+        "year" => Value::int(parts.year.into(), span),
+        "month" => Value::int(parts.month.into(), span),
+        "day" => Value::int(parts.day.into(), span),
+        "hour" => Value::int(parts.hour.into(), span),
+        "minute" => Value::int(parts.minute.into(), span),
+        "second" => Value::int(parts.second.into(), span),
+        "millisecond" => Value::int(nanosecond / 1_000_000, span),
+        "microsecond" => Value::int(nanosecond / 1_000 % 1_000, span),
+        "nanosecond" => Value::int(nanosecond % 1_000, span),
+    };
+    match date.time_zone_name() {
+        Some(name) => {
+            record.push("timezone", Value::string(name, span));
+            record.push("offset", Value::string(offset, span));
+        }
+        None => record.push("timezone", Value::string(offset, span)),
+    }
+    Value::record(record, span)
 }
 
 fn parse_duration_into_record(duration: i64, span: Span) -> Value {

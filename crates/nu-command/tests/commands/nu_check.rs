@@ -643,3 +643,46 @@ fn nu_check_module_dir(playground: Playground) -> Result {
         .run("nu-check lol")
         .expect_value_eq(true)
 }
+
+// Loading code only warns about an error in an `@example`, but `nu-check` fails on it.
+#[test]
+fn parse_script_with_error_in_example() -> Result {
+    let code = r#""@example 'add' { 1 + }\ndef add [] {}""#;
+
+    let mut tester = test();
+    tester
+        .run(format!("{code} | nu-check"))
+        .expect_value_eq(false)?;
+    let err = tester
+        .run(format!("{code} | nu-check --debug"))
+        .expect_shell_error()?;
+    assert_contains("Incomplete math expression", err.generic_msg()?);
+    Ok(())
+}
+
+#[test]
+fn debug_error_is_marked_already_reported(playground: Playground) -> Result {
+    playground.file("bad.nu", "if $foo { print 2 }\n")?;
+
+    let display_errors = nu_protocol::Config::default().display_errors;
+
+    let script_err = test()
+        .cwd(playground.path())
+        .run("nu-check --debug bad.nu")
+        .expect_shell_error()?;
+    assert!(!display_errors.should_show(&script_err));
+
+    let module_err = test()
+        .cwd(playground.path())
+        .run("nu-check --debug --as-module bad.nu")
+        .expect_shell_error()?;
+    assert!(!display_errors.should_show(&module_err));
+
+    let each_err = test()
+        .cwd(playground.path())
+        .run("ls bad.nu | each {|f| nu-check --debug $f.name }")
+        .expect_shell_error()?;
+    assert!(!display_errors.should_show(&each_err));
+
+    Ok(())
+}

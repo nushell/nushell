@@ -5,6 +5,9 @@ use crate::completions::{
     OperatorCompletion, OverlayCompletion, VariableCompletion,
     base::{Fetched, SemanticSuggestion},
 };
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use lru::LruCache;
 use nu_parser::{parse, parse_shorter_head_reading};
 use nu_protocol::{
@@ -14,15 +17,18 @@ use nu_protocol::{
         Argument, AttributeBlock, Block, Call, Expr, Expression, ExternalArgument, FlagRef,
         FullCellPath, PipelineRedirection, RedirectionTarget, Traverse,
     },
-    engine::{ArgType, Closure, Command, EngineState, OverlayFrame, Stack, StateWorkingSet},
+    engine::{
+        ArgType, Closure, Command, EngineState, OverlayFrame, RunningJob, Stack, StateWorkingSet,
+    },
 };
 use nu_utils::time::Instant;
 use reedline::{
     Completer as ReedlineCompleter, CompletionOrigin, CompletionResult, CompletionStatus,
-    Suggestions,
+    Suggestions, TerminalTakenSignal,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -307,6 +313,37 @@ pub(crate) fn pending_flag_value<'a>(
         .then_some(flag_ref)
 }
 
+/// The span of the whole short flag batch that the flag at `index` belongs to.
+///
+/// The parser gives each flag in a batch such as `-al` its own span (`-a`, then
+/// `l`), and together those spans cover the whole word, so neighbouring flags of
+/// one batch have touching spans, while separate flags (`-a -l`) are split by
+/// whitespace. Completion works on the whole word, so this widens `span` over
+/// the batch.
+pub(crate) fn short_flag_batch_span(call: &Call, index: usize, span: Span) -> Span {
+    let name_span = |i: usize| match call.arguments.get(i) {
+        Some(Argument::Named((name, _, _))) if !name.span.is_empty() => Some(name.span),
+        _ => None,
+    };
+
+    let mut batch = span;
+    let mut i = index;
+    while let Some(previous) = i.checked_sub(1).and_then(name_span)
+        && previous.end == batch.start
+    {
+        batch.start = previous.start;
+        i -= 1;
+    }
+    let mut i = index;
+    while let Some(next) = name_span(i + 1)
+        && next.start == batch.end
+    {
+        batch.end = next.end;
+        i += 1;
+    }
+    batch
+}
+
 /// Positional arguments before `before_index`.
 fn count_positionals(call: &Call, before_index: usize) -> usize {
     call.arguments
@@ -453,6 +490,29 @@ fn check_redirection_target(target: &RedirectionTarget, pos: usize) -> Option<&E
         } else {
             None
         }
+    })
+}
+
+/// Whether the cursor follows a redirection operator that has no target yet (`ls o> `).
+fn trails_incomplete_redirection(block: &Block, working_set: &StateWorkingSet, pos: usize) -> bool {
+    let Some(redirection) = block
+        .pipelines
+        .last()
+        .and_then(|pipeline| pipeline.elements.last())
+        .and_then(|element| element.redirection.as_ref())
+    else {
+        return false;
+    };
+    let (out, err) = match redirection {
+        PipelineRedirection::Single { target, .. } => (target, None),
+        PipelineRedirection::Separate { out, err } => (out, Some(err)),
+    };
+    [Some(out), err].into_iter().flatten().any(|target| {
+        matches!(target, RedirectionTarget::Incomplete { span } if span.end < pos
+            && working_set
+                .get_span_contents(Span::new(span.end, pos))
+                .iter()
+                .all(u8::is_ascii_whitespace))
     })
 }
 
@@ -715,7 +775,7 @@ struct Completed {
 }
 
 struct CompletionWorker {
-    request_tx: mpsc::Sender<CompletionQuery>,
+    request_tx: mpsc::Sender<(CompletionQuery, RunningJob)>,
     result_rx: mpsc::Receiver<Completed>,
     pending: Option<CompletionQuery>,
 }
@@ -804,11 +864,9 @@ pub(crate) fn decl_is_interactive(working_set: &StateWorkingSet, decl_id: DeclId
     command_is_interactive(working_set.get_decl(decl_id))
 }
 
-/// Whether the configured external completer closure runs an `@interactive` command. A closure
-/// cannot carry the attribute itself, so we see through it to the command producing its result
-/// — the terminal call of its block — exactly as a named completer carries the attribute.
-pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
-    let block = working_set.get_block(closure.block_id);
+/// Whether a block's terminal call invokes an `@interactive` command.
+pub(crate) fn block_is_interactive(working_set: &StateWorkingSet, block_id: BlockId) -> bool {
+    let block = working_set.get_block(block_id);
     matches!(
         block
             .pipelines
@@ -817,6 +875,13 @@ pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Cl
             .map(|element| &element.expr.expr),
         Some(Expr::Call(call)) if decl_is_interactive(working_set, call.decl_id)
     )
+}
+
+/// Whether the configured external completer closure runs an `@interactive` command. A closure
+/// cannot carry the attribute itself, so we see through it to the command producing its result
+/// — the terminal call of its block — exactly as a named completer carries the attribute.
+pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
+    block_is_interactive(working_set, closure.block_id)
 }
 
 /// What the cursor is completing; each variant carries exactly the AST it needs.
@@ -1082,6 +1147,29 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Re-target a context at the value after `=` in an external argument such as
+/// `--config=path` or `key=path`.
+fn context_after_external_assignment<'a>(context: &Context<'a>) -> Option<Context<'a>> {
+    let eq = context.prefix.iter().rposition(|&byte| byte == b'=')?;
+    let name = &context.prefix[..eq];
+    if name.is_empty()
+        || name
+            .iter()
+            .any(|&byte| matches!(byte, b'/' | b'\\' | b'"' | b'\'' | b'`'))
+    {
+        return None;
+    }
+    let start = context.span.start.checked_add(eq + 1)?;
+    if start > context.span.end {
+        return None;
+    }
+    Some(Context {
+        span: Span::new(start, context.span.end),
+        prefix: &context.prefix[eq + 1..],
+        ..*context
+    })
+}
+
 impl<'engine> CompletionEngine<'engine> {
     /// A completer for one synchronous query; only the stack is copied.
     pub fn new(engine_state: &'engine EngineState, stack: &Stack) -> Self {
@@ -1132,7 +1220,7 @@ impl<'engine> CompletionEngine<'engine> {
         let cursor = line.floor_char_boundary(position.min(line.len()));
         let sliced_line = &line[..cursor];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let offset = working_set.next_span_start();
         let block = parse(
             &mut working_set,
@@ -1166,7 +1254,7 @@ impl<'engine> CompletionEngine<'engine> {
         let safe_position = line.floor_char_boundary(position);
         let sliced_line = &line[..safe_position];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let offset = working_set.next_span_start();
         let block = parse(
             &mut working_set,
@@ -1223,7 +1311,7 @@ impl<'engine> CompletionEngine<'engine> {
         // Parse only up to the cursor.
         let sliced_line = &line[..safe_position];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let span_offset = working_set.next_span_start();
 
         let block = parse(
@@ -1250,7 +1338,7 @@ impl<'engine> CompletionEngine<'engine> {
         position: usize,
         contents: &str,
     ) -> Vec<SemanticSuggestion> {
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
 
         // `parse` must run first: it registers the file and its spans in `working_set`.
         let block = parse(&mut working_set, Some(filename), contents.as_bytes(), false);
@@ -1339,7 +1427,7 @@ impl<'engine> CompletionEngine<'engine> {
         }
 
         // Owns the spans the resolved site borrows.
-        let mut shorter_ws = StateWorkingSet::new(self.engine_state);
+        let mut shorter_ws = StateWorkingSet::for_editing(self.engine_state);
         let _ = shorter_ws.add_file("completer", contents.as_bytes());
         let shorter = parse_shorter_head_reading(&mut shorter_ws, site.span, None)?;
 
@@ -1495,7 +1583,15 @@ impl<'engine> CompletionEngine<'engine> {
         let wants_file = subcommands.is_empty()
             && (!dispatched.answered() || (!external_answered && dispatched.is_empty()));
         if wants_file {
-            dispatched.merge(self.suggestions_at(&mut FileCompletion, completion_context));
+            let mut files = self.suggestions_at(&mut FileCompletion, completion_context);
+            if files.is_empty()
+                && let Some(assigned_context) =
+                    context_after_external_assignment(completion_context)
+            {
+                files = self.suggestions_at(&mut FileCompletion, &assigned_context);
+            }
+            // External tools commonly use `--config=path` / `key=path`; complete the path part.
+            dispatched.merge(files);
         }
 
         // An unresolved bare head may be a typo, not an external command. Offer
@@ -1708,12 +1804,25 @@ impl<'engine> CompletionEngine<'engine> {
             })
             .or_else(|| check_redirection_in_block(block, absolute_position));
 
-        let mut site = match innermost_expression(touched_expression, &chain) {
-            Some(expression) => {
-                Self::resolve_expression_site(expression, absolute_position, working_set)
-            }
-            None => Self::resolve_fallback_site(block, working_set, absolute_position),
-        };
+        // The block the cursor is in: the innermost one the chain descends into.
+        let cursor_block = chain
+            .iter()
+            .rev()
+            .find_map(|&(element, _)| descent_from(element, working_set, absolute_position))
+            .map_or(block, |(block_id, _)| working_set.get_block(block_id));
+
+        let mut site =
+            if trails_incomplete_redirection(cursor_block, working_set, absolute_position) {
+                let span = Span::point(absolute_position);
+                CompletionSite::at(absolute_position, SiteKind::File, span)
+            } else {
+                match innermost_expression(touched_expression, &chain) {
+                    Some(expression) => {
+                        Self::resolve_expression_site(expression, absolute_position, working_set)
+                    }
+                    None => Self::resolve_fallback_site(block, working_set, absolute_position),
+                }
+            };
 
         site = promote_row_condition_file(site, &chain, working_set, absolute_position);
 
@@ -2093,7 +2202,10 @@ impl<'engine> CompletionEngine<'engine> {
                     )
                 } else {
                     // Only the name is completed; `Argument::span` would cover the value after it.
-                    (flag_name, name.span)
+                    (
+                        flag_name,
+                        short_flag_batch_span(site.call, argument_index, name.span),
+                    )
                 }
             }
             // A positional/unknown token starting with `-` is a flag name being typed.
@@ -2435,15 +2547,101 @@ impl<'engine> CompletionEngine<'engine> {
     }
 }
 
+/// Reedline [`TerminalTakenSignal`] wrapper shared by host completers that can
+/// synchronously take ownership of the terminal (`@interactive` completers and
+/// user-defined sourced menus).
+#[derive(Clone, Default)]
+pub(crate) struct TerminalTaken {
+    signal: Option<TerminalTakenSignal>,
+    // Shared with the REPL and sourced menus, all running on the editor thread.
+    kitty_active: Arc<AtomicBool>,
+    #[cfg(test)]
+    marks: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl TerminalTaken {
+    /// Wrap a reedline signal.
+    pub(crate) fn new(signal: TerminalTakenSignal) -> Self {
+        Self {
+            signal: Some(signal),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn counted() -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let marks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Self {
+                marks: Some(Arc::clone(&marks)),
+                ..Self::default()
+            },
+            marks,
+        )
+    }
+
+    /// Scope the editor's keyboard flags to a read, pausing them for interactive pickers.
+    #[must_use]
+    pub(crate) fn kitty_scope(&self, enable: bool) -> impl Drop + '_ {
+        let previous = self.kitty_active.load(Ordering::Relaxed);
+        self.set_kitty(enable);
+        KittyGuard {
+            terminal: self,
+            previous,
+        }
+    }
+
+    fn set_kitty(&self, enable: bool) {
+        if self.kitty_active.load(Ordering::Relaxed) == enable {
+            return;
+        }
+        let result = if enable {
+            crossterm::execute!(
+                std::io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )
+        } else {
+            crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags)
+        };
+        if result.is_ok() {
+            self.kitty_active.store(enable, Ordering::Relaxed);
+        }
+    }
+
+    /// Notify reedline that the terminal was taken so it re-anchors the prompt on the next paint.
+    pub(crate) fn mark(&self) {
+        if let Some(signal) = &self.signal {
+            signal.took_terminal();
+        }
+        #[cfg(test)]
+        if let Some(marks) = &self.marks {
+            marks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+struct KittyGuard<'a> {
+    terminal: &'a TerminalTaken,
+    previous: bool,
+}
+
+impl Drop for KittyGuard<'_> {
+    fn drop(&mut self) {
+        self.terminal.set_kitty(self.previous);
+    }
+}
+
 pub struct NuCompleter {
     engine_state: Arc<EngineState>,
     stack: Arc<Stack>,
     options: CompletionOptions,
     cache: NarrowingCache,
     cache_env: CacheEnv,
+    background: bool,
     worker: Option<CompletionWorker>,
     /// Latest answer and its query.
     latest: Option<Completed>,
+    terminal_taken: TerminalTaken,
 }
 
 impl NuCompleter {
@@ -2467,9 +2665,17 @@ impl NuCompleter {
             stack,
             cache,
             cache_env,
+            background: config.completions.background,
             worker: None,
             latest: None,
+            terminal_taken: TerminalTaken::default(),
         }
+    }
+
+    /// Give this completer the signal it marks when an `@interactive` completer runs.
+    pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
+        self.terminal_taken = terminal_taken;
+        self
     }
 
     fn fresh_for(&self, query: &CompletionQuery) -> Option<Suggestions> {
@@ -2495,19 +2701,25 @@ impl NuCompleter {
     }
 
     fn spawn_worker(engine_state: Arc<EngineState>, stack: Arc<Stack>) -> CompletionWorker {
-        let (request_tx, request_rx) = mpsc::channel::<CompletionQuery>();
+        let (request_tx, request_rx) = mpsc::channel::<(CompletionQuery, RunningJob)>();
         let (result_tx, result_rx) = mpsc::channel::<Completed>();
 
         thread::spawn(move || {
             // The thread owns the state; nothing is cloned per query.
-            let engine = CompletionEngine::isolated(&engine_state, stack, true);
+            let mut worker_engine = (*engine_state).clone();
+            worker_engine.set_editor_owned_output(true);
+            let engine = CompletionEngine::isolated(&worker_engine, stack, true);
 
-            while let Ok(mut query) = request_rx.recv() {
+            while let Ok((mut query, mut running_job)) = request_rx.recv() {
                 while let Ok(newer) = request_rx.try_recv() {
-                    query = newer;
+                    // Drop superseded RunningJob guards immediately during coalescing.
+                    (query, running_job) = newer;
                 }
 
                 let (suggestions, cacheable) = engine.suggestions_for(&query);
+                // Release RunningJob before sending the result so partial lines drain immediately
+                // and `needs_polling()` returns `false` once the caller observes Ready.
+                drop(running_job);
                 let done = Completed {
                     query,
                     suggestions,
@@ -2557,12 +2769,19 @@ impl NuCompleter {
     }
 
     pub fn complete_blocking(&mut self, line: &str, pos: usize) -> Suggestions {
+        self.wait_for_completion(line, pos)
+            .into_shared()
+            .unwrap_or_default()
+    }
+
+    /// Keep the provisional status on timeout so Reedline cannot accept a stale value.
+    fn wait_for_completion(&mut self, line: &str, pos: usize) -> CompletionResult {
         const BLOCKING_TIMEOUT: Duration = Duration::from_secs(30);
 
-        let fallback = match self.complete(line, pos) {
-            CompletionResult::Fresh { suggestions, .. } => return suggestions,
-            in_flight => in_flight.into_shared().unwrap_or_default(),
-        };
+        let fallback = self.request_completion(line, pos);
+        if !fallback.is_provisional() {
+            return fallback;
+        }
 
         let deadline = Instant::now() + BLOCKING_TIMEOUT;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -2570,18 +2789,14 @@ impl NuCompleter {
                 break;
             };
             if self.fold_completed(done) {
-                return self.complete(line, pos).into_shared().unwrap_or_default();
+                return self.request_completion(line, pos);
             }
         }
 
         fallback
     }
-}
 
-// No `with_partial` on the results: reedline derives Tab's shared prefix itself, lining
-// up suggestions that replace different spans.
-impl ReedlineCompleter for NuCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+    fn request_completion(&mut self, line: &str, pos: usize) -> CompletionResult {
         let query = CompletionQuery::new(line, pos);
         self.drain_completed();
 
@@ -2593,6 +2808,9 @@ impl ReedlineCompleter for NuCompleter {
         // Interactive completers run on UI thread to own terminal.
         let engine = CompletionEngine::isolated(&self.engine_state, Arc::clone(&self.stack), false);
         if engine.interactive_completer_at(line, pos) {
+            // Reedline asks the terminal where the prompt is at its next paint.
+            self.terminal_taken.mark();
+            let _kitty = self.terminal_taken.kitty_scope(false);
             let (suggestions, _cacheable) = engine.suggestions_for(&query);
             // An empty answer is a cancelled picker. Kept, it would answer the next
             // Tab on this line instead of relaunching the picker; the menu abandons
@@ -2612,7 +2830,8 @@ impl ReedlineCompleter for NuCompleter {
         });
 
         if worker.pending.as_ref() != Some(&query) {
-            if worker.request_tx.send(query.clone()).is_ok() {
+            let running_job = self.engine_state.job_output.job_running();
+            if worker.request_tx.send((query.clone(), running_job)).is_ok() {
                 worker.pending = Some(query);
             } else {
                 // Worker died (a user completer closure panicked); drop it so the next
@@ -2622,6 +2841,24 @@ impl ReedlineCompleter for NuCompleter {
         }
 
         CompletionResult::stale_or_pending(fallback, CompletionOrigin::new(line, pos))
+    }
+}
+
+// No `with_partial` on the results: reedline derives Tab's shared prefix itself, lining
+// up suggestions that replace different spans.
+impl ReedlineCompleter for NuCompleter {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        // A request that outlived its wait still runs, and a new one would queue behind it.
+        let worker_behind = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.pending.is_some())
+            && !self.drain_completed();
+        if self.background || worker_behind {
+            self.request_completion(line, pos)
+        } else {
+            self.wait_for_completion(line, pos)
+        }
     }
 
     fn poll_completion(&mut self) -> CompletionStatus {
@@ -2801,6 +3038,13 @@ mod completer_tests {
         // Cursor mid-flag: only text up to the cursor is parsed, so the token is the prefix.
         check("ls -al", 4, "-", 3);
         check("ls -al", 5, "-a", 3);
+        // Each flag of a batch has its own span (#12925); the token is still the whole batch,
+        // but separate flags are separate tokens.
+        check("ls -lad", 7, "-lad", 3);
+        check("ls -a -l", 8, "-l", 6);
+        // An unknown flag (`z`) in the batch still belongs to the token.
+        check("ls -az", 6, "-az", 3);
+        check("ls -za", 6, "-za", 3);
         check("str tri", 7, "tri", 4);
         check("str tri", 5, "t", 4); // mid-token prefix
         check("str tri", 6, "tr", 4);
@@ -3164,6 +3408,48 @@ mod completer_tests {
             assert_eq!(values, expected, "after {source}");
             assert!(cache.fresh(&q(line), completer.cache_env).is_none());
         }
+    }
+
+    #[test]
+    fn foreground_completion_does_not_wait_behind_a_pending_request() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        completer.background = false;
+        // Keep both channels open without producing a result, as after a timeout.
+        let (request_tx, request_rx) = mpsc::channel();
+        let (_result_tx, result_rx) = mpsc::channel();
+        completer.worker = Some(CompletionWorker {
+            request_tx,
+            result_rx,
+            pending: Some(CompletionQuery::new("ls | c", 6)),
+        });
+
+        let start = Instant::now();
+        assert!(completer.complete("ls | cd", 7).is_pending());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(request_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn foreground_completion_returns_the_directory_before_the_next_key() {
+        let dir = tempfile::tempdir().expect("temporary working directory");
+        std::fs::create_dir(dir.path().join("Projects")).expect("completion candidate");
+        let mut engine = test_engine();
+        let mut stack = Stack::new();
+        Arc::make_mut(&mut engine).add_env_var(
+            "PWD".into(),
+            Value::test_string(dir.path().to_string_lossy()),
+        );
+        let mut config = engine.get_config().as_ref().clone();
+        config.completions.background = false;
+        stack.config = Some(Arc::new(config));
+        let mut completer = NuCompleter::new(engine, Arc::new(stack));
+
+        let line = "cd Pr";
+        let result = completer.complete(line, line.len());
+        assert!(!result.is_provisional());
+        assert_eq!(result.suggestions().len(), 1);
+        assert!(result.suggestions()[0].value.starts_with("Projects"));
+        assert_eq!(completer.poll_completion(), CompletionStatus::Idle);
     }
 
     /// A cache handed to a new per-prompt completer must still answer the previous prompt's
@@ -3693,5 +3979,133 @@ mod completer_tests {
             ["zzz-two", "zzz-one"],
             "narrowed fallback must not re-sort"
         );
+    }
+
+    // Use a child so that the real terminal writes are captured without redirecting
+    // stdout for other tests or changing the developer's keyboard mode.
+    #[cfg(unix)]
+    #[test]
+    fn interactive_completer_suspends_kitty_flags() {
+        const CHILD: &str = "NU_TEST_KITTY_COMPLETER";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "completions::completer::completer_tests::interactive_completer_suspends_kitty_flags",
+                    "--no-capture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let push = "\x1b[>1u";
+            let pop = "\x1b[<1u";
+            let expected = format!("start{push}{pop}ok{push}{pop}okend");
+            assert!(stdout.contains(&expected), "{stdout:?}");
+            return;
+        }
+
+        let mut engine = crate::add_cli_context((*test_engine()).clone());
+        let mut stack = Stack::new();
+        apply_source(
+            &mut engine,
+            &mut stack,
+            b"
+            @interactive
+            def pick [token] { print --raw -n 'ok'; ['picked'] }
+            def demo [arg: string@pick] {}
+        ",
+        );
+        let terminal = TerminalTaken::default();
+        let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack))
+            .with_terminal_taken(terminal.clone());
+        print!("start");
+        {
+            let _kitty = terminal.kitty_scope(true);
+            completer.complete_blocking("ls --", 5);
+            assert!(!completer.complete("demo p", 6).suggestions().is_empty());
+        }
+        completer.complete("demo q", 6);
+        print!("end");
+    }
+
+    #[test]
+    fn terminal_taken_marks_once_per_interactive_completion_and_zero_otherwise() {
+        let mut engine = (*test_engine()).clone();
+        let mut stack = Stack::new();
+        apply_source(
+            &mut engine,
+            &mut stack,
+            b"
+                @interactive
+                def interactive-ok [token] { ['picked'] }
+                def cmd-ok [arg: string@interactive-ok] {}
+
+                @interactive
+                def interactive-err [token] { error make { msg: 'boom' } }
+                def cmd-err [arg: string@interactive-err] {}
+
+                @interactive
+                def interactive-panic [token] { panic 'boom' }
+                def cmd-panic [arg: string@interactive-panic] {}
+
+                def regular-comp [token] { ['regular'] }
+                def cmd-regular [arg: string@regular-comp] {}
+            ",
+        );
+        let engine = Arc::new(engine);
+        let stack = Arc::new(stack);
+
+        let (taken, marks) = TerminalTaken::counted();
+        let mut completer = NuCompleter::with_cache(
+            Arc::clone(&engine),
+            Arc::clone(&stack),
+            NarrowingCache::default(),
+        )
+        .with_terminal_taken(taken);
+
+        // Non-interactive custom completer and built-in command/flag completions -> 0 marks.
+        let regular = completer.complete_blocking("cmd-regular r", 13);
+        assert!(regular.iter().any(|s| s.value == "regular"));
+        assert!(!completer.complete_blocking("ls --", 5).is_empty());
+        assert!(!completer.complete_blocking("str ", 4).is_empty());
+        assert_eq!(
+            marks.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "non-interactive completions must not mark TerminalTaken"
+        );
+
+        // @interactive Ok -> +1 mark.
+        let ok = completer.complete("cmd-ok p", 8);
+        assert!(matches!(ok, CompletionResult::Fresh { .. }));
+        assert!(ok.suggestions().iter().any(|s| s.value == "picked"));
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // @interactive runtime ShellError -> +1 mark.
+        let err = completer.complete("cmd-err p", 9);
+        assert!(matches!(err, CompletionResult::Fresh { .. }));
+        assert!(err.suggestions().is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+        // @interactive panic -> +1 mark.
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            completer.complete("cmd-panic p", 11)
+        }));
+        assert!(
+            panic_res
+                .expect("completer panic must be contained")
+                .suggestions()
+                .is_empty()
+        );
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
+
+        // Subsequent non-interactive completion must not add another mark.
+        assert!(!completer.complete_blocking("ls -", 4).is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 }

@@ -10,19 +10,17 @@ use polars::chunked_array::builder::AnonymousOwnedListBuilder;
 use polars::chunked_array::object::builder::ObjectChunkedBuilder;
 use polars::datatypes::{AnyValue, PlSmallStr};
 use polars::prelude::{
-    CatSize, ChunkAnyValue, Column as PolarsColumn, DataFrame, DataType, DatetimeChunked,
-    Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntoSeries,
-    ListBooleanChunkedBuilder, ListBuilderTrait, ListPrimitiveChunkedBuilder,
-    ListStringChunkedBuilder, ListType, LogicalType, NamedFrom, NewChunkedArray, ObjectType,
-    PolarsError, Schema, SchemaExt, Series, StructChunked, TemporalMethods, TimeUnit,
-    TimeZone as PolarsTimeZone, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    ChunkAnyValue, Column as PolarsColumn, DataFrame, DataType, DatetimeChunked, Float32Type,
+    Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntoSeries, ListBooleanChunkedBuilder,
+    ListBuilderTrait, ListPrimitiveChunkedBuilder, ListStringChunkedBuilder, ListType, LogicalType,
+    NamedFrom, NewChunkedArray, ObjectType, PolarsError, Schema, SchemaExt, Series, StructChunked,
+    TimeUnit, TimeZone as PolarsTimeZone, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 
 use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{Record, ShellError, Span, Value};
 use polars::time::Duration as PolarsDuration;
 use polars_arrow::Either;
-use polars_arrow::array::Utf8ViewArray;
 
 use crate::command::datetime::timezone_utc;
 use crate::dataframe::values::NuSchema;
@@ -1170,9 +1168,8 @@ fn series_to_values(
                     }
                     .map(|ca| {
                         let sublist: Vec<Value> = if let Some(arr) = ca {
-                            let dt = DataType::from_arrow_dtype(arr.dtype());
                             let s =
-                                Series::from_chunk_and_dtype("".into(), arr, &dt).map_err(|e| {
+                                Series::from_chunk_and_dtype("".into(), arr, x).map_err(|e| {
                                     ShellError::Generic(
                                         GenericError::new_internal(
                                             "Error creating series from list values",
@@ -1308,14 +1305,14 @@ fn series_to_values(
             Ok(values)
         }
         DataType::Time => {
-            let casted = series.timestamp(TimeUnit::Nanoseconds).map_err(|e| {
+            let casted = series.time().map_err(|e| {
                 ShellError::Generic(
                     GenericError::new_internal("Error casting column to time", "")
                         .with_help(e.to_string()),
                 )
             })?;
 
-            let it = casted.iter();
+            let it = casted.physical().iter();
             let values = if let (Some(size), Some(from_row)) = (maybe_size, maybe_from_row) {
                 Either::Left(it.skip(from_row).take(size))
             } else {
@@ -1338,14 +1335,16 @@ fn series_to_values(
             })?;
             series_to_values(&casted, maybe_from_row, maybe_size, span)
         }
-        DataType::Categorical(categories, _categorical_ordering) => Ok(utf8_view_array_to_value(
-            categories.freeze().categories(),
-            span,
-        )),
-        DataType::Enum(frozen_categories, _categorical_ordering) => Ok(utf8_view_array_to_value(
-            frozen_categories.categories(),
-            span,
-        )),
+        // The column stores an index into the categories for each row. Casting looks them up.
+        DataType::Categorical(..) | DataType::Enum(..) => {
+            let casted = series.cast(&DataType::String).map_err(|e| {
+                ShellError::Generic(
+                    GenericError::new_internal("Error casting categorical column to string", "")
+                        .with_help(e.to_string()),
+                )
+            })?;
+            series_to_values(&casted, maybe_from_row, maybe_size, span)
+        }
         e => Err(ShellError::Generic(
             GenericError::new_internal("Error creating Dataframe", "")
                 .with_help(format!("Value not supported in nushell: {e:?}")),
@@ -1418,31 +1417,11 @@ fn any_value_to_value(any_value: &AnyValue, span: Span) -> Result<Value, ShellEr
         AnyValue::StringOwned(s) => Ok(Value::string(s.to_string(), span)),
         AnyValue::Binary(bytes) => Ok(Value::binary(*bytes, span)),
         AnyValue::BinaryOwned(bytes) => Ok(Value::binary(bytes.to_owned(), span)),
-        AnyValue::Categorical(_cat_size, categorical_mapping)
-        | AnyValue::Enum(_cat_size, categorical_mapping) => {
-            let n = categorical_mapping.num_cats_upper_bound();
-            let mut values: Vec<Value> = Vec::with_capacity(n);
-            for i in 0..n {
-                let s = categorical_mapping
-                    .cat_to_str(i as CatSize)
-                    .unwrap_or_default();
-                values.push(Value::string(s, span));
-            }
-
-            Ok(Value::list(values, span))
-        }
-        AnyValue::CategoricalOwned(_cat_size, categorical_mapping)
-        | AnyValue::EnumOwned(_cat_size, categorical_mapping) => {
-            let n = categorical_mapping.num_cats_upper_bound();
-            let mut values: Vec<Value> = Vec::with_capacity(n);
-            for i in 0..n {
-                let s = categorical_mapping
-                    .cat_to_str(i as CatSize)
-                    .unwrap_or_default();
-                values.push(Value::string(s, span));
-            }
-
-            Ok(Value::list(values, span))
+        AnyValue::Categorical(..)
+        | AnyValue::CategoricalOwned(..)
+        | AnyValue::Enum(..)
+        | AnyValue::EnumOwned(..) => {
+            Ok(Value::string(any_value.get_str().unwrap_or_default(), span))
         }
         e => Err(ShellError::Generic(
             GenericError::new("Error creating Value", "", span)
@@ -1549,16 +1528,6 @@ where
     }
 }
 
-fn utf8_view_array_to_value(array: &Utf8ViewArray, span: Span) -> Vec<Value> {
-    array
-        .iter()
-        .map(|x| match x {
-            Some(s) => Value::string(s.to_string(), span),
-            None => Value::nothing(span),
-        })
-        .collect::<Vec<Value>>()
-}
-
 pub fn convert_duration(v: Value) -> Result<PolarsDuration, ShellError> {
     match v {
         Value::Duration { val, .. } => Ok(PolarsDuration::new(val)),
@@ -1585,11 +1554,71 @@ mod tests {
     use indexmap::indexmap;
     use nu_protocol::record;
     use polars::datatypes::CompatLevel;
-    use polars::prelude::Field;
+    use polars::prelude::{Categories, Field, FrozenCategories};
     use polars_arrow::array::{BooleanArray, PrimitiveArray};
     use polars_io::prelude::StructArray;
 
     use super::*;
+
+    /// The rows repeat a category, skip one, have a null and are not in category order, so
+    /// returning the categories themselves would not pass for the rows.
+    fn assert_categories_convert_row_by_row(dtype: &DataType) -> Result<(), ShellError> {
+        let span = Span::test_data();
+        let series = Series::new(
+            "level".into(),
+            [Some("high"), None, Some("low"), Some("high")],
+        )
+        .cast(dtype)
+        .expect("every row is a category");
+        let high = Value::test_string("high");
+        let low = Value::test_string("low");
+        let null = Value::test_nothing();
+        let rows = vec![high.clone(), null.clone(), low.clone(), high];
+
+        assert_eq!(series_to_values(&series, None, None, span)?, rows);
+        assert_eq!(
+            series_to_values(&series, Some(1), Some(2), span)?,
+            [null, low]
+        );
+
+        // A list column converts the rows of each list as a series.
+        let list = series.implode().expect("one list row").into_series();
+        assert_eq!(
+            series_to_values(&list, None, None, span)?,
+            [Value::test_list(rows.clone())]
+        );
+
+        // Rows inside a struct are converted one value at a time.
+        for (row, expected) in rows.iter().enumerate() {
+            let value = series.get(row).expect("row exists");
+            assert_eq!(&any_value_to_value(&value, span)?, expected);
+            assert_eq!(&any_value_to_value(&value.into_static(), span)?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn categorical_converts_row_by_row() -> Result<(), ShellError> {
+        assert_categories_convert_row_by_row(&DataType::from_categories(Categories::global()))
+    }
+
+    #[test]
+    fn enum_converts_row_by_row() -> Result<(), ShellError> {
+        let categories = FrozenCategories::new(["low", "mid", "high"]).expect("unique categories");
+        assert_categories_convert_row_by_row(&DataType::from_frozen_categories(categories))
+    }
+
+    #[test]
+    fn time_converts_to_duration() -> Result<(), ShellError> {
+        let series = Series::new("t".into(), [Some(1_000_000_000i64), None])
+            .cast(&DataType::Time)
+            .expect("nanoseconds since midnight");
+        assert_eq!(
+            series_to_values(&series, None, None, Span::test_data())?,
+            [Value::test_duration(1_000_000_000), Value::test_nothing()]
+        );
+        Ok(())
+    }
 
     #[test]
     fn test_parsed_column_string_list() -> Result<(), Box<dyn std::error::Error>> {

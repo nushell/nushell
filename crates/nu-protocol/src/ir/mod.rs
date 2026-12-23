@@ -1,5 +1,5 @@
 use crate::{
-    BlockId, DeclId, Filesize, RegId, ShellError, Span, Value, VarId,
+    BlockId, DeclId, Filesize, RegId, ShellError, Span, Spanned, Value, VarId,
     ast::{CellPath, Operator, Pattern, RangeInclusion},
     engine::{EngineState, ScopeBindings},
 };
@@ -13,6 +13,13 @@ mod parser_info;
 pub use call::*;
 pub use display::{FmtInstruction, FmtIrBlock};
 pub use parser_info::ParserInfo;
+
+/// Shown when a list is given to a command parameter that takes a single value.
+///
+/// Used both by the parser, when the argument type is already known, and by argument
+/// conversion at runtime, so that both paths point at the same fix.
+pub const LIST_SPREAD_HINT: &str =
+    "to pass each item of the list as a separate argument, use the spread operator: `...$list`";
 
 /// Instruction-index range where a nested block's local command/module bindings apply.
 ///
@@ -177,7 +184,11 @@ pub enum Instruction {
     /// Add a short named arg with no value to the next (internal) call.
     PushShortFlag { short: DataSlice },
     /// Add a named arg with a value to the next (internal) call.
-    PushNamed { name: DataSlice, src: RegId },
+    PushNamed {
+        name: DataSlice,
+        src: RegId,
+        attached: bool,
+    },
     /// Add a short named arg with a value to the next (internal) call.
     PushShortNamed { short: DataSlice, src: RegId },
     /// Add parser info to the next (internal) call.
@@ -262,6 +273,13 @@ pub enum Instruction {
         cell_path: RegId,
         new_value: RegId,
     },
+    /// Apply a compound assignment like `$x ++= [1]` directly to a variable in the stack. Combines
+    /// LoadVariable + BinaryOp + StoreVariable, and appends to a list, string or binary in place
+    /// instead of copying it. The variable must be mutable.
+    UpdateVarBinaryOp {
+        update: Box<VarBinaryOp>,
+        rhs: RegId,
+    },
     /// Jump to an offset in this block
     Jump { index: usize },
     /// Branch to an offset in this block if the value of the `cond` register is a true boolean,
@@ -310,6 +328,8 @@ pub enum Instruction {
     /// Mark the `finally` handler on top of the handler stack as running, on the way into its
     /// block from the `try`/`catch` fall-through path. The unwinder does this itself when it
     /// enters a `finally` block, so `index` of `finally` points just past this instruction.
+    /// A pending interrupt is raised before the marker is set, so it unwinds through the
+    /// `finally` block instead of interrupting it.
     BeginFinally,
     /// Leave a `finally` block: pops its running marker and, if the block was entered by
     /// unwinding (an error, `return`, `exit`, `break`, or `continue`), resumes that unwinding.
@@ -321,7 +341,8 @@ pub enum Instruction {
     /// Unlike `return`, this runs pending `finally` handlers first (collecting the value in that
     /// case, like the `try-collect` on the fall-through path), and flags the result as an early
     /// return. Custom command and closure calls clear that flag; only top-level file evaluation
-    /// reads it, to skip `main`.
+    /// reads it, to skip `main`. A pending interrupt is raised instead of returning, as `return`
+    /// does, so it unwinds through those `finally` handlers as an error.
     ReturnEarly { src: RegId },
     /// Return from the block with the value in the register
     Return { src: RegId },
@@ -388,6 +409,7 @@ impl Instruction {
             Instruction::CloneCellPath { dst, .. } => Some(dst),
             Instruction::UpsertCellPath { src_dst, .. } => Some(src_dst),
             Instruction::UpdateVarCellPath { .. } => None,
+            Instruction::UpdateVarBinaryOp { .. } => None,
             Instruction::Jump { .. } => None,
             Instruction::UnwindJump { .. } => None,
             Instruction::BranchIf { .. } => None,
@@ -460,7 +482,12 @@ impl Instruction {
         Ok(())
     }
 
-    /// Check for an interrupt before certain instructions
+    /// Check for an interrupt before certain instructions.
+    ///
+    /// `begin-finally` and `return-early` check before control enters a `finally` block, so an
+    /// interrupt that arrived while the `try` body ran (for example, an external command that
+    /// handles SIGINT itself and exits 0) unwinds into that `finally` handler as an error: the
+    /// `finally` block runs, and the interrupt is raised after it.
     pub fn check_interrupt(
         &self,
         engine_state: &EngineState,
@@ -469,6 +496,8 @@ impl Instruction {
         match self {
             Instruction::Jump { .. }
             | Instruction::UnwindJump { .. }
+            | Instruction::BeginFinally
+            | Instruction::ReturnEarly { .. }
             | Instruction::Return { .. } => engine_state.signals().check(span),
             _ => Ok(()),
         }
@@ -479,6 +508,15 @@ impl Instruction {
 // We should try to avoid increasing the size of `Instruction`,
 // and PRs that do so will have to change the number below so that it's noted in review.
 const _: () = assert!(std::mem::size_of::<Instruction>() <= 24);
+
+/// The variable and operator of [`Instruction::UpdateVarBinaryOp`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VarBinaryOp {
+    pub var_id: VarId,
+    pub var_span: Span,
+    /// The operator to apply, not the assignment: `++` for `++=`
+    pub op: Spanned<Operator>,
+}
 
 /// A literal value that can be embedded in an instruction.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,6 +1,8 @@
+use super::{finish_utf8_stream, maybe_fold_case, stream_utf8_chunks};
+use memchr::memmem;
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-
+use nu_protocol::{ByteStream, PipelineMetadata, Signals};
 use nu_utils::IgnoreCaseExt;
 
 #[derive(Clone)]
@@ -68,7 +70,7 @@ impl Command for StrContains {
             cell_paths,
             case_insensitive: call.has_flag(engine_state, stack, "ignore-case")?,
         };
-        operate(action, args, input, call.head, engine_state.signals())
+        run(args, input, call.head, engine_state.signals())
     }
 
     fn run_const(
@@ -78,20 +80,14 @@ impl Command for StrContains {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 1)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         let args = Arguments {
-            substring: call.req_const::<String>(working_set, stack, 0)?,
+            substring: call.req_const::<String>(stack, 0)?,
             cell_paths,
             case_insensitive: call.has_flag_const(working_set, stack, "ignore-case")?,
         };
-        operate(
-            action,
-            args,
-            input,
-            call.head,
-            working_set.permanent().signals(),
-        )
+        run(args, input, call.head, working_set.permanent().signals())
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -148,6 +144,90 @@ impl Command for StrContains {
     }
 }
 
+fn run(
+    args: Arguments,
+    input: PipelineData,
+    head: Span,
+    signals: &Signals,
+) -> Result<PipelineData, ShellError> {
+    if args.cell_paths.is_none()
+        && let PipelineData::ByteStream(stream, metadata) = input
+    {
+        return stream_contains(
+            stream,
+            metadata,
+            &args.substring,
+            args.case_insensitive,
+            head,
+        );
+    }
+
+    operate(action, args, input, head, signals)
+}
+
+/// Streaming search for a non-empty pattern. Chunks collect in `window`, which is searched once
+/// it holds `2 * pattern.len()` bytes and then cut to its last `pattern.len() - 1`, so a match
+/// split across chunks is still found and no byte is searched more than twice.
+struct StreamContainsMatcher<'a> {
+    finder: memmem::Finder<'a>,
+    window: Vec<u8>,
+    found: bool,
+}
+
+impl<'a> StreamContainsMatcher<'a> {
+    fn new(pattern: &'a [u8]) -> Self {
+        Self {
+            finder: memmem::Finder::new(pattern),
+            window: Vec::new(),
+            found: false,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        let pattern_len = self.finder.needle().len();
+        self.window.extend_from_slice(bytes);
+        if self.window.len() >= 2 * pattern_len {
+            self.found = self.finder.find(&self.window).is_some();
+            self.window.drain(..=self.window.len() - pattern_len);
+        }
+    }
+
+    fn finish(self) -> bool {
+        self.found || self.finder.find(&self.window).is_some()
+    }
+}
+
+pub(super) fn stream_contains(
+    stream: ByteStream,
+    metadata: Option<PipelineMetadata>,
+    substring: &str,
+    case_insensitive: bool,
+    head: Span,
+) -> Result<PipelineData, ShellError> {
+    let stream_span = stream.span();
+    let folded = maybe_fold_case(substring, case_insensitive);
+    let pattern = folded.as_bytes();
+
+    if pattern.is_empty() {
+        let outcome = stream_utf8_chunks(stream, false, |_| ())?;
+        return finish_utf8_stream(outcome, head, stream_span, metadata, || {
+            Value::bool(true, head)
+        });
+    }
+
+    let mut matcher = StreamContainsMatcher::new(pattern);
+
+    let outcome = stream_utf8_chunks(stream, false, |chunk| {
+        if !matcher.found {
+            matcher.feed(maybe_fold_case(chunk, case_insensitive).as_bytes());
+        }
+    })?;
+
+    finish_utf8_stream(outcome, head, stream_span, metadata, || {
+        Value::bool(matcher.finish(), head)
+    })
+}
+
 fn action(
     input: &Value,
     Arguments {
@@ -183,9 +263,177 @@ fn action(
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::strings::str_::{
+        AlternatingChunkReader, ChunkedReader, check_chunks_and_splits, next_usize,
+        random_unicode_string, run_stream_predicate,
+    };
+    use rand_chacha::{ChaCha8Rng, rand_core::SeedableRng};
+
+    fn ref_contains(haystack: &str, pattern: &str, case_insensitive: bool) -> bool {
+        let span = Span::test_data();
+        let val = action(
+            &Value::string(haystack.to_string(), span),
+            &Arguments {
+                substring: pattern.to_string(),
+                cell_paths: None,
+                case_insensitive,
+            },
+            span,
+        );
+        match val {
+            Value::Bool { val, .. } => val,
+            other => panic!("expected bool from action, got {other:?}"),
+        }
+    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(StrContains)
+    }
+
+    #[test]
+    fn stream_contains_edge_cases_unicode_and_splits() {
+        let cases: &[(&str, &str)] = &[
+            ("", ""),
+            ("", "a"),
+            ("abc", ""),
+            ("abc", "abcd"),
+            ("abc", "abc"),
+            ("abc", "b"),
+            ("aaaaab", "aaab"),
+            ("aaab", "aaaaab"),
+            ("abababac", "ababac"),
+            ("xxabababacyy", "ababac"),
+            ("éééa", "ééa"),
+            ("xxéééayy", "ééa"),
+            ("🇯🇵🇯🇵🇯🇵🇺🇸", "🇯🇵🇯🇵🇺🇸"),
+            ("a🇯🇵🇯🇵🇯🇵🇺🇸b", "🇯🇵🇯🇵🇺🇸"),
+            // Unicode -i expansions & contractions
+            ("xßy", "SS"),
+            ("xßy", "sy"),
+            ("xSSy", "ß"),
+            ("xẞy", "ss"),
+            ("xİy", "i\u{0307}"),
+            ("xİy", "\u{0307}Y"),
+            ("xi\u{0307}y", "İ"),
+            ("xﬁy", "FI"),
+            ("xﬁo", "IO"),
+            ("xFIo", "ﬁ"),
+            ("xﬃy", "FFI"),
+            ("xﬆy", "ST"),
+            ("xΐy", "\u{03B9}\u{0308}\u{0301}"),
+            ("xΐy", "\u{0308}\u{0301}Y"),
+            ("x\u{03B9}\u{0308}\u{0301}y", "ΐ"),
+            ("xKy", "k"),
+            ("xky", "K"),
+            ("xſy", "S"),
+            ("xsy", "ſ"),
+            ("xΩy", "ω"),
+            ("xΣσςy", "σσσ"),
+        ];
+
+        check_chunks_and_splits(stream_contains, ref_contains, cases);
+    }
+
+    #[test]
+    fn stream_contains_large_pattern_compaction_and_alternating_chunks() {
+        let base_pat = format!("{}ßİﬁK{}", "AbCd".repeat(2500), "Zz");
+        assert!(base_pat.len() > 8192);
+        let pad = "0123456789".repeat(3000); // 30 KiB padding to force multiple compactions
+        let match_mid = format!("{pad}{base_pat}{pad}");
+        let match_end = format!("{pad}{base_pat}");
+        let mismatch = format!(
+            "{pad}{}X{}{pad}",
+            &base_pat[..base_pat.len() / 2],
+            &base_pat[base_pat.len() / 2 + 1..]
+        );
+        let ci_pat = format!("{}ssi\u{0307}fik{}", "abcd".repeat(2500), "zz");
+
+        for (haystack, pattern, ci) in [
+            (&match_mid, &base_pat, false),
+            (&match_end, &base_pat, false),
+            (&mismatch, &base_pat, false),
+            (&match_mid, &ci_pat, true),
+            (&match_end, &ci_pat, true),
+            (&mismatch, &ci_pat, true),
+        ] {
+            let expected = ref_contains(haystack, pattern, ci);
+            for sizes in [
+                vec![512usize, 1024, 2048, 307],
+                vec![3000, 12000, 777, 15000, 19],
+                vec![4096, 17, 4096, 11000],
+            ] {
+                let actual = run_stream_predicate(
+                    stream_contains,
+                    AlternatingChunkReader {
+                        data: std::io::Cursor::new(haystack.as_bytes().to_vec()),
+                        sizes: sizes.clone().into_iter().cycle(),
+                    },
+                    pattern,
+                    ci,
+                );
+                assert_eq!(
+                    actual, expected,
+                    "large pattern mismatch ci={ci} sizes={sizes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stream_contains_differential_fuzz() {
+        let mut rng = ChaCha8Rng::seed_from_u64(0xC017_A115_C0DE_0003);
+        for case_idx in 0..240 {
+            let haystack = random_unicode_string(&mut rng, 45);
+            let char_boundaries: Vec<usize> = haystack
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(haystack.len()))
+                .collect();
+
+            let i1 = next_usize(&mut rng, char_boundaries.len());
+            let i2 = next_usize(&mut rng, char_boundaries.len());
+            let (start, end) = if i1 <= i2 {
+                (char_boundaries[i1], char_boundaries[i2])
+            } else {
+                (char_boundaries[i2], char_boundaries[i1])
+            };
+            let exact_slice = haystack[start..end].to_string();
+            let upper_slice = exact_slice.to_uppercase();
+            let perturbed = format!("{exact_slice}Z");
+            let rand_pat = random_unicode_string(&mut rng, 10);
+
+            let patterns = [
+                "",
+                exact_slice.as_str(),
+                upper_slice.as_str(),
+                perturbed.as_str(),
+                rand_pat.as_str(),
+                "ss",
+                "ß",
+                "i\u{0307}",
+            ];
+
+            for &pat in &patterns {
+                for ci in [false, true] {
+                    let expected = ref_contains(&haystack, pat, ci);
+                    let chunk_size = [1, 2, 3, 7, 17, 64][next_usize(&mut rng, 6)];
+                    let actual = run_stream_predicate(
+                        stream_contains,
+                        ChunkedReader {
+                            data: haystack.as_bytes().to_vec(),
+                            pos: 0,
+                            chunk_size,
+                        },
+                        pat,
+                        ci,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "fuzz mismatch case={case_idx} haystack={haystack:?} pat={pat:?} ci={ci} chunk={chunk_size}"
+                    );
+                }
+            }
+        }
     }
 }

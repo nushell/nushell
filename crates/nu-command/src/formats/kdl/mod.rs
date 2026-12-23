@@ -11,7 +11,7 @@ mod nodes;
 mod types;
 
 pub(crate) use jik::{jik_document_to_value, value_to_jik_document};
-pub(crate) use nodes::{node_rows_to_kdl_document, nodes_document_to_value};
+pub(crate) use nodes::{node_rows_to_kdl_document, nodes_document_to_value, value_is_node_row};
 pub(crate) use types::NonRoundtrip;
 
 use kdl::{KdlDocument, KdlError};

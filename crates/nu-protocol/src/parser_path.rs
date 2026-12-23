@@ -34,14 +34,14 @@ pub enum ScriptLoadError {
 
 /// Heuristic: does `bytes` look like UTF-8 text a Nu script could be?
 ///
-/// Inspects up to the first [`TEXT_PROBE_BYTES`] bytes. Rejects when:
+/// Inspects up to the first `TEXT_PROBE_BYTES` bytes. Rejects when:
 /// - a NUL byte is present (classic binary marker used by git/`file`)
-/// - the sample is not valid UTF-8 (Nu source is UTF-8)
+/// - the sample is not valid UTF-8, apart from a character cut off at the end of the probe (Nu source is UTF-8)
 /// - more than 30% of bytes are C0 control characters other than tab/LF/CR
 ///
 /// Empty input is treated as text (empty script).
 pub fn looks_like_text(bytes: &[u8]) -> bool {
-    let sample = if bytes.len() > TEXT_PROBE_BYTES {
+    let mut sample = if bytes.len() > TEXT_PROBE_BYTES {
         &bytes[..TEXT_PROBE_BYTES]
     } else {
         bytes
@@ -57,8 +57,13 @@ pub fn looks_like_text(bytes: &[u8]) -> bool {
     }
 
     // Nu scripts are UTF-8; invalid sequences are almost always binary.
-    if std::str::from_utf8(sample).is_err() {
-        return false;
+    if let Err(e) = std::str::from_utf8(sample) {
+        if e.error_len().is_some() || bytes.len() <= TEXT_PROBE_BYTES {
+            return false;
+        }
+        // A multi-byte character can straddle the probe boundary, so only the
+        // complete prefix is usable for the checks below.
+        sample = &sample[..e.valid_up_to()];
     }
 
     // High density of C0 controls (excluding common whitespace) is typical of binary formats
@@ -145,6 +150,14 @@ impl ParserPath {
         }
     }
 
+    /// Whether `working_set` leaves this file unread because it isn't a regular file.
+    pub fn is_skipped(&self, working_set: &StateWorkingSet) -> bool {
+        match self {
+            ParserPath::RealPath(p) => working_set.skips_file(p),
+            ParserPath::VirtualFile(..) | ParserPath::VirtualDir(..) => false,
+        }
+    }
+
     pub fn parent(&self) -> Option<&Path> {
         match self {
             ParserPath::RealPath(p) => p.parent(),
@@ -196,6 +209,9 @@ impl ParserPath {
         working_set: &'a StateWorkingSet,
     ) -> std::io::Result<Box<dyn std::io::Read + 'a>> {
         match self {
+            ParserPath::RealPath(p) if working_set.skips_file(p) => {
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
             ParserPath::RealPath(p) => {
                 std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn std::io::Read>)
             }
@@ -344,6 +360,13 @@ mod tests {
     }
 
     #[test]
+    fn looks_like_text_accepts_multibyte_character_at_probe_boundary() {
+        let mut bytes = "a".repeat(TEXT_PROBE_BYTES - 1).into_bytes();
+        bytes.extend_from_slice("é z".as_bytes());
+        assert!(looks_like_text(&bytes));
+    }
+
+    #[test]
     fn looks_like_text_rejects_nul() {
         assert!(!looks_like_text(b"abc\0def"));
     }
@@ -351,6 +374,7 @@ mod tests {
     #[test]
     fn looks_like_text_rejects_invalid_utf8() {
         assert!(!looks_like_text(&[0x80, 0x81, 0xFF]));
+        assert!(!looks_like_text(b"hello \xC3"));
     }
 
     #[test]

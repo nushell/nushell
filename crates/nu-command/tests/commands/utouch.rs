@@ -733,3 +733,34 @@ fn no_follow_symlinks(playground: Playground) -> Result {
     assert_ne!(file_missing_symlink_times, (TIME_ONE, TIME_ONE));
     Ok(())
 }
+
+/// The error labels the argument the failing file came from, even when a glob expands to
+/// several files or `--no-create` skips an earlier one.
+#[cfg(unix)]
+#[rstest]
+#[case::expanded_glob("touch *.txt", "*.txt")]
+#[case::skipped_by_no_create("touch -c missing b.txt", "b.txt")]
+#[nu_test_support::test]
+fn touch_error_labels_the_failing_argument(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+    #[case] label: &str,
+) -> Result {
+    playground.empty_file("a.txt")?;
+    // A self-referential symlink makes metadata() fail with ELOOP.
+    std::os::unix::fs::symlink("b.txt", playground.path().join("b.txt"))?;
+
+    let mut tester = test().cwd(playground.path());
+    let err = tester.run(code).expect_shell_error()?;
+    let ShellError::Generic(generic) = &err else {
+        panic!("a generic error: {err:?}")
+    };
+    let nu_protocol::shell_error::ErrorSite::Span(span) = generic.site else {
+        panic!("a span: {generic:?}")
+    };
+    assert_eq!(
+        tester.engine_state.get_span_contents(span),
+        label.as_bytes()
+    );
+    Ok(())
+}

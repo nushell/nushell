@@ -116,6 +116,7 @@ impl Command for MetadataSet {
 
         if let Some(path_columns) = path_columns {
             metadata.path_columns = path_columns;
+            metadata.path_metadata_cache.clear();
         }
 
         if let Some(table_width_priority_columns) = table_width_priority_columns {

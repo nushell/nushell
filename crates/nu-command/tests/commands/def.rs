@@ -223,6 +223,19 @@ fn def_with_built_in_custom_value_types() -> Result {
 }
 
 #[test]
+fn def_custom_value_type_across_predeclared_defs() -> Result {
+    // `semver` is first looked up while both defs are only predeclared, then parsing each def
+    // replaces its signature, and the type has to keep resolving in the later def
+    test()
+        .run(
+            "def f [v: semver]: nothing -> list<semver> { [$v] }
+             def g []: list<semver> -> semver { first }
+             f ('1.2.3' | into semver) | g | to text",
+        )
+        .expect_value_eq("1.2.3")
+}
+
+#[test]
 fn def_wrapped_with_block() -> Result {
     test()
         .run("def --wrapped foo [...rest] { $rest | str join ',' }; foo --bar baz -- -q -u -x")
@@ -423,6 +436,35 @@ fn recursive_func_should_compile(#[case] first_code: &str, #[case] recursive_cod
     let (): () = test().run(first_code)?;
     let (): () = test().run(recursive_code)?;
 
+    Ok(())
+}
+
+#[rstest]
+#[case::if_with_else(r#"def f []: nothing -> int { if true { "abc" } else { "def" } }"#)]
+#[case::if_without_else(r#"def f []: nothing -> int { if true { "abc" } }"#)]
+#[case::if_parenthesized(r#"def f []: nothing -> int { (if true { "abc" } else { "def" }) }"#)]
+fn def_body_if_output_type_is_checked(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::OutputMismatch(..)), "{err:?}");
+    Ok(())
+}
+
+#[test]
+fn def_body_if_output_matches_return_type() -> Result {
+    test()
+        .run("def f []: nothing -> int { if true { 1 } else { 2 } }; f")
+        .expect_value_eq(1)
+}
+
+#[rstest]
+#[case::if_with_else(
+    "def pick [k]: nothing -> nothing { if $k == a { error make {msg: a} } else { error make {msg: b} } }"
+)]
+#[case::match_keyword(
+    "def pick [k]: nothing -> nothing { match $k { a => { error make {msg: a} }, _ => { error make {msg: b} } } }"
+)]
+fn def_body_error_make_branches_parse(#[case] code: &str) -> Result {
+    let (): () = test().run(code)?;
     Ok(())
 }
 

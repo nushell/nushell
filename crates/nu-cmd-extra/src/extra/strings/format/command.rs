@@ -129,7 +129,7 @@ fn extract_formatting_operations(
         //  |    .--+-------.   |
         //  r###'hello {user}'###
         //
-        let delta = pattern_span.len() - pattern.len();
+        let delta = pattern_span.len().saturating_sub(pattern.len());
         // might be `r'foo'` or `$'foo'`
         // either 1 or 0
         let str_prefix_len = delta % 2;
@@ -325,9 +325,19 @@ fn format_record(
 
 #[cfg(test)]
 mod test {
+    use nu_test_support::prelude::*;
+
+    use super::FormatPattern;
+
+    #[test]
+    fn a_variable_pattern_does_not_panic() -> nu_test_support::Result {
+        test()
+            .run(r#"let p = "{a} {b}"; {a: 1, b: 2} | format pattern $p"#)
+            .expect_value_eq("1 2")
+    }
+
     #[test]
     fn test_examples() -> nu_test_support::Result {
-        use super::FormatPattern;
-        nu_test_support::test().examples(FormatPattern)
+        test().examples(FormatPattern)
     }
 }

@@ -11,7 +11,10 @@ use crate::dap::protocol::DapWriter;
 use crate::dap::types::DapEvent;
 use crate::state::DebugState;
 use nu_engine::{command_prelude::*, eval_ir_call};
-use nu_protocol::{ir, shell_error::generic::GenericError};
+use nu_protocol::{
+    ir,
+    shell_error::{self, generic::GenericError, io::IoError},
+};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -209,7 +212,14 @@ impl Command for DapInput {
 
         let reply = wait_ui_reply(&self.state, id, call.head)?;
         if reply.cancelled {
-            return Ok(Value::nothing(call.head).into_pipeline_data());
+            // The error `input` raises for Ctrl+C in a terminal, so the
+            // script stops, or a `try` around the prompt takes over.
+            return Err(IoError::new(
+                shell_error::io::ErrorKind::from_std(std::io::ErrorKind::Interrupted),
+                call.head,
+                None,
+            )
+            .into());
         }
         Ok(Value::string(reply.value.unwrap_or_default(), call.head).into_pipeline_data())
     }

@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::shell_error::generic::GenericError;
 use oem_cp::decode_string_complete_table;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -94,12 +95,12 @@ documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
 
     fn run_const(
         &self,
-        working_set: &StateWorkingSet,
+        _working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let encoding: Option<Spanned<String>> = call.opt_const(working_set, stack, 0)?;
+        let encoding: Option<Spanned<String>> = call.opt_const(stack, 0)?;
         run(call, input, encoding)
     }
 }
@@ -165,15 +166,29 @@ fn detect_and_decode(
     head: Span,
     bytes: Vec<u8>,
 ) -> Result<Value, ShellError> {
-    let dec_table_id = encoding_name.item.parse::<usize>().unwrap_or(0usize);
-    if dec_table_id == 0 {
-        super::encoding::decode(head, encoding_name, &bytes)
-    } else {
-        Ok(Value::string(
-            decode_string_complete_table(&bytes, OEM_DECODE[&dec_table_id]),
-            head,
-        ))
-    }
+    let Ok(page) = encoding_name.item.parse::<usize>() else {
+        return super::encoding::decode(head, encoding_name, &bytes);
+    };
+    let Some(table) = OEM_DECODE.get(&page) else {
+        let mut pages: Vec<_> = OEM_DECODE.keys().collect();
+        pages.sort_unstable();
+        let pages: Vec<_> = pages.iter().map(|p| p.to_string()).collect();
+        return Err(ShellError::Generic(
+            GenericError::new(
+                format!("{page} is not a supported OEM code page"),
+                "unsupported code page",
+                encoding_name.span,
+            )
+            .with_help(format!(
+                "supported OEM code pages: {}; other encodings go by name, like cp1252",
+                pages.join(", ")
+            )),
+        ));
+    };
+    Ok(Value::string(
+        decode_string_complete_table(&bytes, table),
+        head,
+    ))
 }
 
 #[cfg(test)]
@@ -183,5 +198,26 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Decode)
+    }
+
+    #[test]
+    fn unsupported_numeric_code_page_does_not_panic() {
+        let name = Spanned {
+            item: "1252".into(),
+            span: Span::test_data(),
+        };
+        assert!(detect_and_decode(name, Span::test_data(), vec![0x61]).is_err());
+    }
+
+    #[test]
+    fn supported_numeric_code_page_still_decodes() {
+        let name = Spanned {
+            item: "850".into(),
+            span: Span::test_data(),
+        };
+        assert_eq!(
+            detect_and_decode(name, Span::test_data(), vec![0x61]).unwrap(),
+            Value::test_string("a")
+        );
     }
 }

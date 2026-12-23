@@ -109,7 +109,8 @@ pub fn configure(
     if is_perf {
         builder.add_filter_allow_str("nu::perf");
     }
-    if let Some(include) = filters.include {
+    // Treat an empty include list as omitted so it cannot allow every crate.
+    if let Some(include) = filters.include.filter(|include| !include.is_empty()) {
         for filter in include {
             builder.add_filter_allow(filter);
         }
@@ -179,6 +180,8 @@ fn set_colored_level(builder: &mut ConfigBuilder, level: Level) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use log::{Log, Record};
+    use rstest::rstest;
     use simplelog::ConfigBuilder;
 
     #[test]
@@ -218,5 +221,33 @@ mod tests {
         };
         let res = configure("info", "file", Some("/tmp/foo"), filters, &mut builder);
         assert!(res.is_ok());
+    }
+
+    #[rstest]
+    #[case("info", "nu::command", "some_dependency")]
+    #[case("perf", "nu::perf::main", "nu::command")]
+    fn empty_include_keeps_default_filter(
+        #[case] level: &str,
+        #[case] kept: &str,
+        #[case] dropped: &str,
+    ) {
+        let mut builder = ConfigBuilder::new();
+        let filters = Filters {
+            include: Some(vec![]),
+            exclude: None,
+        };
+        let (level, _, _) = configure(level, "stderr", None, filters, &mut builder).unwrap();
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        let logger = WriteLogger::new(level, builder.build(), writer);
+        for target in [kept, dropped] {
+            logger.log(&Record::builder().target(target).build());
+        }
+        // Close the write end before reading to EOF.
+        drop(logger);
+
+        let output = std::io::read_to_string(reader).unwrap();
+        assert!(output.contains(kept), "{kept} was filtered out: {output}");
+        assert!(!output.contains(dropped), "{dropped} got through: {output}");
     }
 }

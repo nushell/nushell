@@ -27,7 +27,7 @@ export def copy52 [
 # Paste contents of system clipboard using OSC 52 request
 @example "Paste a string from the clipboard" {
   paste52
-} --result "Hello"
+}
 export def paste52 []: [nothing -> string] {
   try {
     term query $'(ansi osc)52;c;?(ansi st)' -p $'(ansi osc)52;c;' -t (ansi st)

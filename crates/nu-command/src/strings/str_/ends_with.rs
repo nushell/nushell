@@ -1,7 +1,9 @@
+use super::{finish_utf8_stream, maybe_fold_case, stream_utf8_chunks};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-
+use nu_protocol::{ByteStream, PipelineMetadata, Signals};
 use nu_utils::IgnoreCaseExt;
+use std::collections::VecDeque;
 
 struct Arguments {
     substring: String,
@@ -68,7 +70,7 @@ impl Command for StrEndswith {
             cell_paths,
             case_insensitive: call.has_flag(engine_state, stack, "ignore-case")?,
         };
-        operate(action, args, input, call.head, engine_state.signals())
+        run(args, input, call.head, engine_state.signals())
     }
 
     fn run_const(
@@ -78,20 +80,14 @@ impl Command for StrEndswith {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 1)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         let args = Arguments {
-            substring: call.req_const::<String>(working_set, stack, 0)?,
+            substring: call.req_const::<String>(stack, 0)?,
             cell_paths,
             case_insensitive: call.has_flag_const(working_set, stack, "ignore-case")?,
         };
-        operate(
-            action,
-            args,
-            input,
-            call.head,
-            working_set.permanent().signals(),
-        )
+        run(args, input, call.head, working_set.permanent().signals())
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -116,6 +112,71 @@ impl Command for StrEndswith {
             },
         ]
     }
+}
+
+fn run(
+    args: Arguments,
+    input: PipelineData,
+    head: Span,
+    signals: &Signals,
+) -> Result<PipelineData, ShellError> {
+    if args.cell_paths.is_none()
+        && let PipelineData::ByteStream(stream, metadata) = input
+    {
+        return stream_ends_with(
+            stream,
+            metadata,
+            &args.substring,
+            args.case_insensitive,
+            head,
+        );
+    }
+
+    operate(action, args, input, head, signals)
+}
+
+pub(super) fn stream_ends_with(
+    stream: ByteStream,
+    metadata: Option<PipelineMetadata>,
+    substring: &str,
+    case_insensitive: bool,
+    head: Span,
+) -> Result<PipelineData, ShellError> {
+    let stream_span = stream.span();
+    let folded = maybe_fold_case(substring, case_insensitive);
+    let pattern = folded.as_bytes();
+
+    // For `-i`, defer case folding until EOF: keeping the last `4 * pattern.len() + 3` raw UTF-8
+    // bytes guarantees at least `pattern.len()` complete Unicode scalar values after skipping up to
+    // 3 leading continuation bytes, and each scalar folds to at least 1 UTF-8 byte.
+    let cap = if case_insensitive {
+        pattern.len().saturating_mul(4).saturating_add(3)
+    } else {
+        pattern.len()
+    };
+    let mut tail = VecDeque::<u8>::with_capacity(cap.min(8192));
+
+    let outcome = stream_utf8_chunks(stream, false, |chunk| {
+        let bytes = &chunk.as_bytes()[chunk.len().saturating_sub(cap)..];
+        let excess = (tail.len() + bytes.len()).saturating_sub(cap);
+        tail.drain(..excess);
+        tail.extend(bytes);
+    })?;
+
+    finish_utf8_stream(outcome, head, stream_span, metadata, || {
+        let slice = tail.make_contiguous();
+        let matched = if case_insensitive {
+            let start = slice
+                .iter()
+                .position(|&b| (b & 0xC0) != 0x80)
+                .unwrap_or(slice.len());
+            std::str::from_utf8(&slice[start..])
+                .is_ok_and(|suffix| suffix.to_folded_case().as_bytes().ends_with(pattern))
+        } else {
+            slice == pattern
+        };
+        Value::bool(matched, head)
+    })
 }
 
 fn action(input: &Value, args: &Arguments, head: Span) -> Value {
@@ -145,9 +206,163 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::strings::str_::{
+        AlternatingChunkReader, ChunkedReader, check_chunks_and_splits, next_usize,
+        random_unicode_string, run_stream_predicate,
+    };
+    use rand_chacha::{ChaCha8Rng, rand_core::SeedableRng};
+
+    fn ref_ends_with(haystack: &str, pattern: &str, case_insensitive: bool) -> bool {
+        let span = Span::test_data();
+        let val = action(
+            &Value::string(haystack.to_string(), span),
+            &Arguments {
+                substring: pattern.to_string(),
+                cell_paths: None,
+                case_insensitive,
+            },
+            span,
+        );
+        match val {
+            Value::Bool { val, .. } => val,
+            other => panic!("expected bool from action, got {other:?}"),
+        }
+    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(StrEndswith)
+    }
+
+    #[test]
+    fn stream_ends_with_edge_cases_unicode_and_splits() {
+        let cases: &[(&str, &str)] = &[
+            ("", ""),
+            ("", "a"),
+            ("abc", ""),
+            ("abc", "abcd"),
+            ("abc", "abc"),
+            ("aaaaab", "aaab"),
+            ("aaab", "aaaaab"),
+            ("abababac", "ababac"),
+            ("éééa", "ééa"),
+            ("ééa", "ééa"),
+            ("🇯🇵🇯🇵🇯🇵🇺🇸", "🇯🇵🇯🇵🇺🇸"),
+            ("🇯🇵🇯🇵🇺🇸", "🇯🇵🇯🇵🇺🇸"),
+            // Unicode -i expansions & contractions (including partial suffix inside expanded scalar)
+            ("abcß", "cSS"),
+            ("abcß", "s"),
+            ("abcSS", "cß"),
+            ("abcẞ", "css"),
+            ("abcİ", "cI\u{0307}"),
+            ("abcİ", "\u{0307}"),
+            ("abci\u{0307}", "cİ"),
+            ("abcﬁ", "cFI"),
+            ("abcﬁ", "I"),
+            ("abcFILE", "ﬁle"),
+            ("abcﬃ", "FFI"),
+            ("abcﬆ", "ST"),
+            ("abcΐ", "c\u{03B9}\u{0308}\u{0301}"),
+            ("abcΐ", "\u{0308}\u{0301}"),
+            ("abc\u{03B9}\u{0308}\u{0301}", "cΐ"),
+            // 4-byte emoji padding right before 3-byte contraction `K` -> `k` to stress `4*P+3` boundary
+            ("😀😀😀😀K", "k"),
+            ("😀😀😀😀KKK", "KKK"),
+            ("😀😀😀😀kkk", "KKK"),
+            ("😀😀😀😀ſ", "S"),
+            ("😀😀😀😀s", "ſ"),
+            ("abcΩ", "ω"),
+            ("abcΣσς", "σσσ"),
+        ];
+
+        check_chunks_and_splits(stream_ends_with, ref_ends_with, cases);
+    }
+
+    #[test]
+    fn stream_ends_with_large_pattern_across_small_and_alternating_chunks() {
+        let base_pat = format!("{}ßİﬁK{}", "AbCd".repeat(2500), "Zz");
+        assert!(base_pat.len() > 8192);
+        let match_haystack = format!("prefix-before-pattern-😀{base_pat}");
+        let mismatch_haystack = format!("prefix-before-pattern-😀X{}", &base_pat[1..]);
+        let ci_pat = format!("{}ssi\u{0307}fik{}", "abcd".repeat(2500), "zz");
+
+        for (haystack, pattern, ci) in [
+            (&match_haystack, &base_pat, false),
+            (&mismatch_haystack, &base_pat, false),
+            (&match_haystack, &ci_pat, true),
+            (&mismatch_haystack, &ci_pat, true),
+        ] {
+            let expected = ref_ends_with(haystack, pattern, ci);
+            for sizes in [
+                vec![13usize, 1024, 3, 4096, 7],
+                vec![512, 17, 9000, 1],
+                vec![257],
+            ] {
+                let actual = run_stream_predicate(
+                    stream_ends_with,
+                    AlternatingChunkReader {
+                        data: std::io::Cursor::new(haystack.as_bytes().to_vec()),
+                        sizes: sizes.clone().into_iter().cycle(),
+                    },
+                    pattern,
+                    ci,
+                );
+                assert_eq!(
+                    actual, expected,
+                    "large pattern mismatch ci={ci} sizes={sizes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stream_ends_with_differential_fuzz() {
+        let mut rng = ChaCha8Rng::seed_from_u64(0xE1D5_0F17_C0DE_0002);
+        for case_idx in 0..240 {
+            let haystack = random_unicode_string(&mut rng, 40);
+            let char_boundaries: Vec<usize> = haystack
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(haystack.len()))
+                .collect();
+
+            let suffix_start = char_boundaries[next_usize(&mut rng, char_boundaries.len())];
+            let exact_suffix = haystack[suffix_start..].to_string();
+            let upper_suffix = exact_suffix.to_uppercase();
+            let perturbed = format!("Z{exact_suffix}");
+            let rand_pat = random_unicode_string(&mut rng, 12);
+
+            let patterns = [
+                "",
+                exact_suffix.as_str(),
+                upper_suffix.as_str(),
+                perturbed.as_str(),
+                rand_pat.as_str(),
+                "ss",
+                "ß",
+                "\u{0307}",
+            ];
+
+            for &pat in &patterns {
+                for ci in [false, true] {
+                    let expected = ref_ends_with(&haystack, pat, ci);
+                    let chunk_size = [1, 2, 3, 7, 17, 64][next_usize(&mut rng, 6)];
+                    let actual = run_stream_predicate(
+                        stream_ends_with,
+                        ChunkedReader {
+                            data: haystack.as_bytes().to_vec(),
+                            pos: 0,
+                            chunk_size,
+                        },
+                        pat,
+                        ci,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "fuzz mismatch case={case_idx} haystack={haystack:?} pat={pat:?} ci={ci} chunk={chunk_size}"
+                    );
+                }
+            }
+        }
     }
 }

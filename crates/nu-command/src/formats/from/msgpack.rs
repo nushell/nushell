@@ -3,7 +3,7 @@
 
 use std::{
     error::Error,
-    io::{self, Cursor, ErrorKind},
+    io::{self, Cursor, ErrorKind, Read},
     string::FromUtf8Error,
 };
 
@@ -18,6 +18,10 @@ use rmp::decode::{self as mp, ValueReadError};
 
 /// Max recursion depth
 const MAX_DEPTH: usize = 50;
+
+/// Maximum upfront buffer capacity for `str`/`bin` payloads; larger valid payloads
+/// grow the buffer incrementally as bytes are read from the stream.
+const MAX_PREALLOC_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub struct FromMsgpack;
@@ -140,6 +144,8 @@ MessagePack: https://msgpack.org/
 #[derive(Debug)]
 pub(crate) enum ReadError {
     MaxDepth(Span),
+    /// Clean end of the stream at an object boundary.
+    Eof(io::Error, Span),
     Io(io::Error, Span),
     TypeMismatch(rmp::Marker, Span),
     Utf8(FromUtf8Error, Span),
@@ -190,23 +196,25 @@ impl From<ReadError> for ShellError {
                 format!("exceeded depth limit ({MAX_DEPTH})"),
                 span,
             )),
-            ReadError::Io(err, span) => match ShellErrorBridge::try_from(err) {
-                Ok(ShellErrorBridge(err)) => err,
-                Err(err) => ShellError::Generic(
-                    GenericError::new(
-                        "Error while reading MessagePack data",
-                        err.to_string(),
-                        span,
-                    )
-                    .with_inner(
-                        err.source()
-                            .and_then(|s| s.downcast_ref::<ShellError>())
-                            .cloned()
-                            .into_iter()
-                            .collect::<Vec<_>>(),
+            ReadError::Eof(err, span) | ReadError::Io(err, span) => {
+                match ShellErrorBridge::try_from(err) {
+                    Ok(ShellErrorBridge(err)) => err,
+                    Err(err) => ShellError::Generic(
+                        GenericError::new(
+                            "Error while reading MessagePack data",
+                            err.to_string(),
+                            span,
+                        )
+                        .with_inner(
+                            err.source()
+                                .and_then(|s| s.downcast_ref::<ShellError>())
+                                .cloned()
+                                .into_iter()
+                                .collect::<Vec<_>>(),
+                        ),
                     ),
-                ),
-            },
+                }
+            }
             ReadError::TypeMismatch(marker, span) => ShellError::Generic(GenericError::new(
                 "Invalid marker while reading MessagePack data",
                 format!("unexpected {marker:?} in data"),
@@ -245,8 +253,9 @@ pub(crate) fn read_msgpack(
                 let result = read_value(&mut input, span, 0);
                 match result {
                     Ok(value) => Some(value),
-                    // Any error should cause us to not read anymore
-                    Err(ReadError::Io(err, _)) if err.kind() == ErrorKind::UnexpectedEof => {
+                    // A clean EOF between objects ends the stream; an EOF
+                    // inside an object's payload is an error.
+                    Err(ReadError::Eof(_, _)) => {
                         done = true;
                         None
                     }
@@ -274,9 +283,15 @@ fn read_value(input: &mut impl io::Read, span: Span, depth: usize) -> Result<Val
         return Err(ReadError::MaxDepth(span));
     }
 
-    let marker = mp::read_marker(input)
-        .map_err(ValueReadError::from)
-        .err_span(span)?;
+    // Only an EOF before a top-level marker is a clean end of the stream;
+    // anywhere else, including inside a container, it is an error.
+    let marker = mp::read_marker(input).map_err(|mp::MarkerReadError(err)| {
+        if depth == 0 && err.kind() == ErrorKind::UnexpectedEof {
+            ReadError::Eof(err, span)
+        } else {
+            ReadError::Io(err, span)
+        }
+    })?;
 
     // We decide what kind of value to make depending on the marker. rmp doesn't really provide us
     // a lot of utilities for reading the data after the marker, I think they assume you want to
@@ -382,15 +397,35 @@ fn read_value(input: &mut impl io::Read, span: Span, depth: usize) -> Result<Val
     }
 }
 
+/// Read exactly `len` bytes without upfront-allocating more than `MAX_PREALLOC_BYTES`.
+/// Returns `ReadError::Io(ErrorKind::UnexpectedEof)` if fewer than `len` bytes are available.
+fn read_exact_bounded(
+    input: &mut impl io::Read,
+    len: usize,
+    span: Span,
+) -> Result<Vec<u8>, ReadError> {
+    let mut buf = Vec::with_capacity(len.min(MAX_PREALLOC_BYTES));
+    input
+        .by_ref()
+        .take(len as u64)
+        .read_to_end(&mut buf)
+        .err_span(span)?;
+    if buf.len() != len {
+        return Err(ReadError::Io(
+            io::Error::new(ErrorKind::UnexpectedEof, "failed to fill whole buffer"),
+            span,
+        ));
+    }
+    Ok(buf)
+}
+
 fn read_str(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, ReadError> {
-    let mut buf = vec![0; len];
-    input.read_exact(&mut buf).err_span(span)?;
+    let buf = read_exact_bounded(input, len, span)?;
     Ok(Value::string(String::from_utf8(buf).err_span(span)?, span))
 }
 
 fn read_bin(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, ReadError> {
-    let mut buf = vec![0; len];
-    input.read_exact(&mut buf).err_span(span)?;
+    let buf = read_exact_bounded(input, len, span)?;
     Ok(Value::binary(buf, span))
 }
 
@@ -518,6 +553,38 @@ mod test {
     use super::*;
 
     #[test]
+    fn objects_error_on_truncated_object() {
+        let opts = Opts {
+            span: Span::test_data(),
+            objects: true,
+            signals: Signals::empty(),
+        };
+        let values: Vec<Value> = read_msgpack(Cursor::new(vec![0x01, 0xd9, 0x03, 0x61]), opts)
+            .expect("read_msgpack")
+            .into_iter()
+            .collect();
+
+        assert_eq!(values.len(), 2);
+        assert!(matches!(&values[1], Value::Error { .. }), "got {values:?}");
+    }
+
+    #[test]
+    fn objects_error_on_truncated_container() {
+        let opts = Opts {
+            span: Span::test_data(),
+            objects: true,
+            signals: Signals::empty(),
+        };
+        let values: Vec<Value> = read_msgpack(Cursor::new(vec![0x92, 0x01]), opts)
+            .expect("read_msgpack")
+            .into_iter()
+            .collect();
+
+        assert_eq!(values.len(), 1);
+        assert!(matches!(&values[0], Value::Error { .. }), "got {values:?}");
+    }
+
+    #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(FromMsgpack)
     }
@@ -553,5 +620,39 @@ mod test {
             ),
             result.expect("There should be a result")
         )
+    }
+
+    #[test]
+    fn truncated_str32_and_bin32_return_unexpected_eof() {
+        // Str32 and Bin32 declaring u32::MAX bytes with no payload
+        for header in [
+            [0xdb, 0xff, 0xff, 0xff, 0xff],
+            [0xc6, 0xff, 0xff, 0xff, 0xff],
+        ] {
+            let err = read_value(&mut Cursor::new(header), Span::test_data(), 0)
+                .expect_err("truncated header must error");
+            assert!(matches!(
+                err,
+                ReadError::Io(ref io_err, _)
+                    if io_err.kind() == ErrorKind::UnexpectedEof
+                        && io_err.to_string() == "failed to fill whole buffer"
+            ));
+        }
+    }
+
+    #[test]
+    fn str32_and_bin32_decode_across_prealloc_cap() {
+        let span = Span::test_data();
+        let len = MAX_PREALLOC_BYTES + 1024;
+        for (tag, expected) in [
+            (0xdb, Value::string("a".repeat(len), span)),
+            (0xc6, Value::binary(vec![b'a'; len], span)),
+        ] {
+            let mut payload = vec![tag];
+            payload.extend_from_slice(&(len as u32).to_be_bytes());
+            payload.resize(5 + len, b'a');
+            let decoded = read_value(&mut Cursor::new(payload), span, 0).expect("should decode");
+            assert_eq!(decoded, expected);
+        }
     }
 }

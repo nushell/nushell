@@ -1,3 +1,4 @@
+use crate::parse_alias::ALIAS_DECL_ID;
 use nu_protocol::{
     DeclId, GetSpan, Span, SyntaxShape, VarId,
     ast::{
@@ -91,6 +92,31 @@ impl FlatShape {
             FlatShape::VarDecl(_) => "shape_vardecl",
         }
     }
+
+    /// The span where a token with this shape and the flattened `span` was written.
+    ///
+    /// For the head of an external call through an alias, `span` is the aliased command's
+    /// name in the alias definition, and the shape carries the alias name's span: that is
+    /// where the call sits. Every other token was written at `span`.
+    pub fn source_span(&self, span: Span) -> Span {
+        match self {
+            FlatShape::External(alias_span) => **alias_span,
+            _ => span,
+        }
+    }
+}
+
+/// The span from the start of the first to the end of the last token of `flattened` that
+/// was written inside `outer`, or `None` if no token was.
+///
+/// The tokens an alias expands to keep the spans of the alias definition, so they can lie
+/// outside the expression the alias is used in, in any order: they don't count.
+fn inner_extent(flattened: &[(Span, FlatShape)], outer: Span) -> Option<Span> {
+    flattened
+        .iter()
+        .map(|(span, shape)| shape.source_span(*span))
+        .filter(|span| outer.contains_span(*span))
+        .reduce(Span::merge)
 }
 
 impl Display for FlatShape {
@@ -211,6 +237,14 @@ fn flatten_positional_arg_into(
     shape: &SyntaxShape,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    // `if else` has no cond and no then block. The parser gives each a garbage placeholder with
+    // the same span, so skip a placeholder that repeats the entry just before it.
+    if matches!(positional.expr, Expr::Garbage)
+        && output.last() == Some(&(positional.span, FlatShape::Garbage))
+    {
+        return;
+    }
+
     if matches!(shape, SyntaxShape::ExternalArgument)
         && matches!(positional.expr, Expr::String(..) | Expr::GlobPattern(..))
     {
@@ -261,55 +295,36 @@ fn flatten_expression_into(
             let block = working_set.get_block(*block_id);
             let flattened = flatten_block(working_set, block);
 
-            if let Some(first) = flattened.first()
-                && first.0.start > outer_span.start
-            {
-                output.push((
-                    Span::new(outer_span.start, first.0.start),
-                    FlatShape::Closure,
-                ));
-            }
-
-            let last = if let Some(last) = flattened.last() {
-                if last.0.end < outer_span.end {
-                    Some((Span::new(last.0.end, outer_span.end), FlatShape::Closure))
-                } else {
-                    None
+            if let Some(inner) = inner_extent(&flattened, outer_span) {
+                if inner.start > outer_span.start {
+                    output.push((Span::new(outer_span.start, inner.start), FlatShape::Closure));
+                }
+                output.extend(flattened);
+                if inner.end < outer_span.end {
+                    output.push((Span::new(inner.end, outer_span.end), FlatShape::Closure));
                 }
             } else {
                 // for empty closures
-                Some((outer_span, FlatShape::Closure))
-            };
-
-            output.extend(flattened);
-            if let Some(last) = last {
-                output.push(last);
+                output.extend(flattened);
+                output.push((outer_span, FlatShape::Closure));
             }
         }
         Expr::Block(block_id) | Expr::RowCondition(block_id) | Expr::Subexpression(block_id) => {
             let outer_span = expr.span;
 
             let flattened = flatten_block(working_set, working_set.get_block(*block_id));
+            let inner = inner_extent(&flattened, outer_span);
 
-            if let Some(first) = flattened.first()
-                && first.0.start > outer_span.start
+            if let Some(inner) = inner
+                && inner.start > outer_span.start
             {
-                output.push((Span::new(outer_span.start, first.0.start), FlatShape::Block));
+                output.push((Span::new(outer_span.start, inner.start), FlatShape::Block));
             }
-
-            let last = if let Some(last) = flattened.last() {
-                if last.0.end < outer_span.end {
-                    Some((Span::new(last.0.end, outer_span.end), FlatShape::Block))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
             output.extend(flattened);
-            if let Some(last) = last {
-                output.push(last);
+            if let Some(inner) = inner
+                && inner.end < outer_span.end
+            {
+                output.push((Span::new(inner.end, outer_span.end), FlatShape::Block));
             }
         }
         Expr::Call(call) => {
@@ -332,6 +347,19 @@ fn flatten_expression_into(
                 match arg {
                     Argument::Positional(positional) => {
                         let positional_arg = positional_args.next();
+                        // An alias can wrap a different call than the expression after
+                        // `=` suggests, e.g. a command named `E=ENV`.
+                        if let Expr::Keyword(kw) = &positional.expr
+                            && let Some(Expr::Int(id)) =
+                                call.get_parser_info(ALIAS_DECL_ID).map(|info| &info.expr)
+                            && let Some(alias) =
+                                working_set.get_decl(DeclId::new(*id as usize)).as_alias()
+                        {
+                            output.push((kw.span, FlatShape::Keyword));
+                            flatten_expression_into(working_set, &alias.wrapped_call, output);
+                            continue;
+                        }
+
                         let shape = positional_arg
                             .or(signature.rest_positional.as_ref())
                             .map(|arg| &arg.shape)
@@ -367,8 +395,12 @@ fn flatten_expression_into(
                     }
                 }
             }
-            // sort these since flags and positional args can be intermixed
-            output[arg_start..].sort();
+            // sort these since flags and positional args can be intermixed, by where each token
+            // was written: an external alias head in a subexpression sorts at the alias name
+            output[arg_start..].sort_by(|a, b| {
+                let source_span = |(span, shape): &(Span, FlatShape)| shape.source_span(*span);
+                source_span(a).cmp(&source_span(b)).then_with(|| a.cmp(b))
+            });
         }
         Expr::ExternalCall(head, args) => {
             if let Expr::String(..) | Expr::GlobPattern(..) = &head.expr {
@@ -419,7 +451,14 @@ fn flatten_expression_into(
             }
         }
         Expr::ValueWithUnit(value) => {
-            flatten_expression_into(working_set, &value.expr, output);
+            // The parser stores durations and filesizes as integer nanoseconds and bytes.
+            // Use the number's spelling to highlight decimals and scientific notation.
+            let number = working_set.get_span_contents(value.expr.span);
+            if memchr::memchr3(b'.', b'e', b'E', number).is_some() {
+                output.push((value.expr.span, FlatShape::Float));
+            } else {
+                flatten_expression_into(working_set, &value.expr, output);
+            }
             output.push((value.unit.span, FlatShape::String));
         }
         Expr::CellPath(cell_path) => {
@@ -514,43 +553,42 @@ fn flatten_expression_into(
                 output.push((Span::new(last_end, outer_span.end), FlatShape::List));
             }
         }
-        Expr::StringInterpolation(exprs) => {
+        Expr::StringInterpolation(exprs) | Expr::GlobInterpolation(exprs, _) => {
+            // The glob flag is `no_expand`, which is false for `$"..."` too, so find the quotes
+            // the same way for both.
+            let shape = match expr.expr {
+                Expr::GlobInterpolation(..) => FlatShape::GlobInterpolation,
+                _ => FlatShape::StringInterpolation,
+            };
+            // An empty subexpression such as `()` produces no shapes of its own, so give it a
+            // block shape to keep the interpolation's shapes contiguous.
             let mut flattened = vec![];
-            for expr in exprs {
-                flatten_expression_into(working_set, expr, &mut flattened);
+            for inner in exprs {
+                let start = flattened.len();
+                flatten_expression_into(working_set, inner, &mut flattened);
+                if flattened.len() == start && !inner.span.is_empty() {
+                    flattened.push((inner.span, FlatShape::Block));
+                }
             }
 
-            if let Some(first) = flattened.first()
-                && first.0.start != expr.span.start
-            {
-                // If we aren't a bare word interpolation, also highlight the outer quotes
-                output.push((
-                    Span::new(expr.span.start, expr.span.start + 2),
-                    FlatShape::StringInterpolation,
-                ));
-                flattened.push((
-                    Span::new(expr.span.end - 1, expr.span.end),
-                    FlatShape::StringInterpolation,
-                ));
-            }
-            output.extend(flattened);
-        }
-        Expr::GlobInterpolation(exprs, quoted) => {
-            let mut flattened = vec![];
-            for expr in exprs {
-                flatten_expression_into(working_set, expr, &mut flattened);
-            }
-
-            if *quoted {
-                // If we aren't a bare word interpolation, also highlight the outer quotes
-                output.push((
-                    Span::new(expr.span.start, expr.span.start + 2),
-                    FlatShape::GlobInterpolation,
-                ));
-                flattened.push((
-                    Span::new(expr.span.end - 1, expr.span.end),
-                    FlatShape::GlobInterpolation,
-                ));
+            if let Some(first) = flattened.first() {
+                if first.0.start != expr.span.start {
+                    // If we aren't a bare word interpolation, also highlight the outer quotes
+                    output.push((
+                        Span::new(expr.span.start, expr.span.start + 2),
+                        shape.clone(),
+                    ));
+                    if flattened
+                        .last()
+                        .is_some_and(|last| last.0.end < expr.span.end)
+                    {
+                        flattened.push((Span::new(expr.span.end - 1, expr.span.end), shape));
+                    }
+                }
+            } else {
+                // An empty interpolation like `$""` has no inner expressions to flatten, so
+                // highlight the whole token instead of leaving it without any shape.
+                output.push((expr.span, shape));
             }
             output.extend(flattened);
         }
@@ -610,8 +648,22 @@ fn flatten_expression_into(
             }
         }
         Expr::Keyword(kw) => {
-            output.push((kw.span, FlatShape::Keyword));
-            flatten_expression_into(working_set, &kw.expr, output);
+            if working_set.get_span_contents(kw.span) != kw.keyword.as_ref() {
+                // A word that isn't the keyword (`try {} 1 {}`): the parser only guessed this
+                // clause, so the word and its argument are garbage.
+                output.push((kw.span, FlatShape::Garbage));
+                if kw.expr.span != kw.span {
+                    output.push((kw.expr.span, FlatShape::Garbage));
+                }
+            } else {
+                // A keyword with no argument (`if 1 {} else`) gets a placeholder garbage
+                // expression that reuses the keyword's span. Flatten that span once, as garbage,
+                // so the highlighter still marks the incomplete call.
+                if !(matches!(kw.expr.expr, Expr::Garbage) && kw.expr.span == kw.span) {
+                    output.push((kw.span, FlatShape::Keyword));
+                }
+                flatten_expression_into(working_set, &kw.expr, output);
+            }
         }
         Expr::Operator(_) => output.push((expr.span, FlatShape::Operator)),
         Expr::Signature(_) => output.push((expr.span, FlatShape::Signature)),
@@ -715,7 +767,7 @@ fn flatten_pattern_into(match_pattern: &MatchPattern, output: &mut Vec<(Span, Fl
                 output.push((match_pattern.span, FlatShape::MatchPattern));
             }
         }
-        Pattern::Value(_) | Pattern::Interval { .. } => {
+        Pattern::Value(_) | Pattern::Range(_) => {
             output.push((match_pattern.span, FlatShape::MatchPattern))
         }
         Pattern::Variable(var_id) => output.push((match_pattern.span, FlatShape::VarDecl(*var_id))),

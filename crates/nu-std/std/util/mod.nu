@@ -6,7 +6,7 @@
         path add "fooo" --append
         path add "returned" --ret
     }
-} --result [returned bar baz foo fooo]
+}
 @example "adding paths based on $nu.os-info.name" {
     path add {linux: "foo", windows: "bar", macos: "baz"}
 }
@@ -72,7 +72,7 @@ export def ellie [] {
 
 # Repeat anything a bunch of times, yielding a list of *n* times the input
 @example "repeat a string" {
-    "foo" | std repeat 3 | str join
+    "foo" | repeat 3 | str join
 } --result "foofoofoo"
 export def repeat [
     n: int  # the number of repetitions, must be positive
@@ -116,11 +116,12 @@ export def null-device []: nothing -> path {
 #
 # A completer that declares a `buffer` parameter receives the whole command line up to the
 # cursor as a string. This turns it into a clean `{text, kind, span}` table: the parser's
-# duplicate spans are collapsed and the `shape_` prefix is dropped from each `kind`. It is
+# duplicate spans are collapsed, the tokens an alias expands to (which are not in the buffer)
+# are left out, and the `shape_` prefix is dropped from each `kind`. It is
 # steadier than a bare `ast --flatten` for this, though the parser is still lossy — reach for
 # the raw `buffer` when you need the text exactly as it was typed.
 @example "structure a command line" {
-    std structure "ls -a | where name == foo"
+    structure "ls -a | where name == foo"
 } --result [
     [text, kind, span];
     [ls, internalcall, {start: 0, end: 2}]
@@ -135,6 +136,7 @@ export def structure [
     buffer: string  # the command line to structure, e.g. a completer's `buffer` input
 ]: nothing -> table<text: string, kind: string, span: record<start: int, end: int>> {
     ast --flatten $buffer
+    | where span.start != null
     | rename text kind span
     | update kind { str replace "shape_" "" }
     | uniq-by span

@@ -153,10 +153,10 @@ pub struct BoundNames {
 ///
 /// # Lifecycle
 ///
-/// 1. **Parse**: [`StateWorkingSet::snapshot_scope_bindings`] copies decls/modules from the
+/// 1. **Parse**: [`StateWorkingSet::snapshot_scope_bindings`](crate::engine::StateWorkingSet::snapshot_scope_bindings) copies decls/modules from the
 ///    innermost scope frame into a `ScopeBindings` attached to the block, immediately before
 ///    the matching `exit_scope`.
-/// 2. **Eval**: whole blocks push bindings on [`Stack::active_scope_bindings`] in
+/// 2. **Eval**: whole blocks push bindings on [`Stack::active_scope_bindings`](crate::engine::Stack::active_scope_bindings) in
 ///    `eval_ir_block`. Keyword bodies that are IR-inlined record
 ///    [`ScopeRegion`](crate::ir::ScopeRegion)s on the parent [`IrBlock`](crate::ir::IrBlock);
 ///    `scope` matches the current instruction index against those regions.
@@ -200,6 +200,11 @@ impl Visibility {
             decl_ids: HashMap::default(),
             type_alias_ids: HashMap::default(),
         }
+    }
+
+    /// Whether this visibility layer records no declaration hide/unhide entries.
+    pub fn is_decl_empty(&self) -> bool {
+        self.decl_ids.is_empty()
     }
 
     pub fn is_decl_id_visible(&self, decl_id: &DeclId) -> bool {

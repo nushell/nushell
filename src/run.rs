@@ -94,6 +94,15 @@ pub(crate) fn run_commands(
         }
 
         perf!("read login.nu", start_time, use_color);
+
+        // Autoload scripts are part of the login shell environment just like
+        // they are in `nu --login --execute` and the interactive REPL.
+        let start_time = Instant::now();
+        if parsed_nu_cli_args.login_shell.is_some() {
+            config_files::read_vendor_autoload_files(engine_state, &mut stack);
+        }
+
+        perf!("read autoload dirs", start_time, use_color);
     }
 
     // Startup ends when the commands start running.
@@ -114,12 +123,14 @@ pub(crate) fn run_commands(
     );
     perf!("evaluate_commands", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
 }
 
@@ -207,12 +218,14 @@ pub(crate) fn run_file(
     );
     perf!("evaluate_file", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
 }
 
@@ -275,7 +288,7 @@ pub(crate) fn run_lsp(
     start_time: nu_utils::time::Instant,
 ) -> Result<(), miette::ErrReport> {
     if parsed_nu_cli_args.no_config_file.is_none() {
-        let mut stack = nu_protocol::engine::Stack::new();
+        let mut stack = config_files::server_startup_stack();
         config_files::setup_config(&mut engine_state, &mut stack, false);
         // The server discards this stack and evaluates on new ones.
         engine_state.clear_runtime_overlays();

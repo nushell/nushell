@@ -3,6 +3,7 @@
 
 use crate::keys::normalize_binding;
 use nu_protocol::{Record, Value};
+use nu_utils::strip_ansi_unlikely;
 use nucleo_matcher::{
     Config as NucleoConfig, Matcher, Utf32Str,
     pattern::{Atom, AtomKind, CaseMatching, Normalization},
@@ -75,7 +76,8 @@ impl Filter {
     fn any_text(&self, value: &Value, f: &mut dyn FnMut(&str) -> bool) -> bool {
         fn hit(v: &Value, f: &mut dyn FnMut(&str) -> bool) -> bool {
             match v {
-                Value::String { val, .. } => f(val),
+                // Match the text a widget shows, not its color escapes.
+                Value::String { val, .. } => f(&strip_ansi_unlikely(val)),
                 Value::Nothing { .. } => f(""),
                 other => f(&value_text(other)),
             }

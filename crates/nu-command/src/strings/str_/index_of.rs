@@ -4,7 +4,7 @@ use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::{IntRange, engine::StateWorkingSet};
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 struct Arguments {
     end: bool,
@@ -102,12 +102,12 @@ impl Command for StrIndexOf {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let substring: Spanned<String> = call.req_const(working_set, stack, 0)?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 1)?;
+        let substring: Spanned<String> = call.req_const(stack, 0)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         let args = Arguments {
             substring: substring.item,
-            range: call.get_flag_const(working_set, stack, "range")?,
+            range: call.get_flag_const(stack, "range")?,
             end: call.has_flag_const(working_set, stack, "end")?,
             cell_paths,
             graphemes: grapheme_flags_const(working_set, stack, call)?,
@@ -179,12 +179,34 @@ fn action(
                 let range_span = spanned_range.span;
                 let range = &spanned_range.item;
 
-                let (start, end) = range.absolute_bounds(s.len());
-                let s = match end {
-                    Bound::Excluded(end) => s.get(start..end),
-                    Bound::Included(end) => s.get(start..=end),
-                    Bound::Unbounded => s.get(start..),
+                let window = range.slice_window(s.len());
+                if !window.is_contiguous() {
+                    return Value::error(
+                        ShellError::IncorrectValue {
+                            msg: "A stepped range picks separate bytes, and --range needs one \
+                                  stretch of the string"
+                                .into(),
+                            val_span: range_span,
+                            call_span: head,
+                        },
+                        head,
+                    );
+                }
+                // A window that selects nothing has no position, so search the empty stretch
+                // where the range starts, kept within the string: `''` is found there.
+                let window = if window.span.is_empty() {
+                    let start = usize::try_from(range.start().unsigned_abs()).unwrap_or(usize::MAX);
+                    let start = if range.start() < 0 {
+                        s.len().saturating_sub(start)
+                    } else {
+                        s.len().min(start)
+                    };
+                    start..start
+                } else {
+                    window.span
                 };
+                let start = window.start;
+                let s = s.get(window);
 
                 let s = match s {
                     Some(s) => s,
@@ -208,30 +230,21 @@ fn action(
                 (s.as_str(), 0)
             };
 
-            // When the -e flag is present, search using rfind instead of find.s
-            if let Some(result) = if *end {
-                search_str.rfind(&**substring)
+            let hit = if *end {
+                search_str.rfind(substring)
             } else {
-                search_str.find(&**substring)
-            } {
-                let result = result + start_index;
-                Value::int(
-                    if *graphemes {
-                        // Having found the substring's byte index, convert to grapheme index.
-                        // grapheme_indices iterates graphemes alongside their UTF-8 byte indices, so .enumerate()
-                        // is used to get the grapheme index alongside it.
-                        s.grapheme_indices(true)
-                            .enumerate()
-                            .find(|e| e.1.0 >= result)
-                            .map_or(-1, |e| e.0 as i64)
-                    } else {
-                        result as i64
-                    },
-                    head,
-                )
-            } else {
-                Value::int(-1, head)
-            }
+                search_str.find(substring)
+            };
+            let index = hit.and_then(|offset| {
+                let offset = start_index + offset;
+                if *graphemes {
+                    let range = start_index..start_index + search_str.len();
+                    grapheme_index(s, substring, range, offset, *end)
+                } else {
+                    Some(offset)
+                }
+            });
+            Value::int(index.map_or(-1, |i| i as i64), head)
         }
         Value::Error { .. } => input.clone(),
         _ => Value::error(
@@ -244,6 +257,36 @@ fn action(
             head,
         ),
     }
+}
+
+// The first (or last) byte match is already a bound on valid starts. Only
+// walk other boundaries if it starts inside a cluster. Use the full input
+// for segmentation even when the search range cuts through a cluster.
+fn grapheme_index(
+    input: &str,
+    needle: &str,
+    range: std::ops::Range<usize>,
+    mut offset: usize,
+    from_end: bool,
+) -> Option<usize> {
+    let mut cursor = GraphemeCursor::new(offset, input.len(), true);
+    if !cursor.is_boundary(input, 0).ok()? {
+        loop {
+            let next = if from_end {
+                cursor.prev_boundary(input, 0)
+            } else {
+                cursor.next_boundary(input, 0)
+            };
+            offset = next.ok()??;
+            if offset < range.start || offset > range.end {
+                return None;
+            }
+            if input[offset..range.end].starts_with(needle) {
+                break;
+            }
+        }
+    }
+    Some(input[..offset].graphemes(true).count())
 }
 
 #[cfg(test)]

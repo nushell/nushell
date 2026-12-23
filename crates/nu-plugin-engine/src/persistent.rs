@@ -168,7 +168,9 @@ impl PersistentPlugin {
         // Before running the command, prepare communication
         let comm = mode.serve()?;
 
-        // Run the plugin command
+        // Run the plugin command. A script plugin's interpreter is looked up in the plugin's own
+        // `PATH`, so std forks to start it.
+        nu_system::settle_before_fork();
         let child = plugin_cmd.spawn().map_err(|err| {
             let error_msg = match err.kind() {
                 std::io::ErrorKind::NotFound => match program_name {
@@ -200,6 +202,11 @@ impl PersistentPlugin {
             Some(pid),
             Some(gc.clone()),
         )?;
+
+        // Wait for the plugin's `Hello` on every start, not only the first, so the features it
+        // supports, such as dates with time zones, are known before the first call. The plugin
+        // writes `Hello` before it reads anything, and this returns an error if it exits first.
+        interface.protocol_info()?;
 
         // If our current preferred mode is None, check to see if the plugin might support another
         // mode. If so, retry spawn() with that mode

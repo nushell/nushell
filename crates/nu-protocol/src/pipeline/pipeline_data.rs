@@ -2,7 +2,7 @@
 use crate::process::ExitStatusGuard;
 use crate::{
     ByteStream, ByteStreamSource, ByteStreamType, CompareTypes, Config, ListStream, OutDest,
-    PipelineMetadata, Range, ShellError, Signals, Span, Type, TypeRelation, Value,
+    PipelineMetadata, ShellError, Signals, Signature, Span, Type, TypeRelation, Value,
     ast::PathMember,
     engine::{EngineState, Stack},
     ir,
@@ -175,6 +175,21 @@ impl PipelineData {
             }
             PipelineData::ListStream(stream, ..) => stream.into_value(),
             PipelineData::ByteStream(stream, ..) => stream.into_value(),
+        }
+    }
+
+    /// Prepares a range sent to a command with `signature`. When the command takes a list of
+    /// numbers but no range, the range arrives as the stream of numbers it counts through (see
+    /// [`Signature::takes_range_as_list`]), so the command runs on it without collecting it. Any
+    /// other input comes back as it is.
+    pub fn prepare_range_input(self, signature: &Signature, engine_state: &EngineState) -> Self {
+        if matches!(self, PipelineData::Value(Value::Range { .. }, _))
+            && signature.takes_range_as_list()
+        {
+            self.try_into_stream(engine_state)
+                .unwrap_or_else(|input| input)
+        } else {
+            self
         }
     }
 
@@ -671,49 +686,26 @@ impl PipelineData {
     /// This is useful to expand Value::Range into array notation, specifically when
     /// converting `to json` or `to nuon`.
     /// `1..3 | to XX -> [1,2,3]`
+    ///
+    /// Expanding a range stops on Ctrl-C, with an error.
     pub fn try_expand_range(self) -> Result<PipelineData, ShellError> {
         match self {
-            PipelineData::Value(v, metadata) => {
-                let span = v.span();
-                match v {
-                    Value::Range { val, signals, .. } => {
-                        match *val {
-                            Range::IntRange(range) => {
-                                if range.is_unbounded() {
-                                    return Err(ShellError::Generic(
-                                        GenericError::new(
-                                            "Cannot create range",
-                                            "Unbounded ranges are not allowed when converting to this format",
-                                            span,
-                                        )
-                                        .with_help(
-                                            "Consider using ranges with valid start and end point.",
-                                        ),
-                                    ));
-                                }
-                            }
-                            Range::FloatRange(range) => {
-                                if range.is_unbounded() {
-                                    return Err(ShellError::Generic(
-                                        GenericError::new(
-                                            "Cannot create range",
-                                            "Unbounded ranges are not allowed when converting to this format",
-                                            span,
-                                        )
-                                        .with_help(
-                                            "Consider using ranges with valid start and end point.",
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                        let range_values: Vec<Value> = val
-                            .into_range_iter(span, signals.unwrap_or_else(Signals::empty))
-                            .collect();
-                        Ok(PipelineData::value(Value::list(range_values, span), None))
-                    }
-                    x => Ok(PipelineData::value(x, metadata)),
-                }
+            PipelineData::Value(
+                Value::Range {
+                    val, internal_span, ..
+                },
+                _,
+            ) if !val.is_bounded() => Err(ShellError::Generic(
+                GenericError::new(
+                    "Cannot create range",
+                    "Unbounded ranges are not allowed when converting to this format",
+                    internal_span,
+                )
+                .with_help("Consider using ranges with valid start and end point."),
+            )),
+            PipelineData::Value(value @ Value::Range { .. }, _) => {
+                let span = value.span();
+                Ok(PipelineData::value(value.expand_bounded_range(span)?, None))
             }
             _ => Ok(self),
         }
@@ -747,7 +739,7 @@ impl PipelineData {
                         self.write_all_and_flush(engine_state, no_newline, to_stderr)
                     } else {
                         let call = ir::Call::build(decl_id, Span::new(0, 0)).finish();
-                        let table = command.run(engine_state, stack, &(&call).into(), self)?;
+                        let table = command.run(engine_state, stack, &call, self)?;
                         table.write_all_and_flush(engine_state, no_newline, to_stderr)
                     }
                 } else {
@@ -856,6 +848,30 @@ impl PipelineData {
             },
         }
     }
+
+    /// Close this unused stream and wait for its direct foreground child process (if any) to exit
+    /// or freeze.
+    ///
+    /// Skips waiting when no process holds the foreground process group.
+    #[cfg(feature = "os")]
+    pub fn wait_for_child(self, engine_state: &EngineState) {
+        if engine_state.pipeline_externals_state.pgrp() == 0 {
+            return;
+        }
+        let Some(guard) = self.clone_exit_status_future() else {
+            return;
+        };
+        let span = self.span().unwrap_or_default();
+
+        // Close the pipe first so an upstream writer gets SIGPIPE instead of blocking.
+        drop(self);
+
+        let mut future = guard
+            .exit_status_future
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = future.wait(span);
+    }
 }
 
 impl CompareTypes<Type> for PipelineData {
@@ -960,6 +976,7 @@ pub fn write_to_out_dest(
     out_dest: &OutDest,
     span: Span,
     stdout_fallback: bool,
+    engine_state: &EngineState,
     signals: &Signals,
 ) -> Result<(), ShellError> {
     if bytes.is_empty() {
@@ -977,15 +994,9 @@ pub fn write_to_out_dest(
         | OutDest::Pipe
         | OutDest::PipeRaw
         | OutDest::PipeSeparate
-        | OutDest::Value => {
-            if stdout_fallback {
-                let mut stdout = std::io::stdout();
-                write_all_and_flush(bytes, &mut stdout, "stdout", Some(span), signals)
-            } else {
-                let mut stderr = std::io::stderr();
-                write_all_and_flush(bytes, &mut stderr, "stderr", Some(span), signals)
-            }
-        }
+        | OutDest::Value => write_std(engine_state, !stdout_fallback, |mut out, name| {
+            write_all_and_flush(bytes, &mut out, name, Some(span), signals)
+        }),
     }
 }
 
@@ -1240,5 +1251,52 @@ impl From<PipelineData> for PipelineExecutionData {
             body: value,
             early_return: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_to_out_dest_routes_through_job_output_when_editor_owned() {
+        let mut engine_state = EngineState::new();
+        engine_state.set_editor_owned_output(true);
+        engine_state.job_output.hold_for_test();
+
+        write_to_out_dest(
+            b"from value\n",
+            &OutDest::Value,
+            Span::test_data(),
+            true,
+            &engine_state,
+            &Signals::empty(),
+        )
+        .expect("writing to OutDest::Value should route to job_output");
+
+        write_to_out_dest(
+            b"from inherit\n",
+            &OutDest::Inherit,
+            Span::test_data(),
+            false,
+            &engine_state,
+            &Signals::empty(),
+        )
+        .expect("writing to OutDest::Inherit should route to job_output");
+
+        write_to_out_dest(
+            b"discarded\n",
+            &OutDest::Null,
+            Span::test_data(),
+            true,
+            &engine_state,
+            &Signals::empty(),
+        )
+        .expect("writing to OutDest::Null should discard");
+
+        assert_eq!(
+            engine_state.job_output.drain().as_deref(),
+            Some("from value\nfrom inherit\n")
+        );
     }
 }

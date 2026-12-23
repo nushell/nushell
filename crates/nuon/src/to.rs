@@ -144,6 +144,22 @@ pub fn to_nuon(
 ) -> Result<String, ShellError> {
     let span = config.span.unwrap_or(Span::unknown());
 
+    if !config.use_commas
+        && matches!(
+            config.style,
+            ToStyle::Raw | ToStyle::Tabs(0) | ToStyle::Spaces(0)
+        )
+    {
+        return Err(ShellError::IncompatibleParameters {
+            left_message: "raw style with".into(),
+            left_span: span,
+            right_message:
+                "`use_commas(false)` drops the separator raw output keeps, so the pair writes no separator at all"
+                    .into(),
+            right_span: span,
+        });
+    }
+
     let indentation = match config.style {
         ToStyle::Default => None,
         ToStyle::Raw => Some("".to_string()),
@@ -242,6 +258,8 @@ fn value_to_string(
             msg_span: span,
             input_span: v.span(),
         }),
+        // A date with a time zone keeps it, as RFC 9557 (`...-04:00[America/New_York]`).
+        Value::Date { val, .. } if val.time_zone_name().is_some() => Ok(val.to_rfc9557()),
         Value::Date { val, .. } => Ok(val.to_rfc3339()),
         // FIXME: make durations use the shortest lossless representation.
         Value::Duration { val, .. } => Ok(format!("{}ns", *val)),
@@ -251,6 +269,9 @@ fn value_to_string(
         Value::Filesize { val, .. } => Ok(format!("{}b", val.get())),
         Value::Float { val, .. } => Ok(ObviousFloat(*val).to_string()),
         Value::Int { val, .. } => Ok(val.to_string()),
+        // An empty container is `[]` or `{}` in every style. Under indentation, the newlines
+        // that open and close a container would otherwise leave a blank line inside it.
+        Value::List { vals, .. } if vals.is_empty() => Ok("[]".to_string()),
         Value::List { vals, .. } => {
             let headers = get_columns(vals);
             let is_table =
@@ -442,6 +463,7 @@ fn value_to_string(
             Range::IntRange(range) => Ok(range.to_string()),
             Range::FloatRange(range) => Ok(range.to_string()),
         },
+        Value::Record { val, .. } if val.is_empty() => Ok("{}".to_string()),
         Value::Record { val, .. } => {
             let mut collection = vec![];
             for (col, val) in &**val {

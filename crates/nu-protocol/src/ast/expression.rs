@@ -1,6 +1,6 @@
 use crate::{
     BlockId, GetSpan, IN_VARIABLE_ID, Signature, Span, SpanId, Type, VarId,
-    ast::{Argument, Block, Expr, ExternalArgument, ImportPattern, MatchArm, RecordItem},
+    ast::{Argument, Block, Expr, ExternalArgument, MatchArm, RecordItem},
     engine::StateWorkingSet,
 };
 use serde::{Deserialize, Serialize};
@@ -39,13 +39,6 @@ impl Expression {
         match self.expr {
             Expr::Block(block_id) => Some(block_id),
             Expr::Closure(block_id) => Some(block_id),
-            _ => None,
-        }
-    }
-
-    pub fn as_row_condition_block(&self) -> Option<BlockId> {
-        match self.expr {
-            Expr::RowCondition(block_id) => Some(block_id),
             _ => None,
         }
     }
@@ -104,20 +97,6 @@ impl Expression {
     pub fn as_string(&self) -> Option<String> {
         match &self.expr {
             Expr::String(string) => Some(string.clone()),
-            _ => None,
-        }
-    }
-
-    pub fn as_filepath(&self) -> Option<(String, bool)> {
-        match &self.expr {
-            Expr::Filepath(string, quoted) => Some((string.clone(), *quoted)),
-            _ => None,
-        }
-    }
-
-    pub fn as_import_pattern(&self) -> Option<ImportPattern> {
-        match &self.expr {
-            Expr::ImportPattern(pattern) => Some(*pattern.clone()),
             _ => None,
         }
     }
@@ -510,9 +489,14 @@ impl Expression {
             | Expr::Closure(block_id)
             | Expr::RowCondition(block_id)
             | Expr::Subexpression(block_id) => {
-                if block_id.get() < working_set.permanent_state.num_blocks() {
-                    // For aliased blocks, duplicate to avoid panics
-                    // TODO: consider making them mutable in the future
+                // An alias's expansions all share its blocks, even when the alias was defined in
+                // this working set, so changing one in place would bind `$in` for every other
+                // expansion (#7562). Blocks that may be shared are duplicated instead.
+                if block_id.get()
+                    < working_set
+                        .alias_blocks_end
+                        .max(working_set.permanent_state.num_blocks())
+                {
                     let mut block = Block::clone(working_set.get_block(*block_id));
                     block.replace_in_variable(working_set, new_var_id);
                     *block_id = working_set.add_block(Arc::new(block));
@@ -604,15 +588,6 @@ impl Expression {
 
     pub fn new(working_set: &mut StateWorkingSet, expr: Expr, span: Span, ty: Type) -> Expression {
         let span_id = working_set.add_span(span);
-        Expression {
-            expr,
-            span,
-            span_id,
-            ty,
-        }
-    }
-
-    pub fn new_existing(expr: Expr, span: Span, span_id: SpanId, ty: Type) -> Expression {
         Expression {
             expr,
             span,

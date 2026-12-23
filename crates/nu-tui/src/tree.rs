@@ -9,6 +9,9 @@ use nu_utils::strip_ansi_string_unlikely;
 #[derive(Debug, Clone)]
 pub struct TreeRow {
     pub path: String,
+    /// Position among the open nodes (those whose parents are all
+    /// expanded), counted before a filter hides any.
+    pub source: usize,
     /// Plain text: ANSI escapes are dropped, so a hyperlink shows its text,
     /// not its URL.
     pub label: String,
@@ -137,9 +140,12 @@ fn visit_node<'a>(
 
 /// The top-level nodes of a tree as (path, label, value): the items of a
 /// list, the fields of a record, or the root itself for an `ls` row or a
-/// scalar.
+/// scalar. Nothing has none: it is what a tree shows before streamed rows
+/// arrive, and a node for it would hand `null` to the widgets following
+/// the tree.
 fn top_nodes<'a>(root: &'a Value, column: &str) -> Vec<(String, String, &'a Value)> {
     match root {
+        Value::Nothing { .. } => Vec::new(),
         Value::List { vals, .. } => vals
             .iter()
             .enumerate()
@@ -169,6 +175,7 @@ fn flatten_node<'a>(
     let is_open = ctx.expanded.contains(path);
     out.push(TreeRow {
         path: path.to_string(),
+        source: out.len(),
         label: strip_ansi_string_unlikely(label),
         depth,
         expandable,
@@ -543,5 +550,19 @@ mod tests {
             "relative dir should be expandable against cwd"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_has_no_nodes() {
+        let root = Value::test_nothing();
+        let rows = flatten(
+            &root,
+            &HashSet::new(),
+            true,
+            "name",
+            Path::new("."),
+            &HashMap::new(),
+        );
+        assert!(rows.is_empty());
     }
 }

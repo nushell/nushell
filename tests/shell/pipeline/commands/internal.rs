@@ -316,12 +316,12 @@ fn unlet_variable_in_parent_scope() -> Result {
         let inner = (do {
             $env.DEBUG = "2"
             hide-env DEBUG
-            $env.DEBUG
+            $env.DEBUG? | default "hidden"
         })
         [$env.DEBUG, "2", $inner, $env.DEBUG] | str join
     "#;
 
-    test().run(code).expect_value_eq("1211")
+    test().run(code).expect_value_eq("12hidden1")
 }
 
 #[test]
@@ -381,7 +381,7 @@ fn load_env_makes_path_a_list() -> Result {
 fn load_env_converts_only_what_it_loads() -> Result {
     let code = r#"
         $env.ENV_CONVERSIONS = { OTHER: { from_string: { split row "," } } }
-        $env.OTHER = "a,b"
+        load-env --no-convert { OTHER: "a,b" }
         load-env { TESTENVVAR: "x,y" }
         $env.OTHER
     "#;

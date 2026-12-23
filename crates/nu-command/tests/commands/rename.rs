@@ -104,6 +104,19 @@ fn reports_missing_column_in_single_record() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::target_is_another_column("{a: 1, b: 2} | rename --column {missing: a}")]
+#[case::target_shared_with_rename("{a: 1, b: 2} | rename --column {a: x, missing: x}")]
+fn reports_missing_column_when_target_exists(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert_matches!(
+        err,
+        ShellError::UnsupportedInput { msg, input, .. }
+            if msg == "cannot rename column 'missing'" && input == "this record is missing column 'missing'"
+    );
+    Ok(())
+}
+
 #[test]
 fn renames_mapped_column_in_all_records() -> Result {
     test()

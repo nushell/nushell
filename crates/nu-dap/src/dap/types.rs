@@ -14,6 +14,10 @@ pub struct LaunchArgs {
     pub args: Vec<String>,
     #[serde(default)]
     pub stop_on_entry: bool,
+    /// Run Without Debugging: run the script straight through, with no stops
+    /// of any kind and nothing recorded for time travel. Output still goes out.
+    #[serde(default)]
+    pub no_debug: bool,
     /// Record every executed line for time-travel (Step Back / Reverse
     /// Continue). Default true. When false, only pause points are recorded.
     #[serde(default)]
@@ -42,7 +46,7 @@ impl LaunchArgs {
 
 /// `initialize` arguments. Only the coordinate bases are read: the client
 /// states how it numbers lines and columns, and everything inside the adapter
-/// is 1-based. See [`crate::state::ClientCoords`].
+/// is 1-based. See `crate::state::ClientCoords`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeArgs {
@@ -77,7 +81,7 @@ pub struct SourceBreakpoint {
     pub line: i64,
     /// Set by an *inline* breakpoint (VS Code's Shift+F9), which binds to one
     /// instruction on the line rather than the whole line. Absent for an
-    /// ordinary gutter breakpoint. See [`crate::state::BpPos`].
+    /// ordinary gutter breakpoint. See `crate::state::BpPos`.
     #[serde(default)]
     pub column: Option<i64>,
     #[serde(default)]
@@ -126,6 +130,10 @@ pub struct StackFrame {
     pub source: Option<Source>,
     pub line: i64,
     pub column: i64,
+    /// `"label"` for a frame with no source to open, such as the call nu-dap
+    /// synthesizes to run `main`, so a client shows it without trying to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation_hint: Option<&'static str>,
 }
 
 #[derive(Debug, Deserialize)]

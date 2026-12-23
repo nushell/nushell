@@ -91,8 +91,8 @@ impl Command for MathRound {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let precision_param: Option<i64> = call.get_flag_const(working_set, stack, "precision")?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let precision_param: Option<i64> = call.get_flag_const(stack, "precision")?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         let head = call.head;
         run_with_elementwise(
             input,
@@ -197,6 +197,12 @@ fn operate(value: Value, head: Span, precision: Option<i64>) -> Value {
         return value;
     }
 
+    // An integer is already rounded. Without a precision it is returned as is: an f64 cannot
+    // hold every i64 above 2^53, so the round trip below would change it.
+    if let (Value::Int { .. }, None) = (&value, precision) {
+        return value;
+    }
+
     // We treat int values as float values to share the rounding path.
     let float_val = match &value {
         Value::Int { val, .. } => *val as f64,
@@ -228,12 +234,31 @@ fn operate(value: Value, head: Span, precision: Option<i64>) -> Value {
     }
 
     match precision {
-        Some(precision_number) => Value::float(
-            (float_val * ((10_f64).powi(precision_number as i32))).round()
-                / (10_f64).powi(precision_number as i32),
-            span,
-        ),
+        Some(precision) => Value::float(round_to_precision(float_val, precision), span),
         None => Value::int(float_val.round() as i64, span),
+    }
+}
+
+/// Rounds a finite `val` to `precision` decimal digits, without turning it into `inf` or `NaN`
+/// when scaling by the power of ten leaves the range of an `f64`.
+fn round_to_precision(val: f64, precision: i64) -> f64 {
+    let exponent = precision.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let factor = 10_f64.powi(exponent);
+    let rounded = (val * factor).round() / factor;
+
+    if rounded.is_finite() {
+        rounded
+    } else if factor == 0.0 {
+        // The rounding step is larger than any `f64`, so every value is closest to zero.
+        0.0
+    } else if factor.is_infinite() {
+        // `{:.N}` rounds the exact decimal value, and past 1074 digits every f64 prints exactly.
+        format!("{val:.0$}", exponent.min(1074) as usize)
+            .parse()
+            .unwrap_or(val)
+    } else {
+        // The scaled value overflowed, so the last digit asked for is beyond what `val` can hold.
+        val
     }
 }
 

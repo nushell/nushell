@@ -14,6 +14,115 @@ fn lists_regular_files(playground: Playground) -> Result {
         .expect_value_eq(["andres.txt", "jt.txt", "yehuda.txt"])
 }
 
+#[test]
+fn lists_multiple_directory_arguments(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+    playground.empty_file("two/b.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one two | get name | each { path basename } | sort | str join ','")
+        .expect_value_eq("a.txt,b.txt")
+}
+
+#[test]
+fn missing_glob_later_path_is_rejected_up_front(playground: Playground) -> Result {
+    // `*.nope` matches nothing, so the glob is rejected along with the other patterns.
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one *.nope | first | get name | path basename")
+        .expect_error_code_eq("nu::shell::error")
+}
+
+#[test]
+fn missing_literal_later_path_is_rejected_up_front(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one missing | first | get name | path basename")
+        .expect_error_code_eq("nu::shell::io::not_found")
+}
+
+#[test]
+fn missing_quoted_glob_later_path_keeps_literal_error(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("ls one 'missing*' | first | get name | path basename")
+        .expect_shell_error()?;
+    let ShellError::Generic(err) = err else {
+        panic!("expected a generic error, got {err:?}");
+    };
+    assert_eq!(err.error, "No matches found for 'missing*'");
+    assert_eq!(err.msg, "File or folder not found");
+    assert_eq!(
+        err.help.as_deref(),
+        Some(
+            "Strings are not expanded as glob patterns. If you meant a glob, use \
+                `into glob` or backticks, as in ls `missing*`"
+        )
+    );
+
+    Ok(())
+}
+
+#[test]
+fn missing_quoted_glob_variable_later_path_is_caught(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("let p = 'x[1].txt'; try { ls one $p | first | get name } catch { 'caught' }")
+        .expect_value_eq("caught")
+}
+
+#[test]
+#[cfg(unix)]
+fn locked_literal_later_directory_is_rejected_up_front(playground: Playground) -> Result {
+    use nu_protocol::shell_error::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    playground.empty_file("one/a.txt")?;
+    playground.dir("locked")?;
+
+    let is_root = nix::unistd::Uid::effective().is_root();
+    let locked = playground.path().join("locked");
+    let original_permissions = std::fs::metadata(&locked)?.permissions();
+
+    let mut permissions = original_permissions.clone();
+    permissions.set_mode(0o000);
+    std::fs::set_permissions(&locked, permissions)?;
+    let result: Result<Value> = test()
+        .cwd(playground.path())
+        .run("ls one locked | first | get name | path basename");
+    std::fs::set_permissions(&locked, original_permissions)?;
+
+    if !is_root {
+        let err = result.expect_io_error()?;
+        assert_matches!(
+            err.kind,
+            ErrorKind::Std(std::io::ErrorKind::PermissionDenied, ..)
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn literal_path_wrapped_in_ansi_link_is_listed(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+    playground.empty_file("two/b.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one ('two' | ansi link) | get name | each { path basename } | sort | str join ','")
+        .expect_value_eq("a.txt,b.txt")
+}
+
 fn assert_ls_prunes_directory_cycle(playground: Playground) -> Result {
     playground.empty_file("a/first.txt")?;
     playground.empty_file("z/last.txt")?;
@@ -671,8 +780,18 @@ fn list_directory_contains_invalid_utf8(playground: Playground) -> Result {
 
     std::fs::create_dir_all(path).expect("failed to create directory");
 
-    // unfortunately `ls` prints warning on stdout for this
-    let result: CompleteResult = test().cwd(cwd).run("nu -n -c 'ls' | complete")?;
+    // Bare `ls` reads the directory directly (matching `ls .`) and lists the non-UTF-8 entry cleanly.
+    let bare: Value = test().cwd(cwd).run("ls")?;
+    let dot: Value = test().cwd(cwd).run("ls .")?;
+    assert_eq!(bare, dot);
+    test().cwd(cwd).run("ls | length").expect_value_eq(1)?;
+    test()
+        .cwd(cwd)
+        .run("ls | get type.0")
+        .expect_value_eq("dir")?;
+
+    // Explicit glob `ls *` continues exercising `nu-glob`'s non-UTF-8 warning path.
+    let result: CompleteResult = test().cwd(cwd).run("nu -n -c 'ls *' | complete")?;
 
     assert_contains("warning: get non-utf8 filename", result.stdout);
     assert_contains("No matches found for", result.stderr);
@@ -1107,6 +1226,140 @@ fn ls_with_file_named_star_lists_all_entries(playground: Playground) -> Result {
         .cwd(playground.path())
         .run("ls * | length")
         .expect_value_eq(7)?;
+
+    Ok(())
+}
+
+#[test]
+fn bare_ls_matches_ls_dot_across_flags_and_edge_cases(playground: Playground) -> Result {
+    // Empty directory: both bare `ls` and `ls .` yield an empty list.
+    playground.dir("empty_dir")?;
+    let empty_bare: Value = test().cwd(playground.path().join("empty_dir")).run("ls")?;
+    let empty_dot: Value = test()
+        .cwd(playground.path().join("empty_dir"))
+        .run("ls .")?;
+    assert_eq!(empty_bare, empty_dot);
+    test()
+        .cwd(playground.path().join("empty_dir"))
+        .run("ls | length")
+        .expect_value_eq(0)?;
+
+    // Regular directory with visible files, subdir, and dotfile.
+    playground.empty_file("work/alpha.txt")?;
+    playground.empty_file("work/beta.rs")?;
+    playground.dir("work/sub")?;
+    playground.empty_file("work/sub/nested.txt")?;
+    playground.empty_file("work/.secret")?;
+
+    let work = playground.path().join("work");
+    for (bare_cmd, dot_cmd) in [
+        ("ls", "ls ."),
+        ("ls -a", "ls -a ."),
+        ("ls -l", "ls -l ."),
+        ("ls -s", "ls -s ."),
+        ("ls -f", "ls -f ."),
+        ("ls -D", "ls -D ."),
+        ("ls -Ds", "ls -Ds ."),
+        ("ls -t | sort-by name", "ls -t . | sort-by name"),
+    ] {
+        let bare: Value = test().cwd(&work).run(bare_cmd)?;
+        let dot: Value = test().cwd(&work).run(dot_cmd)?;
+        assert_eq!(bare, dot, "mismatch between `{bare_cmd}` and `{dot_cmd}`");
+    }
+
+    // `ls **` lists nested directories under default glob backend.
+    let double_star: Vec<String> = test().cwd(&work).run("ls ** | get name")?;
+    assert_eq!(double_star, vec!["sub"]);
+
+    Ok(())
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn ls_dc_glob_double_star_matches_default_backend(playground: Playground) -> Result {
+    playground.empty_file("sub/nested.txt")?;
+
+    let double_star: Vec<String> = test().cwd(playground.path()).run("ls ** | get name")?;
+    assert_eq!(double_star, vec!["sub"]);
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn hidden_only_dir_and_cd_hidden_dir_do_not_expose_dotfiles(playground: Playground) -> Result {
+    // Hidden-only directory returns empty list without `-a`, and shows hidden file with `-a`.
+    playground.empty_file("hidden_only/.only_hidden")?;
+    let hidden_only = playground.path().join("hidden_only");
+
+    test()
+        .cwd(&hidden_only)
+        .run("ls | length")
+        .expect_value_eq(0)?;
+    test()
+        .cwd(&hidden_only)
+        .run("ls . | length")
+        .expect_value_eq(0)?;
+    test()
+        .cwd(&hidden_only)
+        .run("ls -a | get name")
+        .expect_value_eq([".only_hidden"])?;
+    test()
+        .cwd(&hidden_only)
+        .run("ls -a . | get name")
+        .expect_value_eq([".only_hidden"])?;
+
+    // Inside `.hidden`, neither bare `ls` nor `ls .` should expose dotfiles without `-a`.
+    playground.empty_file(".hidden/visible.txt")?;
+    playground.empty_file(".hidden/.dotfile")?;
+    let dot_dir = playground.path().join(".hidden");
+
+    test()
+        .cwd(&dot_dir)
+        .run("ls | get name")
+        .expect_value_eq(["visible.txt"])?;
+    test()
+        .cwd(&dot_dir)
+        .run("ls . | get name")
+        .expect_value_eq(["visible.txt"])?;
+    test()
+        .cwd(&dot_dir)
+        .run("ls -a | get name")
+        .expect_value_eq([".dotfile", "visible.txt"])?;
+
+    Ok(())
+}
+
+#[test]
+fn ls_symlink_size_matches_symlink_metadata(playground: Playground) -> Result {
+    playground.file("target.txt", "hello world payload")?;
+    playground.symlink("target.txt", "link_to_target")?;
+
+    let expected_len = std::fs::symlink_metadata(playground.path().join("link_to_target"))?.len();
+    let reported_size: i64 = test()
+        .cwd(playground.path())
+        .run("ls link_to_target | get size.0 | into int")?;
+
+    assert_eq!(reported_size, expected_len as i64);
+    Ok(())
+}
+
+#[test]
+fn ls_metadata_exposes_no_internal_cache_keys(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+
+    let cols: Vec<String> = test()
+        .cwd(playground.path())
+        .run("ls | metadata | columns | sort")?;
+    assert_eq!(
+        cols,
+        vec!["path_columns", "span", "table_width_priority_columns"]
+    );
+
+    let long_cols: Vec<String> = test()
+        .cwd(playground.path())
+        .run("ls -l | metadata | columns | sort")?;
+    assert_eq!(long_cols, vec!["path_columns", "span"]);
 
     Ok(())
 }

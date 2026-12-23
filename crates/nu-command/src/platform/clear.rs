@@ -4,7 +4,7 @@ use crossterm::{
     terminal::{Clear as ClearCommand, ClearType},
 };
 use nu_engine::command_prelude::*;
-use nu_protocol::shell_error::io::IoError;
+use nu_protocol::shell_error::{generic::GenericError, io::IoError};
 
 use std::io::Write;
 
@@ -46,6 +46,20 @@ impl Command for Clear {
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        if stack.suppress_stdin {
+            return Err(ShellError::Generic(
+                GenericError::new(
+                    "Cannot clear the terminal in this context",
+                    "this command controls the terminal",
+                    call.head,
+                )
+                .with_help(
+                    "this stack is detached from the terminal (completion worker, hint closure, \
+                     or MCP), so `clear` cannot run here",
+                ),
+            ));
+        }
+
         let from_io_error = IoError::factory(call.head, None);
         match call.has_flag(engine_state, stack, "keep-scrollback")? {
             true => {

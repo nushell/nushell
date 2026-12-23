@@ -1,6 +1,6 @@
 use jiff::{civil, tz::Offset};
 use nu_engine::command_prelude::*;
-use nu_protocol::{DateTime, ParsedDate};
+use nu_protocol::{DateTime, ListStream, ParsedDate, Signals};
 use nu_protocol::{FromValue, shell_error::generic::GenericError};
 use num_traits::Zero;
 
@@ -259,7 +259,7 @@ impl Command for SeqDate {
             rev = reverse;
         }
 
-        Ok(run_seq_dates(
+        run_seq_dates(
             out_format,
             in_format,
             begin,
@@ -269,8 +269,8 @@ impl Command for SeqDate {
             period_count,
             rev,
             call.head,
-        )?
-        .into_pipeline_data())
+            engine_state.signals().clone(),
+        )
     }
 }
 
@@ -306,7 +306,8 @@ pub fn run_seq_dates(
     period_count: Option<Value>,
     reverse: bool,
     call_span: Span,
-) -> Result<Value, ShellError> {
+    signals: Signals,
+) -> Result<PipelineData, ShellError> {
     // if cannot convert , it will return error
     let increment_span = increment.span();
     let mut step_size: i64 = i64::from_value(increment)?;
@@ -406,7 +407,7 @@ pub fn run_seq_dates(
     };
 
     if return_empty {
-        return Ok(Value::list(Vec::new(), call_span));
+        return Ok(Value::list(Vec::new(), call_span).into_pipeline_data());
     }
 
     // Make the signs opposite if we're created dates in reverse direction
@@ -448,10 +449,9 @@ pub fn run_seq_dates(
     }
 
     let is_out_of_range =
-        |next| (step_size > 0 && next > end_date) || (step_size < 0 && next < end_date);
+        move |next| (step_size > 0 && next > end_date) || (step_size < 0 && next < end_date);
 
-    let mut next = start_date;
-    if is_out_of_range(next) {
+    if is_out_of_range(start_date) {
         return Err(ShellError::Generic(GenericError::new(
             "date is out of range",
             "date is out of range",
@@ -459,36 +459,32 @@ pub fn run_seq_dates(
         )));
     }
 
-    let mut ret = vec![];
-    loop {
-        // The date has no offset; UTC stands in for one so `%z` has something to print.
-        let formatted = next.format(&out_format).map_err(|e| e.to_string());
-        match formatted {
-            Ok(date_string) => ret.push(Value::string(date_string, call_span)),
-            Err(e) => {
-                return Err(ShellError::Generic(GenericError::new(
-                    "Invalid output format",
-                    e,
-                    call_span,
-                )));
-            }
-        }
-        if let Some(n) = next.checked_add_nanos(step_size) {
-            next = n;
-        } else {
-            return Err(ShellError::Generic(GenericError::new(
-                "date overflow",
-                "adding the increment overflowed",
-                call_span,
-            )));
-        }
+    // The output format is the same for every date, so report a bad one before streaming starts.
+    format_date(start_date, &out_format, call_span)?;
 
-        if is_out_of_range(next) {
-            break;
-        }
-    }
+    // The end date can be represented, so a date that can't be lies past it.
+    let dates = std::iter::successors(Some(start_date), move |date| {
+        date.checked_add_nanos(step_size)
+            .filter(|next| !is_out_of_range(*next))
+    });
+    let values = dates.map(move |date| {
+        format_date(date, &out_format, call_span).unwrap_or_else(|err| Value::error(err, call_span))
+    });
 
-    Ok(Value::list(ret, call_span))
+    Ok(ListStream::new(values, call_span, signals).into())
+}
+
+/// Formats `date`, which has no offset; UTC stands in for one so `%z` has something to print.
+fn format_date(date: DateTime, format: &str, span: Span) -> Result<Value, ShellError> {
+    date.format(format)
+        .map(|date| Value::string(date, span))
+        .map_err(|err| {
+            ShellError::Generic(GenericError::new(
+                "Invalid output format",
+                err.to_string(),
+                span,
+            ))
+        })
 }
 
 #[cfg(test)]

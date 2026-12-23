@@ -2054,6 +2054,24 @@ fn interface_get_help() -> Result<(), ShellError> {
 }
 
 #[test]
+fn interface_get_help_and_span_contents_propagate_engine_call_error() {
+    let test = TestCase::new();
+    let manager = test.engine();
+    let interface = manager.interface_for_context(0);
+    let error = ShellError::NushellFailed {
+        msg: "engine failed".into(),
+    };
+
+    let response = error.clone();
+    start_fake_plugin_call_responder(manager, 2, move |_| {
+        EngineCallResponse::Error(response.clone())
+    });
+
+    assert_eq!(interface.get_help(), Err(error.clone()));
+    assert_eq!(interface.get_span_contents(Span::test_data()), Err(error));
+}
+
+#[test]
 fn interface_get_span_contents() -> Result<(), ShellError> {
     let test = TestCase::new();
     let manager = test.engine();
@@ -2252,5 +2270,37 @@ fn interface_prepare_pipeline_data_embeds_serialization_errors_in_streams() -> R
         _ => panic!("unexpected value, not error: {value:?}"),
     }
 
+    Ok(())
+}
+
+#[test]
+fn interface_writes_date_zones_only_to_an_engine_that_reads_them() -> Result<(), ShellError> {
+    use nu_plugin_core::interface_test_util::JsonCapture;
+    use nu_plugin_protocol::Feature;
+
+    let date = nu_protocol::DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+        .expect("date");
+    for (features, zones) in [
+        (vec![Feature::DateTimeZones], true),
+        (vec![Feature::Unknown], false),
+        (vec![], false),
+    ] {
+        let writer = JsonCapture::default();
+        let mut manager = EngineInterfaceManager::new(writer.clone());
+        manager.consume(PluginInput::Hello(ProtocolInfo {
+            features,
+            ..ProtocolInfo::default()
+        }))?;
+        manager.get_interface().write(PluginOutput::Data(
+            0,
+            StreamData::List(Value::test_date(date)),
+        ))?;
+        assert_eq!(
+            writer.text().contains("[America/New_York]"),
+            zones,
+            "{}",
+            writer.text()
+        );
+    }
     Ok(())
 }

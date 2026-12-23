@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{PluginRead, PluginWrite};
+use crate::{Encoder, JsonSerializer, PluginRead, PluginWrite};
 
 const FAILED: &str = "failed to lock TestCase";
 
@@ -140,5 +140,30 @@ impl<I, O> TestCase<I, O> {
 impl<I, O> Default for TestCase<I, O> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A writer that encodes each message as JSON, as it would cross the pipe to a plugin, so tests
+/// can check the text serde wrote, such as whether a date carries its time zone.
+#[derive(Debug, Clone, Default)]
+pub struct JsonCapture(Arc<Mutex<Vec<u8>>>);
+
+impl JsonCapture {
+    /// Everything written so far.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect(FAILED)).into_owned()
+    }
+}
+
+impl<T> PluginWrite<T> for JsonCapture
+where
+    JsonSerializer: Encoder<T>,
+{
+    fn write(&self, data: &T) -> Result<(), ShellError> {
+        JsonSerializer.encode(data, &mut *self.0.lock().expect(FAILED))
+    }
+
+    fn flush(&self) -> Result<(), ShellError> {
+        Ok(())
     }
 }

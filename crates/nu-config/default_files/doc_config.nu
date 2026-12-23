@@ -3,7 +3,7 @@
 # Warning: This file is intended for documentation purposes only and
 # is not intended to be used as an actual configuration file as-is.
 #
-# version = "0.117.1"
+# version = "0.118.1"
 #
 # A `config.nu` file is used to override default Nushell settings,
 # define (or import) custom commands, or run any other startup tasks.
@@ -166,9 +166,12 @@ $env.config.clip.default_raw = false
 $env.config.edit_mode = "emacs"
 
 # buffer_editor (string|list|null): Command to edit the current line buffer with Ctrl+O.
-# null: Uses $env.VISUAL, then $env.EDITOR, then falls back to default.
-# string: Command name to invoke (e.g., "vim", "nano", "code --wait").
-# list: Command with arguments as a list (e.g., ["vim", "-p"]).
+# The editor must not exit until editing is finished (for example, `code` needs `--wait`).
+# null: Uses $env.VISUAL, then $env.EDITOR. With neither set, there is no editor.
+# string: Command name to invoke (e.g., "vim", "nano", "hx"). $env.VISUAL and $env.EDITOR
+# are read the same way, so an EDITOR="code --wait" inherited from another shell won't work;
+# set buffer_editor to ["code", "--wait"] instead.
+# list: Command with arguments as a list (e.g., ["vim", "-p"], ["code", "--wait"]).
 # Default: null
 $env.config.buffer_editor = null
 
@@ -263,19 +266,23 @@ $env.config.show_hints = true
 
 # hinter.closure (closure|null): Custom hint closure.
 # Closure input: one record argument {|ctx| ... } where
-#   $ctx.line (string): current line buffer
+#   $ctx.line (string): current line buffer. When only closing characters of
+#     auto_pairs follow the cursor, as in `f(gs|)`, it holds just the text
+#     before the cursor (`f(gs`).
 #   $ctx.pos (int): current cursor position
 #   $ctx.cwd (string): current working directory
 # Return:
 #   string -> hint suffix to render and accept
 #   record -> {hint: string, next_token?: string} for custom token splitting
 #   null   -> no hint (equivalent to "")
+# With the cursor before such closers, the hint is drawn at the cursor and
+# must contain them itself (`tat)` for `f(gs|)`), or it isn't shown.
 # Any closure error or unsupported return type yields no hint.
 # To use the built-in hinter instead, set hinter.closure = null in config.
 # This closure runs frequently while typing, so keep it lightweight.
 # External commands run detached from the terminal, but can still receive input
-# from a pipeline. Their uncaptured output is discarded. `print` still writes to
-# the screen. `input`, `input list`, `input listen` and `term query` return an
+# from a pipeline. Their uncaptured output is discarded. `print` prints above
+# the prompt. `input`, `input list`, `input listen` and `term query` return an
 # error, which yields no hint unless caught.
 # Default: null
 $env.config.hinter.closure = null
@@ -341,6 +348,13 @@ $env.config.completions.sort = "smart"
 # false: Completions are case-insensitive.
 # Default: false
 $env.config.completions.case_sensitive = false
+
+# completions.background (bool): Controls whether the editor accepts input during completion.
+# true: Keep editing while completions are computed.
+# false: Wait up to 30 seconds for completions before processing the next key.
+# Use false to let Tab finish before a following Enter. Slow completers can delay input.
+# Default: true
+$env.config.completions.background = true
 
 # completions.quick (bool): Controls auto-selection of single completion results.
 # true: Auto-select the completion when only one option remains.
@@ -903,6 +917,8 @@ $env.config.hooks.pre_execution = []
 
 # hooks.env_change (record): Hooks to run when environment variables change.
 # Keys are environment variable names; values are lists of hooks.
+# A key must match the variable's name exactly on Linux and macOS (`PWD`, not `pwd`).
+# Windows ignores case.
 # Default: {}
 $env.config.hooks.env_change = {}
 
@@ -919,8 +935,8 @@ $env.config.hooks.display_output = "if (term size).columns >= 100 { table -e } e
 
 # hooks.command_not_found (closure|list|null): Hook when a command is not found.
 # Can suggest packages or provide custom error handling.
-# Default: null
-$env.config.hooks.command_not_found = null
+# Default: []
+$env.config.hooks.command_not_found = []
 
 # -----------
 # Keybindings
@@ -1055,6 +1071,8 @@ $env.config.abbreviations = {}
 # that needs the whole line declares `{|buffer|}` the same way a completer does.
 # It returns what a completer returns, so one source can serve as either; the `options` of a
 # {completions, options} record name engine behaviour a menu has no say in and are ignored.
+# A menu `source` whose last call is an `@interactive` command keeps its `print` output
+# inline with its picker. Other menu sources print above the prompt after the source returns.
 #
 # Default: completion_menu, ide_completion_menu, history_menu, help_menu.
 # Inspect with `$env.config.menus`. Assigning this list replaces it, defaults
@@ -1659,10 +1677,12 @@ $env.config.explore.try.reactive = false
 # TUI Command Settings
 # --------------------
 # `$env.config.tui` styles the `tui` command family (`tui table`, `tui split`, `tui run`, ...).
-# It is read by `Theme::from_config` in `crates/nu-tui/src/theme.rs`. Every key except
-# `border_type` is a color value in the same forms as `color_config`: a color name, `#RRGGBB`,
-# or `{ fg?, bg?, attr? }`. In any slot, `default` is the terminal's own color.
-# When `use_ansi_coloring` is off the TUI draws without colors.
+# It is read by `Theme::from_config` in `crates/nu-tui/src/theme.rs`. Keys marked (color) take
+# the same forms as `color_config`: a color name, `#RRGGBB`, or `{ fg?, bg?, attr? }`. In any
+# such slot, `default` is the terminal's own color. `tui theme` lays one TUI's slots over these.
+# When `use_ansi_coloring` is off the TUI draws without colors. An unknown key, or a border,
+# glyph, or `file_styles` value of the wrong shape, is an error when a TUI starts, as it is for
+# `tui theme`.
 
 # tui.title_bar (color): The one-line title bar from `tui label --titlebar`.
 # Default: { fg: white, bg: blue, attr: b }
@@ -1727,6 +1747,49 @@ $env.config.tui.button = { fg: white, bg: blue }
 # Defaults: { bg: default } / { bg: default }
 $env.config.tui.surface = { bg: default }
 $env.config.tui.backdrop = { bg: default }
+
+# tui.image_protocol (string): How `tui preview` and `tui image` draw images.
+# "auto" asks the terminal, "kitty", "sixel", "iterm2", and "halfblocks" force a protocol, and
+# "none" draws no images.
+# Default: "auto"
+$env.config.tui.image_protocol = "auto"
+
+# tui.file_styles (list): Rules for how path cells look: `ls`'s `name` beside `type`, `tui table
+# --path-columns`, and tree nodes. The first rule a file matches wins, and changes only what it
+# sets: the rest, and a file no rule matches, follows `LS_COLORS` as `ls` does
+# (`ls.use_ls_colors`). `tui theme` replaces the whole list. A rule can ask for any of these, all
+# of which must hold:
+#   kind: "dir", "file", "symlink" (not followed, so a link to a directory is a symlink), or
+#         "orphan" (a symlink whose target is gone)
+#   mime_type: a glob, or a list of them. From the row's `type` (`ls --mime-type`), else guessed
+#              from the extension. A directory has none.
+#   ext: an extension, or a list of them, ignoring case
+#   mode: a glob on the mode `ls -l` shows, or a list of them: "??x*" is owner-executable. A
+#         symlink's is its target's. Never matches on Windows.
+# It then looks like `fg`, `bg`, and `attr`, as a color does. Under `--icons`, `icon` replaces the
+# file's glyph, drawn in `fg` or else the glyph's usual color.
+# Example: [{ kind: dir, fg: blue } { mime_type: ["audio/*", "video/*"], fg: magenta, icon: "♪" }]
+# Default: [], so `LS_COLORS` colors every path
+$env.config.tui.file_styles = []
+
+# tui.title_caps / tui.status_caps / tui.tab_caps / tui.selected_caps (record): `{ open, close }`
+# glyphs of one cell each, or empty, drawn in the text's fill color at the ends of the title bar's
+# text, each status segment, each tab's title, and the highlighted row. With caps, the title and
+# status bars no longer fill their line.
+# Default: only `tab_caps` is set, and it is empty.
+$env.config.tui.tab_caps = { open: "", close: "" }
+
+# tui.check / tui.radio (record): `{ on, off }` marks of one width, for `--multi` rows and
+# `tui select` rows.
+$env.config.tui.check = { on: "[x]", off: "[ ]" }
+$env.config.tui.radio = { on: "(•)", off: "( )" }
+
+# tui.tree_open / tui.tree_closed (string): The arrows before a tree node with children.
+$env.config.tui.tree_open = "▾"
+$env.config.tui.tree_closed = "▸"
+
+# tui.progress_fill (string): The one-cell glyph `tui progress`'s bar is made of.
+$env.config.tui.progress_fill = "█"
 
 # ---------------------------------------------------------------------------------------
 # Environment Variables
@@ -1812,8 +1875,12 @@ $env.config.tui.backdrop = { bg: default }
 # `$env.CMD_DURATION_MS == "0823"` to check if you are in the first prompt/command.
 
 # ENV_CONVERSIONS: Specifies how environment variables are converted.
-# from_string: Convert from string to Nushell value on startup.
+# from_string: Convert from string to Nushell value on startup, when $env.ENV_CONVERSIONS is
+# assigned, and whenever a string is assigned to the variable ($env.NAME = ..., load-env, with-env).
+# If it returns a string, it runs again on that string when the variable or $env.ENV_CONVERSIONS
+# is assigned again, so it should give the same result when run twice.
 # to_string: Convert back to string when running external commands.
+# A key must match the variable's name exactly on Linux and macOS. Windows ignores case.
 # Note: OS Path variable is automatically converted before env.nu loads.
 $env.ENV_CONVERSIONS = {}
 
@@ -1849,6 +1916,8 @@ const NU_PLUGIN_DIRS = []
 # Path Manipulation
 # -----------------
 # The PATH/Path variable is a list that can be manipulated directly.
+# Its name ignores case on every platform: `$env.PATH`, `$env.Path` and `$env.path`
+# are the same variable.
 # It's automatically converted before config.nu loads.
 
 # Example: Append to path:

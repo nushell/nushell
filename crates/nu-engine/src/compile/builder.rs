@@ -1,5 +1,5 @@
 use nu_protocol::{
-    CompileError, IntoSpanned, RegId, Span, Spanned,
+    CompileError, IntoSpanned, RegId, Span, Spanned, VarId,
     ast::Pattern,
     ir::{DataSlice, Instruction, IrBlock, Literal, ScopeRegion},
 };
@@ -37,6 +37,9 @@ pub(crate) struct BlockBuilder {
     pub(crate) context_stack: ContextStack,
     /// Nested inlined-block scope regions (see [`ScopeRegion`]).
     pub(crate) scope_regions: Vec<ScopeRegion>,
+    /// The `$in` variables of the `Collect` expressions being compiled that pass their input
+    /// through instead of collecting it. Reading one of them moves the input along as it is.
+    pub(crate) stream_input_vars: Vec<VarId>,
 }
 
 impl BlockBuilder {
@@ -54,6 +57,7 @@ impl BlockBuilder {
             file_count: 0,
             context_stack: ContextStack::new(),
             scope_regions: vec![],
+            stream_input_vars: vec![],
         }
     }
 
@@ -237,7 +241,7 @@ impl BlockBuilder {
             Instruction::AppendRest { src } => allocate(&[*src], &[]),
             Instruction::PushFlag { name: _ } => Ok(()),
             Instruction::PushShortFlag { short: _ } => Ok(()),
-            Instruction::PushNamed { name: _, src } => allocate(&[*src], &[]),
+            Instruction::PushNamed { name: _, src, .. } => allocate(&[*src], &[]),
             Instruction::PushShortNamed { short: _, src } => allocate(&[*src], &[]),
             Instruction::PushParserInfo { name: _, info: _ } => Ok(()),
             Instruction::RedirectOut { mode: _ } => Ok(()),
@@ -291,6 +295,7 @@ impl BlockBuilder {
                 new_value,
                 ..
             } => allocate(&[*cell_path, *new_value], &[]),
+            Instruction::UpdateVarBinaryOp { update: _, rhs } => allocate(&[*rhs], &[]),
             Instruction::Jump { index: _ } => Ok(()),
             Instruction::UnwindJump {
                 index: _,

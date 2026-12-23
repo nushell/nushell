@@ -13,8 +13,9 @@ use crate::{
 use itertools::Itertools;
 use log::trace;
 use nu_protocol::{
-    DidYouMean, FilesizeUnit, IntoSpanned, ParseError, Span, Spanned, SyntaxShape, Type, TypeSet,
-    Unit, VarId, ast::*, casing::Casing, engine::StateWorkingSet,
+    DateParseError, DidYouMean, FilesizeUnit, IntoSpanned, ParseError, ParseWarning, ShellError,
+    Span, Spanned, SyntaxShape, Type, TypeSet, Unit, Value, VarId, ast::*, casing::Casing,
+    engine::StateWorkingSet,
 };
 use std::{borrow::Cow, num::IntErrorKind, sync::Arc};
 
@@ -518,6 +519,7 @@ pub fn parse_range(working_set: &mut StateWorkingSet, span: Span) -> Option<Expr
     };
 
     check_range_types(working_set, &mut range);
+    warn_if_range_counts_down(working_set, &range, span);
 
     Some(Expression::new(
         working_set,
@@ -525,6 +527,51 @@ pub fn parse_range(working_set: &mut StateWorkingSet, span: Span) -> Option<Expr
         span,
         Type::Range,
     ))
+}
+
+/// Warn about a range written with number literals that counts down: one whose step counts down,
+/// like `5..4..1`, which is an error when it runs, or one whose end is below its start, like
+/// `10..1`, which counts nothing. Clippy's `reversed_empty_ranges` lint does the same in Rust.
+/// An int range with a negative end and a start that isn't negative, like `1..-1`, gets no
+/// warning: it counts nothing, but a slice counts that end back from the end of its input.
+fn warn_if_range_counts_down(working_set: &mut StateWorkingSet, range: &Range, span: Span) {
+    fn literal(expr: &Option<Expression>) -> Option<Value> {
+        match expr.as_ref().map(|expr| &expr.expr) {
+            None => Some(Value::nothing(Span::unknown())),
+            Some(Expr::Int(val)) => Some(Value::int(*val, Span::unknown())),
+            Some(Expr::Float(val)) => Some(Value::float(*val, Span::unknown())),
+            Some(_) => None,
+        }
+    }
+    let (Some(from), Some(next), Some(to)) = (
+        literal(&range.from),
+        literal(&range.next),
+        literal(&range.to),
+    ) else {
+        return;
+    };
+    // A missing start is 0. A range without an end never counts nothing.
+    let start = from.coerce_float().unwrap_or(0.0);
+    let end = to.coerce_float().ok();
+    // Only an int range is read as a slice.
+    let is_int = [&from, &next, &to]
+        .iter()
+        .all(|value| !matches!(value, Value::Float { .. }));
+    match nu_protocol::Range::new(from, next, to, range.operator.inclusion, span) {
+        Err(ShellError::RangeCountsUp { label, help, .. }) => {
+            working_set.warning(ParseWarning::RangeCountsDown { span, label, help });
+        }
+        Ok(_)
+            if end.is_some_and(|end| end < start && (!is_int || (start < 0.0) == (end < 0.0))) =>
+        {
+            working_set.warning(ParseWarning::RangeCountsDown {
+                span,
+                label: "this range is empty, since its end is below its start".into(),
+                help: nu_protocol::Range::COUNT_DOWN_HELP.into(),
+            });
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn parse_dollar_expr(
@@ -670,26 +717,52 @@ pub fn parse_paren_expr(
     }
 }
 
-pub fn parse_brace_expr(
-    working_set: &mut StateWorkingSet,
-    span: Span,
-    shape: &SyntaxShape,
-    input_type: Option<&Type>,
-) -> Expression {
-    // Try to detect what kind of value we're about to parse
-    // FIXME: In the future, we should work over the token stream so we only have to do this once
-    // before parsing begins
+/// Syntactic classification of a `{...}` span from its first two tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BraceKind {
+    /// Span is too short to hold an opening and closing brace (e.g. a lone `{`).
+    Invalid,
+    /// No tokens inside `{...}` (`{}` or whitespace/comments only).
+    Empty,
+    /// Starts with a closure parameter list (`{ |x| ... }` or `{ || ... }`).
+    Closure,
+    /// Starts with a record key followed by `:` (`{ a: 1 }` or `{ a: 1 }.a`).
+    RecordOrCellPath,
+    /// Immediately sees `}` inside the span, i.e. an empty-record cell path like `{}.a` (#17896).
+    EmptyRecordCellPath,
+    /// Starts with a record spread entry (`{ ...$r }`).
+    SpreadRecord,
+    /// Any other non-empty `{...}` body; parsed as a block, match block, or parameterless closure.
+    BlockOrClosure,
+}
 
-    // FIXME: we're still using the shape because we rely on it to know how to handle syntax where
-    // the parse is ambiguous. We'll need to update the parts of the grammar where this is ambiguous
-    // and then revisit the parsing.
+/// Target parser or immediate error selected for a `(BraceKind, SyntaxShape)` pair.
+///
+/// Shared by [`parse_brace_expr`] and `parse_oneof` so actual parsing and `OneOf` deduplication
+/// use the same dispatch table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BraceDispatch {
+    /// Reject `{...}` with a `"non-block value"` error for the expected shape.
+    ExpectedNonBlock,
+    /// Reject a closure (`{ |x| ... }` / `{ || ... }`) where a `SyntaxShape::Block` is required.
+    BlockClosureMismatch,
+    /// Parse via `parse_block_expression` (type-checks the body against pipeline `input_type`).
+    Block,
+    /// Parse via `parse_match_block_expression`.
+    MatchBlock,
+    /// Parse via `parse_closure_expression` (does not type-check against pipeline `input_type`).
+    Closure,
+    /// Parse via `parse_record` (for `{}` or `{ ...$r }`).
+    Record,
+    /// Parse via `parse_full_cell_path` (for `{ k: v }` or `{}.a`).
+    FullCellPath,
+}
 
+/// Inspect the first two tokens inside a `{...}` span to determine what syntactic construct it
+/// represents. Used by both [`parse_brace_expr`] and `parse_oneof` via [`dispatch_brace_expr`].
+pub(crate) fn classify_brace_expr(working_set: &StateWorkingSet, span: Span) -> BraceKind {
     if span.end <= (span.start + 1) {
-        working_set.error(ParseError::ExpectedWithStringMsg(
-            format!("non-block value: {shape}"),
-            span,
-        ));
-        return Expression::garbage(working_set, span);
+        return BraceKind::Invalid;
     }
     let inner_span = Span::new(span.start + 1, span.end - 1);
     // Only the first two tokens decide the kind of value, so lex just those instead of the
@@ -715,53 +788,95 @@ pub fn parse_brace_expr(
     let tokens = lex_state.output;
 
     match tokens.as_slice() {
-        // If we're empty, that means an empty record or closure
-        [] => match shape {
-            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
-            _ => parse_record(working_set, span),
-        },
+        [] => BraceKind::Empty,
         [
             Token {
                 contents: TokenContents::Pipe | TokenContents::PipePipe,
                 ..
             },
             ..,
-        ] => {
-            if let SyntaxShape::Block = shape {
-                working_set.error(ParseError::Mismatch("block".into(), "closure".into(), span));
-                return Expression::garbage(working_set, span);
-            }
-            parse_closure_expression(working_set, shape, span, None)
-        }
+        ] => BraceKind::Closure,
         [_, third, ..] if working_set.get_span_contents(third.span) == b":" => {
-            parse_full_cell_path(working_set, None, span, None)
+            BraceKind::RecordOrCellPath
         }
         [second, ..] => {
             let second_bytes = working_set.get_span_contents(second.span);
-            match shape {
-                SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-                SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-                SyntaxShape::MatchBlock => {
-                    parse_match_block_expression(working_set, span, input_type)
-                }
-                // For edge case of `{}.foo?`, #17896
-                _ if second_bytes == b"}" => parse_full_cell_path(working_set, None, span, None),
-                _ if extract_spread_record(second_bytes.into_spanned(second.span)).is_some() => {
-                    parse_record(working_set, span)
-                }
-                SyntaxShape::Any => parse_closure_expression(working_set, shape, span, None),
-                _ => {
-                    working_set.error(ParseError::ExpectedWithStringMsg(
-                        format!("non-block value: {shape}"),
-                        span,
-                    ));
-
-                    Expression::garbage(working_set, span)
-                }
+            // For edge case of `{}.foo?`, #17896
+            if second_bytes == b"}" {
+                BraceKind::EmptyRecordCellPath
+            } else if extract_spread_record(second_bytes.into_spanned(second.span)).is_some() {
+                BraceKind::SpreadRecord
+            } else {
+                BraceKind::BlockOrClosure
             }
         }
+    }
+}
+
+/// Select the parser (or immediate error) for a classified `{...}` span and expected `SyntaxShape`.
+///
+/// Both [`parse_brace_expr`] and `parse_oneof` route through this single table so `OneOf`
+/// deduplication cannot drift from actual brace dispatch.
+pub(crate) fn dispatch_brace_expr(kind: BraceKind, shape: &SyntaxShape) -> BraceDispatch {
+    match (kind, shape) {
+        (BraceKind::Invalid, _) => BraceDispatch::ExpectedNonBlock,
+        (BraceKind::Closure, SyntaxShape::Block) => BraceDispatch::BlockClosureMismatch,
+        (BraceKind::Closure, _) => BraceDispatch::Closure,
+        (BraceKind::RecordOrCellPath, _) => BraceDispatch::FullCellPath,
+        (_, SyntaxShape::Closure(_)) => BraceDispatch::Closure,
+        (_, SyntaxShape::Block) => BraceDispatch::Block,
+        (_, SyntaxShape::MatchBlock) => BraceDispatch::MatchBlock,
+        // An empty `{}` is not a cell path. Parsing it as a record here would make a shape like
+        // `oneof<cell-path, closure>` succeed with a record instead of trying the closure.
+        (BraceKind::Empty, SyntaxShape::CellPath) => BraceDispatch::ExpectedNonBlock,
+        (BraceKind::Empty | BraceKind::SpreadRecord, _) => BraceDispatch::Record,
+        (BraceKind::EmptyRecordCellPath, _) => BraceDispatch::FullCellPath,
+        (BraceKind::BlockOrClosure, SyntaxShape::Any) => BraceDispatch::Closure,
+        (BraceKind::BlockOrClosure, _) => BraceDispatch::ExpectedNonBlock,
+    }
+}
+
+pub fn parse_brace_expr(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    shape: &SyntaxShape,
+    input_type: Option<&Type>,
+) -> Expression {
+    // Try to detect what kind of value we're about to parse
+    // FIXME: In the future, we should work over the token stream so we only have to do this once
+    // before parsing begins
+
+    // FIXME: we're still using the shape because we rely on it to know how to handle syntax where
+    // the parse is ambiguous. We'll need to update the parts of the grammar where this is ambiguous
+    // and then revisit the parsing.
+
+    let kind = classify_brace_expr(working_set, span);
+    match dispatch_brace_expr(kind, shape) {
+        // `{}` is an empty record, so report the type mismatch the record would have hit.
+        BraceDispatch::ExpectedNonBlock if kind == BraceKind::Empty => {
+            working_set.error(ParseError::TypeMismatch(
+                shape.to_type(),
+                Type::record(),
+                span,
+            ));
+            Expression::garbage(working_set, span)
+        }
+        BraceDispatch::ExpectedNonBlock => {
+            working_set.error(ParseError::ExpectedWithStringMsg(
+                format!("non-block value: {shape}"),
+                span,
+            ));
+            Expression::garbage(working_set, span)
+        }
+        BraceDispatch::BlockClosureMismatch => {
+            working_set.error(ParseError::Mismatch("block".into(), "closure".into(), span));
+            Expression::garbage(working_set, span)
+        }
+        BraceDispatch::Block => parse_block_expression(working_set, span, input_type),
+        BraceDispatch::MatchBlock => parse_match_block_expression(working_set, span, input_type),
+        BraceDispatch::Closure => parse_closure_expression(working_set, shape, span, None),
+        BraceDispatch::Record => parse_record(working_set, span),
+        BraceDispatch::FullCellPath => parse_full_cell_path(working_set, None, span, None),
     }
 }
 
@@ -819,6 +934,7 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
     let mut delimiter_stack: Vec<(u8, ())> = vec![];
 
     let mut consecutive_backslashes: usize = 0;
+    let mut literal_paren_depth: usize = 0;
 
     let mut b = start;
 
@@ -834,6 +950,22 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
             } else {
                 0
             };
+
+            // `b < token_start` is the `)` that just closed a subexpression.
+            if double_quote && b >= token_start {
+                let escaped = !preceding_consecutive_backslashes.is_multiple_of(2);
+                match current_byte {
+                    b'(' if escaped => literal_paren_depth += 1,
+                    b')' if literal_paren_depth > 0 => literal_paren_depth -= 1,
+                    b')' if !escaped => working_set.error(ParseError::LabeledErrorWithHelp {
+                        error: "Unescaped `)` in interpolated string".into(),
+                        label: "this `)` does not close a subexpression".into(),
+                        help: "To use a literal `)`, escape it as `\\)`.".into(),
+                        span: Span::new(b, b + 1),
+                    }),
+                    _ => {}
+                }
+            }
 
             if current_byte == b'('
                 && (!double_quote || preceding_consecutive_backslashes.is_multiple_of(2))
@@ -973,7 +1105,7 @@ pub fn parse_variable_expr(
     };
 
     let bytes = working_set.get_span_contents(span);
-    let suggestion = || {
+    let suggestion = |working_set: &StateWorkingSet<'_>| {
         DidYouMean::new(
             &working_set.list_variables(),
             working_set.get_span_contents(span),
@@ -996,11 +1128,14 @@ pub fn parse_variable_expr(
     if !is_variable(bytes) {
         working_set.error(ParseError::ExpectedWithDidYouMean(
             "valid variable name",
-            suggestion(),
+            suggestion(working_set),
             span,
         ));
         garbage(working_set, span)
-    } else if let Some(id) = working_set.find_variable(bytes) {
+    } else if let Some(id) = working_set
+        .find_variable(bytes)
+        .or_else(|| working_set.importer_variable(name.as_bytes(), span))
+    {
         Expression::new(
             working_set,
             Expr::Var(id),
@@ -1011,7 +1146,7 @@ pub fn parse_variable_expr(
         working_set.error(ParseError::EnvVarNotVar(name, span));
         garbage(working_set, span)
     } else {
-        working_set.error(ParseError::VariableNotFound(suggestion(), span));
+        working_set.error(ParseError::VariableNotFound(suggestion(working_set), span));
         garbage(working_set, span)
     }
 }
@@ -1437,11 +1572,12 @@ pub fn parse_filepath(working_set: &mut StateWorkingSet, span: Span) -> Expressi
     parse_path_like(working_set, span, PathLikeKind::Filepath)
 }
 
-/// Whether `bytes` is written like a date literal: `YYYY-MM-DD`, alone or followed by `T` or `t`
-/// and a time that starts `HH:MM`. Any other text after the date (`2023-02-29.log`,
-/// `2024-01-15T10-30-00.log`) makes the word a bare string. jiff also reads times without the
-/// colon or the minutes (`2024-01-15T1030`, `2024-01-15T10`), which name files more often than
-/// dates, so those stay strings too.
+/// Whether `bytes` is written like a date literal: `YYYY-MM-DD`, alone, followed by `T` or `t`
+/// and a time that starts `HH:MM`, or followed by a time zone in brackets (`[America/New_York]`,
+/// as [`has_zone_annotation`] tells). Any other text after the date (`2023-02-29.log`,
+/// `2024-01-15T10-30-00.log`, the glob `2025-03-29[a-z]`) makes the word a bare string. jiff
+/// also reads times without the colon or the minutes (`2024-01-15T1030`, `2024-01-15T10`), which
+/// name files more often than dates, so those stay strings too.
 fn has_date_literal_shape(bytes: &[u8]) -> bool {
     let digits = |range: std::ops::Range<usize>| {
         bytes
@@ -1456,9 +1592,36 @@ fn has_date_literal_shape(bytes: &[u8]) -> bool {
     let time_follows = match bytes.get(10) {
         None => true,
         Some(b'T' | b't') => digits(11..13) && bytes.get(13) == Some(&b':') && digits(14..16),
+        Some(b'[') => bytes.ends_with(b"]") && has_zone_annotation(bytes),
         Some(_) => false,
     };
     date_shape && time_follows
+}
+
+/// Whether the first `[...]` in `bytes` holds text written like a time zone: a name with a `/`
+/// (`America/New_York`, or a misspelling of one), a name the time zone database has (`UTC`), or
+/// an offset (`+05:30`), with or without RFC 9557's critical flag `!`. Other text in brackets
+/// (`2025-03-29[ab]`, `2025-03-29[a-z]`) is a glob, so the word stays a string.
+fn has_zone_annotation(bytes: &[u8]) -> bool {
+    let Some(start) = bytes.iter().position(|&b| b == b'[') else {
+        return false;
+    };
+    let inside = &bytes[start + 1..];
+    let Some(end) = inside.iter().position(|&b| b == b']') else {
+        return false;
+    };
+    let name = &inside[..end];
+    let name = name.strip_prefix(b"!").unwrap_or(name);
+    match name {
+        [b'+' | b'-', hours @ ..] => hours.len() >= 2 && hours[..2].iter().all(u8::is_ascii_digit),
+        _ => {
+            name.contains(&b'/')
+                || str::from_utf8(name)
+                    .ok()
+                    .and_then(nu_protocol::time_zone_named)
+                    .is_some()
+        }
+    }
 }
 
 /// Whether `bytes` is written like a date literal (see [`has_date_literal_shape`]) but names a
@@ -1483,6 +1646,30 @@ pub fn parse_datetime(working_set: &mut StateWorkingSet, span: Span) -> Expressi
     }
 
     let token = String::from_utf8_lossy(bytes).to_string();
+
+    // A time zone in brackets: `2025-03-29[America/New_York]` is midnight in the zone,
+    // `...T12:33[America/New_York]` a wall-clock time there, and with an offset
+    // (`...T12:33-04:00[America/New_York]`) the offset must be the zone's. Brackets that don't
+    // hold a zone (`...T12:33[ab]`) fall through to the checks below, which make a string.
+    if token.ends_with(']') && has_zone_annotation(token.as_bytes()) {
+        match nu_protocol::DateTime::parse_rfc9557(&token) {
+            Ok(datetime) => {
+                return Expression::new(working_set, Expr::DateTime(datetime), span, Type::Date);
+            }
+            Err(
+                error @ (DateParseError::UnknownTimeZone(_) | DateParseError::ZoneOffsetMismatch),
+            ) => {
+                working_set.error(ParseError::InvalidLiteral(
+                    error.to_string(),
+                    "datetime".into(),
+                    span,
+                ));
+                return garbage(working_set, span);
+            }
+            // Not a date with a zone after all; the checks below decide what it is.
+            Err(_) => {}
+        }
+    }
 
     if let Ok(datetime) = nu_protocol::DateTime::parse_rfc3339(&token) {
         return Expression::new(working_set, Expr::DateTime(datetime), span, Type::Date);

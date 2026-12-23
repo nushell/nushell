@@ -283,6 +283,26 @@ fn prints_only_if_last_pipeline() -> Result {
 }
 
 #[test]
+#[deps(NU, TESTBIN_COCOCO, TESTBIN_FAIL)]
+fn try_does_not_leak_output_redirection() -> Result {
+    let code = "
+        cococo a
+        let e = (try { 'ok' })
+        cococo b
+        let f = (try { 'ok' } catch { 'caught' })
+        cococo c
+        cococo d
+        let g = (try { fail })
+        cococo e
+        cococo f
+    ";
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout, "a\nb\nc\nd\ne\nf\n");
+    Ok(())
+}
+
+#[test]
 fn get_error_columns() -> Result {
     test()
         .run(" try { non_existent_command } catch { columns }")
@@ -885,6 +905,35 @@ fn exit_in_nested_try_skips_catch_but_runs_finally() -> Result {
         test().run_with_data("let code; nu -n -c $code | complete", code)?;
     assert_eq!(result.stdout.trim_end(), "finally");
     assert_eq!(result.exit_code, 2);
+    Ok(())
+}
+
+/// Ctrl-C reaches Nu while the `try` body runs an external that handles SIGINT itself and exits,
+/// so the interrupt is still pending when the body ends, returns or fails. `finally` runs to
+/// completion and the interrupt is raised after it, without running `catch`, returning a value
+/// or reporting the external's failure (#19661). The external sends SIGINT to Nu, then waits so
+/// that Nu's handler has set the interrupt flag before the body ends.
+#[cfg(unix)]
+#[rstest]
+#[case::finally("try { ^sh -c 'kill -INT $PPID; sleep 0.5' } finally { print cleanup }")]
+#[case::failed_external(
+    "try { ^sh -c 'kill -INT $PPID; sleep 0.5; exit 255' } finally { print cleanup }"
+)]
+#[case::catch_finally(
+    "try { ^sh -c 'kill -INT $PPID; sleep 0.5' } catch { print caught } finally { print cleanup }"
+)]
+#[case::return_(
+    "def f [] { try { ^sh -c 'kill -INT $PPID; sleep 0.5'; return 1 } finally { print cleanup } }; f"
+)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn finally_runs_when_interrupted_during_try_body(#[case] code: &str) -> Result {
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout.trim_end(), "cleanup");
+    assert_contains("Operation interrupted", result.stderr);
+    assert_ne!(result.exit_code, 0);
     Ok(())
 }
 

@@ -20,7 +20,7 @@ impl PluginCommand for SelectorDatetime {
     }
 
     fn description(&self) -> &str {
-        r#"Select all datetime columns. Optionally filter by time unit (ns, us, ms) and/or timezone."#
+        "Select all datetime columns. Optionally filter by time unit (ns, us, ms) and/or timezone."
     }
 
     fn signature(&self) -> Signature {
@@ -54,7 +54,7 @@ impl PluginCommand for SelectorDatetime {
                 result: None,
             },
             Example {
-                example: r#"polars selector datetime --time-unit [ns] --time-zone [UTC]"#,
+                example: "polars selector datetime --time-unit [ns] --time-zone [UTC]",
                 description: "Create a selector for nanosecond datetime columns with UTC timezone",
                 result: None,
             },

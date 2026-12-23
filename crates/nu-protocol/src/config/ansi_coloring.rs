@@ -28,7 +28,8 @@ impl UseAnsiColoring {
     /// - `False`: Disables ANSI colors completely.
     /// - `Auto`: Determines whether ANSI colors should be used based on environment variables and terminal support.
     ///
-    /// When set to `Auto`, the following environment variables are checked in order:
+    /// When set to `Auto`, the following environment variables are checked in order. Their names
+    /// are read in any case on every platform, so `no_color` works like `NO_COLOR`:
     /// 1. `FORCE_COLOR`: If set, ANSI colors are always enabled, overriding all other settings.
     /// 2. `NO_COLOR`: If set, ANSI colors are disabled, overriding `CLICOLOR` and terminal checks.
     /// 3. `CLICOLOR`: If set, its value determines whether ANSI colors are enabled (`1` for enabled, `0` for disabled).
@@ -39,35 +40,55 @@ impl UseAnsiColoring {
     /// By prioritizing the `UseAnsiColoring` value, we ensure predictable behavior and prevent
     /// conflicts with internal overrides that depend on this configuration.
     pub fn get(self, engine_state: &EngineState) -> bool {
+        self.get_for(engine_state, std::io::stdout().is_terminal())
+    }
+
+    /// As [`get`](Self::get), for output that does not go to stdout:
+    /// `is_terminal` says whether where it goes is a terminal, which decides
+    /// `Auto` in place of stdout.
+    pub fn get_for(self, engine_state: &EngineState, is_terminal: bool) -> bool {
         let is_terminal = match self {
-            Self::Auto => std::io::stdout().is_terminal(),
+            Self::Auto => is_terminal,
             Self::True => return true,
             Self::False => return false,
         };
 
-        let env_value = |env_name| {
-            engine_state
-                .get_env_var(env_name)
+        // `FORCE_COLOR`, `NO_COLOR` and `CLICOLOR` are read in any case on every platform, also
+        // where names are case-sensitive. There the exact name wins over another spelling.
+        let color_var = |name: &str| {
+            engine_state.get_env_var(name).or_else(|| {
+                engine_state
+                    .env_overlay_names()
+                    .rev()
+                    .filter_map(|overlay| engine_state.env_vars.get(overlay.as_ref()))
+                    .flatten()
+                    .find_map(|(key, value)| {
+                        key.as_str().eq_ignore_ascii_case(name).then_some(value)
+                    })
+            })
+        };
+        let is_set = |name| {
+            color_var(name)
                 .and_then(|v| v.coerce_bool().ok())
                 .unwrap_or(false)
         };
 
-        if env_value("force_color") {
+        if is_set("FORCE_COLOR") {
             return true;
         }
 
-        if env_value("no_color") {
+        if is_set("NO_COLOR") {
             return false;
         }
 
-        if let Some(cli_color) = engine_state.get_env_var("clicolor")
+        if let Some(cli_color) = color_var("CLICOLOR")
             && let Ok(cli_color) = cli_color.coerce_bool()
         {
             return cli_color;
         }
 
         // If the TERM environment variable is set to "dumb", disable ANSI colors
-        if let Some(term) = engine_state.get_env_var("term")
+        if let Some(term) = engine_state.get_env_var("TERM")
             && term.as_str().ok() == Some("dumb")
         {
             return false;
@@ -130,6 +151,16 @@ mod tests {
 
     fn set_env(engine_state: &mut EngineState, name: &str, value: bool) {
         engine_state.add_env_var(name.to_string(), Value::test_bool(value));
+    }
+
+    /// Where names are case-sensitive, the exact name wins over another spelling.
+    #[cfg(not(windows))]
+    #[test]
+    fn exact_color_variable_name_wins() {
+        let mut engine_state = EngineState::new();
+        set_env(&mut engine_state, "no_color", true);
+        set_env(&mut engine_state, "NO_COLOR", false);
+        assert!(UseAnsiColoring::Auto.get_for(&engine_state, true));
     }
 
     #[test]
@@ -287,7 +318,7 @@ mod tests {
         });
 
         // `term` set to "dumb" disables ANSI colors
-        engine_state.add_env_var("term".to_string(), Value::test_string("dumb"));
+        engine_state.add_env_var("TERM".to_string(), Value::test_string("dumb"));
         assert!(
             !engine_state
                 .get_config()

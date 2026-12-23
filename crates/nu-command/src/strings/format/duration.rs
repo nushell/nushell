@@ -1,11 +1,14 @@
+use jiff::SignedDuration;
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::shell_error::generic::GenericError;
 
 pub const SUPPORTED_UNITS: &[&str] = &[
     "ns", "us", "µs", "ms", "sec", "min", "hr", "day", "wk", "month", "yr", "dec",
 ];
 
 struct Arguments {
+    iso8601: bool,
     format_value: Spanned<String>,
     float_precision: usize,
     cell_paths: Option<Vec<CellPath>>,
@@ -36,11 +39,18 @@ impl Command for FormatDuration {
                 (Type::table(), Type::table()),
             ])
             .allow_variants_without_examples(true)
-            .param(Parameter::Required(
+            .param(Parameter::Optional(
                 PositionalArg::new("format value", SyntaxShape::String)
-                    .desc("The unit in which to display the duration.")
+                    .desc(
+                        "The unit in which to display the duration. Required without `--iso8601`.",
+                    )
                     .completion(Completion::new_list(SUPPORTED_UNITS)),
             ))
+            .switch(
+                "iso8601",
+                "Format duration as an ISO 8601 duration string.",
+                None,
+            )
             .rest(
                 "rest",
                 SyntaxShape::CellPath,
@@ -50,7 +60,7 @@ impl Command for FormatDuration {
     }
 
     fn description(&self) -> &str {
-        "Outputs duration with a specified unit of time."
+        "Outputs duration with a specified unit of time or in ISO 8601 format."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -68,20 +78,9 @@ impl Command for FormatDuration {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let format_value = call.req::<Value>(engine_state, stack, 0)?;
-        let format_value_span = format_value.span();
-        let format_value = Spanned {
-            item: format_value.coerce_into_string()?.to_ascii_lowercase(),
-            span: format_value_span,
-        };
-        let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
-        let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let float_precision = engine_state.config.float_precision as usize;
-        let arg = Arguments {
-            format_value,
-            float_precision,
-            cell_paths,
-        };
+        let iso8601 = call.has_flag(engine_state, stack, "iso8601")?;
+        let float_precision = stack.get_config(engine_state).float_format_precision();
+        let arg = make_arguments(call, stack, iso8601, float_precision)?;
         operate(
             format_value_impl,
             arg,
@@ -98,20 +97,12 @@ impl Command for FormatDuration {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let format_value = call.req_const::<Value>(working_set, stack, 0)?;
-        let format_value_span = format_value.span();
-        let format_value = Spanned {
-            item: format_value.coerce_into_string()?.to_ascii_lowercase(),
-            span: format_value_span,
-        };
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 1)?;
-        let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let float_precision = working_set.permanent().config.float_precision as usize;
-        let arg = Arguments {
-            format_value,
-            float_precision,
-            cell_paths,
-        };
+        let iso8601 = call.has_flag_const(working_set, stack, "iso8601")?;
+        let float_precision = working_set
+            .permanent()
+            .get_config()
+            .float_format_precision();
+        let arg = make_arguments(call, stack, iso8601, float_precision)?;
         operate(
             format_value_impl,
             arg,
@@ -141,14 +132,83 @@ impl Command for FormatDuration {
                 example: "1sec | format duration us",
                 result: Some(Value::test_string("1000000 µs")),
             },
+            Example {
+                description: "Format a duration as an ISO 8601 duration string.",
+                example: "1hr + 59sec | format duration --iso8601",
+                result: Some(Value::test_string("PT1H59S")),
+            },
+            Example {
+                description: "Format durations in a list as ISO 8601 duration strings.",
+                example: "[0sec 1min] | format duration --iso8601",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("PT0S"),
+                    Value::test_string("PT1M"),
+                ])),
+            },
         ]
     }
+}
+
+/// Shared argument validation for `run` and `run_const`.
+fn make_arguments(
+    call: &Call,
+    stack: &Stack,
+    iso8601: bool,
+    float_precision: usize,
+) -> Result<Arguments, ShellError> {
+    if iso8601 {
+        if call
+            .rest_iter_flattened(stack, 0)?
+            .iter()
+            .any(|v| !v.is_nothing())
+        {
+            return Err(ShellError::Generic(
+                GenericError::new(
+                    "Incompatible parameters",
+                    "cannot pass positional arguments with `--iso8601`",
+                    call.arguments_span(),
+                )
+                .with_help("For tables, use `update <column> { format duration --iso8601 }`"),
+            ));
+        }
+        return Ok(Arguments {
+            iso8601,
+            format_value: Spanned {
+                item: String::new(),
+                span: Span::unknown(),
+            },
+            float_precision,
+            cell_paths: None,
+        });
+    }
+
+    let Some(format_value) = call.opt_const::<Value>(stack, 0)? else {
+        return Err(ShellError::MissingParameter {
+            param_name: "format value".into(),
+            span: call.head,
+        });
+    };
+    let format_value_span = format_value.span();
+    let format_value = Spanned {
+        item: format_value.coerce_into_string()?.to_ascii_lowercase(),
+        span: format_value_span,
+    };
+    let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
+    Ok(Arguments {
+        iso8601,
+        format_value,
+        float_precision,
+        cell_paths: (!cell_paths.is_empty()).then_some(cell_paths),
+    })
 }
 
 fn format_value_impl(val: &Value, arg: &Arguments, span: Span) -> Value {
     let inner_span = val.span();
     match val {
         Value::Duration { val: inner, .. } => {
+            if arg.iso8601 {
+                return Value::string(SignedDuration::from_nanos(*inner).to_string(), inner_span);
+            }
             let duration = *inner;
             let float_precision = arg.float_precision;
             match convert_inner_to_unit(duration, &arg.format_value.item, arg.format_value.span) {

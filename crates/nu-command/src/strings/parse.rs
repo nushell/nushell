@@ -79,12 +79,12 @@ impl Command for Parse {
                 example: r#""foo! bar." | parse --regex '(\w+)(?=\.)|(\w+)(?=!)'"#,
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
-                        "capture0" => Value::test_nothing(),
-                        "capture1" => Value::test_string("foo"),
+                        "capture1" => Value::test_nothing(),
+                        "capture2" => Value::test_string("foo"),
                     }),
                     Value::test_record(record! {
-                        "capture0" => Value::test_string("bar"),
-                        "capture1" => Value::test_nothing(),
+                        "capture1" => Value::test_string("bar"),
+                        "capture2" => Value::test_nothing(),
                     }),
                 ])),
             },
@@ -92,15 +92,15 @@ impl Command for Parse {
                 description: "Parse a string using fancy-regex look behind pattern.",
                 example: r#"" @another(foo bar)   " | parse --regex '\s*(?<=[() ])(@\w+)(\([^)]*\))?\s*'"#,
                 result: Some(Value::test_list(vec![Value::test_record(record! {
-                    "capture0" => Value::test_string("@another"),
-                    "capture1" => Value::test_string("(foo bar)"),
+                    "capture1" => Value::test_string("@another"),
+                    "capture2" => Value::test_string("(foo bar)"),
                 })])),
             },
             Example {
                 description: "Parse a string using fancy-regex look ahead atomic group pattern.",
                 example: r#""abcd" | parse --regex '^a(bc(?=d)|b)cd$'"#,
                 result: Some(Value::test_list(vec![Value::test_record(record! {
-                    "capture0" => Value::test_string("b"),
+                    "capture1" => Value::test_string("b"),
                 })])),
             },
             Example {
@@ -140,10 +140,10 @@ impl Command for Parse {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let pattern: Spanned<String> = call.req_const(working_set, stack, 0)?;
+        let pattern: Spanned<String> = call.req_const(stack, 0)?;
         let regex: bool = call.has_flag_const(working_set, stack, "regex")?;
         let backtrack_limit: usize = call
-            .get_flag_const(working_set, stack, "backtrack")?
+            .get_flag_const(stack, "backtrack")?
             .unwrap_or(1_000_000);
         operate(
             working_set.permanent(),
@@ -196,7 +196,7 @@ fn operate(
         .enumerate()
         .map(|(i, name)| {
             name.map(String::from)
-                .unwrap_or_else(|| format!("capture{i}"))
+                .unwrap_or_else(|| format!("capture{}", i + 1))
         })
         .collect::<Vec<_>>();
 

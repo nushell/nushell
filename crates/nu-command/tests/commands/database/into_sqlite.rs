@@ -50,6 +50,25 @@ fn into_sqlite_schema(playground: Playground) -> Result {
 }
 
 #[test]
+fn into_sqlite_quotes_table_and_column_identifiers(playground: Playground) -> Result {
+    let db_path = playground.path().join("special.db");
+    let () = test().run_with_data(
+        r#"let db = $in; [{'a`b': 1, 'col"q': 'ok'}] | into sqlite $db -t "t'1]""#,
+        db_path.clone(),
+    )?;
+
+    let conn = rusqlite::Connection::open(db_path).expect("open test database");
+    let (number, text): (i64, String) = conn
+        .query_row(r#"SELECT "a`b", "col""q" FROM "t'1]""#, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("select from quoted table");
+    assert_eq!(number, 1);
+    assert_eq!(text, "ok");
+    Ok(())
+}
+
+#[test]
 fn into_sqlite_values(playground: Playground) -> Result {
     insert_test_rows(
         playground.path(),
@@ -534,4 +553,22 @@ fn test_auto_conversion(playground: Playground) -> Result {
         .cwd(playground.path())
         .run("open filename.db | get my_table.0 | to nuon --raw")
         .expect_value_eq(raw)
+}
+
+#[cfg(not(windows))]
+#[test]
+#[deps(NU)]
+fn into_sqlite_expands_tilde_in_path(playground: Playground) -> Result {
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .env("HOME", playground.path())
+        .run_with_data(
+            "nu -n -c $in | complete",
+            "[[a]; [1]] | into sqlite ~/tilde.db; let p = '~/var.db'; [[a]; [1]] | into sqlite $p",
+        )?;
+
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert!(playground.path().join("tilde.db").exists());
+    assert!(playground.path().join("var.db").exists());
+    Ok(())
 }

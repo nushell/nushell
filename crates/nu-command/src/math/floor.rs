@@ -1,4 +1,4 @@
-use crate::math::utils::run_with_elementwise;
+use crate::math::utils::{rounded_float_to_int, run_with_elementwise};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -83,7 +83,7 @@ impl Command for MathFloor {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         let head = call.head;
         run_with_elementwise(
             input,
@@ -148,7 +148,7 @@ fn operate(value: Value, head: Span) -> Value {
     match value {
         // Duration and filesize are already integer units (ns / bytes).
         Value::Int { .. } | Value::Duration { .. } | Value::Filesize { .. } => value,
-        Value::Float { val, .. } => Value::int(val.floor() as i64, span),
+        Value::Float { val, .. } => rounded_float_to_int(val.floor(), "floor", head, span),
         Value::Error { .. } => value,
         other => Value::error(
             ShellError::OnlySupportsThisInputType {

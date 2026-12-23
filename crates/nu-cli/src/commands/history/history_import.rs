@@ -4,6 +4,7 @@ use nu_engine::command_prelude::*;
 use nu_protocol::{
     HistoryFileFormat,
     shell_error::{self, generic::GenericError, io::IoError},
+    write_all_and_flush,
 };
 
 use reedline::{
@@ -82,7 +83,13 @@ Note that history item IDs are ignored when importing from file."
             return Err(ShellError::ConfigDirNotFound { span });
         };
         if let Some(bak_path) = backup(&current_history_path, span)? {
-            println!("Backed history to {}", bak_path.display());
+            write_all_and_flush(
+                format!("Backed history to {}\n", bak_path.display()),
+                &mut engine_state.job_output_writer(std::io::stdout()),
+                "stdout",
+                Some(span),
+                engine_state.signals(),
+            )?;
         }
         match input {
             PipelineData::Empty => {

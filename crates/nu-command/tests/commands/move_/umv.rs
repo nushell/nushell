@@ -58,6 +58,34 @@ fn moves_a_directory(playground: Playground) -> Result {
 
 #[test]
 #[deps(NU)]
+fn moving_directory_containing_cwd_errors(playground: Playground) -> Result {
+    playground.dir("parent/child")?;
+
+    let code = "cd parent/child; mv . ../../moved";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_contains("current working directory", result.stderr);
+    assert!(playground.path().join("parent/child").is_dir());
+    assert!(!playground.path().join("moved").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn moving_symlink_holding_cwd_errors(playground: Playground) -> Result {
+    playground.dir("real")?;
+    playground.symlink("real", "link")?;
+
+    let code = "cd link; mv . ../moved";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_contains("current working directory", result.stderr);
+    assert!(playground.path().join("link").is_symlink());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
 fn moves_the_file_inside_directory_if_path_to_move_is_existing_directory(
     playground: Playground,
 ) -> Result {
@@ -384,7 +412,8 @@ fn mv_directory_with_same_name(playground: Playground) -> Result {
     let cwd = playground.path().join("testdir");
     let code = "mv testdir ..";
     let result: CompleteResult = test().cwd(&cwd).run_with_data(RUNNER, code)?;
-    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_ne!(result.exit_code, 0);
+    assert_contains("Not all files were moved", &result.stderr);
 
     assert!(cwd.join("testdir").exists());
     Ok(())
@@ -393,12 +422,8 @@ fn mv_directory_with_same_name(playground: Playground) -> Result {
 // Test that changing the case of a file/directory name works;
 // this is an important edge case on Windows (and any other case-insensitive file systems).
 // We were bitten badly by this once: https://github.com/nushell/nushell/issues/6583
-//
-// Currently as we are using `uutils` and have no say in the behavior, this should succeed on Linux,
-// but fail on both macOS and Windows.
 #[test]
 #[deps(NU)]
-#[cfg_attr(target_os = "macos", ignore)]
 fn mv_change_case_of_directory(playground: Playground) -> Result {
     playground.empty_file("somedir/somefile.txt")?;
 
@@ -409,44 +434,30 @@ fn mv_change_case_of_directory(playground: Playground) -> Result {
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        // Doing this instead of `Path::exists()` because we need to check file existence in
-        // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())
-            .unwrap()
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+    // Doing this instead of `Path::exists()` because we need to check file existence in
+    // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
+    let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())
+        .unwrap()
+        .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
 
-        assert!(
-            !files_in_test_directory.contains(&original_dir)
-                && files_in_test_directory.contains(&new_dir)
-        );
+    assert!(
+        !files_in_test_directory.contains(&original_dir)
+            && files_in_test_directory.contains(&new_dir)
+    );
 
-        assert!(
-            playground
-                .path()
-                .join(new_dir)
-                .join("somefile.txt")
-                .exists()
-        );
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())?
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-
-        assert!(files_in_test_directory.contains(&original_dir));
-    }
+    assert!(
+        playground
+            .path()
+            .join(new_dir)
+            .join("somefile.txt")
+            .exists()
+    );
     Ok(())
 }
 
-// Currently as we are using `uutils` and have no say in the behavior, this is platform-dependent.
 #[test]
 #[deps(NU)]
-#[cfg_attr(target_os = "macos", ignore)]
 fn mv_change_case_of_file(playground: Playground) -> Result {
     playground.empty_file("somefile.txt")?;
 
@@ -457,27 +468,30 @@ fn mv_change_case_of_file(playground: Playground) -> Result {
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        // Doing this instead of `Path::exists()` because we need to check file existence in
-        // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())
-            .unwrap()
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            !files_in_test_directory.contains(&original_file_name)
-                && files_in_test_directory.contains(&new_file_name)
-        );
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())?
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+    // Doing this instead of `Path::exists()` because we need to check file existence in
+    // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
+    let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())?
+        .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !files_in_test_directory.contains(&original_file_name)
+            && files_in_test_directory.contains(&new_file_name)
+    );
+    Ok(())
+}
 
-        assert!(files_in_test_directory.contains(&new_file_name));
-    }
+#[test]
+#[deps(NU)]
+fn mv_symlink_onto_its_target_keeps_target(playground: Playground) -> Result {
+    playground.file("data.txt", "payload")?;
+    playground.symlink("data.txt", "link.txt")?;
+
+    let code = "mv link.txt data.txt";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+
+    let data = std::fs::read_to_string(playground.path().join("data.txt"))?;
+    assert_eq!(data, "payload");
     Ok(())
 }
 
@@ -715,5 +729,229 @@ fn mv_literal_directory(playground: Playground) -> Result {
 
     assert!(!playground.path().join("subdir").exists());
     assert!(playground.path().join("dest/subdir/test.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_replaces_empty_directory(playground: Playground) -> Result {
+    playground.empty_file("foo/a.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact foo bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+
+    assert!(!playground.path().join("foo").exists());
+    assert!(playground.path().join("bar/a.txt").exists());
+    assert!(!playground.path().join("bar/foo").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_on_non_empty_directory(playground: Playground) -> Result {
+    playground.empty_file("foo/a.txt")?;
+    playground.empty_file("bar/b.txt")?;
+
+    let code = "mv --exact foo bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+
+    assert!(playground.path().join("foo/a.txt").exists());
+    assert!(playground.path().join("bar/b.txt").exists());
+    assert!(!playground.path().join("bar/foo").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_moving_file_to_directory(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact a.txt bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+
+    assert!(playground.path().join("a.txt").exists());
+    assert!(!playground.path().join("bar/a.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_with_multiple_sources(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("b.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact a.txt b.txt bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("--exact takes one source", &result.stderr);
+    assert_contains("2 sources given", &result.stderr);
+
+    assert!(playground.path().join("a.txt").exists());
+    assert!(playground.path().join("b.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_with_glob_matching_multiple_sources(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("b.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact *.txt bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("--exact takes one source", &result.stderr);
+    assert_contains("2 sources given", &result.stderr);
+
+    assert!(playground.path().join("a.txt").exists());
+    assert!(playground.path().join("b.txt").exists());
+    assert!(!playground.path().join("bar/a.txt").exists());
+    assert!(!playground.path().join("bar/b.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_verbose_reports_target_as_destination(playground: Playground) -> Result {
+    playground.empty_file("foo/a.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact -v foo bar | get 0.destination | path basename";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stdout.trim(), "bar");
+
+    assert!(!playground.path().join("foo").exists());
+    assert!(playground.path().join("bar/a.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mv_into_read_only_directory_errors(playground: Playground) -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    playground.empty_file("a.txt")?;
+    playground.dir("bar")?;
+    let bar = playground.path().join("bar");
+    fs::set_permissions(&bar, fs::Permissions::from_mode(0o555))?;
+    // root can write to read-only directories
+    let is_root = fs::File::create(bar.join("probe")).is_ok();
+
+    let result = test().cwd(playground.path()).run::<()>("mv a.txt bar");
+    fs::set_permissions(&bar, fs::Permissions::from_mode(0o755))?;
+
+    assert_eq!(result.is_ok(), is_root);
+    assert_eq!(playground.path().join("a.txt").exists(), !is_root);
+    Ok(())
+}
+
+#[test]
+fn mv_into_directory_moves_the_rest_before_it_errors(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("foo/x.txt")?;
+    playground.empty_file("z.txt")?;
+    playground.empty_file("bar/foo/y.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("mv a.txt foo z.txt bar")
+        .expect_error()?;
+    assert_contains("Not all files were moved", err.to_string());
+
+    assert!(playground.path().join("bar/a.txt").exists());
+    assert!(playground.path().join("bar/z.txt").exists());
+    assert!(playground.path().join("foo/x.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_update_into_directory_leaves_newer_files_without_error(playground: Playground) -> Result {
+    let code = "
+        mkdir bar
+        'new' | save a.txt
+        'old' | save bar/a.txt
+        'old' | save b.txt
+        'new' | save bar/b.txt
+        touch -t 2020-01-01T00:00:00 bar/a.txt b.txt
+        mv --update a.txt b.txt bar
+    ";
+    let () = test().cwd(playground.path()).run(code)?;
+
+    // `a.txt` is newer than `bar/a.txt`, `b.txt` is older than `bar/b.txt`
+    assert!(!playground.path().join("a.txt").exists());
+
+    assert_eq!(
+        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
+        "new"
+    );
+    assert!(playground.path().join("b.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_errors_are_not_mixed_up_between_threads(playground: Playground) -> Result {
+    // Every second move fails
+    let code = "
+        for i in 0..39 {
+            mkdir $'src($i)/foo' $'dst($i)'
+            touch $'src($i)/foo/x'
+            if $i mod 2 == 0 { mkdir $'dst($i)/foo/y' }
+        }
+        0..39 | par-each --keep-order { |i|
+            try { mv $'src($i)/foo' $'dst($i)'; false } catch { true }
+        } | enumerate | all { |it| $it.item == ($it.index mod 2 == 0) }
+    ";
+
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(true)
+}
+
+#[test]
+fn mv_no_clobber_in_parallel_does_not_error(playground: Playground) -> Result {
+    let code = "
+        mkdir bar
+        for i in 0..99 { mkdir $'src($i)'; touch $'src($i)/x' }
+        0..99 | par-each { |i| mv --no-clobber $'src($i)/x' bar } | ignore
+        ls bar | length
+    ";
+
+    test().cwd(playground.path()).run(code).expect_value_eq(1)
+}
+
+// On a case-insensitive file system, the glob matches the target with a different case.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn mv_glob_that_matches_the_target_in_another_case(playground: Playground) -> Result {
+    playground.dir("dir")?;
+    playground.empty_file("a.txt")?;
+
+    let () = test().cwd(playground.path()).run("mv * Dir")?;
+
+    assert!(playground.path().join("dir/a.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mv_symlink_to_the_target_errors_when_not_moved(playground: Playground) -> Result {
+    playground.dir("bar/link")?;
+    playground.empty_file("bar/link/x")?;
+    std::os::unix::fs::symlink("bar", playground.path().join("link"))?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("mv link bar")
+        .expect_error()?;
+    assert_contains("Not all files were moved", err.to_string());
     Ok(())
 }

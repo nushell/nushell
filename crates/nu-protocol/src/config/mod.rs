@@ -213,6 +213,7 @@ impl UpdateFromValue for Config {
                 "tui" => {
                     self.tui.update(val, current_path, errors);
                     check_tui_border_type(&mut self.tui, current_path, errors);
+                    check_tui_image_protocol(&mut self.tui, current_path, errors);
                 }
                 "color_config" => self.color_config.update(val, current_path, errors),
                 "clip" => self.clip.update(val, current_path, errors),
@@ -353,6 +354,40 @@ fn check_tui_border_type(
     };
 }
 
+/// The values `$env.config.tui.image_protocol` accepts: ask the terminal,
+/// force one graphics protocol, or draw no images.
+pub const TUI_IMAGE_PROTOCOLS: [&str; 6] =
+    ["auto", "kitty", "sixel", "iterm2", "halfblocks", "none"];
+
+/// `$env.config.tui.image_protocol` must be one of [`TUI_IMAGE_PROTOCOLS`].
+/// A bad value is reported and the previous one kept, as for `border_type`.
+fn check_tui_image_protocol(
+    tui: &mut HashMap<String, Value>,
+    path: &mut ConfigPath,
+    errors: &mut ConfigErrors,
+) {
+    const KEY: &str = "image_protocol";
+    let Some(value) = tui.get(KEY) else {
+        return;
+    };
+    let path = &mut path.push(KEY);
+    match value.as_str() {
+        Ok(name) if TUI_IMAGE_PROTOCOLS.contains(&name) => return,
+        Ok(_) => {
+            errors.invalid_value(
+                path,
+                format!("one of {}", TUI_IMAGE_PROTOCOLS.join(", ")),
+                value,
+            );
+        }
+        Err(_) => errors.type_mismatch(path, Type::String, value),
+    }
+    match errors.config().tui.get(KEY).cloned() {
+        Some(old) => tui.insert(KEY.into(), old),
+        None => tui.remove(KEY),
+    };
+}
+
 impl UpdateFromValue for Filesize {
     fn update(&mut self, value: &Value, path: &mut ConfigPath, errors: &mut ConfigErrors) {
         match value.as_filesize() {
@@ -367,6 +402,14 @@ impl Config {
     /// Returns the configured last-result size budget in bytes (`0` disables `.last` only).
     pub fn max_last_result_size_bytes(&self) -> usize {
         self.max_last_result_size.get().max(0) as usize
+    }
+
+    /// Returns `float_precision` as a precision that is safe to pass to `format!`.
+    ///
+    /// Negative values become `0`. Larger values are capped at `u16::MAX`, because `format!`
+    /// panics on anything above it.
+    pub fn float_format_precision(&self) -> usize {
+        self.float_precision.clamp(0, i64::from(u16::MAX)) as usize
     }
 
     pub fn update_from_value(
@@ -543,6 +586,44 @@ mod tests {
                 "{bad:?}: {err:?}"
             );
             assert_eq!(new.tui.get("border_type"), old.tui.get("border_type"));
+        }
+    }
+
+    /// `tui.image_protocol` is checked the same way: a protocol name, `auto`,
+    /// or `none`, else an error that keeps the previous value.
+    #[test]
+    fn tui_image_protocol_rejects_unknown_names_and_keeps_the_old_one() {
+        let old = Config::default();
+        let tui = |protocol: Value| {
+            Value::test_record(record! {
+                "tui" => Value::test_record(record! { "image_protocol" => protocol }),
+            })
+        };
+
+        for good in TUI_IMAGE_PROTOCOLS {
+            let mut new = old.clone();
+            new.update_from_value(&old, &tui(Value::test_string(good)))
+                .expect("a listed protocol");
+            assert_eq!(
+                new.tui.get("image_protocol"),
+                Some(&Value::test_string(good))
+            );
+        }
+
+        for bad in [
+            Value::test_string("Kitty"),
+            Value::test_string("png"),
+            Value::test_bool(true),
+        ] {
+            let mut new = old.clone();
+            let err = new
+                .update_from_value(&old, &tui(bad.clone()))
+                .expect_err("not an image protocol");
+            assert!(
+                format!("{err:?}").contains("$env.config.tui.image_protocol"),
+                "{bad:?}: {err:?}"
+            );
+            assert_eq!(new.tui.get("image_protocol"), old.tui.get("image_protocol"));
         }
     }
 

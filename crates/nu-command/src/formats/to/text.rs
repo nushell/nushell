@@ -1,5 +1,7 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{ByteStream, PipelineMetadata, format_duration, shell_error::io::IoError};
+use nu_protocol::{
+    ByteStream, DurationMaxUnit, PipelineMetadata, format_duration, shell_error::io::IoError,
+};
 use nu_utils::{ObviousFloat, consts::LINE_SEPARATOR_STR};
 use std::io::Write;
 
@@ -38,17 +40,19 @@ impl Command for ToTextLike {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let no_newline = call.has_flag(engine_state, stack, "no-newline")?;
         let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let duration_max_unit = stack.get_config(engine_state).duration_max_unit;
+        let meta = input.take_metadata();
         let input = input.try_expand_range()?;
 
         match input {
             PipelineData::Empty => Ok(Value::string(String::new(), head)
                 .into_pipeline_data_with_metadata(update_metadata(None))),
-            PipelineData::Value(value, ..) => {
+            PipelineData::Value(value, _) => {
                 let value = value.unwrap_error()?;
                 let add_trailing = !no_newline
                     && match &value {
@@ -56,17 +60,23 @@ impl Command for ToTextLike {
                         Value::Record { val, .. } => !val.is_empty(),
                         _ => false,
                     };
-                let mut str =
-                    local_into_string(engine_state, value, LINE_SEPARATOR_STR, serialize_types);
+                let mut str = local_into_string(
+                    engine_state,
+                    value,
+                    LINE_SEPARATOR_STR,
+                    serialize_types,
+                    duration_max_unit,
+                );
                 if add_trailing {
                     str.push_str(LINE_SEPARATOR_STR);
                 }
                 Ok(
-                    Value::string(str, head)
-                        .into_pipeline_data_with_metadata(update_metadata(None)),
+                    Value::string(str, head).into_pipeline_data_with_metadata(update_metadata(
+                        meta.and_then(PipelineMetadata::for_collect),
+                    )),
                 )
             }
-            PipelineData::ListStream(stream, meta) => {
+            PipelineData::ListStream(stream, _) => {
                 let span = stream.span();
                 let from_io_error = IoError::factory(head, None);
                 let stream = if no_newline {
@@ -94,6 +104,7 @@ impl Command for ToTextLike {
                                 val,
                                 LINE_SEPARATOR_STR,
                                 serialize_types,
+                                duration_max_unit,
                             );
                             write!(buf, "{str}").map_err(&from_io_error)?;
                             Ok(true)
@@ -108,6 +119,7 @@ impl Command for ToTextLike {
                                 val.unwrap_error()?,
                                 LINE_SEPARATOR_STR,
                                 serialize_types,
+                                duration_max_unit,
                             );
                             str.push_str(LINE_SEPARATOR_STR);
                             Ok(str)
@@ -120,7 +132,7 @@ impl Command for ToTextLike {
 
                 Ok(PipelineData::byte_stream(stream, update_metadata(meta)))
             }
-            PipelineData::ByteStream(stream, meta) => {
+            PipelineData::ByteStream(stream, _) => {
                 Ok(PipelineData::byte_stream(stream, update_metadata(meta)))
             }
         }
@@ -174,6 +186,7 @@ fn local_into_string(
     value: Value,
     separator: &str,
     serialize_types: bool,
+    duration_max_unit: DurationMaxUnit,
 ) -> String {
     let span = value.span();
     match value {
@@ -181,26 +194,16 @@ fn local_into_string(
         Value::Int { val, .. } => val.to_string(),
         Value::Float { val, .. } => ObviousFloat(val).to_string(),
         Value::Filesize { val, .. } => val.to_string(),
-        Value::Duration { val, .. } => format_duration(val, engine_state.config.duration_max_unit),
+        Value::Duration { val, .. } => format_duration(val, duration_max_unit),
         Value::Date { val, .. } => {
-            format!(
-                "{} ({})",
-                {
-                    if val.year() >= 0 && val.year() <= 9999 {
-                        val.to_rfc2822()
-                    } else {
-                        val.to_rfc3339()
-                    }
-                },
-                nu_protocol::HumanTime::since_now(val)
-            )
+            nu_protocol::format_date_with_age(&val, nu_protocol::human_time_from_now(&val))
         }
         Value::Range { val, .. } => val.to_string(),
         Value::String { val, .. } => val,
         Value::Glob { val, .. } => val,
         Value::List { vals: val, .. } => val
             .into_iter()
-            .map(|x| local_into_string(engine_state, x, ", ", serialize_types))
+            .map(|x| local_into_string(engine_state, x, ", ", serialize_types, duration_max_unit))
             .collect::<Vec<_>>()
             .join(separator),
         Value::Record { val, .. } => val
@@ -210,7 +213,7 @@ fn local_into_string(
                 format!(
                     "{}: {}",
                     x,
-                    local_into_string(engine_state, y, ", ", serialize_types)
+                    local_into_string(engine_state, y, ", ", serialize_types, duration_max_unit)
                 )
             })
             .collect::<Vec<_>>()
@@ -240,17 +243,24 @@ fn local_into_string(
         // that critical here
         Value::Custom { val, .. } => val
             .to_base_value(span)
-            .map(|val| local_into_string(engine_state, val, separator, serialize_types))
+            .map(|val| {
+                local_into_string(
+                    engine_state,
+                    val,
+                    separator,
+                    serialize_types,
+                    duration_max_unit,
+                )
+            })
             .unwrap_or_else(|_| format!("<{}>", val.type_name())),
     }
 }
 
 fn update_metadata(metadata: Option<PipelineMetadata>) -> Option<PipelineMetadata> {
-    metadata
-        .map(|md| md.with_content_type(Some(mime::TEXT_PLAIN.to_string())))
-        .or_else(|| {
-            Some(PipelineMetadata::default().with_content_type(Some(mime::TEXT_PLAIN.to_string())))
-        })
+    let mut metadata = metadata.unwrap_or_default();
+    // The text output is a new value, so a KDL format hint no longer describes it.
+    crate::formats::kdl::KdlMetadata::clear(&mut metadata);
+    Some(metadata.with_content_type(Some(mime::TEXT_PLAIN.to_string())))
 }
 
 #[cfg(test)]

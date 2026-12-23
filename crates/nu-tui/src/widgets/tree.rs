@@ -12,6 +12,7 @@ use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::rc::Rc;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TreeWidget {
@@ -24,8 +25,7 @@ pub struct TreeWidget {
 
 impl TreeWidget {
     /// Visible rows for an explicit state: the flatten behind
-    /// [`Session::tree_rows`], and what a key handler asks after changing
-    /// an expansion in its copy of the state.
+    /// [`Session::tree_rows`].
     pub fn rows_with(&self, id: &str, state: &TreeState, session: &Session) -> Vec<TreeRow> {
         let mut rows = tree::flatten(
             session.data_for(id),
@@ -46,6 +46,18 @@ impl TreeWidget {
     /// The visible rows, flattened once per change by the session.
     fn rows(&self, id: &str, session: &Session) -> Rc<Vec<TreeRow>> {
         session.tree_rows(id)
+    }
+
+    /// The highlighted node and its position among the visible rows. `None`
+    /// when no node is shown.
+    fn highlighted(
+        &self,
+        id: &str,
+        list: &ListState,
+        session: &Session,
+    ) -> Option<(usize, TreeRow)> {
+        let pos = list.position(&session.rows(id))?;
+        Some((pos, self.rows(id, session).get(pos)?.clone()))
     }
 
     /// The values of the checked nodes in tree order, hidden ones included.
@@ -78,8 +90,7 @@ impl TreeWidget {
     }
 
     fn set_expanded(&self, id: &str, state: &mut TreeState, expand: bool, session: &Session) {
-        let rows = self.rows_with(id, state, session);
-        let Some(row) = rows.get(state.list.highlight).cloned() else {
+        let Some((_, row)) = self.highlighted(id, &state.list, session) else {
             return;
         };
         if expand {
@@ -135,7 +146,7 @@ impl TuiWidget for TreeWidget {
         let tree_state = state.as_tree_mut()?;
         match key.chord.as_str() {
             "space" if self.multi => {
-                if let Some(row) = self.rows(id, session).get(tree_state.list.highlight) {
+                if let Some((_, row)) = self.highlighted(id, &tree_state.list, session) {
                     tree_state.toggle(&row.path);
                 }
                 Some(Vec::new())
@@ -203,33 +214,40 @@ impl TuiWidget for TreeWidget {
         let computer = session.style_computer();
         let name = super::custom_title(session, id, "tree");
         let block = super::framed(&format!("{name} ({})", rows.len()), focused, session, id);
-        let inner = block.inner(area);
+        let inner = super::capped(block.inner(area), theme);
         frame.render_widget(block, area);
+        let shown = session.rows(id);
+        let highlight = list.position(&shown);
+        let scroll = list.scroll_for(&shown, inner.height as usize);
+        let glyphs = &theme.glyphs;
+        // Both arrows take the wider one's room, so labels line up.
+        let arrow_width = glyphs.tree_open.width().max(glyphs.tree_closed.width());
+        let padded = |arrow: &str| format!("{arrow}{} ", " ".repeat(arrow_width - arrow.width()));
+        // The style of the highlighted node, kept for its caps.
+        let mut highlight_style = None;
         let lines: Vec<Line> = rows
             .iter()
             .enumerate()
-            .skip(list.scroll_for(&session.rows(id), inner.height as usize))
+            .skip(scroll)
             .take(inner.height as usize)
             .map(|(i, row)| {
                 let marker = if !row.expandable {
-                    "  "
+                    padded("")
                 } else if row.expanded {
-                    "▾ "
+                    padded(&glyphs.tree_open)
                 } else {
-                    "▸ "
+                    padded(&glyphs.tree_closed)
                 };
                 let check = if self.multi {
-                    if checked.is_some_and(|checked| checked.contains(&row.path)) {
-                        "[x] "
-                    } else {
-                        "[ ] "
-                    }
+                    let checked = checked.is_some_and(|checked| checked.contains(&row.path));
+                    format!("{} ", glyphs.check.get(checked))
                 } else {
-                    ""
+                    String::new()
                 };
                 let indent = "  ".repeat(row.depth);
                 let mut style = session.row_style(&row.value, computer.as_ref());
-                if i == list.highlight {
+                if highlight == Some(i) {
+                    highlight_style = Some(style);
                     style = style.patch(theme.selected());
                 }
                 Line::from(TSpan::styled(
@@ -239,6 +257,10 @@ impl TuiWidget for TreeWidget {
             })
             .collect();
         frame.render_widget(Paragraph::new(Text::from(lines)).style(theme.text()), inner);
+        if let (Some(style), Some(pos)) = (highlight_style, highlight) {
+            let y = inner.top() + pos.saturating_sub(scroll) as u16;
+            super::draw_selected_caps(frame, inner, y, style, theme);
+        }
     }
 
     fn value(&self, id: &str, state: &WidgetState, session: &Session) -> Value {
@@ -247,15 +269,15 @@ impl TuiWidget for TreeWidget {
             return Value::nothing(span);
         };
         let list = &tree_state.list;
-        let rows = self.rows(id, session);
         let mut rec = Record::new();
-        rec.insert("index", Value::int(list.highlight as i64, span));
-        match rows.get(list.highlight) {
-            Some(row) => {
+        match self.highlighted(id, list, session) {
+            Some((pos, row)) => {
+                rec.insert("index", Value::int(pos as i64, span));
                 rec.insert("path", Value::string(tree::display_path(&row.path), span));
-                rec.insert("value", row.value.clone());
+                rec.insert("value", row.value);
             }
             None => {
+                rec.insert("index", Value::int(list.highlight as i64, span));
                 rec.insert("path", Value::nothing(span));
                 rec.insert("value", Value::nothing(span));
             }
@@ -289,9 +311,8 @@ impl TuiWidget for TreeWidget {
 
     fn current_row(&self, id: &str, state: &WidgetState, session: &Session) -> Option<Value> {
         let list: &ListState = state.as_list()?;
-        self.rows(id, session)
-            .get(list.highlight)
-            .map(|r| r.value.clone())
+        self.highlighted(id, list, session)
+            .map(|(_, row)| row.value)
     }
 
     fn debug(&self, id: &str, _state: &WidgetState, session: &Session, rec: &mut Record) {

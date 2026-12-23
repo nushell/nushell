@@ -1,6 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::{FloatRange, Range};
-use rand::random_range;
+use rand::{distr::uniform::SampleRange, random_range};
 use std::ops::Bound;
 
 #[derive(Clone)]
@@ -21,6 +21,10 @@ impl Command for RandomFloat {
 
     fn description(&self) -> &str {
         "Generate a random float within a range [min..max]."
+    }
+
+    fn extra_description(&self) -> &str {
+        "Any float between the range's ends can come back, not only the numbers iterating the range gives: `random float 0.0..1.0` can return 0.37. A step in the range is ignored. `random int` instead picks one of the numbers the range counts through."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -75,23 +79,31 @@ fn float(
         Some(range) => {
             let range_span = range.span;
             let range = FloatRange::from(range.item);
+            let start = range.start();
 
-            if range.step() < 0.0 {
-                return Err(ShellError::InvalidRange {
-                    left_flank: range.start().to_string(),
-                    right_flank: match range.end() {
-                        Bound::Included(end) | Bound::Excluded(end) => end.to_string(),
-                        Bound::Unbounded => "".into(),
-                    },
-                    span: range_span,
-                });
-            }
-
-            let value = match range.end() {
-                Bound::Included(end) => random_range(range.start()..=end),
-                Bound::Excluded(end) => random_range(range.start()..end),
-                Bound::Unbounded => random_range(range.start()..f64::MAX),
+            let invalid_range = || ShellError::InvalidRange {
+                left_flank: start.to_string(),
+                right_flank: match range.end() {
+                    Bound::Included(end) => end.to_string(),
+                    Bound::Excluded(end) => format!("<{end}"),
+                    Bound::Unbounded => "".into(),
+                },
+                span: range_span,
             };
+
+            let mut rng = rand::rng();
+            // The range holds the floats between its ends, and an end below the start leaves
+            // none, as in `2.0..1.0`.
+            let value = match range.end() {
+                Bound::Included(end) if start <= end => (start..=end).sample_single(&mut rng),
+                Bound::Excluded(end) if start < end => (start..end).sample_single(&mut rng),
+                Bound::Unbounded if start < f64::MAX => (start..f64::MAX).sample_single(&mut rng),
+                Bound::Unbounded => return Err(invalid_range()),
+                Bound::Included(_) | Bound::Excluded(_) => {
+                    return Err(super::empty_range_error(range_span));
+                }
+            }
+            .map_err(|_| invalid_range())?;
 
             Ok(PipelineData::value(Value::float(value, span), None))
         }

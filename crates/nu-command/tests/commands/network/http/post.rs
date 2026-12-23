@@ -4,6 +4,8 @@ use mockito::{Matcher, Server, ServerOpts};
 use nu_protocol::shell_error;
 use nu_test_support::prelude::*;
 
+use super::unpooled_server;
+
 #[test]
 fn http_post_is_success() -> Result {
     let mut server = Server::new();
@@ -17,6 +19,23 @@ fn http_post_is_success_pipeline() -> Result {
     let _mock = server.mock("POST", "/").match_body("foo").create();
     let code = r#"let url = $in; "foo" | http post $url"#;
     test().run_with_data(code, server.url()).expect_value_eq("")
+}
+
+#[test]
+fn http_post_accepts_null_content_type() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("POST", "/")
+        .match_header("content-type", Matcher::Missing)
+        .match_body("foo")
+        .create();
+
+    let code = format!(
+        "def post [url: string --ct: string] {{ http post $url \"foo\" --content-type=$ct }}; post {url}",
+        url = server.url()
+    );
+
+    test().run(code).expect_value_eq("")
 }
 
 #[test]
@@ -128,6 +147,38 @@ fn http_post_json_list_is_success() -> Result {
         .run_with_data(code, server.url())
         .expect_value_eq("")?;
     mock.assert();
+    Ok(())
+}
+
+#[test]
+fn http_post_list_stream_preserves_content_type_metadata() -> Result {
+    let mut server = Server::new();
+
+    let mock = server
+        .mock("POST", "/")
+        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
+        .create();
+
+    let code = "let url = $in; [[a]; [1]] | where a == 1 | metadata set --content-type application/json | http post $url";
+
+    test()
+        .run_with_data(code, server.url())
+        .expect_value_eq("")?;
+    mock.assert();
+    Ok(())
+}
+
+#[test]
+fn http_post_list_stream_propagates_stream_error() -> Result {
+    let mut server = Server::new();
+    let mock = server.mock("POST", "/").create();
+
+    let code = r#"let url = $in; 1..3 | each {|x| if $x == 2 { error make {msg: "boom"} } else { $x }} | http post -t application/json $url"#;
+    let err = test()
+        .run_with_data(code, server.url())
+        .expect_shell_error()?;
+    assert_eq!(err.to_string(), "boom");
+    assert!(!mock.matched(), "no POST request should be sent");
     Ok(())
 }
 
@@ -255,13 +306,11 @@ fn http_post_multipart_is_success() -> Result {
 
 #[test]
 fn http_post_timeout() -> Result {
-    let mut server = Server::new();
+    let mut server = unpooled_server();
     let _mock = server
         .mock("POST", "/")
         .with_chunked_body(|w| {
-            // Keep this well above `--max-time 100ms` so the client still times out. Mockito joins
-            // the chunked-body thread on drop, so a multi-second sleep stalls the Test step for
-            // every timeout case (get/post/put/patch/delete/options).
+            // Keep this well above `--max-time 100ms` so the client still times out.
             thread::sleep(Duration::from_millis(500));
             w.write_all(b"Delayed response!")
         })

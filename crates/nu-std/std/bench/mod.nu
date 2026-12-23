@@ -3,65 +3,11 @@
 # this command returns a benchmark report in the form of a table/record, or a string if using `--pretty`
 #
 # if multiple commands are passed, it will show a comparison of their runtimes.
-@example "measure the performance of simple addition" { bench { 1 + 2 } } --result {
-    mean: 2308ns,
-    min: 2000ns,
-    max: 8500ns,
-    std: 895ns
-}
-@example "do 10 runs and show the time of each" { bench { 1 + 2 } -n 10 --verbose } --result {
-    mean: 3170ns,
-    min: 2200ns,
-    max: 9800ns,
-    std: 2228ns,
-    times: [
-        9800ns,
-        3100ns,
-        2800ns,
-        2300ns,
-        2500ns,
-        2200ns,
-        2300ns,
-        2300ns,
-        2200ns,
-        2200ns
-    ]
-}
-@example "get a pretty benchmark report" { bench { 1 + 2 } --pretty } --result "3µs 125ns +/- 2µs 408ns"
-@example "compare multiple commands" { bench { 2 + 4 } { 2 ** 4 } } --result [
-    [
-        code,
-        mean,
-        min,
-        max,
-        std,
-        ratio
-    ];
-    [
-        "{ 2 + 4 }",
-        2406ns,
-        2100ns,
-        9400ns,
-        1012ns,
-        1.02732707087959
-    ],
-    [
-        "{ 2 ** 4 }",
-        2342ns,
-        2100ns,
-        5300ns,
-        610ns,
-        1.0
-    ]
-]
-@example "compare multiple commands with pretty report" { bench { 2 + 4 } { 2 ** 4 } --pretty } --result "
-Benchmark 1: { 2 + 4 }
-    2µs 494ns +/- 1µs 105ns
-Benchmark 2: { 2 ** 4 }
-    2µs 348ns +/- 565ns
-
-{ 2 + 4 } ran
-    1 times faster than { 2 ** 4 }"
+@example "measure the performance of simple addition" { bench { 1 + 2 } }
+@example "do 10 runs and show the time of each" { bench { 1 + 2 } -n 10 --verbose }
+@example "get a pretty benchmark report" { bench { 1 + 2 } --pretty }
+@example "compare multiple commands" { bench { 2 + 4 } { 2 ** 4 } }
+@example "compare multiple commands with pretty report" { bench { 2 + 4 } { 2 ** 4 } --pretty }
 @example "use `--setup` to compile before benchmarking" { bench { ./target/release/foo } --setup { cargo build --release } }
 @example "use `--prepare` to benchmark rust compilation speed" { bench { cargo build --release } --prepare { cargo clean } }
 @example "use `--warmup` to fill the disk cache before benchmarking" { bench { fd } { jwalk . -k } -w 1 -n 10 }

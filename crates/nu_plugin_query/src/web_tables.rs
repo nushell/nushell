@@ -4,6 +4,10 @@ use std::collections::HashMap;
 
 pub type Headers = HashMap<String, usize>;
 
+// Scope rows and cells to the current table and row so nested tables are handled separately.
+const TABLE_ROWS: &str = ":scope > tr, :scope > :is(thead, tbody, tfoot) > tr";
+const HEADER_CELLS: &str = ":scope > th";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WebTable {
     headers: Headers,
@@ -59,8 +63,8 @@ impl WebTable {
         }
 
         let sel_table = css("table", false);
-        let sel_tr = css("tr", false);
-        let sel_th = css("th", false);
+        let sel_tr = css(TABLE_ROWS, false);
+        let sel_th = css(HEADER_CELLS, false);
 
         let html = Html::parse_fragment(html);
         let mut tables = html
@@ -127,9 +131,9 @@ impl WebTable {
     // }
 
     fn new(element: ElementRef) -> WebTable {
-        let sel_tr = css("tr", false);
-        let sel_th = css("th", false);
-        let sel_td = css("td", false);
+        let sel_tr = css(TABLE_ROWS, false);
+        let sel_th = css(HEADER_CELLS, false);
+        let sel_td = css(":scope > td", false);
 
         let mut headers = HashMap::new();
         let mut rows = element.select(&sel_tr).peekable();
@@ -352,39 +356,39 @@ mod tests {
     // use indexmap::indexmap;
     // use nu_protocol::Value;
 
-    const TABLE_EMPTY: &str = r#"
+    const TABLE_EMPTY: &str = "
 <table></table>
-"#;
+";
 
-    const TABLE_TH: &str = r#"
+    const TABLE_TH: &str = "
 <table>
     <tr><th>Name</th><th>Age</th></tr>
 </table>
-"#;
+";
 
-    const TABLE_TD: &str = r#"
+    const TABLE_TD: &str = "
 <table>
     <tr><td>Name</td><td>Age</td></tr>
 </table>
-"#;
+";
 
-    const TWO_TABLES_TD: &str = r#"
+    const TWO_TABLES_TD: &str = "
 <table>
     <tr><td>Name</td><td>Age</td></tr>
 </table>
 <table>
     <tr><td>Profession</td><td>Civil State</td></tr>
 </table>
-"#;
+";
 
-    const TABLE_TH_TD: &str = r#"
+    const TABLE_TH_TD: &str = "
 <table>
     <tr><th>Name</th><th>Age</th></tr>
     <tr><td>John</td><td>20</td></tr>
 </table>
-"#;
+";
 
-    const TWO_TABLES_TH_TD: &str = r#"
+    const TWO_TABLES_TH_TD: &str = "
 <table>
     <tr><th>Name</th><th>Age</th></tr>
     <tr><td>John</td><td>20</td></tr>
@@ -393,23 +397,23 @@ mod tests {
     <tr><th>Profession</th><th>Civil State</th></tr>
     <tr><td>Mechanic</td><td>Single</td></tr>
 </table>
-"#;
+";
 
-    const TABLE_TD_TD: &str = r#"
+    const TABLE_TD_TD: &str = "
 <table>
     <tr><td>Name</td><td>Age</td></tr>
     <tr><td>John</td><td>20</td></tr>
 </table>
-"#;
+";
 
-    const TABLE_TH_TH: &str = r#"
+    const TABLE_TH_TH: &str = "
 <table>
     <tr><th>Name</th><th>Age</th></tr>
     <tr><th>John</th><th>20</th></tr>
 </table>
-"#;
+";
 
-    const TABLE_COMPLEX: &str = r#"
+    const TABLE_COMPLEX: &str = "
 <table>
     <tr><th>Name</th><th>Age</th><th>Extra</th></tr>
     <tr><td>John</td><td>20</td></tr>
@@ -418,9 +422,9 @@ mod tests {
     <tr><td></td><td></td><td></td></tr>
     <tr><td>a</td><td>b</td><td>c</td><td>d</td></tr>
 </table>
-"#;
+";
 
-    const TWO_TABLES_COMPLEX: &str = r#"
+    const TWO_TABLES_COMPLEX: &str = "
 <!doctype HTML>
 <html>
     <head><title>foo</title></head>
@@ -443,15 +447,15 @@ mod tests {
         </table>
     </body>
 </html>
-"#;
+";
 
-    const HTML_NO_TABLE: &str = r#"
+    const HTML_NO_TABLE: &str = "
 <!doctype HTML>
 <html>
     <head><title>foo</title></head>
     <body><p>Hi.</p></body>
 </html>
-"#;
+";
 
     const HTML_TWO_TABLES: &str = r#"
 <!doctype HTML>

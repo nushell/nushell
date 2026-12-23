@@ -1,7 +1,11 @@
 use nu_parser::*;
 use nu_protocol::{
-    DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit, Value,
-    ast::{Argument, Expr, Expression, ExternalArgument, PathMember, Range, Traverse},
+    DeclId, FilesizeUnit, ParseError, ParseWarning, Signature, Span, SyntaxShape, Type, Unit,
+    Value,
+    ast::{
+        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember,
+        PipelineRedirection, Range, RedirectionSource, RedirectionTarget, Traverse,
+    },
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
 use rstest::rstest;
@@ -9,7 +13,7 @@ use std::ops::ControlFlow;
 
 use mock::{
     Alias, AttrEcho, Const, Def, Extern, IfMocked, Let, LsCustom, LsTest, MatchMocked, Mut,
-    ToCustom, Where,
+    ToCustom, TryMocked, Where,
 };
 
 fn test_int(
@@ -272,6 +276,37 @@ pub fn parse_int_with_underscores() {
     let element = &pipeline.elements[0];
     assert!(element.redirection.is_none());
     assert_eq!(element.expr.expr, Expr::Int(420692023));
+}
+
+#[rstest]
+#[case("1", "sec", FlatShape::Int)]
+#[case("1_000", "kB", FlatShape::Int)]
+#[case("1", "EB", FlatShape::Int)]
+#[case("1.", "sec", FlatShape::Float)]
+#[case(".1", "sec", FlatShape::Float)]
+#[case("1.", "MB", FlatShape::Float)]
+#[case(".1", "KiB", FlatShape::Float)]
+#[case("-1.25", "MiB", FlatShape::Float)]
+#[case("1e2", "ms", FlatShape::Float)]
+#[case("1E-1", "MB", FlatShape::Float)]
+fn flatten_number_with_unit(#[case] number: &str, #[case] unit: &str, #[case] expected: FlatShape) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let source = format!("{number}{unit}");
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(working_set.parse_errors.is_empty());
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| (working_set.get_span_contents(span), shape))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (number.as_bytes(), expected),
+            (unit.as_bytes(), FlatShape::String)
+        ]
+    );
 }
 
 #[test]
@@ -719,6 +754,87 @@ pub fn parse_call_short_flag_batch_arg_disallowed_after_a_multibyte_flag() {
     ));
 }
 
+/// Parses `code` against `foo [--math(-m) --xylophone(-x) --yodel(-y) --jazz(-j): int]`
+/// and returns the text each flag's name span covers, from the parsed call and from
+/// `flatten_block` (what `ast --flatten` and editors see), plus the parse errors.
+fn short_flag_spans(code: &[u8]) -> (Vec<String>, Vec<String>, Vec<(ParseError, String)>) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+
+    let sig = Signature::build("foo")
+        .switch("--math", "Math!!.", Some('m'))
+        .switch("--xylophone", "Xylophone!!.", Some('x'))
+        .switch("--yodel", "Yodel!!.", Some('y'))
+        .named("--jazz", SyntaxShape::Int, "Jazz!!.", Some('j'));
+    working_set.add_decl(sig.predeclare());
+
+    let block = parse(&mut working_set, None, code, true);
+    let contents =
+        |span: Span| String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned();
+
+    let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+        panic!("expected a call");
+    };
+    let named = call
+        .named_iter()
+        .map(|(long, _, _)| contents(long.span))
+        .collect();
+    let flat = flatten_block(&working_set, &block)
+        .into_iter()
+        .filter(|(_, shape)| matches!(shape, FlatShape::Flag))
+        .map(|(span, _)| contents(span))
+        .collect();
+    let errors = working_set
+        .parse_errors
+        .iter()
+        .map(|err| (err.clone(), contents(err.span())))
+        .collect();
+    (named, flat, errors)
+}
+
+/// Each flag in a short flag batch gets its own span (#12925): the first one
+/// covers the `-` too, the others only their own character. Before, every flag
+/// in `-mx` covered all of `-mx`, so `ast --flatten` listed `-mx` twice.
+#[rstest]
+#[case::single(b"foo -m", &["-m"])]
+#[case::batch(b"foo -mx", &["-m", "x"])]
+#[case::batch_of_three(b"foo -mxy", &["-m", "x", "y"])]
+#[case::batch_ending_with_arg(b"foo -mj 10", &["-m", "j"])]
+#[case::separate_flags(b"foo -m -x", &["-m", "-x"])]
+fn parse_call_short_flag_spans(#[case] code: &[u8], #[case] expected: &[&str]) {
+    let (named, flat, errors) = short_flag_spans(code);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(named, expected);
+    assert_eq!(flat, expected);
+}
+
+/// A character that isn't a known flag belongs to a neighbouring flag, so the
+/// spans of a batch still cover the whole word and completion sees all of it.
+#[rstest]
+#[case::unknown_last(b"foo -mz", &["-mz"])]
+#[case::unknown_first(b"foo -zm", &["-zm"])]
+#[case::unknown_in_the_middle(b"foo -mzx", &["-m", "zx"])]
+fn parse_call_short_flag_spans_cover_unknown_flags(#[case] code: &[u8], #[case] expected: &[&str]) {
+    let (named, flat, errors) = short_flag_spans(code);
+    assert!(
+        matches!(errors.first(), Some((ParseError::UnknownFlag(..), z)) if z == "z"),
+        "{errors:?}"
+    );
+    assert_eq!(named, expected);
+    assert_eq!(flat, expected);
+}
+
+/// The missing value of the last flag in a batch is reported at that flag, not at
+/// the whole batch.
+#[test]
+fn parse_call_missing_short_flag_arg_in_batch_points_at_the_flag() {
+    let (_, _, errors) = short_flag_spans(b"foo -mj");
+    assert!(
+        matches!(errors.first(), Some((ParseError::MissingFlagParam(..), j)) if j == "j"),
+        "{errors:?}"
+    );
+}
+
 /// A known external's program reads the rest of `-j8` as the value of `-j`, so the word goes to
 /// it as written, and the next word stays an argument of its own. The word is a flag word, so
 /// the `int` rest parameter doesn't reject it.
@@ -770,6 +886,29 @@ fn extern_checks_the_type_of_an_attached_value() {
         panic!("expected one error, got {:?}", working_set.parse_errors);
     };
     assert_eq!(working_set.get_span_contents(err.span()), b"abc");
+}
+
+/// An unknown flag makes `extern --strict` drop the attached value, so the flags before it cover
+/// the rest of the word and completion still sees all of it (#12925).
+#[test]
+fn extern_strict_flag_spans_cover_a_dropped_attached_value() {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(
+        &mut working_set,
+        None,
+        b"extern --strict cmd [--jobs(-j): int, --verbose(-v)]; cmd -vzj8",
+        false,
+    );
+
+    let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
+        panic!("expected a call");
+    };
+    let spans: Vec<_> = call
+        .named_iter()
+        .map(|(long, _, _)| working_set.get_span_contents(long.span))
+        .collect();
+    assert_eq!(spans, [b"-vzj8"]);
 }
 
 /// `-inf` with a value flag `-i` is that flag and its value, as the program reads it, even where
@@ -1063,6 +1202,7 @@ pub fn parse_attributes_external_alias() {
 #[case::head_word_is_a_filesize("1kb 2")]
 #[case::escaped_number("0x\\u{31}0")]
 #[case::binary_literal("0x[FF]")]
+#[case::boolean("true")]
 pub fn parse_rejects_uncallable_command_names(#[case] name: &str) {
     // https://github.com/nushell/nushell/issues/15539
     // https://github.com/nushell/nushell/issues/16815
@@ -2059,6 +2199,105 @@ fn test_redirecting_nothing(#[case] text: &[u8]) {
     ));
 }
 
+#[rstest]
+#[case(b"foo o>", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo e>", RedirectionSource::Stderr, 4, 6)]
+#[case(b"foo o+e>", RedirectionSource::StdoutAndStderr, 4, 8)]
+#[case(b"foo o>>", RedirectionSource::Stdout, 4, 7)]
+#[case(b"foo o>\nbar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o>; bar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o> | bar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o> # c", RedirectionSource::Stdout, 4, 6)]
+fn incomplete_redirection_is_not_a_command_argument(
+    #[case] text: &[u8],
+    #[case] source: RedirectionSource,
+    #[case] connector_start: usize,
+    #[case] connector_end: usize,
+) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, text, true);
+    let connector = Span::new(connector_start, connector_end);
+
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|err| matches!(err, ParseError::Expected("redirection target", _))),
+        "parse errors: {:?}",
+        working_set.parse_errors
+    );
+
+    let element = &block.pipelines[0].elements[0];
+    match &element.expr.expr {
+        Expr::ExternalCall(_, args) => {
+            assert!(
+                args.is_empty(),
+                "the incomplete redirection must not be parsed as an argument: {args:?}"
+            );
+        }
+        other => panic!("expected external call, got {other:?}"),
+    }
+    match element.redirection.as_ref() {
+        Some(PipelineRedirection::Single {
+            source: actual,
+            target: RedirectionTarget::Incomplete { span },
+        }) => {
+            assert_eq!(*actual, source);
+            assert_eq!(*span, connector);
+        }
+        other => panic!("expected incomplete redirection, got {other:?}"),
+    }
+
+    let flat = flatten_block(&working_set, &block);
+    assert!(
+        flat.contains(&(connector, FlatShape::Redirection)),
+        "flattened AST: {flat:?}"
+    );
+    assert_eq!(
+        flat.iter().filter(|(span, _)| *span == connector).count(),
+        1,
+        "the incomplete redirection should only appear once: {flat:?}"
+    );
+}
+
+#[test]
+fn failed_incomplete_redirection_keeps_existing_redirection_and_token() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"ls o> a.txt o>", true);
+
+    let element = &block.pipelines[0].elements[0];
+    match element.redirection.as_ref() {
+        Some(PipelineRedirection::Single {
+            source: RedirectionSource::Stdout,
+            target: RedirectionTarget::File { span, .. },
+        }) => assert_eq!(*span, Span::new(3, 5)),
+        other => panic!("expected the first redirection to survive, got {other:?}"),
+    }
+
+    let flat = flatten_block(&working_set, &block);
+    assert!(
+        flat.iter().any(|(span, _)| *span == Span::new(3, 5)),
+        "first redirection missing from flattened AST: {flat:?}"
+    );
+    assert!(
+        flat.iter().any(|(span, _)| *span == Span::new(12, 14)),
+        "trailing operator missing from flattened AST: {flat:?}"
+    );
+
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"o>", true);
+    let flat = flatten_block(&working_set, &block);
+    assert_eq!(flat.len(), 1, "unexpected flattened AST: {flat:?}");
+    assert_eq!(flat[0].0, Span::new(0, 2));
+    assert!(
+        matches!(flat[0].1, FlatShape::External(_)),
+        "a lone incomplete redirection should still be parsed as an external command: {flat:?}"
+    );
+}
+
 #[test]
 fn test_nothing_comparison_neq() {
     let engine_state = EngineState::new();
@@ -2474,7 +2713,10 @@ fn test_semi_open_brace(#[case] phrase: &[u8]) {
 
 mod range {
     use super::*;
-    use nu_protocol::ast::{RangeInclusion, RangeOperator};
+    use nu_protocol::{
+        ParseWarning,
+        ast::{RangeInclusion, RangeOperator},
+    };
 
     #[rstest]
     #[case(b"0..10", RangeInclusion::Inclusive, "inclusive")]
@@ -2540,6 +2782,43 @@ mod range {
         } else {
             panic!("{tag}: expression mismatch.")
         };
+    }
+
+    // A literal range written to count down gets a warning, and parses. One whose end is below
+    // its start is always empty, and one whose step counts down errors when it runs. A negative
+    // end after a start that isn't negative gets none: a slice counts it from the end.
+    #[rstest]
+    #[case::descending(b"5..1", true)]
+    #[case::descending_exclusive(b"2..<1", true)]
+    #[case::descending_negative(b"-1..-3", true)]
+    #[case::descending_stepped(b"5..6..1", true)]
+    #[case::step_down(b"5..4..1", true)]
+    #[case::unbounded_step_down(b"5..4..", true)]
+    #[case::float_descending(b"2.0..1.0", true)]
+    #[case::float_to_a_negative_end(b"1.0..-1.0", true)]
+    #[case::ascending(b"1..5", false)]
+    #[case::single(b"1..1", false)]
+    #[case::exclusive_at_start(b"3..<3", false)]
+    #[case::float_single(b"2.0..2.0", false)]
+    #[case::negative_end(b"1..-1", false)]
+    #[case::stepped_negative_end(b"0..2..-1", false)]
+    #[case::no_start_negative_end(b"..-3", false)]
+    #[case::negative_ends(b"-3..-1", false)]
+    #[case::negative_start(b"-1..0", false)]
+    #[case::unbounded(b"5..", false)]
+    #[case::variable(b"$in..1", false)]
+    fn literal_range_counting_down_warns(#[case] phrase: &[u8], #[case] warns: bool) {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+
+        parse(&mut working_set, None, phrase, true);
+
+        assert!(working_set.parse_errors.is_empty());
+        let warned = working_set
+            .parse_warnings
+            .iter()
+            .any(|warning| matches!(warning, ParseWarning::RangeCountsDown { .. }));
+        assert_eq!(warned, warns, "{:?}", working_set.parse_warnings);
     }
 
     #[rstest]
@@ -2782,6 +3061,26 @@ mod range {
             &working_set.parse_errors[..],
             [ParseError::OperatorUnsupportedType { .. }]
         ),);
+    }
+
+    #[test]
+    fn list_argument_to_required_parameter_keeps_plain_type_mismatch() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        // The mock `group-by` takes one required string.
+        working_set.add_decl(Box::new(mock::GroupBy));
+
+        let _ = parse(&mut working_set, None, b"group-by ([a b])", false);
+
+        // A spread can only fill the rest parameter, so a required parameter gets no hint.
+        assert!(
+            matches!(
+                working_set.parse_errors.as_slice(),
+                [ParseError::TypeMismatch(..)]
+            ),
+            "Errors: {:?}",
+            working_set.parse_errors
+        );
     }
 
     #[rstest]
@@ -3154,12 +3453,12 @@ mod mock {
 
         fn run_const(
             &self,
-            working_set: &StateWorkingSet,
+            _working_set: &StateWorkingSet,
             stack: &mut Stack,
             call: &Call,
             _input: PipelineData,
         ) -> Result<PipelineData, ShellError> {
-            let value: Value = call.req_const(working_set, stack, 0)?;
+            let value: Value = call.req_const(stack, 0)?;
             Ok(value.into_pipeline_data())
         }
     }
@@ -3429,6 +3728,55 @@ mod mock {
             _input: PipelineData,
         ) -> Result<PipelineData, ShellError> {
             panic!("Should not be called!")
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct TryMocked;
+
+    impl Command for TryMocked {
+        fn name(&self) -> &str {
+            "try"
+        }
+
+        fn description(&self) -> &str {
+            "Mock try command."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            let clause = |name: &[u8]| {
+                SyntaxShape::Keyword(
+                    name.to_vec(),
+                    Box::new(SyntaxShape::OneOf(vec![
+                        SyntaxShape::Closure(None),
+                        SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
+                    ])),
+                )
+            };
+            let clauses = SyntaxShape::OneOf(vec![clause(b"catch"), clause(b"finally")]);
+            Signature::build("try")
+                .required("try_block", SyntaxShape::Block, "Block to run.")
+                .optional(
+                    "catch",
+                    clauses.clone(),
+                    "Closure to run if try block fails.",
+                )
+                .optional("finally", clauses, "Closure to run anyway.")
+                .category(Category::Core)
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+
+        fn command_type(&self) -> CommandType {
+            CommandType::Keyword
         }
     }
 
@@ -4749,6 +5097,40 @@ fn match_block_type_with_a_guard(#[case] arm: &str, #[case] ty: &str) {
     assert_eq!(match_block.ty.to_string(), ty);
 }
 
+/// A range pattern without a start starts at 0, so it warns: such a pattern once matched every
+/// number up to its end. A pattern the range warning already covers, like the empty `..-1.5`,
+/// gets only that warning.
+#[rstest]
+#[case::no_start("..0", &["RangePatternWithoutStart"])]
+#[case::no_start_exclusive("..<5", &["RangePatternWithoutStart"])]
+#[case::no_start_negative_int_end("..-3", &["RangePatternWithoutStart"])]
+#[case::no_start_empty_float("..-1.5", &["RangeCountsDown"])]
+#[case::negative_start("-5..0", &[])]
+#[case::zero_start("0..5", &[])]
+fn range_pattern_without_start_warns(#[case] pattern: &str, #[case] warnings: &[&str]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let source = format!("match 1 {{ {pattern} => 1, _ => 2 }}");
+    parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let names: Vec<&str> = working_set
+        .parse_warnings
+        .iter()
+        .map(|warning| match warning {
+            ParseWarning::RangePatternWithoutStart { .. } => "RangePatternWithoutStart",
+            ParseWarning::RangeCountsDown { .. } => "RangeCountsDown",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(names, warnings);
+}
+
 /// `Traverse` reaches the expression in a match guard.
 #[test]
 fn traverse_reaches_a_match_guard() {
@@ -4839,4 +5221,1284 @@ fn flatten_includes_a_match_guard() {
     ]
     .map(|(text, shape)| (text.to_string(), shape.to_string()));
     assert_eq!(shapes, expected);
+}
+
+/// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
+/// as garbage. It used to get a second `shape_keyword` entry with the same span. An
+/// interpolation's shapes cover the whole token, even an empty `$""` or `()`.
+#[rstest]
+#[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
+#[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
+#[case(b"if else", &[("if", "shape_internalcall"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
+#[case(b"try 1 1 1 catch", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
+#[case(b"try {} catch", &[("try", "shape_internalcall"), ("catch", "shape_garbage")])]
+#[case(b"if true {} else { 1 + } foo", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("1", "shape_int"), ("+", "shape_garbage"), ("", "shape_garbage"), (" }", "shape_block"), ("foo", "shape_garbage")])]
+#[case(b"if true {} else $ 1 2", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("$", "shape_garbage"), ("1", "shape_garbage"), ("2", "shape_garbage")])]
+#[case(b"try {} 1 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} 1 2 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("2", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} catch {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} finally {}", &[("try", "shape_internalcall"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} catch {} finally {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"if 1 {} else { 2 }", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
+#[case::empty_double(br#"$"""#, &[("$\"\"", "shape_string_interpolation")])]
+#[case::empty_single(b"$''", &[("$''", "shape_string_interpolation")])]
+#[case::empty_subexpressions(
+    br#"$"()()()""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::mixed_content(
+    br#"$"a()b""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("a", "shape_string"),
+        ("()", "shape_block"),
+        ("b", "shape_string"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::glob(
+    br#"g $"()""#,
+    &[
+        ("g", "shape_internalcall"),
+        ("$\"", "shape_glob_interpolation"),
+        ("()", "shape_block"),
+        ("\"", "shape_glob_interpolation"),
+    ]
+)]
+fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(TryMocked));
+    let sig = Signature::build("g").required("pattern", SyntaxShape::GlobPattern, "A glob.");
+    working_set.add_decl(sig.predeclare());
+    let block = parse(&mut working_set, None, source, false);
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(text, shape)| (text.to_string(), shape.to_string()))
+        .collect();
+    assert_eq!(shapes, expected);
+}
+
+#[test]
+fn math_expression_collapses_precedence_before_if_and_match() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    // `2 * 3 + if true { 1 } else { 2 }` must parse as `(2 * 3) + (if ...)`, not `2 * (3 + (if ...))`.
+    for (source, expected_outer_op) in [
+        ("2 * 3 + if true { 1 } else { 2 }", Math::Add),
+        ("10 - 3 - if true { 1 } else { 2 }", Math::Subtract),
+        ("2 * 3 + match 1 { 1 => 1, _ => 2 }", Math::Add),
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+
+        let expr = &block.pipelines[0].elements[0].expr;
+        let Expr::BinaryOp(lhs, op, rhs) = &expr.expr else {
+            panic!(
+                "expected outer BinaryOp for `{source}`, got {:?}",
+                expr.expr
+            );
+        };
+        assert_eq!(
+            op.expr,
+            Expr::Operator(Operator::Math(expected_outer_op)),
+            "wrong outer operator for `{source}`"
+        );
+        assert!(
+            matches!(lhs.expr, Expr::BinaryOp(..)),
+            "expected collapsed BinaryOp on lhs for `{source}`, got {:?}",
+            lhs.expr
+        );
+        assert!(
+            matches!(rhs.expr, Expr::Call(..)),
+            "expected Call on rhs for `{source}`, got {:?}",
+            rhs.expr
+        );
+    }
+}
+
+#[test]
+fn unary_not_accepts_if_and_match_operand() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    for source in [
+        "not if true { false } else { true }",
+        "not match 1 { 1 => false, _ => true }",
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+        let expr = &block.pipelines[0].elements[0].expr;
+        assert!(
+            matches!(&expr.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..))),
+            "expected UnaryNot(Call) for `{source}`, got {:?}",
+            expr.expr
+        );
+    }
+
+    let source = "true and not if true { false } else { true }";
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    let expr = &block.pipelines[0].elements[0].expr;
+    assert!(
+        matches!(
+            &expr.expr,
+            Expr::BinaryOp(_, _, rhs)
+                if matches!(&rhs.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..)))
+        ),
+        "expected BinaryOp(..., UnaryNot(Call)) for `{source}`, got {:?}",
+        expr.expr
+    );
+}
+
+#[test]
+fn unclosed_nested_closure_signatures_do_not_blow_up() {
+    let engine_state = EngineState::new();
+
+    // Regression test for #13944: repeated unclosed closure signatures used to re-parse the
+    // remaining tokens both as the closure signature and again as the closure body, causing
+    // exponential time and block-count blowup.
+    for lines in [19, 40, 50] {
+        let source = "$a = { |\n".repeat(lines);
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+        assert_eq!(
+            working_set.num_blocks(),
+            lines + 1,
+            "block count should grow linearly with nesting depth"
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|")),
+            "expected an unclosed `|` error, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+            "expected an unclosed `}}` error, got {:?}",
+            working_set.parse_errors
+        );
+    }
+
+    // Single-line nested default values in unclosed closure signatures should also stay linear.
+    let depth = 40;
+    let source = "{ |x = ".repeat(depth);
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert_eq!(
+        working_set.num_blocks(),
+        depth,
+        "block count should grow linearly with nesting depth"
+    );
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|")),
+        "expected an unclosed `|` error, got {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn unclosed_closure_signature_recovers_without_reparsing_body() {
+    let engine_state = EngineState::new();
+
+    // `{ |x`: unclosed `}` and `|`, parameter `x` is kept in the signature, body is empty.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x", false);
+
+        assert!(
+            working_set.parse_errors.iter().all(
+                |err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}" || delim == "|")
+            ),
+            "expected only unclosed `}}` and `|` errors, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}"))
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|"))
+        );
+
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert!(closure.pipelines.is_empty());
+    }
+
+    // `{ |x, y = 1`: should not re-parse `x, y = 1` as a body assignment.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x, y = 1", false);
+
+        assert!(
+            working_set.parse_errors.iter().all(
+                |err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}" || delim == "|")
+            ),
+            "expected only unclosed `}}` and `|` errors, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}"))
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|"))
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert_eq!(closure.signature.optional_positional.len(), 1);
+        assert_eq!(closure.signature.optional_positional[0].name, "y");
+        assert!(matches!(
+            closure.signature.optional_positional[0].default_value,
+            Some(Value::Int { val: 1, .. })
+        ));
+        assert!(closure.pipelines.is_empty());
+    }
+
+    // `{ |x: int }`: closed braces, missing closing `|`.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x: int }", false);
+
+        assert_eq!(
+            working_set.parse_errors.len(),
+            1,
+            "expected only unclosed `|` error, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(matches!(
+            &working_set.parse_errors[0],
+            ParseError::Unclosed(delim, ..) if delim == "|"
+        ));
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert_eq!(
+            closure.signature.required_positional[0].shape,
+            SyntaxShape::Int
+        );
+        assert!(closure.pipelines.is_empty());
+    }
+
+    // `{ |x: int = 1| $x + 1`: signature IS closed, only `}` is missing; body must still parse.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x: int = 1| $x + 1", false);
+
+        assert!(
+            !working_set.parse_errors.is_empty()
+                && working_set
+                    .parse_errors
+                    .iter()
+                    .all(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+            "expected only unclosed `}}` error, got {:?}",
+            working_set.parse_errors
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.optional_positional.len(), 1);
+        assert_eq!(closure.signature.optional_positional[0].name, "x");
+        assert_eq!(closure.pipelines.len(), 1);
+    }
+}
+
+#[test]
+fn valid_closure_signatures_parse_cleanly() {
+    let engine_state = EngineState::new();
+
+    // Multi-line closure signature with type annotations and defaults.
+    {
+        let source = "{ |\n    x: int\n    y: int = 1\n|\n    $x + $y\n}";
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors: {:?}",
+            working_set.parse_errors
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert_eq!(
+            closure.signature.required_positional[0].shape,
+            SyntaxShape::Int
+        );
+        assert_eq!(closure.signature.optional_positional.len(), 1);
+        assert_eq!(closure.signature.optional_positional[0].name, "y");
+        assert!(matches!(
+            closure.signature.optional_positional[0].default_value,
+            Some(Value::Int { val: 1, .. })
+        ));
+        assert_eq!(closure.pipelines.len(), 1);
+    }
+
+    for source in ["{ || 1 }", "{ | | 1 }", "{ |x, y: string = 'ok'| $x }"] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression for `{source}`");
+        };
+        assert_eq!(working_set.get_block(block_id).pipelines.len(), 1);
+    }
+}
+
+#[test]
+fn oneof_nested_unclosed_and_erroneous_braces_do_not_blow_up() {
+    // Use an 8 MiB stack so 50-level nested parsing does not overflow the 1 MiB default
+    // thread stack in Windows debug builds.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let mut engine_state = EngineState::new();
+            {
+                let mut ws = StateWorkingSet::new(&engine_state);
+                ws.add_decl(Box::new(IfMocked));
+                ws.add_decl(Box::new(MatchMocked));
+                ws.add_decl(Box::new(TryMocked));
+                engine_state.merge_delta(ws.render()).unwrap();
+            }
+
+            // Issue #16535 reproducer: 25 nested `if ... else {` lines with 24 closing `}` (missing one `}`).
+            {
+                let source = format!(
+                    "{}\n  }}\n{}",
+                    "if true {1} else {\n".repeat(25),
+                    "}".repeat(23)
+                );
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let _ = parse(&mut ws, None, source.as_bytes(), false);
+                assert!(
+                    ws.num_blocks() <= 2 * 25 + 10,
+                    "expected linear block count for #16535 repro, got {}",
+                    ws.num_blocks()
+                );
+                assert!(
+                    ws.parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+                    "expected unclosed `}}` error, got {:?}",
+                    ws.parse_errors
+                );
+            }
+
+            // Nested unclosed `if ... else {` at depths 20 and 50.
+            for depth in [20, 50] {
+                let source = "if true {1} else {\n".repeat(depth);
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let _ = parse(&mut ws, None, source.as_bytes(), false);
+                assert!(
+                    ws.num_blocks() <= 2 * depth + 10,
+                    "if/else unclosed depth {depth}: expected linear blocks, got {}",
+                    ws.num_blocks()
+                );
+                assert!(
+                    ws.parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+                    "expected unclosed `}}` error, got {:?}",
+                    ws.parse_errors
+                );
+            }
+
+            // Nested CLOSED `if ... else { ... }` with a leaf syntax error also used to blow up O(2^n).
+            {
+                let depth = 50;
+                let source = format!(
+                    "{}\n1 +\n{}",
+                    "if true {1} else {\n".repeat(depth),
+                    "}".repeat(depth)
+                );
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let _ = parse(&mut ws, None, source.as_bytes(), false);
+                assert!(
+                    ws.num_blocks() <= 2 * depth + 10,
+                    "closed if/else with inner error: expected linear blocks, got {}",
+                    ws.num_blocks()
+                );
+                assert!(
+                    ws.parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::IncompleteMathExpression(..))),
+                    "expected IncompleteMathExpression error, got {:?}",
+                    ws.parse_errors
+                );
+            }
+
+            // Nested unclosed `match 1 { _ => {` at depths 20 and 50.
+            for depth in [20, 50] {
+                let source = "match 1 { _ => {\n".repeat(depth);
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let _ = parse(&mut ws, None, source.as_bytes(), false);
+                assert!(
+                    ws.num_blocks() <= depth + 10,
+                    "match unclosed depth {depth}: expected linear blocks, got {}",
+                    ws.num_blocks()
+                );
+                assert!(
+                    ws.parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+                    "expected unclosed `}}` error, got {:?}",
+                    ws.parse_errors
+                );
+            }
+
+            // Nested unclosed `try {1} catch {`, `try {1} finally {`, and `try {1} catch { |e|`.
+            for (label, prefix) in [
+                ("try/catch", "try {1} catch {\n"),
+                ("try/finally", "try {1} finally {\n"),
+                ("try/catch params", "try {1} catch { |e|\n"),
+            ] {
+                let depth = 50;
+                let source = prefix.repeat(depth);
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let _ = parse(&mut ws, None, source.as_bytes(), false);
+                assert!(
+                    ws.num_blocks() <= 2 * depth + 10,
+                    "{label} depth {depth}: expected linear blocks, got {}",
+                    ws.num_blocks()
+                );
+                assert!(
+                    ws.parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+                    "{label}: expected unclosed `}}` error, got {:?}",
+                    ws.parse_errors
+                );
+            }
+
+            // Nested unclosed record-in-OneOf (`RecordOrCellPath`) paths.
+            for (label, source, max_blocks) in [
+                (
+                    "if/else nested record",
+                    "if true {1} else { a: {\n".repeat(50),
+                    2 * 50 + 10,
+                ),
+                (
+                    "match nested record",
+                    "match 1 { _ => { a: {\n".repeat(50),
+                    50 + 10,
+                ),
+                (
+                    "match record wrapping nested unclosed else",
+                    format!(
+                        "match 1 {{ 1 => {{ a: ({}",
+                        "if true {1} else {\n".repeat(50)
+                    ),
+                    2 * 50 + 10,
+                ),
+            ] {
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let _ = parse(&mut ws, None, source.as_bytes(), false);
+                assert!(
+                    ws.num_blocks() <= max_blocks,
+                    "{label}: expected <= {max_blocks} blocks, got {}",
+                    ws.num_blocks()
+                );
+                assert!(
+                    ws.parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+                    "{label}: expected unclosed `}}` error, got {:?}",
+                    ws.parse_errors
+                );
+            }
+        })
+        .expect("failed to spawn parser test thread")
+        .join()
+        .expect("parser test thread panicked");
+}
+
+#[test]
+fn oneof_preserves_valid_brace_syntax_and_diagnostics() {
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(IfMocked));
+        ws.add_decl(Box::new(MatchMocked));
+        ws.add_decl(Box::new(TryMocked));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    // Valid `else if`, normal `else { ... }`, nested `else { ... }`, `try/catch/finally`.
+    for source in [
+        "if true { 1 } else if false { 2 } else { 3 }",
+        "if true { 1 } else { 2 }",
+        "if true { 1 } else { if false { 2 } else { 3 } }",
+        "if true { 1 } else {\n  # comment\n  2\n}",
+        "try { 1 } catch { 2 }",
+        "try { 1 } catch { |e| $e }",
+        "try { 1 } finally { 3 }",
+        "try { 1 } catch { |e| $e } finally { 3 }",
+    ] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let _ = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            ws.parse_errors
+        );
+    }
+
+    // Valid records in `match` arms (`OneOf([Block, Expression])`): bare key, quoted key,
+    // leading whitespace/comment, and empty-record cell path `{}.a`.
+    for source in [
+        "match 1 { 1 => { a: 1 }, _ => { b: 2 } }",
+        r#"match 1 { 1 => { "a": 1 }, _ => { 'b': 2 } }"#,
+        "match 1 { 1 => {\n  # comment\n  a: 1\n} }",
+        "match 1 { 1 => {}.a }",
+    ] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected match call for `{source}`");
+        };
+        let Some(Argument::Positional(match_arg)) = call.arguments.get(1) else {
+            panic!("expected match block argument for `{source}`");
+        };
+        let Expr::MatchBlock(arms) = &match_arg.expr else {
+            panic!("expected MatchBlock for `{source}`");
+        };
+        for arm in arms {
+            let Expr::FullCellPath(fcp) = &arm.body.expr else {
+                panic!(
+                    "expected record/cell-path arm in `{source}`, got {:?}",
+                    arm.body.expr
+                );
+            };
+            assert!(
+                matches!(fcp.head.expr, Expr::Record(_)),
+                "expected Expr::Record head in `{source}`, got {:?}",
+                fcp.head.expr
+            );
+        }
+    }
+
+    // Valid closures in `match` arms and `else` (`{ |x| ... }` and `{ || ... }`).
+    for source in [
+        "match 1 { 1 => { |x| $x + 1 }, 2 => { || 1 } }",
+        "if true { 1 } else { |x| $x + 1 }",
+        "if true { 1 } else { || 1 }",
+    ] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected call for `{source}`");
+        };
+        if source.starts_with("match") {
+            let Some(Argument::Positional(match_arg)) = call.arguments.get(1) else {
+                panic!("expected match block");
+            };
+            let Expr::MatchBlock(arms) = &match_arg.expr else {
+                panic!("expected MatchBlock");
+            };
+            for arm in arms {
+                assert!(
+                    matches!(arm.body.expr, Expr::Closure(_)),
+                    "expected closure arm in `{source}`, got {:?}",
+                    arm.body.expr
+                );
+            }
+        } else {
+            let Some(Argument::Positional(else_arg)) = call.arguments.get(2) else {
+                panic!("expected else arg");
+            };
+            let Expr::Keyword(kw) = &else_arg.expr else {
+                panic!("expected else keyword");
+            };
+            assert!(
+                matches!(kw.expr.expr, Expr::Closure(_)),
+                "expected closure in `{source}`, got {:?}",
+                kw.expr.expr
+            );
+        }
+    }
+
+    // Empty `{}` in `match` arm and spread record `{ ...$r }` in `oneof<any, closure>`.
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, b"match 1 { 1 => {} }", false);
+        assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+        let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected match call");
+        };
+        let Some(Argument::Positional(Expression {
+            expr: Expr::MatchBlock(arms),
+            ..
+        })) = call.arguments.get(1)
+        else {
+            panic!("expected MatchBlock");
+        };
+        assert!(matches!(arms[0].body.expr, Expr::Block(_)));
+    }
+    {
+        #[derive(Clone)]
+        struct OneOfAnyClosureMocked;
+
+        impl Command for OneOfAnyClosureMocked {
+            fn name(&self) -> &str {
+                "take-rec"
+            }
+
+            fn description(&self) -> &str {
+                "Mock command taking oneof<any, closure>."
+            }
+
+            fn signature(&self) -> Signature {
+                Signature::build("take-rec").required(
+                    "arg",
+                    SyntaxShape::OneOf(vec![SyntaxShape::Any, SyntaxShape::Closure(None)]),
+                    "Record or closure argument.",
+                )
+            }
+
+            fn run(
+                &self,
+                _engine_state: &EngineState,
+                _stack: &mut Stack,
+                _call: &nu_protocol::engine::Call,
+                _input: nu_protocol::PipelineData,
+            ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+                todo!()
+            }
+        }
+
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(OneOfAnyClosureMocked));
+        let block = parse(&mut ws, None, b"take-rec { ...{ a: 1 } }", false);
+        assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+        let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected take-rec call");
+        };
+        let Some(Argument::Positional(arg)) = call.arguments.first() else {
+            panic!("expected positional argument");
+        };
+        assert!(
+            matches!(arg.expr, Expr::Record(_)),
+            "expected spread record to parse as Expr::Record, got {:?}",
+            arg.expr
+        );
+    }
+
+    // Unclosed record in `match` and `if/else` keeps accurate `Unclosed("}")` diagnostic and record AST.
+    for source in ["match 1 { 1 => { a: 1", "if true { 1 } else { a: 1"] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+            "expected unclosed `}}` error for `{source}`, got {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected call for `{source}`");
+        };
+        let body_expr = if source.starts_with("match") {
+            let Some(Argument::Positional(Expression {
+                expr: Expr::MatchBlock(arms),
+                ..
+            })) = call.arguments.get(1)
+            else {
+                panic!("expected MatchBlock for `{source}`");
+            };
+            &arms[0].body.expr
+        } else {
+            let Some(Argument::Positional(Expression {
+                expr: Expr::Keyword(kw),
+                ..
+            })) = call.arguments.get(2)
+            else {
+                panic!("expected else Keyword for `{source}`");
+            };
+            &kw.expr.expr
+        };
+        let Expr::FullCellPath(fcp) = body_expr else {
+            panic!("expected record cell path for `{source}`, got {body_expr:?}");
+        };
+        assert!(matches!(fcp.head.expr, Expr::Record(_)));
+    }
+}
+
+#[test]
+fn oneof_else_and_match_bodies_type_check_pipeline_input() {
+    #[derive(Clone)]
+    struct LetPipelineMocked;
+
+    impl Command for LetPipelineMocked {
+        fn name(&self) -> &str {
+            "let"
+        }
+
+        fn description(&self) -> &str {
+            "Mock let command supporting pipeline destructuring."
+        }
+
+        fn signature(&self) -> Signature {
+            Signature::build("let")
+                .input_output_types(vec![(Type::Any, Type::Any)])
+                .required("var_name", SyntaxShape::VarWithOptType, "Variable name.")
+                .optional(
+                    "initial_value",
+                    SyntaxShape::Keyword(b"=".to_vec(), Box::new(SyntaxShape::MathExpression)),
+                    "Equals sign followed by value.",
+                )
+        }
+
+        fn command_type(&self) -> nu_protocol::engine::CommandType {
+            nu_protocol::engine::CommandType::Keyword
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &nu_protocol::engine::Call,
+            _input: nu_protocol::PipelineData,
+        ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+            todo!()
+        }
+    }
+
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(IfMocked));
+        ws.add_decl(Box::new(MatchMocked));
+        ws.add_decl(Box::new(LetPipelineMocked));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    // `else` body type-checks against `$in` instead of falling back to `Expr::Closure`.
+    {
+        let source = "\"a\" | if false { 1 } else { $in + 1 }";
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::OperatorIncompatibleTypes { .. })),
+            "expected OperatorIncompatibleTypes for `{source}`, got {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[1].expr.expr else {
+            panic!("expected if call");
+        };
+        let Some(Argument::Positional(Expression {
+            expr: Expr::Keyword(kw),
+            ..
+        })) = call.arguments.get(2)
+        else {
+            panic!("expected else keyword argument");
+        };
+        assert!(
+            matches!(kw.expr.expr, Expr::Block(_)),
+            "expected else body to remain Expr::Block, got {:?}",
+            kw.expr.expr
+        );
+    }
+
+    // `match` arm body type-checks against `$in` instead of falling back to `Expr::Closure`.
+    {
+        let source = "\"a\" | match 1 { _ => { $in + 1 } }";
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::OperatorIncompatibleTypes { .. })),
+            "expected OperatorIncompatibleTypes for `{source}`, got {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[1].expr.expr else {
+            panic!("expected match call");
+        };
+        let Some(Argument::Positional(Expression {
+            expr: Expr::MatchBlock(arms),
+            ..
+        })) = call.arguments.get(1)
+        else {
+            panic!("expected MatchBlock argument");
+        };
+        assert!(
+            matches!(arms[0].body.expr, Expr::Block(_)),
+            "expected match arm body to remain Expr::Block, got {:?}",
+            arms[0].body.expr
+        );
+    }
+
+    // Pipeline destructuring inside an `else` body reports a type mismatch instead of becoming a closure.
+    {
+        let source = "1 | if false { 2 } else { let {a: $x}; 5 }";
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::TypeMismatch(..))),
+            "expected TypeMismatch for `{source}`, got {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[1].expr.expr else {
+            panic!("expected if call");
+        };
+        let Some(Argument::Positional(Expression {
+            expr: Expr::Keyword(kw),
+            ..
+        })) = call.arguments.get(2)
+        else {
+            panic!("expected else keyword argument");
+        };
+        assert!(
+            matches!(kw.expr.expr, Expr::Block(_)),
+            "expected else body to remain Expr::Block, got {:?}",
+            kw.expr.expr
+        );
+    }
+}
+
+#[test]
+fn block_captures_have_no_duplicate_vars() {
+    use std::collections::HashSet;
+    use std::fmt::Write;
+
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(Let));
+        ws.add_decl(Box::new(Def));
+        ws.add_decl(Box::new(IfMocked));
+        ws.add_decl(Box::new(Where));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    let assert_no_duplicate_captures = |label: &str, source: &str, expected_max: usize| {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let top_block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "{label}: unexpected parse errors: {:?}",
+            ws.parse_errors
+        );
+
+        let mut max_captures = 0;
+        for (idx, block) in std::iter::once(&top_block)
+            .chain(ws.delta.blocks.iter())
+            .enumerate()
+        {
+            max_captures = max_captures.max(block.captures.len());
+            let mut seen = HashSet::new();
+            for (var_id, _) in &block.captures {
+                assert!(
+                    seen.insert(*var_id),
+                    "{label}: block {idx} has duplicate capture {var_id:?} in {:?}",
+                    block.captures
+                );
+            }
+        }
+        assert_eq!(
+            max_captures, expected_max,
+            "{label}: unexpected max capture count"
+        );
+    };
+
+    assert_no_duplicate_captures("closure literal", "let x = 1\n{|| $x + $x }", 1);
+
+    assert_no_duplicate_captures(
+        "nested blocks",
+        "let x = 1\n{|| if true { $x + $x } else { $x + $x } }",
+        1,
+    );
+
+    assert_no_duplicate_captures(
+        "row condition",
+        "let x = 1\n[{a: 1}] | where a > $x and a < $x",
+        1,
+    );
+
+    assert_no_duplicate_captures(
+        "recursive def",
+        "let x = 1\ndef f [] { if true { $x } else { f } }",
+        1,
+    );
+
+    // Call chain where each def calls the previous one twice (issue #19891).
+    let mut call_chain = String::from("let x = 1\nlet outer = {||\n  def f0 [] { $x }\n");
+    for level in 1..=16 {
+        writeln!(
+            call_chain,
+            "  def f{level} [] {{ (f{}) + (f{}) }}",
+            level - 1,
+            level - 1
+        )
+        .unwrap();
+    }
+    call_chain.push_str("  $x\n}\n");
+    assert_no_duplicate_captures("call chain", &call_chain, 1);
+
+    // Exceed the linear-scan threshold (32) to exercise the hash-set path.
+    let mut many_vars = String::new();
+    for i in 0..40 {
+        writeln!(many_vars, "let v{i} = {i}").unwrap();
+    }
+    many_vars.push_str("{|| [");
+    for i in 0..40 {
+        write!(many_vars, "$v{i} ").unwrap();
+    }
+    for i in 0..40 {
+        write!(many_vars, "$v{i} ").unwrap();
+    }
+    many_vars.push_str("] }\n");
+    assert_no_duplicate_captures("many captured vars", &many_vars, 40);
+}
+
+#[test]
+fn block_captures_keep_first_span_and_order() {
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(Let));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    let source = "let a = 1\nlet b = 2\n{|| $a + $b + $a + $b }";
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let top_block = parse(&mut ws, None, source.as_bytes(), false);
+    assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+
+    let Expr::Closure(block_id) = top_block.pipelines[2].elements[0].expr.expr else {
+        panic!("expected closure expression");
+    };
+    let closure_block = ws.get_block(block_id);
+    let file_start = top_block.span.unwrap().start;
+    let first_a = source.find("$a").unwrap();
+    let first_b = source.find("$b").unwrap();
+
+    assert_eq!(closure_block.captures.len(), 2);
+    assert_ne!(closure_block.captures[0].0, closure_block.captures[1].0);
+    assert_eq!(
+        closure_block.captures[0].1,
+        Span::new(file_start + first_a, file_start + first_a + 2)
+    );
+    assert_eq!(
+        closure_block.captures[1].1,
+        Span::new(file_start + first_b, file_start + first_b + 2)
+    );
+}
+
+#[rstest]
+#[case::newline(b"if 1 { }\nelse { 2 }")]
+#[case::semicolon(b"if 1 { }; else { 2 }")]
+#[case::newline_else_if(b"if 1 { }\nelse if 2 { }")]
+fn else_on_a_new_line_is_a_parse_error(#[case] source: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    let _ = parse(&mut working_set, None, source, false);
+
+    let Some(err) = working_set
+        .parse_errors
+        .iter()
+        .find(|err| matches!(err, ParseError::ElseOnNewLine(_)))
+    else {
+        panic!(
+            "expected an else-on-new-line error for {:?}, got {:?}",
+            String::from_utf8_lossy(source),
+            working_set.parse_errors
+        );
+    };
+    let ParseError::ElseOnNewLine(span) = err else {
+        unreachable!()
+    };
+    assert_eq!(working_set.get_span_contents(*span), b"else");
+}
+
+#[test]
+fn caret_else_is_an_external_call() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, b"^else foo", false);
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn else_on_a_new_line_inside_parentheses_is_not_an_error() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    let _ = parse(
+        &mut working_set,
+        None,
+        b"(if 1 { 1 }\nelse if 2 { 2 }\nelse { 3 })",
+        false,
+    );
+
+    assert!(
+        !working_set
+            .parse_errors
+            .iter()
+            .any(|err| matches!(err, ParseError::ElseOnNewLine(_))),
+        "unexpected else-on-new-line error: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::required("def f [p]{ }", 9)]
+#[case::typed("def f [p: int]{ }", 14)]
+#[case::empty("def f []{ }", 8)]
+#[case::paren("def f (p){ }", 9)]
+#[case::list_in_body("def f [p]{ [1] }", 9)]
+#[case::raw_string_in_interpolation(r#"def f [p]{ $"(r#'x'#)" }"#, 9)]
+fn def_signature_missing_space_before_block(#[case] source: &str, #[case] block_start: usize) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        matches!(
+            working_set.parse_errors.first(),
+            Some(ParseError::MissingSpaceBeforeBlock(span))
+                if *span == Span::new(block_start, block_start + 1)
+        ),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    assert!(
+        !working_set.parse_errors.iter().any(|error| matches!(
+            error,
+            ParseError::Unclosed(..) | ParseError::UnknownType(..) | ParseError::Expected(..)
+        )),
+        "signature should still parse cleanly for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::parameter(
+    b"def foo [bar-bar: string] { }",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::optional_parameter(
+    b"def foo [bar-bar?] { }",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::rest_parameter(
+    b"def foo [...bar-bar] { }",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::let_binding(
+    b"let bar-bar = 1",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::pattern(
+    b"let [$bar-bar] = [1]",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::empty(
+    b"def foo [...] { }",
+    "expected a non-empty variable name",
+    "add a name, such as `x` or `my_var`"
+)]
+#[case::long_flag(
+    b"def foo [--dry.run] { }",
+    "`.` is not allowed in a flag name",
+    "a flag name cannot contain any of these characters: `. [ ( { + * ^ % / = ! < > & |`"
+)]
+#[case::short_flag(
+    b"def foo [-.] { }",
+    "`.` is not allowed in a flag name",
+    "a flag name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::empty_flag(
+    b"def foo [--(-f)] { }",
+    "expected a non-empty flag name",
+    "add a name, such as `--verbose`"
+)]
+fn invalid_name_error_label_and_help(
+    #[case] source: &[u8],
+    #[case] label: &str,
+    #[case] help: &str,
+) {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(Let));
+    let _ = engine_state.merge_delta(working_set.render());
+    let mut working_set = StateWorkingSet::new(&engine_state);
+
+    let _ = parse(&mut working_set, None, source, false);
+
+    let Some(ParseError::InvalidVariableName(_, actual_label, actual_help)) =
+        working_set.parse_errors.first()
+    else {
+        panic!("got {:?}", working_set.parse_errors);
+    };
+    assert_eq!(actual_label, label);
+    assert_eq!(actual_help, help);
+}
+
+#[rstest::rstest]
+#[case::let_binding("(let x = 10\n$x)", "after the value of `let`")]
+#[case::mut_binding("(\n mut x = 10\n $x\n)", "after the value of `mut`")]
+#[case::const_binding("(const x = 10\n$x)", "after the value of `const`")]
+#[case::if_else_after_binding(
+    "(let x = 10\nif true { 1 }\nelse { 2 })",
+    "after the value of `let`"
+)]
+#[case::else_on_new_line("(let x = if false { 1 }\nelse { 2 }; $x)", "ElseOnNewLine")]
+#[case::unknown_variable("(let x = $nope\n$x)", "VariableNotFound")]
+fn first_error_of_binding_in_subexpression(#[case] source: &str, #[case] expected: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Let));
+    working_set.add_decl(Box::new(Mut));
+    working_set.add_decl(Box::new(Const));
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    let first = format!("{:?}", working_set.parse_errors.first());
+    assert!(
+        first.contains(expected),
+        "expected the first error to contain {expected}, got {first}"
+    );
+}
+
+#[rstest::rstest]
+#[case::plain(r#"$"a)""#)]
+#[case::after_subexpression(r#"$"(1 + 1))""#)]
+#[case::after_escaped_backslash(r#"$"a\\)""#)]
+#[case::extra_after_escaped_pair(r#"$"\(a))""#)]
+#[case::env_shorthand(r#"FOO=$"a)" nu"#)]
+#[case::env_shorthand_alone(r#"FOO=$"a)""#)]
+fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    let Some(ParseError::LabeledErrorWithHelp { error, help, .. }) =
+        working_set.parse_errors.first()
+    else {
+        panic!(
+            "expected an unescaped `)` error, got {:?}",
+            working_set.parse_errors
+        );
+    };
+    assert!(error.contains("Unescaped `)`"), "unexpected error: {error}");
+    assert!(help.contains("\\)"), "expected an escape hint, got: {help}");
+}
+
+#[rstest::rstest]
+#[case::escaped(r#"$"a\)""#)]
+#[case::single_quoted("$'a)'")]
+fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        working_set.parse_errors
+    );
 }

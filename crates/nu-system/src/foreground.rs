@@ -1,4 +1,6 @@
-use std::sync::{Arc, atomic::AtomicU32};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::{Condvar, Mutex};
 
 use std::io;
 
@@ -7,10 +9,73 @@ use std::process::{Child, Command};
 use crate::ExitStatus;
 
 #[cfg(unix)]
-use std::{io::IsTerminal, sync::atomic::Ordering};
+use std::io::IsTerminal;
 
 #[cfg(unix)]
 pub use child_pgroup::stdin_fd;
+
+/// Tracks the active foreground process group for a pipeline.
+///
+/// Holds the group ID and the count of live [`ForegroundChild`] and [`ForegroundGuard`]
+/// handles in that group. Dropping the last handle gives the terminal back to the shell
+/// and wakes anyone waiting in [`ForegroundState::wait`].
+#[derive(Debug, Default)]
+pub struct ForegroundState {
+    #[cfg(unix)]
+    inner: Mutex<ForegroundInner>,
+    #[cfg(unix)]
+    idle: Condvar,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Default)]
+struct ForegroundInner {
+    pgrp: u32,
+    count: u32,
+}
+
+impl ForegroundState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Active foreground process group ID, or `0` when idle.
+    pub fn pgrp(&self) -> u32 {
+        #[cfg(unix)]
+        {
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).pgrp
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    /// Wait until all foreground processes and guards in this group exit (or freeze) and
+    /// hand the terminal back to the shell.
+    pub fn wait(&self) {
+        #[cfg(unix)]
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            while inner.count > 0 {
+                inner = self.idle.wait(inner).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn release(&self, reset_terminal: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.count = inner.count.saturating_sub(1);
+        if inner.count == 0 {
+            inner.pgrp = 0;
+            if reset_terminal {
+                child_pgroup::reset();
+            }
+            self.idle.notify_all();
+        }
+    }
+}
 
 /// Detach `command` from the parent's controlling terminal/console.
 ///
@@ -57,7 +122,7 @@ use nix::{sys::signal, sys::wait, unistd::Pid};
 pub struct ForegroundChild {
     inner: Child,
     #[cfg(unix)]
-    pipeline_state: Option<Arc<(AtomicU32, AtomicU32)>>,
+    pipeline_state: Option<Arc<ForegroundState>>,
 
     // this is unix-only since we don't have to deal with process groups in windows
     #[cfg(unix)]
@@ -101,25 +166,31 @@ impl ForegroundChild {
         mut command: Command,
         interactive: bool,
         background: bool,
-        pipeline_state: &Arc<(AtomicU32, AtomicU32)>,
+        pipeline_state: &Arc<ForegroundState>,
     ) -> io::Result<Self> {
         let interactive = interactive && io::stdin().is_terminal();
+        settle_before_fork();
 
         let uses_dedicated_process_group = interactive || background;
 
         if uses_dedicated_process_group {
-            let (pgrp, pcnt) = pipeline_state.as_ref();
-            let existing_pgrp = pgrp.load(Ordering::SeqCst);
+            let existing_pgrp = pipeline_state.pgrp();
             child_pgroup::prepare_command(&mut command, existing_pgrp, background);
             command
                 .spawn()
                 .map(|child| {
                     child_pgroup::set(&child, existing_pgrp, background);
 
-                    let _ = pcnt.fetch_add(1, Ordering::SeqCst);
-                    if existing_pgrp == 0 {
-                        pgrp.store(child.id(), Ordering::SeqCst);
+                    let mut inner = pipeline_state
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    inner.count += 1;
+                    if inner.pgrp == 0 {
+                        inner.pgrp = child.id();
                     }
+                    drop(inner);
+
                     Self {
                         inner: child,
                         pipeline_state: Some(pipeline_state.clone()),
@@ -127,7 +198,7 @@ impl ForegroundChild {
                     }
                 })
                 .inspect_err(|_e| {
-                    if interactive {
+                    if interactive && existing_pgrp == 0 {
                         child_pgroup::reset();
                     }
                 })
@@ -211,7 +282,7 @@ impl UnfreezeHandle {
     #[cfg(unix)]
     pub fn unfreeze(
         self,
-        pipeline_state: Option<Arc<(AtomicU32, AtomicU32)>>,
+        pipeline_state: Option<Arc<ForegroundState>>,
     ) -> io::Result<ForegroundWaitStatus> {
         // bring child's process group back into foreground and continue it
 
@@ -249,14 +320,8 @@ impl AsMut<Child> for ForegroundChild {
 #[cfg(unix)]
 impl Drop for ForegroundChild {
     fn drop(&mut self) {
-        if let Some((pgrp, pcnt)) = self.pipeline_state.as_deref()
-            && pcnt.fetch_sub(1, Ordering::SeqCst) == 1
-        {
-            pgrp.store(0, Ordering::SeqCst);
-
-            if self.interactive {
-                child_pgroup::reset()
-            }
+        if let Some(pipeline_state) = self.pipeline_state.as_deref() {
+            pipeline_state.release(self.interactive);
         }
     }
 }
@@ -283,7 +348,7 @@ pub struct ForegroundGuard {
     #[cfg(unix)]
     pgrp: Option<u32>,
     #[cfg(unix)]
-    pipeline_state: Arc<(AtomicU32, AtomicU32)>,
+    pipeline_state: Arc<ForegroundState>,
 }
 
 impl ForegroundGuard {
@@ -291,57 +356,45 @@ impl ForegroundGuard {
     #[cfg(unix)]
     pub fn new(
         pid: u32,
-        pipeline_state: &Arc<(AtomicU32, AtomicU32)>,
+        pipeline_state: &Arc<ForegroundState>,
     ) -> std::io::Result<ForegroundGuard> {
         use nix::unistd::{self, Pid};
 
         let pid_nix = Pid::from_raw(pid as i32);
-        let (pgrp, pcnt) = pipeline_state.as_ref();
+        let mut inner = pipeline_state
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
-        // Might have to retry due to race conditions on the atomics
-        loop {
-            // Try to give control to the child, if there isn't currently a foreground group
-            if pgrp
-                .compare_exchange(0, pid, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                let _ = pcnt.fetch_add(1, Ordering::SeqCst);
+        if inner.pgrp == 0 {
+            inner.pgrp = pid;
+            inner.count += 1;
+            drop(inner);
 
-                // We don't need the child to change process group. Make the guard now so that if there
-                // is an error, it will be cleaned up
-                let guard = ForegroundGuard {
-                    pgrp: None,
-                    pipeline_state: pipeline_state.clone(),
-                };
+            // We don't need the child to change process group. Make the guard now so that if there
+            // is an error, it will be cleaned up
+            let guard = ForegroundGuard {
+                pgrp: None,
+                pipeline_state: pipeline_state.clone(),
+            };
 
-                log::trace!("Giving control of the terminal to the process group, pid={pid}");
+            log::trace!("Giving control of the terminal to the process group, pid={pid}");
 
-                // Set the terminal controlling process group to the child process
-                unistd::tcsetpgrp(unsafe { stdin_fd() }, pid_nix)?;
+            // Set the terminal controlling process group to the child process
+            unistd::tcsetpgrp(unsafe { stdin_fd() }, pid_nix)?;
 
-                return Ok(guard);
-            } else if pcnt
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                    // Avoid a race condition: only increment if count is > 0
-                    if count > 0 { Some(count + 1) } else { None }
-                })
-                .is_ok()
-            {
-                // We successfully added another count to the foreground process group, which means
-                // we only need to tell the child process to join this one
-                let pgrp = pgrp.load(Ordering::SeqCst);
-                log::trace!(
-                    "Will ask the process pid={pid} to join pgrp={pgrp} for control of the \
-                    terminal"
-                );
-                return Ok(ForegroundGuard {
-                    pgrp: Some(pgrp),
-                    pipeline_state: pipeline_state.clone(),
-                });
-            } else {
-                // The state has changed, we'll have to retry
-                continue;
-            }
+            Ok(guard)
+        } else {
+            inner.count += 1;
+            let pgrp = inner.pgrp;
+            log::trace!(
+                "Will ask the process pid={pid} to join pgrp={pgrp} for control of the \
+                terminal"
+            );
+            Ok(ForegroundGuard {
+                pgrp: Some(pgrp),
+                pipeline_state: pipeline_state.clone(),
+            })
         }
     }
 
@@ -349,7 +402,7 @@ impl ForegroundGuard {
     #[cfg(not(unix))]
     pub fn new(
         pid: u32,
-        pipeline_state: &Arc<(AtomicU32, AtomicU32)>,
+        pipeline_state: &Arc<ForegroundState>,
     ) -> std::io::Result<ForegroundGuard> {
         let _ = (pid, pipeline_state);
         Ok(ForegroundGuard {})
@@ -374,12 +427,7 @@ impl ForegroundGuard {
         {
             log::trace!("Leaving the foreground group");
 
-            let (pgrp, pcnt) = self.pipeline_state.as_ref();
-            if pcnt.fetch_sub(1, Ordering::SeqCst) == 1 {
-                // Clean up if we are the last one around
-                pgrp.store(0, Ordering::SeqCst);
-                child_pgroup::reset()
-            }
+            self.pipeline_state.release(true);
         }
     }
 }
@@ -387,6 +435,55 @@ impl ForegroundGuard {
 impl Drop for ForegroundGuard {
     fn drop(&mut self) {
         self.reset_internal();
+    }
+}
+
+/// Have the system libraries ready for a fork that follows. On macOS, the system spawns most
+/// commands without forking, but std forks one that [`child_pgroup`] prepares, and one whose
+/// program is looked up in a `PATH` of its own, such as a script plugin's interpreter. Elsewhere
+/// this does nothing.
+pub fn settle_before_fork() {
+    #[cfg(target_os = "macos")]
+    before_fork::settle();
+}
+
+/// What a fork waits for on macOS.
+///
+/// The child of a fork runs the handlers of the system libraries before anything else, and the
+/// one of `libnotify` reads what the library sets up the first time it is used. A fork that is
+/// made while another thread is setting it up gives the child the half of it, held by a thread
+/// the child does not have: the child is ended there ("os_once_t is corrupt"), and is seen as
+/// a program that a signal killed before it ran. The library is first used by whichever
+/// thread first reads the accounts of the system, the zone of the clock or the preferences
+/// of the log, long after the shell has other threads.
+#[cfg(target_os = "macos")]
+mod before_fork {
+    use std::{
+        ffi::{c_char, c_int},
+        sync::Once,
+    };
+
+    unsafe extern "C" {
+        fn notify_register_check(name: *const c_char, token: *mut c_int) -> u32;
+        fn notify_cancel(token: c_int) -> u32;
+    }
+
+    /// Have `libnotify` set up before the caller forks. Asking the library for anything sets
+    /// it up, and waits for a thread that is doing so: no fork the caller makes afterwards can
+    /// fall within it. A name that starts with `self.` is kept by the library itself, so
+    /// asking for it sets the library up without a round trip to `notifyd`.
+    pub fn settle() {
+        static SETTLED: Once = Once::new();
+        SETTLED.call_once(|| {
+            let mut token = 0;
+            // SAFETY: the name is a C string and the token is written to where it is read from;
+            // a token is cancelled once, and only where one was given.
+            unsafe {
+                if notify_register_check(c"self.nushell.before-fork".as_ptr(), &mut token) == 0 {
+                    notify_cancel(token);
+                }
+            }
+        });
     }
 }
 

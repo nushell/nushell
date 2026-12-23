@@ -1388,11 +1388,14 @@ fn debuggee_receives_converted_path_without_config(
 fn startup_config_reaches_the_debuggee(playground: Playground) -> nu_test_support::Result {
     // The adapter evaluates the user's startup files before serving, so a
     // debugged script sees the same shell the user has: custom commands and
-    // `$env` from config.nu, not a bare engine.
+    // `$env` from config.nu, not a bare engine. An external there writes to
+    // stderr: with no newline after it, its output would otherwise run into
+    // the first DAP header and no reply could be read.
     let config = playground.path().join("config.nu");
     std::fs::write(
         &config,
-        "def dap-config-helper [] { \"helper-ran\" }\n$env.DAP_FROM_CONFIG = \"env-ok\"\n",
+        "^$nu.current-exe -n --no-std-lib -c \"print --no-newline config-external\"\n\
+         def dap-config-helper [] { \"helper-ran\" }\n$env.DAP_FROM_CONFIG = \"env-ok\"\n",
     )?;
 
     let script = playground.path().join("uses_config.nu");
@@ -2017,4 +2020,273 @@ fn a_slow_evaluate_neither_blocks_the_loop_nor_hangs() {
     assert_eq!(resp["success"], false, "{resp}");
     let msg = resp["message"].as_str().unwrap_or("");
     assert!(msg.contains("did not finish within"), "{msg}");
+}
+
+/// `main` is called through a source nu-dap synthesizes, `<entry-call>`, which
+/// no client can open. stopOnEntry stops on the first line of `main`, the
+/// synthetic frame is a label with no source, and stepping out of `main` never
+/// stops in it.
+#[test]
+#[deps(NU)]
+fn stop_on_entry_in_a_main_script_stops_in_main() {
+    let script = example("main_args.nu");
+    let mut d = Dap::spawn();
+    d.start(
+        &script,
+        json!({ "stopOnEntry": true, "args": ["bob", "7"] }),
+        &[],
+    );
+    assert_eq!(d.event("stopped")["body"]["reason"], "entry");
+
+    d.send("stackTrace", json!({ "threadId": 1 }));
+    let frames = d.response("stackTrace")["body"]["stackFrames"].clone();
+    let frames = frames.as_array().unwrap();
+    assert_eq!(frames[0]["name"], "main", "{frames:?}");
+    assert_eq!(frames[0]["line"], 2, "{frames:?}");
+    assert!(
+        frames[0]["source"]["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("main_args.nu")),
+        "{frames:?}"
+    );
+    let entry = frames.last().unwrap();
+    assert!(entry["source"].is_null(), "{entry}");
+    assert_eq!(entry["presentationHint"], "label", "{entry}");
+    assert!(
+        entry["name"].as_str().unwrap().starts_with("main bob 7"),
+        "{entry}"
+    );
+
+    d.send("stepOut", json!({ "threadId": 1 }));
+    d.response("stepOut");
+    assert_eq!(d.stop_or_term()["event"], "terminated");
+}
+
+/// With top-level code before `main`, the synthetic frame must not borrow the
+/// position of the last top-level line that ran.
+#[test]
+#[deps(NU)]
+fn entry_call_frame_has_no_source_after_top_level_code(
+    playground: Playground,
+) -> nu_test_support::Result {
+    playground.file(
+        "top_then_main.nu",
+        "print top\ndef main [name: string] {\n    print $name\n}\n",
+    )?;
+    let script = playground.path().join("top_then_main.nu");
+
+    let mut d = Dap::spawn();
+    d.start(&script.to_string_lossy(), json!({ "args": ["bob"] }), &[3]);
+    assert_eq!(d.event("stopped")["body"]["reason"], "breakpoint");
+
+    d.send("stackTrace", json!({ "threadId": 1 }));
+    let frames = d.response("stackTrace")["body"]["stackFrames"].clone();
+    let frames = frames.as_array().unwrap();
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert_eq!(frames[0]["line"], 3, "{frames:?}");
+    assert!(frames[1]["source"].is_null(), "{frames:?}");
+    assert_eq!(frames[1]["presentationHint"], "label", "{frames:?}");
+    assert_eq!(frames[1]["name"], "main bob", "{frames:?}");
+    Ok(())
+}
+
+/// Run Without Debugging: no stop on entry, at a breakpoint or on an error,
+/// even with the exception filter on, and the output still arrives.
+#[test]
+#[deps(NU)]
+fn no_debug_runs_straight_through(playground: Playground) -> nu_test_support::Result {
+    playground.file(
+        "no_debug.nu",
+        "print start\ntry { error make { msg: caught } }\nprint end\n",
+    )?;
+    let script = playground.path().join("no_debug.nu");
+    let script = script.to_string_lossy();
+
+    let mut d = Dap::spawn();
+    d.initialize();
+    d.send(
+        "launch",
+        json!({ "program": script, "noDebug": true, "stopOnEntry": true }),
+    );
+    d.response("launch");
+    d.send(
+        "setBreakpoints",
+        json!({ "source": { "path": script }, "breakpoints": [{ "line": 3 }] }),
+    );
+    d.response("setBreakpoints");
+    d.send("setExceptionBreakpoints", json!({ "filters": ["error"] }));
+    d.response("setExceptionBreakpoints");
+    d.send("configurationDone", json!({}));
+    d.response("configurationDone");
+
+    let mut out = String::new();
+    loop {
+        let ev = d
+            .recv_until(|m| {
+                m["type"] == "event"
+                    && (m["event"] == "output"
+                        || m["event"] == "stopped"
+                        || m["event"] == "terminated")
+            })
+            .expect("output, stopped or terminated");
+        assert_ne!(ev["event"], "stopped", "noDebug run stopped: {ev}");
+        if ev["event"] == "terminated" {
+            break;
+        }
+        out.push_str(ev["body"]["output"].as_str().unwrap_or(""));
+    }
+    assert!(out.contains("start") && out.contains("end"), "{out}");
+    Ok(())
+}
+
+/// Stop still stops a run without the debugger: nothing reads the terminate
+/// request at an instruction, so it raises the run's interrupt signal itself.
+#[test]
+#[deps(NU)]
+fn no_debug_run_stops_on_terminate() {
+    let script = example("long_loop.nu");
+    let mut d = Dap::spawn();
+    d.start(&script, json!({ "noDebug": true }), &[]);
+    d.recv_until(|m| {
+        m["event"] == "output"
+            && m["body"]["output"]
+                .as_str()
+                .is_some_and(|out| out.contains("tick 1"))
+    })
+    .expect("first tick");
+
+    d.send("terminate", json!({}));
+    d.response("terminate");
+    let out = d.output_until_terminated();
+    assert!(!out.contains("done"), "ran to the end: {out}");
+}
+
+/// `restart` carries the re-resolved launch configuration, so an edit to
+/// launch.json applies. A later restart without one keeps the new arguments,
+/// and a configuration that can't be used leaves the run alone.
+#[test]
+#[deps(NU)]
+fn restart_uses_the_launch_arguments_it_carries() {
+    let script = example("main_args.nu");
+    let mut d = Dap::spawn();
+    d.start(&script, json!({ "args": ["bob", "1"] }), &[2]);
+    assert_eq!(d.event("stopped")["body"]["reason"], "breakpoint");
+
+    d.send(
+        "restart",
+        json!({ "arguments": { "args": ["no-program"] } }),
+    );
+    assert_eq!(d.response("restart")["success"], false);
+
+    d.send(
+        "restart",
+        json!({ "arguments": { "program": script, "args": ["carol", "2"] } }),
+    );
+    assert_eq!(d.response("restart")["success"], true);
+    assert_eq!(d.event("stopped")["body"]["reason"], "breakpoint");
+    assert_eq!(
+        d.locals().get("name").map(String::as_str),
+        Some("\"carol\"")
+    );
+
+    d.send("restart", json!({}));
+    d.response("restart");
+    assert_eq!(d.event("stopped")["body"]["reason"], "breakpoint");
+    d.send(
+        "setBreakpoints",
+        json!({ "source": { "path": script }, "breakpoints": [] }),
+    );
+    d.response("setBreakpoints");
+    d.cont();
+    let out = d.output_until_terminated();
+    assert!(out.contains("carol:2") && !out.contains("bob"), "{out}");
+}
+
+/// An empty `cwd` is no cwd: the run starts in the script's directory.
+#[test]
+#[deps(NU)]
+fn empty_cwd_means_the_script_directory(playground: Playground) -> nu_test_support::Result {
+    playground.file("pwd.nu", "print $env.PWD\n")?;
+    let script = playground.path().join("pwd.nu");
+
+    let mut d = Dap::spawn();
+    d.start(&script.to_string_lossy(), json!({ "cwd": "" }), &[]);
+    let out = d.output_until_terminated();
+    let dir_name = playground.path().file_name().unwrap().to_string_lossy();
+    assert!(out.trim().ends_with(&*dir_name), "PWD: {out:?}");
+    Ok(())
+}
+
+/// Each time-travel stop answers its request first, then sends the IR panel
+/// that stop's position, then `stopped`, the order of a live stop.
+#[test]
+#[deps(NU)]
+fn time_travel_stops_answer_first_then_send_their_ir() {
+    let demo = example("demo.nu");
+    let mut d = Dap::spawn();
+    d.start(&demo, json!({}), &[17]);
+    let live = d.event("nuDapIr");
+    d.event("stopped");
+    d.pending.clear();
+
+    let mut positions = vec![live["body"]["instructionIndex"].clone()];
+    for command in ["stepBack", "reverseContinue", "next"] {
+        d.send(command, json!({ "threadId": 1 }));
+        let mut order = Vec::new();
+        loop {
+            let m = d.read_one().expect("a message");
+            if m["type"] == "response" {
+                order.push(format!("response {}", m["command"]));
+            } else if m["event"] == "nuDapIr" {
+                order.push("nuDapIr".to_string());
+                positions.push(m["body"]["instructionIndex"].clone());
+            } else if m["event"] == "stopped" {
+                order.push("stopped".to_string());
+                break;
+            }
+        }
+        assert_eq!(
+            order,
+            [
+                format!("response \"{command}\""),
+                "nuDapIr".into(),
+                "stopped".into()
+            ],
+            "{command}"
+        );
+    }
+    // The panel moved with the stops instead of keeping the live position.
+    assert!(
+        positions.iter().any(|p| *p != positions[0]),
+        "{positions:?}"
+    );
+}
+
+/// Cancelling an `input` prompt is Ctrl+C at a terminal prompt: `input` raises
+/// an error the script can catch, instead of returning nothing.
+#[test]
+#[deps(NU)]
+fn cancelling_an_input_prompt_interrupts_it(playground: Playground) -> nu_test_support::Result {
+    playground.file(
+        "cancel.nu",
+        "try { input \"name?\"; print answered } catch { print cancelled }\n",
+    )?;
+    let script = playground.path().join("cancel.nu");
+
+    let mut d = Dap::spawn();
+    d.start(&script.to_string_lossy(), json!({}), &[]);
+    let ui = d.event("nuDapUi");
+    d.send(
+        "nuDapUiReply",
+        json!({ "id": ui["body"]["id"].clone(), "cancelled": true }),
+    );
+    // The exception filter is on by default, so the error pauses first.
+    assert_eq!(d.event("stopped")["body"]["reason"], "exception");
+    d.cont();
+    let out = d.output_until_terminated();
+    assert!(
+        out.contains("cancelled") && !out.contains("answered"),
+        "{out}"
+    );
+    Ok(())
 }

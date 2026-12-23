@@ -13,6 +13,7 @@ impl Command for BytesReverse {
         Signature::build("bytes reverse")
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
+                (Type::list(Type::Binary), Type::list(Type::Binary)),
                 (Type::table(), Type::table()),
                 (Type::record(), Type::record()),
             ])

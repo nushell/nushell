@@ -1,6 +1,10 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, command_prelude::*};
-use nu_protocol::{Signals, engine::Closure, shell_error::generic::GenericError};
+use nu_protocol::{
+    Signals,
+    engine::{Closure, RunningJob},
+    shell_error::generic::GenericError,
+};
 use rayon::prelude::*;
 use std::{
     collections::HashMap,
@@ -256,9 +260,11 @@ impl Command for ParEach {
                             }))
                         } else {
                             let par_iter = vals.into_owned().into_par_iter();
+                            let running = engine_state.routed_running_job();
                             Ok(stream_parallel_values(
                                 closure_eval,
                                 pool,
+                                running,
                                 span,
                                 signals.clone(),
                                 par_iter,
@@ -279,9 +285,11 @@ impl Command for ParEach {
                             }))
                         } else {
                             let par_iter = val.into_range_iter(span, signals.clone()).par_bridge();
+                            let running = engine_state.routed_running_job();
                             Ok(stream_parallel_values(
                                 closure_eval,
                                 pool,
+                                running,
                                 span,
                                 signals.clone(),
                                 par_iter,
@@ -303,9 +311,11 @@ impl Command for ParEach {
                     }))
                 } else {
                     let par_iter = stream.into_iter().par_bridge();
+                    let running = engine_state.routed_running_job();
                     Ok(stream_parallel_values(
                         closure_eval,
                         pool,
+                        running,
                         head,
                         signals.clone(),
                         par_iter,
@@ -330,9 +340,11 @@ impl Command for ParEach {
                         let par_iter = chunks
                             .map(move |val| val.unwrap_or_else(|err| Value::error(err, head)))
                             .par_bridge();
+                        let running = engine_state.routed_running_job();
                         Ok(stream_parallel_values(
                             closure_eval,
                             pool,
+                            running,
                             head,
                             signals.clone(),
                             par_iter,
@@ -351,6 +363,7 @@ impl Command for ParEach {
 fn stream_parallel_values(
     closure_eval: ClosureEval,
     pool: Arc<rayon::ThreadPool>,
+    running: Option<RunningJob>,
     span: Span,
     signals: Signals,
     input: impl ParallelIterator<Item = Value> + 'static,
@@ -398,6 +411,7 @@ fn stream_parallel_values(
             });
 
         drop(pool_keepalive);
+        drop(running);
     });
 
     ReceiverIter::new(rx, signals).into_pipeline_data(span, Signals::empty())

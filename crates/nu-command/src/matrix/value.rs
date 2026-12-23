@@ -101,7 +101,7 @@ impl CustomValue for MatrixValue {
             "size" => Ok(Value::int(self.array.len() as i64, path_span)),
             _ => Err(ShellError::CantFindColumn {
                 col_name: col,
-                span: Some(path_span),
+                span: path_span,
                 src_span: self_span,
             }),
         }
@@ -119,6 +119,9 @@ impl CustomValue for MatrixValue {
                 type_name: self.type_name(),
                 span: path_span,
             });
+        }
+        if self.array.shape()[0] == 0 {
+            return Err(ShellError::AccessEmptyContent { span: path_span });
         }
         if index >= self.array.shape()[0] {
             return Err(ShellError::AccessBeyondEnd {
@@ -444,10 +447,16 @@ pub(crate) fn values_to_f64s(vals: &[Value], span: Span) -> Result<Vec<f64>, She
     vals.iter().map(|v| value_to_f64(v, span)).collect()
 }
 
-/// Parse positive dimensions from i64 values, rejecting zero and negatives.
+/// Parse positive dimensions from i64 values, rejecting zero, negatives, and values exceeding `usize::MAX`.
 pub(crate) fn positive_dim(dim: i64, span: Span) -> Result<usize, ShellError> {
     if dim > 0 {
-        Ok(dim as usize)
+        usize::try_from(dim).map_err(|_| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                format!("dimension {dim} is too large"),
+                span,
+            ))
+        })
     } else {
         Err(ShellError::Generic(
             nu_protocol::shell_error::generic::GenericError::new(
@@ -457,6 +466,37 @@ pub(crate) fn positive_dim(dim: i64, span: Span) -> Result<usize, ShellError> {
             ),
         ))
     }
+}
+
+/// Compute the total element count of a matrix shape without integer overflow.
+pub(crate) fn checked_shape_len(shape: &[usize], span: Span) -> Result<usize, ShellError> {
+    shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                format!("matrix shape {shape:?} is too large (element count overflows)"),
+                span,
+            ))
+        })
+}
+
+/// Allocate a zero-filled matrix with overflow and allocation failure checks.
+///
+/// Like `ArrayD::zeros`, this doesn't write to the zeroed pages, but it returns an error instead of
+/// panicking or aborting when the allocation fails.
+pub(crate) fn zeros_with_shape(shape: Vec<usize>, span: Span) -> Result<MatrixValue, ShellError> {
+    let len = checked_shape_len(&shape, span)?;
+    let data = bytemuck::allocation::try_zeroed_slice_box::<f64>(len).map_err(|()| {
+        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+            "Out of memory",
+            format!("cannot allocate matrix of shape {shape:?}"),
+            span,
+        ))
+    })?;
+
+    MatrixValue::from_shape_vec(shape, data.into_vec(), span)
 }
 
 fn ndarray_to_value(array: &ArrayD<f64>, span: Span) -> Value {
@@ -687,5 +727,22 @@ fn compare_all_to_scalar(
             unsupported_span: lhs_span,
             help: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::IxDyn;
+
+    #[test]
+    fn empty_matrix_row_access_reports_empty_content() {
+        let m = MatrixValue {
+            array: ArrayD::<f64>::zeros(IxDyn(&[0, 0])),
+        };
+        let err = m
+            .follow_path_int(Span::test_data(), 0, Span::test_data(), false)
+            .expect_err("an empty matrix has no rows");
+        assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
     }
 }

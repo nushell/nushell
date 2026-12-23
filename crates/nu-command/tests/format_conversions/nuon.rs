@@ -253,12 +253,14 @@ fn to_nuon_rejects_raw_with_no_commas() -> Result {
 
 #[test]
 fn to_nuon_raw_with_no_commas_rejected_for_records_and_tables_too() -> Result {
-    // The same pair loses structure for the other container shapes, so the rejection is
-    // not specific to a list of ints.
+    // The same pair loses structure for the other container shapes, and `--indent 0` and
+    // `--tabs 0` mean `--raw`, so the rejection is not specific to a list of ints or `--raw`.
     for code in [
         "{a: 1, b: 2} | to nuon --raw --no-commas",
         "[[name age]; [Alice 30]] | to nuon --raw --no-commas",
         "[true false null] | to nuon --raw --no-commas",
+        "[1 2 3] | to nuon --indent 0 --no-commas",
+        "[1 2 3] | to nuon --tabs 0 --no-commas",
     ] {
         test()
             .run(code)
@@ -605,4 +607,50 @@ fn read_code_should_fail_rather_than_panic() -> Result {
     };
     assert_eq!(err.error, "error when loading nuon text");
     Ok(())
+}
+
+#[test]
+fn to_nuon_escapes_control_characters() -> Result {
+    let code = r#""a\u{8}b\u{1b}[31mc\u{1f}" | to nuon"#;
+
+    test().run(code).expect_value_eq(r#""a\bb\e[31mc\u{1f}""#)
+}
+
+#[test]
+fn to_nuon_escapes_control_characters_in_keys_and_nested_values() -> Result {
+    let code = r#"{"k\u{7}": ["v\u{8}"]} | to nuon"#;
+
+    test().run(code).expect_value_eq(r#"{"k\a": ["v\b"]}"#)
+}
+
+#[test]
+fn to_nuon_raw_strings_refuses_control_characters() -> Result {
+    // --raw-strings must not carry a raw control byte through the raw form
+    let code = r#""a\u{8}b\"c" | to nuon --raw-strings"#;
+
+    test().run(code).expect_value_eq(r#""a\bb\"c""#)
+}
+
+#[test]
+fn to_nuon_control_characters_round_trip() -> Result {
+    // Every C0 control plus DEL, as a top-level value, a list element and a record key,
+    // with and without --raw-strings: the written form has to read back equal. The
+    // whitespace controls stay verbatim inside the quotes and read back all the same.
+    let code = r#"
+        (0x00..0x1f | append 0x7f) | all {|c|
+            let ch = (char -i $c)
+            let top = $"a($ch)b"
+            let as_list = [$top plain]
+            let as_record = ({} | insert $"k($ch)" $top)
+            [ (($top | to nuon | from nuon) == $top)
+              (($as_list | to nuon | from nuon) == $as_list)
+              (($as_record | to nuon | from nuon) == $as_record)
+              (($top | to nuon --raw-strings | from nuon) == $top)
+              (($as_list | to nuon --raw-strings | from nuon) == $as_list)
+              (($as_record | to nuon --raw-strings | from nuon) == $as_record)
+            ] | all {|b| $b}
+        }
+    "#;
+
+    test().run(code).expect_value_eq(true)
 }
