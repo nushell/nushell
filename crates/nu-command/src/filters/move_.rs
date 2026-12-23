@@ -184,16 +184,25 @@ fn move_record_columns(
     location: &Location,
     span: Span,
 ) -> Result<Value, ShellError> {
-    let mut index_by_name: HashMap<&str, usize> = HashMap::with_capacity(record.len());
-    for (i, col) in record.columns().enumerate() {
-        index_by_name.entry(col.as_str()).or_insert(i);
-    }
+    // Hashing every column costs more than a few scans, so only build the map when many
+    // columns move. Later columns win, matching `Record::index_of`.
+    let index_by_name: Option<HashMap<&str, usize>> = (columns.len() > 32).then(|| {
+        record
+            .columns()
+            .enumerate()
+            .map(|(i, col)| (col.as_str(), i))
+            .collect()
+    });
+    let index_of = |name: &str| match &index_by_name {
+        Some(map) => map.get(name).copied(),
+        None => record.index_of(name),
+    };
     let mut column_idx: Vec<usize> = Vec::with_capacity(columns.len());
     let mut is_moved = vec![false; record.len()];
 
     // Find indices of columns to be moved
     for column in columns.iter() {
-        if let Some(&idx) = index_by_name.get(column.coerce_string()?.as_str()) {
+        if let Some(idx) = index_of(&column.coerce_string()?) {
             // A column listed twice would otherwise be pushed into the output twice.
             if !is_moved[idx] {
                 is_moved[idx] = true;
@@ -213,7 +222,7 @@ fn move_record_columns(
     match &location {
         Location::Before(pivot) | Location::After(pivot) => {
             // Check if pivot exists
-            let Some(&pivot_idx) = index_by_name.get(pivot.item.as_str()) else {
+            let Some(pivot_idx) = index_of(&pivot.item) else {
                 return Err(ShellError::Generic(GenericError::new(
                     "Cannot move columns",
                     "column does not exist",
@@ -328,6 +337,22 @@ mod test {
         let result_columns = result_record.into_columns().collect::<Vec<String>>();
 
         assert_eq!(result_columns, ["a", "b"]);
+    }
+
+    #[test]
+    fn move_first_with_repeated_record_key_takes_last() {
+        let test_span = Span::test_data();
+        let test_record = get_test_record(vec!["a", "b", "a"], vec![1, 2, 3]);
+        let columns = ["a"].map(Value::test_string);
+
+        let result = move_record_columns(&test_record, &columns, &Location::First, test_span);
+
+        let result_record = result.expect("move").into_record().expect("record");
+        let values: Vec<i64> = result_record
+            .values()
+            .map(|v| v.as_int().expect("int"))
+            .collect();
+        assert_eq!(values, [3, 1, 2]);
     }
 
     #[test]
