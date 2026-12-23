@@ -440,48 +440,112 @@ fn resolved<'s>(
     }
 }
 
-/// Whether nothing marks where `element` ends (`last`), or begins, inside a word: a hole whose
-/// values have no end of their own (`text`, a `string` a command offers), or a group one of
-/// whose alternatives ends (or begins) with one. A number, a list of values, a constant and
-/// a sequence each read up to where they stop.
-fn open_ended(working_set: &StateWorkingSet, element: &Element, last: bool) -> bool {
-    match &element.kind {
-        ElementKind::Hole(hole) => match resolved(working_set, &hole.shape) {
+/// Where nothing marks the boundary of a part of a word.
+#[derive(Clone, Copy, Default)]
+struct OpenEnds {
+    /// Nothing marks where it begins.
+    start: bool,
+    /// Nothing marks where it ends.
+    end: bool,
+    /// A word may leave it out, so that the parts around it meet.
+    absent: bool,
+}
+
+impl OpenEnds {
+    /// The ends of one of a hole's values. Nothing marks those of `text`, or of a `string` a
+    /// command offers. A number, a list of values, a constant and a sequence each read up to
+    /// where they stop.
+    fn of_hole(working_set: &StateWorkingSet, hole: &Hole) -> Self {
+        let open = match resolved(working_set, &hole.shape) {
             (_, Some(Completion::List(_))) => false,
             (_, Some(Completion::Table(source))) if matches!(source.table, TableRef::Const(_)) => {
                 false
             }
             (SyntaxShape::Text, _) => true,
-            (
+            (shape, _) => !matches!(
+                shape,
                 SyntaxShape::Int
-                | SyntaxShape::Boolean
-                | SyntaxShape::Sequence(_)
-                | SyntaxShape::OneOf(_)
-                | SyntaxShape::List(_),
-                _,
-            ) => false,
-            _ => true,
-        },
-        ElementKind::Group(group) => group.body.branches.iter().any(|branch| {
-            let edge = if last {
-                branch.elements.last()
-            } else {
-                branch.elements.first()
-            };
-            edge.is_some_and(|element| open_ended(working_set, element, last))
-        }),
-        _ => false,
+                    | SyntaxShape::Boolean
+                    | SyntaxShape::Sequence(_)
+                    | SyntaxShape::OneOf(_)
+                    | SyntaxShape::List(_)
+            ),
+        };
+        Self {
+            start: open,
+            end: open,
+            absent: false,
+        }
     }
-}
 
-/// The errors of the parts of one word: two in a row whose boundary nothing marks.
-fn word_errors(working_set: &StateWorkingSet, elements: &[Element]) -> Vec<ParseError> {
-    let open_ends = |pair: &[Element]| {
-        open_ended(working_set, &pair[0], true) && open_ended(working_set, &pair[1], false)
-    };
-    (elements.windows(2).filter(|pair| open_ends(pair)))
-        .map(|pair| ParseError::AdjacentParts(pair[1].span))
-        .collect()
+    /// The ends of `element`, of which a group and a `type` spread here have those of any of
+    /// their alternatives. `spread` has the ends of the `type`s seen, each looked into once.
+    fn of(
+        working_set: &StateWorkingSet,
+        element: &Element,
+        spread: &mut HashMap<TypeAliasId, Self>,
+    ) -> Self {
+        match &element.kind {
+            ElementKind::Hole(hole) => Self::of_hole(working_set, hole),
+            ElementKind::Group(group) => {
+                let mut ends = Self::of_any(working_set, &group.body, spread);
+                ends.absent |= group.repeat.is_optional();
+                ends
+            }
+            ElementKind::Spread(Spanned { item: id, .. }) => {
+                if let Some(ends) = spread.get(id) {
+                    return *ends;
+                }
+                // What a `type` that spreads itself finds.
+                spread.insert(*id, Self::default());
+                let ends = sequence_of_type_alias(working_set, *id)
+                    .map(|sequence| Self::of_any(working_set, sequence, spread))
+                    .unwrap_or_default();
+                spread.insert(*id, ends);
+                ends
+            }
+            _ => Self::default(),
+        }
+    }
+
+    fn of_any(
+        working_set: &StateWorkingSet,
+        sequence: &Sequence,
+        spread: &mut HashMap<TypeAliasId, Self>,
+    ) -> Self {
+        (sequence.branches.iter())
+            .map(|branch| Self::of_all(working_set, &branch.elements, spread, |_| ()))
+            .fold(Self::default(), |a, b| Self {
+                start: a.start || b.start,
+                end: a.end || b.end,
+                absent: a.absent || b.absent,
+            })
+    }
+
+    /// The ends of `elements` one after the other. `meet` gets each whose boundary with what
+    /// comes before it nothing marks.
+    fn of_all(
+        working_set: &StateWorkingSet,
+        elements: &[Element],
+        spread: &mut HashMap<TypeAliasId, Self>,
+        mut meet: impl FnMut(&Element),
+    ) -> Self {
+        let nothing = Self {
+            absent: true,
+            ..Self::default()
+        };
+        elements.iter().fold(nothing, |before, element| {
+            let next = Self::of(working_set, element, spread);
+            if before.end && next.start {
+                meet(element);
+            }
+            Self {
+                start: before.start || before.absent && next.start,
+                end: next.end || next.absent && before.end,
+                absent: before.absent && next.absent,
+            }
+        })
+    }
 }
 
 /// The errors of one declaration as a whole: `(remote NAME)` names a hole, no two `text` holes
@@ -511,9 +575,12 @@ fn declaration_errors<'e>(
             ));
         }
     }
+    let mut spread = HashMap::new();
     for (elements, words) in &declaration.sequences {
         if !words {
-            errors.extend(word_errors(ws, elements));
+            OpenEnds::of_all(ws, elements, &mut spread, |element| {
+                errors.push(ParseError::AdjacentParts(element.span))
+            });
         }
     }
     for (source, span) in &declaration.sources {

@@ -333,7 +333,12 @@ fn a_mistaken_declaration_is_reported_as_what_it_is() {
         ),
         (
             "adjacent_parts",
-            &["type t = [text text]", "extern x [y: [text text]]"],
+            &[
+                "type t = [text text]",
+                "extern x [y: [text text]]",
+                "type a = [text]; extern x [y: [...a ...a]]",
+                r#"extern x [y: [text (":")? text]]"#,
+            ],
         ),
         (
             "invalid_sequence",
