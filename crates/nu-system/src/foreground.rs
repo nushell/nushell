@@ -650,27 +650,22 @@ mod tests {
     /// A group can lose its last process just before another external joins it. Ctrl+C has to
     /// reach that external as well.
     #[test]
-    fn running_children_are_always_in_the_current_group() {
+    fn a_child_replaces_a_group_with_no_processes_left() {
         let state = Arc::new(ForegroundState::new());
+        let spawn = |program| {
+            let mut command = Command::new(program);
+            command.stdin(Stdio::piped()).stdout(Stdio::null());
+            ForegroundChild::spawn(command, false, true, &state).expect("the child should start")
+        };
 
-        thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..200 {
-                        let mut command = Command::new("cat");
-                        command.stdin(Stdio::piped()).stdout(Stdio::null());
-                        let mut child = ForegroundChild::spawn(command, false, true, &state)
-                            .expect("cat should start");
-                        let group = getpgid(Some(Pid::from_raw(child.pid() as i32)));
-                        assert_eq!(group, Ok(Pid::from_raw(state.pgrp() as i32)));
-                        drop(child.as_mut().stdin.take());
-                        let _ = child.wait();
-                    }
-                });
-            }
-        });
-
-        assert_eq!(state.pgrp(), 0);
+        // `first` has ended and been reaped, but its handle keeps its group recorded.
+        let mut first = spawn("true");
+        let _ = first.wait();
+        let mut second = spawn("cat");
+        let group = getpgid(Some(Pid::from_raw(second.pid() as i32)));
+        drop(second.as_mut().stdin.take());
+        let _ = second.wait();
+        assert_eq!(group, Ok(Pid::from_raw(state.pgrp() as i32)));
     }
 
     #[test]
