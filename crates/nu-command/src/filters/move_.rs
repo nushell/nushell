@@ -1,4 +1,4 @@
-use std::ops::Not;
+use std::collections::HashMap;
 
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
@@ -184,13 +184,19 @@ fn move_record_columns(
     location: &Location,
     span: Span,
 ) -> Result<Value, ShellError> {
+    let mut index_by_name: HashMap<&str, usize> = HashMap::with_capacity(record.len());
+    for (i, col) in record.columns().enumerate() {
+        index_by_name.entry(col.as_str()).or_insert(i);
+    }
     let mut column_idx: Vec<usize> = Vec::with_capacity(columns.len());
+    let mut is_moved = vec![false; record.len()];
 
     // Find indices of columns to be moved
     for column in columns.iter() {
-        if let Some(idx) = record.index_of(column.coerce_string()?) {
+        if let Some(&idx) = index_by_name.get(column.coerce_string()?.as_str()) {
             // A column listed twice would otherwise be pushed into the output twice.
-            if !column_idx.contains(&idx) {
+            if !is_moved[idx] {
+                is_moved[idx] = true;
                 column_idx.push(idx);
             }
         } else {
@@ -207,18 +213,18 @@ fn move_record_columns(
     match &location {
         Location::Before(pivot) | Location::After(pivot) => {
             // Check if pivot exists
-            if !record.contains(&pivot.item) {
+            let Some(&pivot_idx) = index_by_name.get(pivot.item.as_str()) else {
                 return Err(ShellError::Generic(GenericError::new(
                     "Cannot move columns",
                     "column does not exist",
                     pivot.span,
                 )));
-            }
+            };
 
             for (i, (inp_col, inp_val)) in record.iter().enumerate() {
-                if inp_col == &pivot.item {
+                if i == pivot_idx {
                     // Check if this pivot is also a column we are supposed to move
-                    if column_idx.contains(&i) {
+                    if is_moved[i] {
                         return Err(ShellError::IncompatibleParameters {
                             left_message: "Column cannot be moved".to_string(),
                             left_span: inp_val.span(),
@@ -236,7 +242,7 @@ fn move_record_columns(
                     if let Location::Before(..) = location {
                         out.push(inp_col.clone(), inp_val.clone());
                     }
-                } else if !column_idx.contains(&i) {
+                } else if !is_moved[i] {
                     out.push(inp_col.clone(), inp_val.clone());
                 }
             }
@@ -244,10 +250,10 @@ fn move_record_columns(
         Location::First => {
             insert_moved(record, span, &column_idx, &mut out)?;
 
-            out.extend(where_unmoved(record, &column_idx));
+            out.extend(where_unmoved(record, &is_moved));
         }
         Location::Last => {
-            out.extend(where_unmoved(record, &column_idx));
+            out.extend(where_unmoved(record, &is_moved));
 
             insert_moved(record, span, &column_idx, &mut out)?;
         }
@@ -258,12 +264,12 @@ fn move_record_columns(
 
 fn where_unmoved<'a>(
     record: &'a Record,
-    column_idx: &'a [usize],
+    is_moved: &'a [bool],
 ) -> impl Iterator<Item = (String, Value)> + use<'a> {
     record
         .iter()
         .enumerate()
-        .filter(|(i, _)| column_idx.contains(i).not())
+        .filter(|(i, _)| !is_moved[*i])
         .map(|(_, (c, v))| (c.clone(), v.clone()))
 }
 
