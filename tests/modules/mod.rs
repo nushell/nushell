@@ -2272,10 +2272,18 @@ fn module_file_scope_type_alias(playground: Playground) -> Result {
         "tyhide.nu",
         "export def go [] { hide myint; def inner [x: myint] { $x }; inner 1 }",
     )?;
-    let result: CompleteResult = test()
-        .cwd(playground.path())
-        .run("nu -n --no-history -c 'type myint = int; use tyhide.nu; tyhide go' | complete")?;
-    assert_contains("nu::parser::unknown_type", &result.stderr);
+    // A `type` that the module declares and hides is not the importer's either.
+    playground.file(
+        "tyown.nu",
+        "type myint = int; export def go [] { hide myint; def inner [x: myint] { $x }; inner 1 }",
+    )?;
+    for module in ["tyhide", "tyown"] {
+        let code = format!("type myint = int; use {module}.nu; {module} go");
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run_with_data("let code; nu -n --no-history -c $code | complete", code)?;
+        assert_contains("nu::parser::unknown_type", &result.stderr);
+    }
     Ok(())
 }
 
