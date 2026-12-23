@@ -556,14 +556,6 @@ pub struct ExternReading {
 }
 
 impl ExternReading {
-    pub fn new(elements: Vec<Element>) -> Self {
-        Self {
-            span: Span::new(0, 0),
-            elements,
-            ..Self::default()
-        }
-    }
-
     pub fn flags(&self) -> Vec<&FlagSpec> {
         self.flags_with(&mut Spreads::none())
     }
@@ -647,7 +639,10 @@ impl ExternDecl {
         Self {
             name,
             route,
-            readings: vec![ExternReading::new(elements)],
+            readings: vec![ExternReading {
+                elements,
+                ..Default::default()
+            }],
             ..Self::default()
         }
     }

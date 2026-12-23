@@ -112,8 +112,9 @@ pub(crate) fn parse_extern_signature(
         }
     }
     let reading = ExternReading {
+        elements,
         types,
-        ..ExternReading::new(elements)
+        ..Default::default()
     };
     Arc::new(ExternDecl {
         readings: vec![reading],

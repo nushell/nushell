@@ -13,6 +13,8 @@ impl Command for Ps {
     }
 
     fn signature(&self) -> Signature {
+        // What the system doesn't tell of a process is `nothing`.
+        let maybe = |ty| Type::one_of([ty, Type::Nothing]);
         Signature::build("ps")
             .input_output_types(vec![(Type::Nothing, Type::table())])
             .columns(
@@ -21,31 +23,32 @@ impl Command for Ps {
                     ("pid", Type::Int),
                     ("ppid", Type::Int),
                     ("name", Type::String),
-                    ("user", Type::String),
-                    ("status", Type::String),
-                    ("cpu", Type::Float),
-                    ("cpu_time", Type::Duration),
-                    ("mem", Type::Filesize),
+                    ("user", maybe(Type::String)),
+                    ("status", maybe(Type::String)),
+                    ("cpu", maybe(Type::Float)),
+                    ("cpu_time", maybe(Type::Duration)),
+                    ("mem", maybe(Type::Filesize)),
                 ],
             )
             .columns(
                 Some("long"),
                 [
-                    ("virtual", Type::Filesize),
-                    ("private", Type::Filesize),
+                    ("virtual", maybe(Type::Filesize)),
+                    ("private", maybe(Type::Filesize)),
                     ("command", Type::String),
-                    ("exe", Type::String),
-                    ("start_time", Type::Date),
+                    ("exe", maybe(Type::String)),
+                    ("start_time", maybe(Type::Date)),
+                    // A uid on Unix, a SID such as "S-1-5-18" on Windows.
                     ("user_id", Type::Any),
-                    ("process_group_id", Type::Int),
-                    ("session_id", Type::Int),
-                    ("priority", Type::Int),
-                    ("nice", Type::Int),
-                    ("threads", Type::Int),
-                    ("read", Type::Filesize),
-                    ("written", Type::Filesize),
-                    ("cwd", Type::String),
-                    ("environment", Type::list(Type::String)),
+                    ("process_group_id", maybe(Type::Int)),
+                    ("session_id", maybe(Type::Int)),
+                    ("priority", maybe(Type::Int)),
+                    ("nice", maybe(Type::Int)),
+                    ("threads", maybe(Type::Int)),
+                    ("read", maybe(Type::Filesize)),
+                    ("written", maybe(Type::Filesize)),
+                    ("cwd", maybe(Type::String)),
+                    ("environment", maybe(Type::list(Type::String))),
                 ],
             )
             .switch(

@@ -11,8 +11,6 @@ pub enum Role {
     Pipeline { pipeline: usize, element: usize },
     /// Target expression of a pipeline redirection.
     Redirection,
-    /// Expression inside a [`Block`], [`Expr::Closure`], [`Expr::RowCondition`], or [`Expr::Subexpression`].
-    BlockBody,
     /// Argument `index` of an internal [`Expr::Call`].
     CallArg(usize),
     /// Head expression of an [`Expr::ExternalCall`].
