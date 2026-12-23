@@ -92,7 +92,8 @@ fn convert_ron_to_value(value: &RonValue, span: Span) -> Result<Value, ShellErro
             Ok(Value::list(v, span))
         }
         RonValue::Map(map) => {
-            let mut record = Record::new();
+            let mut record = Record::with_capacity(map.len());
+            let mut seen = std::collections::HashSet::with_capacity(map.len());
 
             for (k, v) in map.iter() {
                 let key = match k {
@@ -109,7 +110,7 @@ fn convert_ron_to_value(value: &RonValue, span: Span) -> Result<Value, ShellErro
                     }
                 };
 
-                if record.contains(&key) {
+                if !seen.insert(key.clone()) {
                     return Err(ShellError::InvalidValue {
                         valid: "unique record key".into(),
                         actual: key,
