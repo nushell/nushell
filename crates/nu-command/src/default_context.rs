@@ -594,28 +594,75 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{DeclId, Type, engine::Command};
+    use nu_protocol::{DeclId, Example, Type, engine::Command};
     use nu_test_support::prelude::*;
 
-    /// Commands with an example that needs a file, a terminal, or an external, that shows an error,
-    /// or whose result is not the value the code gives.
-    const SKIP_EXAMPLES: &[&str] = &[
-        "attr deprecated",
-        "debug profile",
-        "def",
-        "is-terminal",
-        "mktemp",
-        "mv",
-        "overlay hide",
-        "overlay use",
-        "path self",
-        "query db",
-        "run",
-        "source",
-        "source-env",
-        "table",
-        "unlet",
-        "watch",
+    /// The examples that can't give here what they say, by their command and how their
+    /// description begins, each with why.
+    const UNRUN_EXAMPLES: &[(&str, &str, &str)] = &[
+        (
+            "attr deprecated",
+            "Add a deprecation warning with",
+            "shows the message",
+        ),
+        (
+            "debug profile",
+            "Profile config evaluation",
+            "sources `$nu.config-path`, a directory here",
+        ),
+        (
+            "debug profile",
+            "Keep the full source of every instruction",
+            "sources `$nu.config-path`, a directory here",
+        ),
+        ("def", "Define a custom wrapper", "runs the program `echo`"),
+        (
+            "is-terminal",
+            "Return \"terminal attached\"",
+            "depends on the terminal",
+        ),
+        ("mktemp", "Make a temporary", "gives a random name"),
+        ("mv", "Move a file and show", "needs the file"),
+        (
+            "overlay hide",
+            "Hide an overlay created from a file",
+            "needs the file to parse",
+        ),
+        (
+            "overlay hide",
+            "Hide the last activated",
+            "needs an overlay before it",
+        ),
+        (
+            "overlay use",
+            "Create an overlay from a file",
+            "needs the file to parse",
+        ),
+        ("path self", "Get the", "needs a file to be in"),
+        (
+            "query db",
+            "Execute a SQL query, selecting a declared JSON",
+            "shares `stor`",
+        ),
+        (
+            "query db",
+            "Execute a SQL query selecting a sub-field",
+            "shares `stor`",
+        ),
+        ("run", "", "needs the script"),
+        ("source", "Includes foo.nu", "needs the file"),
+        (
+            "source-env",
+            "Sources the environment from foo.nu",
+            "needs the file",
+        ),
+        (
+            "table",
+            "Render data in table view",
+            "shows its input, not how it is drawn",
+        ),
+        ("unlet", "Attempting to delete", "shows an error"),
+        ("watch", "Note:", "shows a pattern, not code"),
     ];
 
     /// Commands that give columns once an index is there, or a key is pressed.
@@ -635,10 +682,22 @@ mod tests {
     fn examples_give_what_they_say() {
         let written = tempfile::tempdir().expect("a directory for what examples write");
         let mut tester = test().cwd(written.path());
-        each_command(|command| match SKIP_EXAMPLES.contains(&command.name()) {
-            true => Ok(()),
-            false => tester.examples_of(command),
+        let mut used = [0; UNRUN_EXAMPLES.len()];
+        each_command(|command| {
+            let left_out = |example: &Example| {
+                let at = (UNRUN_EXAMPLES.iter()).position(|(name, described, _)| {
+                    *name == command.name() && example.description.starts_with(described)
+                });
+                at.inspect(|&at| used[at] += 1).is_some()
+            };
+            tester.examples_of(command, left_out).map(drop)
         });
+        let unused = UNRUN_EXAMPLES
+            .iter()
+            .zip(used)
+            .filter(|(_, used)| *used == 0);
+        let unused: Vec<_> = unused.map(|(example, _)| example).collect();
+        assert!(unused.is_empty(), "these name no example: {unused:?}");
     }
 
     /// The columns of `ls`, `sys cpu` and the like, whose output no example can pin down.
