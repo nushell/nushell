@@ -2,7 +2,7 @@
 //! `( … )+`) and `--[no-]x` negation read from the shape of its body, `@at-most-one`, and
 //! `@requires`, and how a call stands against them.
 
-use crate::call_view::{CallView, RuleView, SplicedElement, SplicedKind, push_uniq};
+use crate::call_view::{CallView, Need, RuleView, SplicedElement, SplicedKind, push_uniq};
 use nu_protocol::{Repeat, RuleKind};
 use std::collections::BTreeSet;
 
@@ -12,12 +12,31 @@ pub type Claim<'s> = (RuleKind, Vec<&'s str>);
 pub struct Standing<'s> {
     pub broken: BTreeSet<Claim<'s>>,
     pub missing: BTreeSet<Claim<'s>>,
+    /// The `@requires` a call doesn't keep: the option it writes, and what that needs, one of
+    /// which it doesn't give (an option, or a positional, `<name>`).
+    pub unmet: BTreeSet<(&'s str, Vec<String>)>,
     pub selected: Vec<(Vec<&'s str>, &'s str)>,
 }
 
+impl RuleView {
+    /// Whether the options `hits` of the group may all be written: where the rule asks for one
+    /// at most, one of its alternatives holds them all.
+    fn together(&self, hits: &[usize]) -> bool {
+        match self.branches.as_slice() {
+            [] => hits.len() <= 1,
+            branches => (branches.iter()).any(|branch| hits.iter().all(|hit| branch.contains(hit))),
+        }
+    }
+
+    fn excludes(&self) -> bool {
+        matches!(self.kind, RuleKind::AtMostOne | RuleKind::ExactlyOne)
+    }
+}
+
 impl CallView {
-    /// Evaluate every presence rule against the option indices written in order.
-    pub fn standing<'s>(&'s self, written: &[usize]) -> Standing<'s> {
+    /// Evaluate every presence rule against the option indices written in order, and the
+    /// positionals `given`.
+    pub fn standing<'s>(&'s self, written: &[usize], given: &[usize]) -> Standing<'s> {
         let present: BTreeSet<usize> = written.iter().copied().collect();
         let mut out = Standing::default();
         for rule in &self.rules {
@@ -26,20 +45,25 @@ impl CallView {
                 .filter(|s| present.contains(s))
                 .collect();
             match rule.kind {
-                RuleKind::AtMostOne | RuleKind::ExactlyOne if hits.len() > 1 => {
+                _ if rule.excludes() && !rule.together(&hits) => {
                     out.broken.insert((rule.kind, self.option_names(&hits)));
                 }
                 RuleKind::ExactlyOne | RuleKind::AtLeastOne if hits.is_empty() => {
                     out.missing.insert((rule.kind, group));
                 }
-                // What a positional need asks is told where the positionals given are known.
                 RuleKind::Requires
-                    if !hits.is_empty()
-                        && rule.needs_positionals.is_empty()
-                        && !rule.needs.iter().any(|n| present.contains(n)) =>
+                    if let Some(&when) = hits.first()
+                        && !rule.needs.iter().any(|need| match *need {
+                            Need::Option(slot) => present.contains(&slot),
+                            Need::Positional(slot) => given.contains(&slot),
+                        }) =>
                 {
-                    out.missing
-                        .insert((RuleKind::Requires, self.option_names(&rule.needs)));
+                    let needs = rule.needs.iter().map(|need| match *need {
+                        Need::Option(slot) => self.options[slot].name.clone(),
+                        Need::Positional(slot) => format!("<{}>", self.positionals[slot].name),
+                    });
+                    out.unmet
+                        .insert((self.options[when].name.as_str(), needs.collect()));
                 }
                 RuleKind::Overrides => {
                     if let Some(&winner) = written.iter().rev().find(|s| hits.contains(s)) {
@@ -62,10 +86,19 @@ impl CallView {
     ) -> Option<(&'s RuleView, &'s str)> {
         let present: BTreeSet<usize> = written.iter().copied().collect();
         self.rules.iter().find_map(|rule| {
-            let exclusive = matches!(rule.kind, RuleKind::AtMostOne | RuleKind::ExactlyOne);
-            let other = (rule.group.iter())
-                .filter(|_| exclusive && rule.group.contains(&candidate))
-                .find(|&&idx| idx != candidate && present.contains(&idx))?;
+            if !rule.excludes() || !rule.group.contains(&candidate) {
+                return None;
+            }
+            let hits: Vec<usize> = (rule.group.iter().copied())
+                .filter(|&idx| idx != candidate && present.contains(&idx))
+                .collect();
+            if rule.together(&[hits.as_slice(), &[candidate]].concat()) {
+                return None;
+            }
+            // The one written it can't go with, or any, where it goes with each but not all.
+            let other = (hits.iter())
+                .find(|&&hit| !rule.together(&[hit, candidate]))
+                .or(hits.first())?;
             Some((rule, self.options[*other].name.as_str()))
         })
     }
@@ -78,12 +111,24 @@ impl CallView {
         candidate: usize,
     ) -> Option<(&'s RuleView, Vec<&'s str>)> {
         let present: BTreeSet<usize> = written.iter().copied().collect();
+        let options = |rule: &'s RuleView| {
+            (rule.needs.iter()).filter_map(|need| match *need {
+                Need::Option(slot) => Some(slot),
+                Need::Positional(_) => None,
+            })
+        };
         let rule = self.rules.iter().find(|r| {
             r.kind == RuleKind::Requires
                 && r.group.contains(&candidate)
-                && !r.needs.iter().any(|n| present.contains(n))
+                && options(r).next().is_some()
+                && !options(r).any(|n| present.contains(&n))
         })?;
-        Some((rule, self.option_names(&rule.needs)))
+        Some((
+            rule,
+            options(rule)
+                .map(|n| self.options[n].name.as_str())
+                .collect(),
+        ))
     }
 }
 
@@ -190,7 +235,7 @@ impl CallView {
 /// A group with alternatives that a line takes once asks for exactly one of them, one it may
 /// leave out (`?`) for at most one, one it may repeat (`+`) for at least one, and one it may
 /// leave out and repeat (`*`) for any, the last written winning. Options that go together in a
-/// branch (`(--a --b | --c)`) exclude the other branches' options pair by pair.
+/// branch (`(--a --b | --c)`) are one alternative: a line writes those of one branch.
 ///
 /// A group inside another asks for nothing when a line may leave the outer group out or take
 /// another of its branches, and excludes nothing when the outer group repeats:
@@ -202,49 +247,36 @@ fn push_group_rules(
     demanded: bool,
     out: &mut Vec<RuleView>,
 ) {
+    let mut all = Vec::new();
+    for &at in branches.iter().copied().flatten() {
+        push_uniq(&mut all, at);
+    }
     if branches.len() < 2 && repeat != Repeat::OneOrMore {
         // A group of one branch that every line takes asks for what the branch writes:
         // `(--reference: path)` is a flag the reading needs, and `(--[no-]delete)` one of its
         // two spellings.
-        let all: Vec<usize> = branches.iter().copied().flatten().copied().collect();
         if demanded && !repeat.is_optional() && !all.is_empty() {
             out.push(RuleView::of(RuleKind::AtLeastOne, all));
         }
         return;
     }
-    let mut all = Vec::new();
-    for &at in branches.iter().copied().flatten() {
-        push_uniq(&mut all, at);
-    }
-    if exclusive && branches.iter().all(|branch| branch.len() == 1) {
+    if exclusive {
         let kind = if demanded {
             RuleKind::ExactlyOne
         } else {
             RuleKind::AtMostOne
         };
+        let alone = branches.iter().all(|branch| branch.len() == 1);
         if all.len() > 1 {
-            out.push(RuleView::of(kind, all));
+            out.push(RuleView {
+                branches: match alone {
+                    true => Vec::new(),
+                    false => branches.iter().map(|branch| branch.to_vec()).collect(),
+                },
+                ..RuleView::of(kind, all)
+            });
         }
         return;
-    }
-    if exclusive {
-        for (at, branch) in branches.iter().enumerate() {
-            let later = branches[at + 1..].iter().copied().flatten();
-            for (&a, &b) in branch
-                .iter()
-                .flat_map(|a| later.clone().map(move |b| (a, b)))
-            {
-                let together = branches.iter().any(|br| br.contains(&a) && br.contains(&b));
-                let pair = vec![a.min(b), a.max(b)];
-                if !together
-                    && !out
-                        .iter()
-                        .any(|r| r.kind == RuleKind::AtMostOne && r.group == pair)
-                {
-                    out.push(RuleView::of(RuleKind::AtMostOne, pair));
-                }
-            }
-        }
     }
     if demanded {
         out.push(RuleView::of(RuleKind::AtLeastOne, all));

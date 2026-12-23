@@ -63,7 +63,7 @@ fn an_extern_has_the_signature_its_parameters_describe() {
         ),
         (
             "destination: target, -J: list<target>, -v*",
-            "destination: any, ...args: external-argument, -J: string, -v",
+            "destination: string, ...args: external-argument, -J: string, -v",
         ),
         (
             "--[no-]track(-t), --color[=]: string, -I*: directory",

@@ -2103,7 +2103,8 @@ fn alias_asks_for_help(
 }
 
 /// Parse a `KnownExternal` call purely verbatim (exactly like `^cmd`), checking it against its
-/// family's declarations when the command it reaches is declared with `--strict`.
+/// family's declarations when the command it reaches is declared with `--strict`, once they are
+/// all parsed.
 fn parse_known_external_call(
     working_set: &mut StateWorkingSet,
     mut call: Call,
@@ -2122,16 +2123,7 @@ fn parse_known_external_call(
         }
     }
 
-    let errors = {
-        let atoms = crate::cursor::native_words(working_set, &call, 0);
-        nu_completion::check(
-            &crate::parse_sequence::WorkingSetCatalog(working_set),
-            &atoms,
-        )
-    };
-    for error in errors {
-        working_set.error(error);
-    }
+    crate::parse_sequence::check_extern_call(working_set, &call);
 
     deprecation
         .into_iter()

@@ -3,7 +3,6 @@ use crate::{
     parse_helpers::garbage_pipeline,
     parse_keywords::find_keyword_decl,
     parse_pipelines::redirecting_builtin_error,
-    parse_sequence::check_type_alias_spreads,
     parse_shape_specs::{BUILTIN_TYPE_NAMES, parse_type_alias_rhs},
     parser::{ArgumentParsingLevel, CallKind, ParsedInternalCall, parse_internal_call},
 };
@@ -11,7 +10,7 @@ use crate::{
 use nu_protocol::{
     ParseError, Span, SyntaxShape, Type, TypeAlias, TypeAliasId,
     ast::{Call, Expr, Expression, Keyword, Pipeline},
-    engine::StateWorkingSet,
+    engine::{Pending, StateWorkingSet},
 };
 
 /// Whether `name` can be used as a type alias name: a letter or `_`, then letters, digits, `_`
@@ -34,8 +33,9 @@ pub(crate) fn is_valid_type_alias_name(name: &[u8]) -> bool {
 /// completion language: a sequence `[ … ]`, alternatives `[a] | [b]`, or a type with a source
 /// (`int@procs.pid`). Such an alias was declared before its block was parsed (see
 /// [`crate::parse_def_predecl`]), so the statement fills that declaration in, and sequences may
-/// name each other in any order. A right-hand side that doesn't parse still defines the name,
-/// as `any`, so each mistake is reported once, here, and not again at every use.
+/// name each other in any order: how it names them is checked once the block is parsed. A
+/// right-hand side that doesn't parse still defines the name, as `any`, so each mistake is
+/// reported once, here, and not again at every use.
 ///
 /// Returns the call to the `type` keyword and, unless the name was rejected, the new alias.
 pub fn parse_type_alias(
@@ -161,13 +161,13 @@ pub fn parse_type_alias(
         return (garbage_pipeline(working_set, spans), None);
     }
 
-    let (type_span, shape) = if type_spans.is_empty() {
+    let (type_span, (shape, types)) = if type_spans.is_empty() {
         working_set.error(ParseError::MissingType(equals_span));
-        (Span::point(equals_span.end), SyntaxShape::Any)
+        (Span::point(equals_span.end), (SyntaxShape::Any, vec![]))
     } else {
         let type_span = Span::concat(type_spans);
-        let shape = parse_type_alias_rhs(working_set, type_span).unwrap_or(SyntaxShape::Any);
-        (type_span, shape)
+        let parsed = parse_type_alias_rhs(working_set, type_span);
+        (type_span, parsed.unwrap_or((SyntaxShape::Any, vec![])))
     };
 
     let (desc, extra_desc) = working_set.build_desc(&lite_command.comments);
@@ -178,9 +178,12 @@ pub fn parse_type_alias(
     };
     let statement_span = Span::concat(lite_command.command_parts());
     let alias_name = String::from_utf8_lossy(&name).into_owned();
-    let alias = TypeAlias::new(alias_name, shape, call_span).with_description(description);
+    let alias = TypeAlias {
+        types,
+        ..TypeAlias::new(alias_name, shape, call_span).with_description(description)
+    };
     let type_alias_id = working_set.finish_type_alias(name.clone(), statement_span, alias);
-    check_type_alias_spreads(working_set, type_alias_id);
+    working_set.defer(None, Pending::Type(type_alias_id));
 
     // Nothing reads these arguments at run time; they are there for `ast`, highlighting, LSP
     // and `--help`, which read the alias directly via `Expr::TypeAlias`.

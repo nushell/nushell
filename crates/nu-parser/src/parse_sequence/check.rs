@@ -1,14 +1,18 @@
 //! Checking a declaration as a whole.
 
-use super::{check_extern_positionals, word_shape};
-use crate::parse_shape_specs::{source_name, table_columns};
+use super::{check_extern_positionals, type_spread_only, word_shape};
+use crate::{
+    known_external::KnownExternal,
+    parse_shape_specs::{resolves_to_sequence, source_name, table_columns},
+};
 use nu_protocol::{
     CompareTypes, Completion, DeclId, Delegation, Element, ElementKind, Flag, FlagSpec, FlagValue,
     Hole, ParseError, RoutePart, Sequence, Span, Spanned, Spreads, SyntaxShape, TableRef,
-    TableSource, Type, TypeAliasId,
-    engine::{Command, StateWorkingSet},
+    TableSource, Type, TypeAliasId, TypeReference, TypeUse,
+    ast::Call,
+    engine::{Command, Pending, StateWorkingSet},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Classification of a route flag against its parent declaration in [`StateWorkingSet`].
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,22 +28,21 @@ pub(crate) fn sequence_of_type_alias<'a>(
     working_set: &'a StateWorkingSet,
     id: TypeAliasId,
 ) -> Option<&'a Sequence> {
-    match sequence_shape_of_type_alias(working_set, id)? {
+    match sequence_alias(working_set, id)
+        .map(|id| working_set.get_type_alias(id).shape.strip_completion())?
+    {
         SyntaxShape::Sequence(seq) => Some(seq),
         _ => None,
     }
 }
 
-/// The [`SyntaxShape::Sequence`] `id` stands for, as [`sequence_of_type_alias`] finds it.
-fn sequence_shape_of_type_alias<'a>(
-    working_set: &'a StateWorkingSet,
-    mut id: TypeAliasId,
-) -> Option<&'a SyntaxShape> {
+/// The sequence `type` that `id` is, or stands for through the `type`s it is an alias of.
+fn sequence_alias(working_set: &StateWorkingSet, mut id: TypeAliasId) -> Option<TypeAliasId> {
     let mut seen = Vec::new();
     while !seen.contains(&id) {
         seen.push(id);
         match working_set.get_type_alias(id).shape.strip_completion() {
-            shape @ SyntaxShape::Sequence(_) => return Some(shape),
+            SyntaxShape::Sequence(_) => return Some(id),
             SyntaxShape::TypeRef(next) => id = *next,
             _ => return None,
         }
@@ -47,30 +50,30 @@ fn sequence_shape_of_type_alias<'a>(
     None
 }
 
-/// True when `id` itself or a `TypeRef` target along its alias chain is still predeclared in the
-/// current block (awaiting its `type <name> = ...` RHS).
-pub(crate) fn type_alias_reaches_predeclared(
+/// The frame of the block that is still to parse the `type` `id`, or a `type` it is an alias
+/// of: what names it waits for that block.
+pub(crate) fn frame_reading_type(
     working_set: &StateWorkingSet,
     mut id: TypeAliasId,
-) -> bool {
+) -> Option<usize> {
     let mut seen = Vec::new();
     loop {
-        if working_set.is_type_predeclared(id) {
-            return true;
+        if let Some(frame) = working_set.frame_predeclaring_type(id) {
+            return Some(frame);
         }
         if seen.contains(&id) {
-            return false;
+            return None;
         }
         seen.push(id);
         match working_set.get_type_alias(id).shape.strip_completion() {
             SyntaxShape::TypeRef(next) => id = *next,
-            _ => return false,
+            _ => return None,
         }
     }
 }
 
 /// Build the standard parse error when `...name` targets a non-sequence `type`.
-pub(crate) fn non_sequence_spread_error(name: &str, span: Span) -> ParseError {
+fn non_sequence_spread_error(name: &str, span: Span) -> ParseError {
     ParseError::InvalidSequence(
         format!("Cannot spread non-sequence type `{name}`"),
         span,
@@ -85,7 +88,7 @@ pub(crate) fn non_sequence_spread_error(name: &str, span: Span) -> ParseError {
 
 /// The error of a spread `...name` where the `type` is of the other kind: parameters spread
 /// inside a word, or a word's shape among parameters (`words` says which the spread is among).
-pub(crate) fn spread_kind_error(name: &str, span: Span, words: bool) -> ParseError {
+fn spread_kind_error(name: &str, span: Span, words: bool) -> ParseError {
     if words {
         ParseError::InvalidSequence(
             format!("The shape of a word spread among parameters: `{name}`"),
@@ -106,7 +109,7 @@ pub(crate) fn spread_kind_error(name: &str, span: Span, words: bool) -> ParseErr
 }
 
 /// The error of a part of a word whose type lists parameters, at `span`, the type.
-pub(crate) fn parameters_in_word(span: Span) -> ParseError {
+fn parameters_in_word(span: Span) -> ParseError {
     ParseError::InvalidSequence(
         "Parameters inside a word".into(),
         span,
@@ -121,7 +124,7 @@ pub(crate) fn parameters_in_word(span: Span) -> ParseError {
 
 /// Whether a hole of `shape` reads words of its own: its type, or a type it is a choice of,
 /// lists parameters, `( … )`. A `type` still to be declared lists none yet.
-pub(crate) fn lists_parameters(working_set: &StateWorkingSet, shape: &SyntaxShape) -> bool {
+fn lists_parameters(working_set: &StateWorkingSet, shape: &SyntaxShape) -> bool {
     let mut seen = HashSet::new();
     let mut pending = vec![shape];
     while let Some(shape) = pending.pop() {
@@ -234,20 +237,6 @@ pub(super) fn classify_parent_route_flag(
     direct.map(|_| ParentFlagKind::NotDeclared)
 }
 
-/// Push each error in `errors` onto `working_set` if not already reported at the same span.
-pub(crate) fn report_unique_errors(working_set: &mut StateWorkingSet, errors: Vec<ParseError>) {
-    for error in errors {
-        let repr = format!("{error:?}");
-        let duplicate = working_set
-            .parse_errors
-            .iter()
-            .any(|existing| existing.span() == error.span() && format!("{existing:?}") == repr);
-        if !duplicate {
-            working_set.error(error);
-        }
-    }
-}
-
 /// The names and types of the holes, flags and sources of one declaration (an `extern` body or a
 /// `type`'s sequence), with the inline sequences of its holes and any spliced `...type` spreads,
 /// but not the `type`s its holes reference by value.
@@ -264,7 +253,6 @@ struct Declaration<'e> {
     /// The elements of each sequence, and whether it lists parameters rather than one word's parts.
     sequences: Vec<(&'e [Element], bool)>,
     expanded_spreads: HashSet<TypeAliasId>,
-    errors: Vec<ParseError>,
 }
 
 impl<'e> Declaration<'e> {
@@ -300,10 +288,6 @@ impl<'e> Declaration<'e> {
                 ElementKind::Spread(spread) if self.expanded_spreads.insert(spread.item) => {
                     if let Some(seq) = sequence_of_type_alias(working_set, spread.item) {
                         self.add_sequence(working_set, seq);
-                    } else if !type_alias_reaches_predeclared(working_set, spread.item) {
-                        let name = &working_set.get_type_alias(spread.item).name;
-                        self.errors
-                            .push(non_sequence_spread_error(name, spread.span));
                     }
                 }
                 ElementKind::Spread(_) | ElementKind::Literal(_) | ElementKind::Terminator => {}
@@ -363,164 +347,6 @@ impl<'e> Declaration<'e> {
         );
         providers.extend(self.providers.iter().map(|&(id, span)| (id, span, true)));
     }
-}
-
-/// Detect direct (`type a = (...a)`) and transitive (`type a = (...b); type b = (...a)`) cyclic
-/// `...type` spreads starting from `root_id`, emitting `ParseError::InvalidSequence` while
-/// permitting valid DAG / diamond spreads (`base` -> `left` & `right` -> `cmd`).
-pub(crate) fn check_type_alias_spreads(working_set: &mut StateWorkingSet, root_id: TypeAliasId) {
-    let mut memo_ok = HashSet::new();
-    let errors = collect_type_alias_spread_errors(working_set, root_id, &mut memo_ok);
-    for error in errors {
-        working_set.error(error);
-    }
-}
-
-/// Collect cyclic and non-sequence `...type` spread errors starting from `root_id`, using DFS
-/// `visiting` + `memo_ok` so diamond spreads succeed in $O(V + E)$ time without duplicate errors.
-pub(crate) fn collect_type_alias_spread_errors(
-    working_set: &StateWorkingSet,
-    root_id: TypeAliasId,
-    memo_ok: &mut HashSet<TypeAliasId>,
-) -> Vec<ParseError> {
-    if memo_ok.contains(&root_id) || working_set.is_type_predeclared(root_id) {
-        return Vec::new();
-    }
-    let mut errors = Vec::new();
-    let mut visiting = vec![root_id];
-    let clean = collect_shape_spread_errors(
-        working_set,
-        &working_set.get_type_alias(root_id).shape,
-        &mut visiting,
-        memo_ok,
-        &mut errors,
-    );
-    if clean && errors.is_empty() {
-        memo_ok.insert(root_id);
-    }
-    errors
-}
-
-fn collect_sequence_spread_errors(
-    working_set: &StateWorkingSet,
-    sequence: &Sequence,
-    visiting: &mut Vec<TypeAliasId>,
-    memo_ok: &mut HashSet<TypeAliasId>,
-    errors: &mut Vec<ParseError>,
-) -> bool {
-    let mut clean = true;
-    for branch in &sequence.branches {
-        for element in &branch.elements {
-            match &element.kind {
-                ElementKind::Group(group) => {
-                    clean &= collect_sequence_spread_errors(
-                        working_set,
-                        &group.body,
-                        visiting,
-                        memo_ok,
-                        errors,
-                    );
-                }
-                ElementKind::Spread(spread) => {
-                    clean &= check_spread_target(
-                        working_set,
-                        spread.item,
-                        spread.span,
-                        visiting,
-                        memo_ok,
-                        errors,
-                    );
-                }
-                ElementKind::Hole(hole) => {
-                    clean &= collect_shape_spread_errors(
-                        working_set,
-                        &hole.shape,
-                        visiting,
-                        memo_ok,
-                        errors,
-                    );
-                }
-                ElementKind::Flag(flag) => {
-                    for s in flag.holes().map(|h| &h.shape).chain(flag.direct_shape()) {
-                        clean &=
-                            collect_shape_spread_errors(working_set, s, visiting, memo_ok, errors);
-                    }
-                }
-                ElementKind::Literal(_) | ElementKind::Terminator => {}
-            }
-        }
-    }
-    clean
-}
-
-fn check_spread_target(
-    working_set: &StateWorkingSet,
-    target_id: TypeAliasId,
-    spread_span: Span,
-    visiting: &mut Vec<TypeAliasId>,
-    memo_ok: &mut HashSet<TypeAliasId>,
-    errors: &mut Vec<ParseError>,
-) -> bool {
-    let mut cur = target_id;
-    let mut chain = Vec::new();
-    loop {
-        if visiting.contains(&cur) || chain.contains(&cur) {
-            let name = &working_set.get_type_alias(target_id).name;
-            errors.push(ParseError::InvalidSequence(
-                "Cyclic sequence spread".into(),
-                spread_span,
-                format!("`...{name}` spreads itself recursively"),
-                Some("sequence spreads splice in place and cannot form a cycle".into()),
-            ));
-            return false;
-        }
-        if memo_ok.contains(&cur) {
-            memo_ok.extend(chain);
-            return true;
-        }
-        if working_set.is_type_predeclared(cur) {
-            return false;
-        }
-        chain.push(cur);
-        match working_set.get_type_alias(cur).shape.strip_completion() {
-            SyntaxShape::TypeRef(next) => cur = *next,
-            SyntaxShape::Sequence(inner) => {
-                let prev_len = visiting.len();
-                visiting.extend_from_slice(&chain);
-                let errs_before = errors.len();
-                let sub_clean =
-                    collect_sequence_spread_errors(working_set, inner, visiting, memo_ok, errors);
-                visiting.truncate(prev_len);
-                if sub_clean && errors.len() == errs_before {
-                    memo_ok.extend(chain);
-                    return true;
-                }
-                return false;
-            }
-            _ => {
-                let name = &working_set.get_type_alias(target_id).name;
-                errors.push(non_sequence_spread_error(name, spread_span));
-                return false;
-            }
-        }
-    }
-}
-
-fn collect_shape_spread_errors(
-    working_set: &StateWorkingSet,
-    shape: &SyntaxShape,
-    visiting: &mut Vec<TypeAliasId>,
-    memo_ok: &mut HashSet<TypeAliasId>,
-    errors: &mut Vec<ParseError>,
-) -> bool {
-    if let SyntaxShape::Sequence(seq) = shape {
-        return collect_sequence_spread_errors(working_set, seq, visiting, memo_ok, errors);
-    }
-    let mut clean = true;
-    shape.visit_children(|child| {
-        clean &= collect_shape_spread_errors(working_set, child, visiting, memo_ok, errors);
-    });
-    clean
 }
 
 /// The type a hole's value has, for comparing it with a column it joins: the element type of a
@@ -648,143 +474,315 @@ fn open_ended(working_set: &StateWorkingSet, element: &Element, last: bool) -> b
     }
 }
 
-/// The errors of the parts of one word: two in a row whose boundary nothing marks, and a hole
-/// whose type lists parameters.
+/// The errors of the parts of one word: two in a row whose boundary nothing marks.
 fn word_errors(working_set: &StateWorkingSet, elements: &[Element]) -> Vec<ParseError> {
+    let open_ends = |pair: &[Element]| {
+        open_ended(working_set, &pair[0], true) && open_ended(working_set, &pair[1], false)
+    };
+    (elements.windows(2).filter(|pair| open_ends(pair)))
+        .map(|pair| ParseError::AdjacentParts(pair[1].span))
+        .collect()
+}
+
+/// The errors of one declaration as a whole: `(remote NAME)` names a hole, no two `text` holes
+/// follow each other, and a source's columns that join a hole agree with its type. Of an
+/// `extern`'s reading, given its elements and route, also: its positionals are in order, and every
+/// parameter of a provider is bound by a hole or flag of the declaration or of its parent commands.
+fn declaration_errors<'e>(
+    ws: &'e StateWorkingSet,
+    declaration: &Declaration<'e>,
+    reading: Option<(&[Element], &[RoutePart])>,
+) -> Vec<ParseError> {
     let mut errors = Vec::new();
-    for pair in elements.windows(2) {
-        if open_ended(working_set, &pair[0], true) && open_ended(working_set, &pair[1], false) {
-            errors.push(ParseError::AdjacentParts(pair[1].span));
+    if let Some((elements, _)) = reading {
+        errors.extend(check_extern_positionals(ws, elements));
+    }
+    for name in &declaration.remotes {
+        let has_hole = declaration
+            .holes
+            .iter()
+            .any(|h| h.name.as_ref().is_some_and(|n| n.item == name.item));
+        if !has_hole {
+            errors.push(ParseError::InvalidSequence(
+                format!("No hole named `{}`", name.item),
+                name.span,
+                "names no hole of this declaration".into(),
+                Some("name a hole: `name: TYPE`".into()),
+            ));
         }
     }
-    for element in elements {
-        if let ElementKind::Hole(hole) = &element.kind
-            && lists_parameters(working_set, &hole.shape)
-        {
-            errors.push(parameters_in_word(hole.shape_span));
+    for (elements, words) in &declaration.sequences {
+        if !words {
+            errors.extend(word_errors(ws, elements));
+        }
+    }
+    for (source, span) in &declaration.sources {
+        let Some(columns) = table_columns(ws, &source.table) else {
+            continue;
+        };
+        // What a source offers joins nothing, and neither does what describes it: the `value`
+        // a source without a column offers, a constant record's among them, and `description`.
+        let offered = source.column.as_ref().map_or("value", |c| c.item.as_str());
+        for (column, column_type) in &columns {
+            if column == offered || column == "description" {
+                continue;
+            }
+            let Some(hole) = declaration.hole(column) else {
+                continue;
+            };
+            let hole_ty = hole_type(ws, &hole.shape);
+            let agree = matches!(column_type, Type::Any)
+                || matches!(hole_ty, Type::Any)
+                || column_type.is_assignable_to(&hole_ty)
+                || hole_ty.is_assignable_to(column_type);
+            if !agree {
+                errors.push(ParseError::JoinTypeMismatch {
+                    source_name: source_name(ws, source),
+                    column: column.clone(),
+                    column_type: column_type.to_string(),
+                    hole_type: hole_ty.to_string(),
+                    span: *span,
+                    hole: hole.name.as_ref().map_or(hole.shape_span, |n| n.span),
+                });
+            }
+        }
+    }
+    let Some((_, route)) = reading else {
+        return errors;
+    };
+    let mut bound = ancestor_names(ws, route);
+    let mut providers = Vec::new();
+    declaration.harvest_bindings(&mut bound, &mut providers);
+    let mut reached = declaration.aliases.clone();
+    let mut seen = HashSet::new();
+    while let Some(id) = reached.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut inner = Declaration::default();
+        inner.expanded_spreads.insert(id);
+        inner.add_shape(ws, &ws.get_type_alias(id).shape);
+        inner.harvest_bindings(&mut bound, &mut providers);
+        reached.extend(inner.aliases);
+    }
+    for (decl_id, span, is_bare) in providers {
+        let decl = ws.get_decl(decl_id);
+        let signature = decl.signature();
+        if is_bare && is_legacy_completer_signature(&signature) {
+            continue;
+        }
+        let parameters = signature
+            .required_positional
+            .iter()
+            .map(|p| (p.name.clone(), vec![p.name.clone()]))
+            .chain(
+                signature
+                    .named
+                    .iter()
+                    .filter(|f| f.required)
+                    .map(|f| (flag_name(f), flag_names(f).collect())),
+            );
+        for (param, names) in parameters {
+            if !ENGINE_PARAMETERS.contains(&param.as_str())
+                && !bound
+                    .iter()
+                    .any(|b| names.iter().any(|name| same_name(b, name)))
+            {
+                errors.push(ParseError::UnboundProviderParameter {
+                    provider: decl.name().to_string(),
+                    param,
+                    span,
+                });
+            }
         }
     }
     errors
 }
 
-/// Check one declaration as a whole: `(remote NAME)` names a hole, no two
-/// `text` holes follow each other, a source's columns that join a hole agree with its type, and
-/// (for an `extern`, given its `route`) every parameter of a provider is bound by a hole or flag
-/// of the declaration or of its parent commands.
-pub(crate) fn check_declaration(
-    working_set: &mut StateWorkingSet,
-    elements: &[Element],
-    route: Option<&[RoutePart]>,
-) {
-    let errors = {
-        let ws: &StateWorkingSet = working_set;
-        let mut declaration = Declaration::of(ws, elements);
-        let mut errors = std::mem::take(&mut declaration.errors);
-        if route.is_some() {
-            errors.extend(check_extern_positionals(ws, elements, false));
+/// Check what the current block declared and called, now that it is parsed: the `type`s each
+/// `type` and `extern` names, each declaration as a whole, the spreads by which a `type` would
+/// spread itself, and the calls of strict externs. An extern projected before the `type`s it
+/// names were complete is projected again. What waits for a declaration that a block around this
+/// one has still to parse is left for that block.
+pub(crate) fn finish_block(working_set: &mut StateWorkingSet) {
+    let (mut types, mut externs, mut calls) = (Vec::new(), Vec::new(), Vec::new());
+    for pending in working_set.take_pending() {
+        match waits_for(working_set, &pending) {
+            Some(frame) => working_set.defer(Some(frame), pending),
+            None => match pending {
+                Pending::Type(id) => types.push(id),
+                Pending::Extern(id, decl) => externs.push((id, decl)),
+                Pending::Call(call) => calls.push(call),
+            },
         }
-        for name in &declaration.remotes {
-            let has_hole = declaration
-                .holes
-                .iter()
-                .any(|h| h.name.as_ref().is_some_and(|n| n.item == name.item));
-            if !has_hole {
-                errors.push(ParseError::InvalidSequence(
-                    format!("No hole named `{}`", name.item),
-                    name.span,
-                    "names no hole of this declaration".into(),
-                    Some("name a hole: `name: TYPE`".into()),
-                ));
-            }
+    }
+    let ws: &StateWorkingSet = working_set;
+    let named = |types: &[TypeReference]| {
+        let errors = types
+            .iter()
+            .filter_map(|reference| reference_error(ws, reference));
+        errors.collect::<Vec<_>>()
+    };
+    let mut errors = spread_cycles(ws, &types);
+    for &id in &types {
+        let alias = ws.get_type_alias(id);
+        errors.extend(named(&alias.types));
+        if resolves_to_sequence(ws, &alias.shape) {
+            let mut declaration = Declaration::default();
+            declaration.add_shape(ws, &alias.shape);
+            errors.extend(declaration_errors(ws, &declaration, None));
         }
-        for (elements, words) in &declaration.sequences {
-            if !words {
-                errors.extend(word_errors(ws, elements));
-            }
+    }
+    for (_, decl) in &externs {
+        for reading in &decl.readings {
+            errors.extend(named(&reading.types));
+            let declaration = Declaration::of(ws, &reading.elements);
+            let reading = Some((reading.elements.as_slice(), decl.route.as_slice()));
+            errors.extend(declaration_errors(ws, &declaration, reading));
         }
-        for (source, span) in &declaration.sources {
-            let Some(columns) = table_columns(ws, &source.table) else {
+    }
+    for call in &calls {
+        errors.extend(strict_call_errors(ws, call));
+    }
+    working_set.parse_errors.extend(errors);
+
+    let mut projected = HashSet::new();
+    for (id, _) in externs {
+        if projected.insert(id)
+            && let Some(mut known) = KnownExternal::find(working_set, id).cloned()
+        {
+            known.project(working_set);
+            *working_set.get_decl_mut(id) = Box::new(known);
+        }
+    }
+}
+
+/// The frame of the block that `pending` waits for, which has still to parse a declaration it
+/// needs: a `type` that a declaration names, or an `extern` of the command a call calls.
+fn waits_for(working_set: &StateWorkingSet, pending: &Pending) -> Option<usize> {
+    let named = |types: &[TypeReference]| {
+        (types.iter()).find_map(|reference| frame_reading_type(working_set, reference.id))
+    };
+    match pending {
+        Pending::Type(id) => named(&working_set.get_type_alias(*id).types),
+        Pending::Extern(_, decl) => decl.readings.iter().find_map(|r| named(&r.types)),
+        Pending::Call(call) => call_waits_for(working_set, call),
+    }
+}
+
+/// The frame of the block that has still to parse an `extern` of the command `call` calls.
+fn call_waits_for(working_set: &StateWorkingSet, call: &Call) -> Option<usize> {
+    let name = working_set.get_decl(call.decl_id).name();
+    let head = name.split(' ').next().unwrap_or(name);
+    working_set.frame_reading_extern(head.as_bytes())
+}
+
+/// Check `call`, a call of an extern, as `extern --strict` asks, or leave it for the block that
+/// has still to parse an `extern` of the command it calls, another reading of it among them.
+pub(crate) fn check_extern_call(working_set: &mut StateWorkingSet, call: &Call) {
+    match call_waits_for(working_set, call) {
+        Some(frame) => working_set.defer(Some(frame), Pending::Call(Box::new(call.clone()))),
+        None => {
+            let errors = strict_call_errors(working_set, call);
+            working_set.parse_errors.extend(errors);
+        }
+    }
+}
+
+/// The errors of `call`, a call of an extern, when the command it reaches is declared
+/// `extern --strict`.
+fn strict_call_errors(working_set: &StateWorkingSet, call: &Call) -> Vec<ParseError> {
+    let atoms = crate::cursor::native_words(working_set, call, 0);
+    nu_completion::check(&WorkingSetCatalog(working_set), &atoms)
+}
+
+/// What is wrong with naming the `type` of `reference` as it is named, once the `type`s it can
+/// stand for are complete.
+fn reference_error(working_set: &StateWorkingSet, reference: &TypeReference) -> Option<ParseError> {
+    let TypeReference { id, span, used_as } = *reference;
+    let alias = working_set.get_type_alias(id);
+    let name = &alias.name;
+    match used_as {
+        TypeUse::Spread { words } => match sequence_of_type_alias(working_set, id) {
+            None => Some(non_sequence_spread_error(name, span)),
+            Some(sequence) if sequence.words != words => Some(spread_kind_error(name, span, words)),
+            Some(_) => None,
+        },
+        TypeUse::Parameter => type_spread_only(working_set, id).then(|| {
+            ParseError::InvalidSequence(
+                "A list of parameters as a type".into(),
+                span,
+                "its `name?:`, `...name:` or `--` go at the top of an extern".into(),
+                Some(
+                    "spread it there, `extern x [...name]`, rather than typing a word with it"
+                        .into(),
+                ),
+            )
+        }),
+        TypeUse::Part => lists_parameters(working_set, &SyntaxShape::TypeRef(id))
+            .then(|| parameters_in_word(span)),
+        TypeUse::Ahead if alias.span.contains_span(span) => {
+            let sequence = matches!(alias.shape.strip_completion(), SyntaxShape::Sequence(_));
+            (!sequence).then(|| ParseError::TypeAliasSelfReference(name.clone(), span))
+        }
+        TypeUse::Ahead => (!resolves_to_sequence(working_set, &SyntaxShape::TypeRef(id)))
+            .then(|| ParseError::TypeAliasUsedBeforeDefinition(name.clone(), span, alias.span)),
+        TypeUse::Shape => None,
+    }
+}
+
+/// The spreads by which the sequence `type`s of `types` would spread themselves, through the
+/// `type`s they spread: one error for the spread that closes each cycle. Each `type` is walked
+/// once, with no stack of its own for how deep the spreads go.
+fn spread_cycles(working_set: &StateWorkingSet, types: &[TypeAliasId]) -> Vec<ParseError> {
+    // The sequence a spread of `id` splices in, when it is this parse's to check.
+    let parsed = working_set.permanent_state.num_type_aliases();
+    let spliced =
+        |id| sequence_alias(working_set, id).filter(|id: &TypeAliasId| id.get() >= parsed);
+    // Whether each `type` walked is done, rather than still being walked.
+    let mut done: HashMap<TypeAliasId, bool> = HashMap::new();
+    let mut errors = Vec::new();
+    for root in types.iter().filter_map(|&id| spliced(id)) {
+        if done.contains_key(&root) {
+            continue;
+        }
+        done.insert(root, false);
+        // Each `type` being walked, and how many of the `type`s it names are walked.
+        let mut walk = vec![(root, 0)];
+        while let Some(&(id, at)) = walk.last() {
+            let Some(reference) = working_set.get_type_alias(id).types.get(at) else {
+                done.insert(id, true);
+                walk.pop();
                 continue;
             };
-            // What a source offers joins nothing, and neither does what describes it: the `value`
-            // a source without a column offers, a constant record's among them, and `description`.
-            let offered = source.column.as_ref().map_or("value", |c| c.item.as_str());
-            for (column, column_type) in &columns {
-                if column == offered || column == "description" {
-                    continue;
+            if let Some(top) = walk.last_mut() {
+                top.1 += 1;
+            }
+            let TypeUse::Spread { .. } = reference.used_as else {
+                continue;
+            };
+            let Some(next) = spliced(reference.id) else {
+                continue;
+            };
+            match done.get(&next) {
+                Some(false) => {
+                    let name = &working_set.get_type_alias(reference.id).name;
+                    errors.push(ParseError::InvalidSequence(
+                        "Cyclic sequence spread".into(),
+                        reference.span,
+                        format!("`...{name}` spreads itself recursively"),
+                        Some("sequence spreads splice in place and cannot form a cycle".into()),
+                    ));
                 }
-                let Some(hole) = declaration.hole(column) else {
-                    continue;
-                };
-                let hole_ty = hole_type(ws, &hole.shape);
-                let agree = matches!(column_type, Type::Any)
-                    || matches!(hole_ty, Type::Any)
-                    || column_type.is_assignable_to(&hole_ty)
-                    || hole_ty.is_assignable_to(column_type);
-                if !agree {
-                    errors.push(ParseError::JoinTypeMismatch {
-                        source_name: source_name(ws, source),
-                        column: column.clone(),
-                        column_type: column_type.to_string(),
-                        hole_type: hole_ty.to_string(),
-                        span: *span,
-                        hole: hole.name.as_ref().map_or(hole.shape_span, |n| n.span),
-                    });
+                Some(true) => {}
+                None => {
+                    done.insert(next, false);
+                    walk.push((next, 0));
                 }
             }
         }
-        if let Some(route) = route {
-            let mut bound = ancestor_names(ws, route);
-            let mut providers = Vec::new();
-            declaration.harvest_bindings(&mut bound, &mut providers);
-            let mut reached = declaration.aliases.clone();
-            let mut seen = HashSet::new();
-            while let Some(id) = reached.pop() {
-                if !seen.insert(id) {
-                    continue;
-                }
-                let mut inner = Declaration::default();
-                inner.expanded_spreads.insert(id);
-                inner.add_shape(ws, &ws.get_type_alias(id).shape);
-                inner.harvest_bindings(&mut bound, &mut providers);
-                reached.extend(inner.aliases);
-            }
-            for (decl_id, span, is_bare) in providers {
-                let decl = ws.get_decl(decl_id);
-                let signature = decl.signature();
-                if is_bare && is_legacy_completer_signature(&signature) {
-                    continue;
-                }
-                let parameters = signature
-                    .required_positional
-                    .iter()
-                    .map(|p| (p.name.clone(), vec![p.name.clone()]))
-                    .chain(
-                        signature
-                            .named
-                            .iter()
-                            .filter(|f| f.required)
-                            .map(|f| (flag_name(f), flag_names(f).collect())),
-                    );
-                for (param, names) in parameters {
-                    if !ENGINE_PARAMETERS.contains(&param.as_str())
-                        && !bound
-                            .iter()
-                            .any(|b| names.iter().any(|name| same_name(b, name)))
-                    {
-                        errors.push(ParseError::UnboundProviderParameter {
-                            provider: decl.name().to_string(),
-                            param,
-                            span,
-                        });
-                    }
-                }
-            }
-        }
-        errors
-    };
-
-    report_unique_errors(working_set, errors);
+    }
+    errors
 }
 
 /// Check that each flag of a section's route is declared on its parent: the `extern` named by
@@ -876,9 +874,9 @@ impl<'a> WorkingSetCatalog<'a> {
         let alias = self.0.get_type_alias(id);
         // An alias of a sequence `type` stands for that sequence.
         let shape = match alias.shape.strip_completion() {
-            SyntaxShape::TypeRef(_) => {
-                sequence_shape_of_type_alias(self.0, id).unwrap_or(&alias.shape)
-            }
+            SyntaxShape::TypeRef(_) => sequence_alias(self.0, id).map_or(&alias.shape, |id| {
+                self.0.get_type_alias(id).shape.strip_completion()
+            }),
             _ => &alias.shape,
         };
         nu_completion::TypeDef {

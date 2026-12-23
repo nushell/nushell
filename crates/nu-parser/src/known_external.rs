@@ -211,17 +211,8 @@ impl Command for KnownExternal {
         self.attributes.clone()
     }
 
-    fn examples(&self) -> Vec<Example<'_>> {
-        self.examples
-            .iter()
-            .map(CustomExample::to_example)
-            .collect()
-    }
-
-    fn examples_about(&self) -> Vec<Vec<String>> {
-        (self.examples.iter())
-            .map(|example| example.about.clone().unwrap_or_default())
-            .collect()
+    fn custom_examples(&self) -> &[CustomExample] {
+        &self.examples
     }
 }
 

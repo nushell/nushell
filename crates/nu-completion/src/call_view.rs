@@ -34,9 +34,12 @@ pub(crate) fn written(text: &str) -> Option<String> {
 }
 
 /// A `Sequence` with all `ElementKind::Spread` mixins spliced in place.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SplicedSeq {
     pub(crate) branches: Vec<Vec<SplicedElement>>,
+    /// Whether elements were left out, more than [`MAX_SPLICED_ELEMENTS`] in all: what is read
+    /// by what is left may not be what is declared.
+    pub(crate) cut: bool,
 }
 
 /// One element after `ElementKind::Spread` expansion, carrying its inherited spread group title.
@@ -57,14 +60,25 @@ pub(crate) enum SplicedKind {
     Terminator,
 }
 
-/// A presence rule resolved onto option indices of a [`CallView`].
+/// What a [`RuleKind::Requires`] asks for: an option, or a positional, of a [`CallView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    Option(usize),
+    Positional(usize),
+}
+
+/// A presence rule resolved onto the options and positionals of a [`CallView`]. Two rules that
+/// say the same are equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleView {
     pub kind: RuleKind,
     pub group: Vec<usize>,
-    pub needs: Vec<usize>,
-    /// For [`RuleKind::Requires`], the positionals one of which the group asks for.
-    pub needs_positionals: Vec<usize>,
+    /// For a rule that asks for one of its group at most, the options of each alternative it is
+    /// written as, where one of them has several (`(--a --b | --c)`): a call writes those of one
+    /// alternative. Empty where each option of the group is an alternative of its own.
+    pub branches: Vec<Vec<usize>>,
+    /// For [`RuleKind::Requires`], what the group asks for, one of which the call gives.
+    pub needs: Vec<Need>,
     pub label: Option<String>,
 }
 
@@ -74,8 +88,8 @@ impl RuleView {
         Self {
             kind,
             group,
+            branches: Vec::new(),
             needs: Vec::new(),
-            needs_positionals: Vec::new(),
             label: None,
         }
     }
@@ -83,13 +97,34 @@ impl RuleView {
     /// The rule, if the options that are left of its group are enough for it to say something.
     fn meaningful(self) -> Option<Self> {
         let least = match self.kind {
-            RuleKind::Requires if self.needs.is_empty() && self.needs_positionals.is_empty() => {
-                return None;
-            }
+            RuleKind::Requires if self.needs.is_empty() => return None,
             RuleKind::AtLeastOne | RuleKind::Requires => 1,
             _ => 2,
         };
         (self.group.len() >= least).then_some(self)
+    }
+
+    /// The rule with its options moved as `map` moves them, those it doesn't move left out.
+    pub(crate) fn moved(&self, map: impl Fn(usize) -> Option<usize>) -> Self {
+        let options = |indices: &[usize]| {
+            let mut out = Vec::new();
+            indices
+                .iter()
+                .filter_map(|&idx| map(idx))
+                .for_each(|moved| push_uniq(&mut out, moved));
+            out
+        };
+        let needs = (self.needs.iter()).filter_map(|need| match *need {
+            Need::Option(idx) => map(idx).map(Need::Option),
+            positional => Some(positional),
+        });
+        Self {
+            kind: self.kind,
+            group: options(&self.group),
+            branches: self.branches.iter().map(|branch| options(branch)).collect(),
+            needs: needs.collect(),
+            label: self.label.clone(),
+        }
     }
 }
 
@@ -136,6 +171,11 @@ impl OptionArity {
             Self::Words { most, .. } => most.is_none_or(|most| given < most),
             _ => given == 0,
         }
+    }
+    /// Whether the option reads the next word as its value after the `given` ones, when the next
+    /// word isn't an option it ends at: an attached value is the first.
+    pub fn owes(self, given: usize) -> bool {
+        self.expects_operand() && self.takes_more(given)
     }
     /// Whether a word that starts an option ends the option's value after the `given` words: one
     /// it may leave out, and a run up to the next option.
@@ -440,6 +480,8 @@ struct Splicer<'c> {
     catalog: &'c dyn Declarations,
     visiting: Vec<TypeAliasId>,
     budget: usize,
+    /// Whether elements were left out because the budget was spent.
+    cut: bool,
 }
 
 impl<'c> Splicer<'c> {
@@ -448,13 +490,20 @@ impl<'c> Splicer<'c> {
             catalog,
             visiting: Vec::new(),
             budget: MAX_SPLICED_ELEMENTS,
+            cut: false,
         }
+    }
+
+    /// Whether the budget is spent, which leaves out what is still to splice.
+    fn spent(&mut self) -> bool {
+        self.cut |= self.budget == 0;
+        self.cut
     }
 
     fn seq(&mut self, seq: &Sequence, desc: &str, title: Option<&str>) -> SplicedSeq {
         let mut branches = Vec::with_capacity(seq.branches.len());
         for branch in &seq.branches {
-            if self.budget == 0 {
+            if self.spent() {
                 break;
             }
             let mut elems = Vec::new();
@@ -482,7 +531,10 @@ impl<'c> Splicer<'c> {
         if branches.len() > 1 {
             dedup_flag_branches(&mut branches);
         }
-        SplicedSeq { branches }
+        SplicedSeq {
+            branches,
+            cut: self.cut,
+        }
     }
 
     fn elements(
@@ -493,7 +545,7 @@ impl<'c> Splicer<'c> {
         out: &mut Vec<SplicedElement>,
     ) {
         for element in elements {
-            if self.budget == 0 {
+            if self.spent() {
                 return;
             }
             let desc = if element.description.is_empty() {
@@ -588,14 +640,15 @@ fn dedup_flag_branches(branches: &mut Vec<Vec<SplicedElement>>) {
 }
 
 /// Expand all `ElementKind::Spread` references in `elements` using a cycle-safe recursion stack,
-/// allowing diamond spreads (`[...a, ...b]` sharing `...base`) while bounding total output size.
+/// allowing diamond spreads (`[...a, ...b]` sharing `...base`) while bounding total output size,
+/// and whether elements were left out to bound it.
 pub(crate) fn splice_elements(
     catalog: &dyn Declarations,
     elements: &[Element],
-) -> Vec<SplicedElement> {
-    let mut out = Vec::new();
-    Splicer::new(catalog).elements(elements, "", None, &mut out);
-    out
+) -> (Vec<SplicedElement>, bool) {
+    let (mut splicer, mut out) = (Splicer::new(catalog), Vec::new());
+    splicer.elements(elements, "", None, &mut out);
+    (out, splicer.cut)
 }
 
 /// Expand all `ElementKind::Spread` references in `seq`, flattening single-element multi-branch
@@ -643,6 +696,10 @@ pub struct CallView {
     pub description: String,
     /// Whether the reading is declared `extern --strict`, which a call is checked against.
     pub strict: bool,
+    /// Whether the reading has forms, or elements its spreads splice, beyond those that are read
+    /// ([`BODY_VARIANTS`], [`MAX_SPLICED_ELEMENTS`]): a call that fits none of its views may fit
+    /// one that isn't.
+    pub cut: bool,
 }
 
 impl CallView {
@@ -676,13 +733,21 @@ impl CallView {
         globals: &[OptionView],
         global_rules: &[RuleView],
     ) -> Vec<Self> {
-        let body = splice_elements(catalog, &reading.elements);
-        split_spliced(&body, 0, BODY_VARIANTS)
-            .into_iter()
+        let (body, cut) = splice_elements(catalog, &reading.elements);
+        let (mut forms, mut bodies) = (
+            Forms {
+                room: BODY_VARIANTS,
+                cut,
+            },
+            Vec::new(),
+        );
+        forms.split(body, 0, &mut bodies);
+        (bodies.into_iter())
             .map(|body| {
                 let mut view = Self::from_spliced_body(catalog, route, decl, reading, &body);
                 view.absorb_globals(globals, global_rules);
                 view.map_reading_rules(reading);
+                view.cut = forms.cut;
                 view
             })
             .collect()
@@ -742,13 +807,8 @@ impl CallView {
         if !reading.global.is_any() {
             return (Vec::new(), Vec::new());
         }
-        let mut temp = Self::from_spliced_body(
-            catalog,
-            &[],
-            decl,
-            reading,
-            &splice_elements(catalog, &reading.elements),
-        );
+        let (body, _) = splice_elements(catalog, &reading.elements);
+        let mut temp = Self::from_spliced_body(catalog, &[], decl, reading, &body);
         temp.map_reading_rules(reading);
         let (mut kept, mut map) = (Vec::new(), vec![None; temp.options.len()]);
         for (i, opt) in temp.options.into_iter().enumerate() {
@@ -781,13 +841,7 @@ impl CallView {
     }
 
     fn push_unique_rule(&mut self, cand: RuleView) {
-        if !self
-            .rules
-            .iter()
-            .any(|r| r.kind == cand.kind && r.group == cand.group && r.needs == cand.needs)
-        {
-            self.rules.push(cand);
-        }
+        push_uniq(&mut self.rules, cand);
     }
 
     pub(crate) fn negated_idx(&self, base: usize) -> Option<usize> {
@@ -1025,22 +1079,21 @@ impl CallView {
     }
 
     fn map_extern_rule(&self, rule: &ExternRule) -> Option<RuleView> {
-        let map_names = |names: &[String]| {
-            let mut out = Vec::new();
-            names
-                .iter()
-                .filter_map(|s| self.option_any(s))
-                .for_each(|idx| push_uniq(&mut out, idx));
-            out
-        };
+        let mut group = Vec::new();
+        (rule.group.iter())
+            .filter_map(|s| self.option_any(s))
+            .for_each(|idx| push_uniq(&mut group, idx));
+        let mut needs = Vec::new();
+        (rule.needs.iter())
+            .filter_map(|name| {
+                (self.option_any(name).map(Need::Option))
+                    .or_else(|| self.positional_by_name(name).map(Need::Positional))
+            })
+            .for_each(|need| push_uniq(&mut needs, need));
         RuleView {
-            kind: rule.kind,
-            group: map_names(&rule.group),
-            needs: map_names(&rule.needs),
-            needs_positionals: (rule.needs.iter())
-                .filter_map(|name| self.positional_by_name(name))
-                .collect(),
+            needs,
             label: written(&rule.label),
+            ..RuleView::of(rule.kind, group)
         }
         .meaningful()
     }
@@ -1088,13 +1141,8 @@ impl CallView {
             .iter()
             .flat_map(|s| s.readings.iter().map(move |r| (s, r)))
         {
-            let sec = Self::from_spliced_body(
-                catalog,
-                &self.route,
-                section,
-                reading,
-                &splice_elements(catalog, &reading.elements),
-            );
+            let (body, _) = splice_elements(catalog, &reading.elements);
+            let sec = Self::from_spliced_body(catalog, &self.route, section, reading, &body);
             let moved: Vec<Option<usize>> = sec
                 .options
                 .into_iter()
@@ -1214,59 +1262,64 @@ fn splits(el: &SplicedElement) -> bool {
         && (body.branches.len() > 1 || body.branches.iter().flatten().any(splits))
 }
 
-fn split_spliced(
-    elements: &[SplicedElement],
-    from: usize,
-    budget: usize,
-) -> Vec<Vec<SplicedElement>> {
-    let split_at = elements.iter().enumerate().skip(from).find_map(|(at, el)| {
-        let SplicedKind::Group { body, .. } = &el.kind else {
-            return None;
+/// How many more forms of a reading are read, and whether some were left out.
+struct Forms {
+    room: usize,
+    cut: bool,
+}
+
+impl Forms {
+    /// Push to `out` the forms of the command that `elements` are, whose groups before `from`
+    /// are each one of them already: one for each choice of the alternatives of each group that
+    /// [`splits`], as long as there is room. Each form chooses one alternative of every group,
+    /// so that no form reads two alternatives as one.
+    fn split(
+        &mut self,
+        elements: Vec<SplicedElement>,
+        from: usize,
+        out: &mut Vec<Vec<SplicedElement>>,
+    ) {
+        if self.room == 0 {
+            self.cut = true;
+            return;
+        }
+        let at =
+            (elements.iter().enumerate().skip(from)).find_map(|(at, el)| splits(el).then_some(at));
+        let Some(at) = at else {
+            self.room -= 1;
+            return out.push(elements);
         };
-        splits(el).then_some((at, &body.branches))
-    });
-    let Some((at, branches)) = split_at else {
-        return vec![elements.to_vec()];
-    };
-    if branches.len() > budget {
-        return split_spliced(elements, at + 1, budget);
-    }
-    let (share, mut out) = (budget / branches.len(), Vec::new());
-    for branch in branches {
-        // A group inside the branch splits too: `"set" ("a" | "b" val: string)` is two forms.
-        let forms = split_spliced(branch, 0, share);
-        let each = (share / forms.len()).max(1);
-        for form in forms {
-            let mut body = elements.to_vec();
-            if let SplicedKind::Group { body: g, .. } = &mut body[at].kind {
-                g.branches = vec![form];
+        let SplicedKind::Group { body, .. } = &elements[at].kind else {
+            return;
+        };
+        for branch in body.branches.clone() {
+            // A group inside the branch splits too: `"set" ("a" | "b" val: string)` is two forms.
+            let mut inner = Self {
+                room: self.room,
+                cut: false,
+            };
+            let mut choices = Vec::new();
+            inner.split(branch, 0, &mut choices);
+            self.cut |= inner.cut;
+            for choice in choices {
+                let mut form = elements.clone();
+                if let SplicedKind::Group { body, .. } = &mut form[at].kind {
+                    body.branches = vec![choice];
+                }
+                self.split(form, at + 1, out);
             }
-            out.extend(split_spliced(&body, at + 1, each));
         }
     }
-    out
 }
 
 /// `rules` over the options as `map` moves them. A rule that asks for a positional is about the
 /// call it was declared for, whose positionals aren't moved.
 fn remap_rules(rules: &[RuleView], map: &[Option<usize>]) -> Vec<RuleView> {
-    let remap = |indices: &[usize]| {
-        let mut out = Vec::new();
-        indices
-            .iter()
-            .filter_map(|&idx| map.get(idx).copied().flatten())
-            .for_each(|m| push_uniq(&mut out, m));
-        out
-    };
     (rules.iter())
-        .filter(|rule| rule.needs_positionals.is_empty())
+        .filter(|rule| !(rule.needs.iter()).any(|need| matches!(need, Need::Positional(_))))
         .filter_map(|rule| {
-            RuleView {
-                needs: remap(&rule.needs),
-                label: rule.label.clone(),
-                ..RuleView::of(rule.kind, remap(&rule.group))
-            }
-            .meaningful()
+            rule.moved(|idx| map.get(idx).copied().flatten())
+                .meaningful()
         })
         .collect()
 }
