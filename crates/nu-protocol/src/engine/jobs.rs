@@ -283,8 +283,8 @@ impl FrozenJob {
         #[cfg(unix)]
         {
             // Each process of a frozen pipeline has its own job, but they share a process group.
-            // So only kill this one. The kernel ends the processes it started, since their
-            // stopped group is orphaned.
+            // So only kill this one. The processes it started end once the other entries are
+            // gone too, since the stopped group is then orphaned and the kernel hangs it up.
             Ok(nu_system::kill_by_pid(self.unfreeze.pid() as i64)?)
         }
 
