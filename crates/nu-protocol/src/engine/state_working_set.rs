@@ -46,6 +46,10 @@ pub struct StateWorkingSet<'a> {
     /// Set when [`skip_module_load`](Self::skip_module_load) left a module
     /// unloaded, so what it would have imported is missing from the parse.
     pub skipped_module_load: bool,
+    /// When true, files that aren't regular files, like `/dev/stdin` or a named pipe, are not
+    /// read. Reading one can block or never end, and takes its input away from whoever runs the
+    /// code. Set by [`for_editing`](Self::for_editing).
+    pub skip_special_files: bool,
     pub parse_errors: Vec<ParseError>,
     pub parse_warnings: Vec<ParseWarning>,
     /// Maps an imported or sourced file's covered span to the root file's import span.
@@ -189,6 +193,7 @@ impl<'a> StateWorkingSet<'a> {
             search_predecls: true,
             skip_module_load: false,
             skipped_module_load: false,
+            skip_special_files: false,
             parse_errors: vec![],
             parse_warnings: vec![],
             imported_file_spans: vec![],
@@ -204,6 +209,25 @@ impl<'a> StateWorkingSet<'a> {
             last_file_hit: FileHint::default(),
             custom_types: CustomTypeNames::default(),
         }
+    }
+
+    /// A working set for parsing code that is being edited or displayed, not run: highlighting,
+    /// validation, completion and the language server.
+    pub fn for_editing(permanent_state: &'a EngineState) -> Self {
+        Self {
+            skip_special_files: true,
+            ..Self::new(permanent_state)
+        }
+    }
+
+    /// Whether [`skip_special_files`](Self::skip_special_files) keeps `path` from being read.
+    pub fn skips_file(&self, path: &Path) -> bool {
+        self.skip_special_files
+            && match std::fs::metadata(path) {
+                Ok(metadata) => !metadata.is_file() && !metadata.is_dir(),
+                // Windows has no metadata for devices like `CON`.
+                Err(_) => true,
+            }
     }
 
     pub fn permanent(&self) -> &EngineState {
