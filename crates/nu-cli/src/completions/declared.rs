@@ -23,8 +23,8 @@ use nu_engine::eval_ir_call;
 pub(crate) use nu_parser::WorkingSetCatalog as HighlightCatalog;
 use nu_parser::cursor::{self, Wants};
 use nu_protocol::{
-    BuiltinTable, Category, DeclId, ExternDecl, Hooks, PipelineData, PositionalArg, Signature,
-    Span, SuggestionKind, SyntaxShape, Type, TypeAliasId, Value,
+    BuiltinTable, Category, DeclId, ExternDecl, Hooks, PipelineData, PositionalArg, RouteAlias,
+    Signature, Span, SuggestionKind, SyntaxShape, Type, TypeAliasId, Value,
     engine::{CommandType, Stack, StateWorkingSet},
     ir,
 };
@@ -438,7 +438,7 @@ impl Declarations for NuCatalog<'_> {
     fn resolve_type(&self, id: TypeAliasId) -> Option<TypeDef<'_>> {
         Some(HighlightCatalog(self.working_set).type_def(id))
     }
-    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    fn aliases(&self, head: &str) -> Vec<RouteAlias> {
         HighlightCatalog(self.working_set).aliases(head)
     }
 }

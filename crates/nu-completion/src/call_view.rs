@@ -735,13 +735,34 @@ pub struct CallView {
     pub description: String,
     /// Whether the reading is declared `extern --strict`, which a call is checked against.
     pub strict: bool,
-    /// Whether the reading has forms, or elements its spreads splice, beyond those that are read
-    /// ([`BODY_VARIANTS`], [`MAX_SPLICED_ELEMENTS`]): a call that fits none of its views may fit
-    /// one that isn't.
-    pub cut: bool,
+    /// What the reading declares that none of its views do.
+    pub unread: Unread,
+}
+
+/// What a reading declares beyond the views of it. A call that fits none of its views may fit
+/// what is left out of them.
+#[derive(Debug, Clone, Default)]
+pub enum Unread {
+    #[default]
+    Nothing,
+    /// The forms past [`BODY_VARIANTS`]. Their options are among those of this view, which
+    /// reads the alternatives of every form together.
+    Forms(Arc<CallView>),
+    /// What its spreads splice past [`MAX_SPLICED_ELEMENTS`], which may be anything.
+    Elements,
 }
 
 impl CallView {
+    /// The view that has every option of the reading, whichever of its forms this one is, unless
+    /// there are more than are read.
+    pub(crate) fn all_options(&self) -> Option<&Self> {
+        match &self.unread {
+            Unread::Nothing => Some(self),
+            Unread::Forms(all) => Some(all),
+            Unread::Elements => None,
+        }
+    }
+
     /// Whether the command spells flags with one dash and a name (`-csv`, `-name`): a word with
     /// one dash is then one flag, never letters clustered or a value glued to a letter.
     pub(crate) fn names_flags(&self) -> bool {
@@ -772,22 +793,28 @@ impl CallView {
         globals: &[OptionView],
         global_rules: &[RuleView],
     ) -> Vec<Self> {
+        let view_of = |body: &[SplicedElement]| {
+            let mut view = Self::from_spliced_body(catalog, route, decl, reading, body);
+            view.absorb_globals(globals, global_rules);
+            view.map_reading_rules(reading);
+            view
+        };
         let (body, cut) = splice_elements(catalog, &reading.elements);
-        let (mut forms, mut bodies) = (
-            Forms {
-                room: BODY_VARIANTS,
-                cut,
-            },
-            Vec::new(),
-        );
-        forms.split(body, 0, &mut bodies);
-        (bodies.into_iter())
-            .map(|body| {
-                let mut view = Self::from_spliced_body(catalog, route, decl, reading, &body);
-                view.absorb_globals(globals, global_rules);
-                view.map_reading_rules(reading);
-                view.cut = forms.cut;
-                view
+        let mut forms = Forms {
+            room: BODY_VARIANTS,
+            cut: false,
+        };
+        let mut bodies = Vec::new();
+        forms.split(body.clone(), 0, &mut bodies);
+        let unread = match (cut, forms.cut) {
+            (true, _) => Unread::Elements,
+            (false, true) => Unread::Forms(Arc::new(view_of(&body))),
+            (false, false) => Unread::Nothing,
+        };
+        (bodies.iter())
+            .map(|body| Self {
+                unread: unread.clone(),
+                ..view_of(body)
             })
             .collect()
     }

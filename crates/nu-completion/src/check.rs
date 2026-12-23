@@ -9,14 +9,15 @@
 
 use crate::{
     call_view::{
-        CallView, OptionArity, OptionView, PosKind, PosShape, PositionalView, format_shape_label,
+        CallView, OptionArity, OptionView, PosKind, PosShape, PositionalView, Unread,
+        format_shape_label,
     },
     earley::{Compiled, Input, Lexeme, Overflow, Read, Reader, SubId, Unfit, unfit_leaf},
     router::{
         Atom, Declarations, MAX_DEPTH, Route, RouteReading, Routed, SyntaxOnlyCatalog,
         TailDelegation, again_calls, event_value, route, sub_range, tail_delegation,
     },
-    scan::{Event, Kind, Scan, glued_unquoted},
+    scan::{Event, Kind, Scan, glued_unquoted, spelled},
 };
 use nu_protocol::{ParseError, Span, SyntaxShape, did_you_mean};
 use std::{borrow::Cow, ops::Range};
@@ -316,11 +317,12 @@ impl Checker<'_> {
                 best = Some(found);
             }
         }
-        // A call that none of the forms read fits may fit one of those left out, so it is the
-        // program's to check.
-        if !route.readings.iter().any(|reading| reading.view.cut) {
-            errors.extend(best.unwrap_or_default());
-        }
+        // A call that fits none of the forms read may fit one that isn't, so it is the program's
+        // to check, but for a flag that no form declares.
+        let unread = (route.readings.iter())
+            .any(|reading| reading.view.strict && !matches!(reading.view.unread, Unread::Nothing));
+        let known = |error: &ParseError| !unread || matches!(error, ParseError::UnknownFlag(..));
+        errors.extend(best.into_iter().flatten().filter(known));
         errors
     }
 
@@ -480,7 +482,10 @@ impl Checker<'_> {
                     }
                 }
                 Kind::Unknown if !call.left[ev.atom] => {
-                    if let Some(word) = call.atoms[ev.atom].text {
+                    if let Some(word) = call.atoms[ev.atom].text
+                        && let Some(view) = view.all_options()
+                        && spelled(view, self.reader, word).is_none()
+                    {
                         found.push(unknown_flag(view, word, span));
                     }
                 }
