@@ -544,7 +544,8 @@ fn expand_glob(
 /// `~` is part of a file name.
 fn is_rooted(pattern: &str) -> bool {
     let first = pattern.split(std::path::is_separator).next().unwrap_or("");
-    Path::new(pattern).has_root() || first.starts_with('~') && !nu_glob::is_glob_with_backend(first)
+    Path::new(pattern).has_root()
+        || first.starts_with('~') && !nu_glob::is_glob_component_with_backend(first)
 }
 
 fn resolve_globbed_path_to_cwd_relative(
