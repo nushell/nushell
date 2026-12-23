@@ -7,7 +7,7 @@
 use crate::completions::{
     Candidates, Context, ENV_VAR_SOURCE, Order,
     host::lock,
-    quote::{Quote, Spelling, quote},
+    quote::{Spelling, quote},
 };
 use nu_protocol::{
     BuiltinTable, Filesize, FilesizeFormatter, SuggestionKind, Type,
@@ -294,10 +294,7 @@ fn processes(ctx: &Context) -> Candidates {
 }
 
 fn process_names(ctx: &Context) -> Candidates {
-    let spelling = Spelling {
-        inside: Quote::opened_by(&ctx.prefix_str()),
-        ..Spelling::default()
-    };
+    let spelling = Spelling::of_typed(&ctx.prefix_str());
     let list = PROCESSES.get(read_processes);
 
     let mut names: Vec<(&str, bool, Vec<i32>)> = Vec::new();

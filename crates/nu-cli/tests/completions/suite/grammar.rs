@@ -461,7 +461,7 @@ fn what_is_left_to_give_is_offered(#[case] line: &str, #[case] offers: &[&str]) 
 #[case::a_column_in_a_pattern("extern \"git checkout <b: string@git-refs.⌶", &["kind", "name"])]
 #[case::a_value_of_a_column(
     "extern tool [b: string@$modes.name(kind: ⌶",
-    &["\"very quick\"", "careful"]
+    &["`very quick`", "careful"]
 )]
 #[case::a_flag_of_the_command(
     "extern \"iptables -⌶",
@@ -475,7 +475,8 @@ fn what_is_left_to_give_is_offered(#[case] line: &str, #[case] offers: &[&str]) 
 fn the_grammar_is_completed_as_it_is_written(#[case] line: &str, #[case] offers: &[&str]) {
     shell(&format!(
         "{SSH}\n{GIT}\n{IPTABLES}\ndef custom [-x] {{}}
-         const modes = [[name kind]; [fast 'very quick'] [slow careful]]"
+         def 'hosts of' [] {{}}
+         const modes = [[name kind]; [fast 'very quick'] [slow careful] [none '']]"
     ))
     .at(line)
     .offers(offers);
