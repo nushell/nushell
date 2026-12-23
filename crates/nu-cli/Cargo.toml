@@ -19,7 +19,6 @@ path = "tests/main.rs"
 harness = false
 
 [dev-dependencies]
-filetime = { workspace = true }
 indoc = { workspace = true }
 nu-command = { workspace = true, features = ["os"] }
 nu-std.workspace = true

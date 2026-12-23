@@ -169,7 +169,8 @@ pub fn split_simple_command(text: &str) -> Result<Vec<ScriptWord>, Fragment> {
 fn escape_double_quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        if is_dq_esc(c) {
+        // Of what a shell escapes, a backtick has no escape in Nushell.
+        if c != '`' && is_dq_esc(c) {
             out.push('\\');
         }
         out.push(c);
@@ -181,19 +182,23 @@ fn escape_double_quoted(value: &str) -> String {
 pub fn encode_for_quoting(value: &str, quoting: Quoting) -> Option<String> {
     match quoting {
         Quoting::Single => (!value.contains('\'')).then(|| value.to_owned()),
-        Quoting::Double => Some(escape_double_quoted(value)),
+        // Where the word is a shell's, a backtick that nothing escapes begins a command.
+        Quoting::Double => (!value.contains('`')).then(|| escape_double_quoted(value)),
         // `=` is literal inside a word (`status=none`); only a standalone operator (`==`) quotes.
+        // An empty value written bare is no word at all.
         Quoting::Bare => {
             let special = |c: char| c.is_whitespace() || "'\"\\$`;|&<>()#*?[]{}~".contains(c);
             let operator = value.contains('=') && value.chars().all(|c| "=!~+*/".contains(c));
-            (!operator && !value.chars().any(special)).then(|| value.to_owned())
+            let bare = !value.is_empty() && !operator && !value.chars().any(special);
+            bare.then(|| value.to_owned())
         }
     }
 }
 
-/// Wrap `word` in outer quotes (`"..."` when `prefer_double` or containing `'`, else `'...'`).
+/// Wrap `word` in outer quotes: in `"..."` when `prefer_double` and it can hold the word, or when
+/// the word contains `'`, and else in `'...'`.
 pub(crate) fn quote_word(word: &str, prefer_double: bool) -> String {
-    if prefer_double || word.contains('\'') {
+    if (prefer_double && !word.contains('`')) || word.contains('\'') {
         format!("\"{}\"", escape_double_quoted(word))
     } else {
         format!("'{word}'")
@@ -257,21 +262,34 @@ pub(crate) fn unquoted_attached_range(
 
 #[cfg(test)]
 mod tests {
-    use super::{Quoting, decoded_offset_in_script_word, encode_for_quoting, split_simple_command};
+    use super::{
+        Quoting, decoded_offset_in_script_word, encode_for_quoting, quote_word,
+        split_simple_command,
+    };
 
     #[test]
-    fn bare_equals_and_multibyte_escaped_script_words() {
-        assert_eq!(
-            encode_for_quoting("status=", Quoting::Bare).as_deref(),
-            Some("status=")
-        );
-        assert_eq!(
-            encode_for_quoting("a=b", Quoting::Bare).as_deref(),
-            Some("a=b")
-        );
-        for op in ["=", "==", "!=", "+=", "=~", "a b"] {
-            assert_eq!(encode_for_quoting(op, Quoting::Bare), None, "{op}");
+    fn a_word_is_written_so_that_it_is_read_back() {
+        for (word, bare, quoted, double) in [
+            ("status=", true, "'status='", r#""status=""#),
+            ("a=b", true, "'a=b'", r#""a=b""#),
+            ("", false, "''", "\"\""),
+            ("==", false, "'=='", r#""==""#),
+            ("a b", false, "'a b'", r#""a b""#),
+            ("it's $x", false, r#""it's \$x""#, r#""it's \$x""#),
+            ("a`b", false, "'a`b'", "'a`b'"),
+        ] {
+            assert_eq!(
+                encode_for_quoting(word, Quoting::Bare).is_some(),
+                bare,
+                "{word}"
+            );
+            let written = [quote_word(word, false), quote_word(word, true)];
+            assert_eq!(written, [quoted, double], "{word}");
         }
+    }
+
+    #[test]
+    fn an_escaped_word_of_a_script_says_what_it_is_read_as() {
         let cmd = r#"cmd "a\"héllo:80""#;
         let words = split_simple_command(cmd).expect("simple command");
         assert_eq!(

@@ -2,12 +2,12 @@
 //! declare them.
 //!
 //! The pass is syntax only: it asks the catalog only for families and type aliases, so no
-//! provider runs, and it gives up once it has done what [`BUDGET`] lets it.
+//! provider runs, and it gives up once the work it is given is done.
 
 use crate::{
-    call_view::{CallView, PosShape, is_sequence_shape},
+    call_view::{CallView, PosShape},
     earley::{
-        Compiled, CompiledHole, Derivation, Input, Lexeme, Read, SubId, Work, closing_bracket,
+        Compiled, CompiledHole, Derivation, Input, Lexeme, Read, Reader, SubId, closing_bracket,
         opening_bracket,
     },
     router::{
@@ -18,16 +18,8 @@ use crate::{
     scan::{Event, Kind},
     script::Quoting,
 };
-use nu_protocol::{Hole as ProtoHole, SyntaxShape};
+use nu_protocol::SyntaxShape;
 use std::ops::Range;
-
-/// What highlighting one call may do before it gives up, which is done as each key is
-/// pressed: the parses of its words, and of the calls its words hand on, between them.
-///
-/// A word costs some twenty items where the declaration reads it one way, and as many again
-/// for each word before it where every word may begin what the declaration repeats, so this is
-/// a call of a thousand words read one way, or of two hundred read every way: some milliseconds.
-pub const BUDGET: Work = Work::of(20_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
@@ -60,24 +52,23 @@ pub struct Highlights {
     pub brackets: Vec<(usize, usize)>,
 }
 
-/// Highlight `atoms` (head first) by the families `catalog` declares, doing no more than
-/// `work`: `None` for a call that no family reads, and for one that would take more.
-pub fn highlight(catalog: &dyn Declarations, atoms: &[Atom<'_>], work: Work) -> Option<Highlights> {
+/// Highlight `atoms` (head first) by the families `catalog` declares: `None` for a call that no
+/// family reads, and for one that takes more than [`Reader::REPAINT`] to read, which is not
+/// painted at all: half of one would say that the rest of its words are read as nothing.
+pub fn highlight(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Option<Highlights> {
+    let catalog = SyntaxOnlyCatalog(catalog);
+    let reader = Reader::new(&catalog, Reader::REPAINT);
     let mut painter = Painter {
-        catalog: SyntaxOnlyCatalog(catalog),
-        work,
+        reader: &reader,
         spans: Vec::new(),
         brackets: Vec::new(),
     };
     let known = painter.call(atoms, 0);
-    (known && !painter.work.is_spent()).then(|| painter.finish())
+    (known && !reader.is_spent()).then(|| painter.finish())
 }
 
 struct Painter<'c> {
-    catalog: SyntaxOnlyCatalog<'c>,
-    /// What is left of what the call may do. A call that spends it is not painted at all:
-    /// half of one would say that the rest of its words are read as nothing.
-    work: Work,
+    reader: &'c Reader<'c>,
     spans: Vec<Highlight>,
     brackets: Vec<(usize, usize)>,
 }
@@ -111,7 +102,7 @@ impl Painter<'_> {
         if depth > 0 {
             self.paint(word_span(head), Role::Command);
         }
-        if depth >= MAX_DEPTH || self.work.is_spent() {
+        if depth >= MAX_DEPTH || self.reader.is_spent() {
             return false;
         }
         let (mut calls, mut known) = (vec![atoms.to_vec()], false);
@@ -122,8 +113,7 @@ impl Painter<'_> {
             let hole = atoms.len();
             let words: Vec<Option<&str>> = line.iter().map(|a| a.text).collect();
             let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
-            let catalog = self.catalog;
-            match route(&catalog, &line, &words, &spreads, 0, hole, false) {
+            match route(self.reader, &line, &words, &spreads, 0, hole, false) {
                 Routed::Unknown => continue,
                 Routed::Again { head, ends } => {
                     ends.iter()
@@ -156,7 +146,7 @@ impl Painter<'_> {
             let e = scan.events.partition_point(|e| e.atom < range.end);
             self.events(view, &scan.events[s..e], atoms, hole, depth);
         }
-        if let Some(call) = route.likely_call(&self.catalog, atoms, words, hole, depth) {
+        if let Some(call) = route.likely_call(self.reader, atoms, words, hole, depth) {
             self.events(call.view, &call.scan.events, atoms, hole, depth);
         }
     }
@@ -170,6 +160,7 @@ impl Painter<'_> {
         depth: usize,
     ) {
         let events = &events[..events.partition_point(|ev| ev.atom < hole)];
+        let reader = self.reader;
         let slice_atoms = |run: &[usize]| run.iter().map(|&a| atoms[a].clone()).collect::<Vec<_>>();
         let mut i = 0;
         while i < events.len() {
@@ -189,9 +180,8 @@ impl Painter<'_> {
                         );
                     }
                     let opt = &view.options[slot];
-                    if opt.is_glued() {
-                        let c = Compiled::for_glued(&self.catalog, &opt.flag, &view.join_keys);
-                        self.chars(&c, None, atom, whole, depth, true);
+                    if let Some(grammar) = opt.spelling_grammar(reader) {
+                        self.chars(grammar, SubId::ROOT, atom, whole, depth, true);
                     } else if let Some(shape) = opt.value_shape() {
                         let sub = match atom.text {
                             Some(t) if atom.quoting == Quoting::Bare => {
@@ -199,36 +189,50 @@ impl Painter<'_> {
                             }
                             _ => ev.sub.clone(),
                         };
-                        self.shape_value(view, shape, None, atom, sub, depth);
+                        self.value(opt.value_grammar(reader), shape, atom, sub, depth);
                     }
                 }
-                Kind::Operand { slot } if let Some(holes) = view.options[slot].word_holes() => {
+                Kind::Operand { slot }
+                    if let option = &view.options[slot]
+                        && option.word_holes().is_some()
+                        && let Some(grammar) = option.value_grammar(reader) =>
+                {
                     let run = run_of(&events[i..], Kind::Operand { slot });
-                    self.words(view, holes, atoms, &run, depth);
+                    self.words(grammar, atoms, &run, depth);
                     i += run.len();
                     continue;
                 }
                 Kind::Operand { slot } => {
-                    if let Some(shape) = view.options[slot].value_shape() {
-                        self.shape_value(view, shape, None, atom, whole, depth);
+                    let option = &view.options[slot];
+                    if let Some(shape) = option.value_shape() {
+                        self.value(option.value_grammar(reader), shape, atom, whole, depth);
                     }
                 }
                 Kind::Positional { slot: Some(slot) } => {
                     let pos = &view.positionals[slot];
-                    match &pos.shape {
-                        PosShape::Literal(w) => self.paint(sub_range(atom, whole), literal_role(w)),
-                        PosShape::Single(s) => {
-                            self.shape_value(view, s, Some(&pos.name), atom, whole, depth)
+                    match (&pos.shape, pos.grammar(reader)) {
+                        (PosShape::Literal(w), _) => {
+                            self.paint(sub_range(atom, whole), literal_role(w))
                         }
-                        PosShape::Words(h) => self.words(view, h, atoms, &[ev.atom], depth),
+                        (PosShape::Single(shape), grammar) => {
+                            self.value(grammar, shape, atom, whole, depth)
+                        }
+                        (PosShape::Words(_), Some(grammar)) => {
+                            self.words(grammar, atoms, &[ev.atom], depth)
+                        }
+                        (PosShape::Words(_), None) => {}
                     }
                 }
                 Kind::Tail { slot } => {
                     let run = run_of(&events[i..], Kind::Tail { slot });
                     let pos = &view.positionals[slot];
                     match &pos.shape {
-                        PosShape::Words(holes) => self.words(view, holes, atoms, &run, depth),
-                        PosShape::Single(shape) => match tail_delegation(&self.catalog, shape) {
+                        PosShape::Words(_) => {
+                            if let Some(grammar) = pos.grammar(reader) {
+                                self.words(grammar, atoms, &run, depth)
+                            }
+                        }
+                        PosShape::Single(shape) => match tail_delegation(reader.catalog, shape) {
                             Some(TailDelegation::Command(_)) => {
                                 _ = self.call(&slice_atoms(&run), depth + 1)
                             }
@@ -242,15 +246,9 @@ impl Painter<'_> {
                                 self.paint(word_span(atom), Role::Command)
                             }
                             None => {
-                                for &a in &run {
-                                    self.shape_value(
-                                        view,
-                                        shape,
-                                        Some(&pos.name),
-                                        &atoms[a],
-                                        0..atoms[a].text.map_or(0, str::len),
-                                        depth,
-                                    );
+                                for atom in run.iter().map(|&a| &atoms[a]) {
+                                    let whole = 0..atom.text.map_or(0, str::len);
+                                    self.value(pos.grammar(reader), shape, atom, whole, depth);
                                 }
                             }
                         },
@@ -274,18 +272,18 @@ impl Painter<'_> {
         }
     }
 
-    fn shape_value(
+    /// Paint the value at `range` of `atom`, one of `shape`, which `grammar` reads if it is a
+    /// sequence.
+    fn value(
         &mut self,
-        view: &CallView,
+        grammar: Option<&Compiled>,
         shape: &SyntaxShape,
-        name: Option<&str>,
         atom: &Atom<'_>,
         range: Range<usize>,
         depth: usize,
     ) {
-        if is_sequence_shape(&self.catalog, shape) {
-            let c = Compiled::chars(&self.catalog, shape, name, &view.join_keys);
-            self.chars(&c, None, atom, range, depth, false);
+        if let Some(grammar) = grammar {
+            self.chars(grammar, SubId::ROOT, atom, range, depth, false);
         } else {
             let span = sub_range(atom, range.clone());
             self.paint_leaf_shape(shape, None, atom, range, span, depth);
@@ -301,7 +299,7 @@ impl Painter<'_> {
         paint_span: Range<usize>,
         depth: usize,
     ) {
-        if let Some((cmd, split)) = split_argv_spec(&self.catalog, shape) {
+        if let Some((cmd, split)) = split_argv_spec(self.reader.catalog, shape) {
             if let Some((line, seps, _)) = split_subword_argv(
                 &cmd,
                 atom,
@@ -315,7 +313,7 @@ impl Painter<'_> {
             }
             return;
         }
-        if command_delegation(&self.catalog, shape).is_some() {
+        if command_delegation(self.reader.catalog, shape).is_some() {
             return self.paint(paint_span, Role::Command);
         }
         if let Some(h) = hole {
@@ -329,7 +327,7 @@ impl Painter<'_> {
                 _ => {}
             }
         }
-        let val = match leaf_domain(&self.catalog, shape) {
+        let val = match leaf_domain(self.reader.catalog, shape) {
             LeafDomain::Words(_)
             | LeafDomain::Command(_)
             | LeafDomain::Table(_)
@@ -347,7 +345,7 @@ impl Painter<'_> {
     fn chars(
         &mut self,
         compiled: &Compiled,
-        sub: Option<SubId>,
+        sub: SubId,
         atom: &Atom<'_>,
         slice_range: Range<usize>,
         depth: usize,
@@ -357,7 +355,7 @@ impl Painter<'_> {
         let Some(text) = atom.text.and_then(|t| t.get(slice_range)) else {
             return;
         };
-        let Some(derivation) = self.derive(compiled, sub, Input::Chars(text)) else {
+        let Ok(derivation) = compiled.derive(self.reader, sub, Input::Chars(text)) else {
             return;
         };
         for (i, piece) in derivation.pieces.iter().enumerate() {
@@ -390,17 +388,10 @@ impl Painter<'_> {
         });
     }
 
-    fn words(
-        &mut self,
-        view: &CallView,
-        holes: &[ProtoHole],
-        atoms: &[Atom<'_>],
-        run: &[usize],
-        depth: usize,
-    ) {
-        let compiled = Compiled::for_words(&self.catalog, holes, &view.join_keys);
+    fn words(&mut self, compiled: &Compiled, atoms: &[Atom<'_>], run: &[usize], depth: usize) {
         let words: Vec<Option<&str>> = run.iter().map(|&a| atoms[a].text).collect();
-        let Some(derivation) = self.derive(&compiled, None, Input::Words(&words)) else {
+        let input = Input::Words(&words);
+        let Ok(derivation) = compiled.derive(self.reader, SubId::ROOT, input) else {
             return;
         };
         let mut pieces = derivation.pieces.iter().peekable();
@@ -414,8 +405,8 @@ impl Painter<'_> {
                         && compiled
                             .sub_leading_literal(sub)
                             .is_some_and(|lit| lit.starts_with(['-', '+']));
-                    self.chars(&compiled, Some(sub), atom, 0..text.len(), depth, glued);
-                } else if command_delegation(&self.catalog, &hole.shape).is_some() {
+                    self.chars(compiled, sub, atom, 0..text.len(), depth, glued);
+                } else if command_delegation(self.reader.catalog, &hole.shape).is_some() {
                     let mut cmd = vec![atom.clone()];
                     while let Some(next) = pieces.next_if(|p| p.read == Read::Hole(id)) {
                         cmd.push(atoms[run[next.range.start]].clone());
@@ -459,22 +450,6 @@ impl Painter<'_> {
                 self.brackets.push((o, c));
             }
         }
-    }
-
-    fn derive(
-        &mut self,
-        compiled: &Compiled,
-        sub: Option<SubId>,
-        input: Input<'_>,
-    ) -> Option<Derivation> {
-        if self.work.is_spent() {
-            return None;
-        }
-        match sub {
-            Some(id) => compiled.derive_sub(id, input, &mut self.work),
-            None => compiled.derive(input, &mut self.work),
-        }
-        .ok()
     }
 }
 

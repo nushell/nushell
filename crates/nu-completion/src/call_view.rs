@@ -4,7 +4,10 @@
 //! Built on demand from `nu-protocol` declarations with no intermediate lowering IR, consumed by
 //! [`crate::scan`], [`crate::rules`], [`crate::router`], [`crate::values`], and [`crate::highlight`].
 
-use crate::router::{Declarations, TypeDef};
+use crate::{
+    earley::{Compiled, Grammar, Reader},
+    router::{Declarations, TypeDef},
+};
 use nu_protocol::{
     BuiltinTable, Completion, Delegation, Element, ElementKind, ExternDecl, ExternReading,
     ExternRule, FlagSpec, FlagValue, Hole, OptionalValue, Repeat, RuleKind, Sequence, SpellingPart,
@@ -209,6 +212,8 @@ pub struct OptionView {
     pub cwd: bool,
     pub negated_of: Option<usize>,
     pub arity: OptionArity,
+    spelling_grammar: Grammar,
+    value_grammar: Grammar,
 }
 
 impl OptionView {
@@ -274,6 +279,8 @@ impl OptionView {
             cwd,
             negated_of: None,
             arity,
+            spelling_grammar: Grammar::default(),
+            value_grammar: Grammar::default(),
         }
     }
 
@@ -323,7 +330,28 @@ impl OptionView {
             cwd: false,
             negated_of: Some(base_at),
             arity: OptionArity::Switch,
+            spelling_grammar: Grammar::default(),
+            value_grammar: Grammar::default(),
         }
+    }
+
+    /// The grammar of the option's own word, where its spelling has holes in it: `-F<of: format>`.
+    pub(crate) fn spelling_grammar(&self, reader: &Reader<'_>) -> Option<&Compiled> {
+        (self.spelling_grammar).get_or_compile(|| {
+            (self.is_glued()).then(|| Compiled::for_spelling(reader, &self.flag))
+        })
+    }
+
+    /// The grammar of the option's value: of the words after it where it takes several, or of a
+    /// word that is a sequence. A plain value has none, nor has one that the spelling holds.
+    pub(crate) fn value_grammar(&self, reader: &Reader<'_>) -> Option<&Compiled> {
+        (self.value_grammar).get_or_compile(|| match &self.flag.value {
+            FlagValue::Words(holes) => Some(Compiled::for_words(reader, holes)),
+            FlagValue::Value(ty) | FlagValue::Variadic(ty) => {
+                Compiled::of_sequence(reader, &ty.item, None)
+            }
+            FlagValue::Glued { .. } | FlagValue::Switch => None,
+        })
     }
 
     fn clear_short(&mut self) {
@@ -394,9 +422,20 @@ pub struct PositionalView {
     pub hole_descriptions: Vec<String>,
     pub cwd: bool,
     pub shape: PosShape,
+    grammar: Grammar,
 }
 
 impl PositionalView {
+    /// The grammar of the words of a tail, and of a word that is a sequence. A plain value and a
+    /// literal have none.
+    pub(crate) fn grammar(&self, reader: &Reader<'_>) -> Option<&Compiled> {
+        (self.grammar).get_or_compile(|| match &self.shape {
+            PosShape::Single(shape) => Compiled::of_sequence(reader, shape, Some(&self.name)),
+            PosShape::Words(holes) => Some(Compiled::for_words(reader, holes)),
+            PosShape::Literal(_) => None,
+        })
+    }
+
     pub fn bind_key(&self) -> &str {
         self.name.trim_start_matches('-')
     }
@@ -696,13 +735,34 @@ pub struct CallView {
     pub description: String,
     /// Whether the reading is declared `extern --strict`, which a call is checked against.
     pub strict: bool,
-    /// Whether the reading has forms, or elements its spreads splice, beyond those that are read
-    /// ([`BODY_VARIANTS`], [`MAX_SPLICED_ELEMENTS`]): a call that fits none of its views may fit
-    /// one that isn't.
-    pub cut: bool,
+    /// What the reading declares that none of its views do.
+    pub unread: Unread,
+}
+
+/// What a reading declares beyond the views of it. A call that fits none of its views may fit
+/// what is left out of them.
+#[derive(Debug, Clone, Default)]
+pub enum Unread {
+    #[default]
+    Nothing,
+    /// The forms past [`BODY_VARIANTS`]. Their options are among those of this view, which
+    /// reads the alternatives of every form together.
+    Forms(Arc<CallView>),
+    /// What its spreads splice past [`MAX_SPLICED_ELEMENTS`], which may be anything.
+    Elements,
 }
 
 impl CallView {
+    /// The view that has every option of the reading, whichever of its forms this one is, unless
+    /// there are more than are read.
+    pub(crate) fn all_options(&self) -> Option<&Self> {
+        match &self.unread {
+            Unread::Nothing => Some(self),
+            Unread::Forms(all) => Some(all),
+            Unread::Elements => None,
+        }
+    }
+
     /// Whether the command spells flags with one dash and a name (`-csv`, `-name`): a word with
     /// one dash is then one flag, never letters clustered or a value glued to a letter.
     pub(crate) fn names_flags(&self) -> bool {
@@ -733,22 +793,28 @@ impl CallView {
         globals: &[OptionView],
         global_rules: &[RuleView],
     ) -> Vec<Self> {
+        let view_of = |body: &[SplicedElement]| {
+            let mut view = Self::from_spliced_body(catalog, route, decl, reading, body);
+            view.absorb_globals(globals, global_rules);
+            view.map_reading_rules(reading);
+            view
+        };
         let (body, cut) = splice_elements(catalog, &reading.elements);
-        let (mut forms, mut bodies) = (
-            Forms {
-                room: BODY_VARIANTS,
-                cut,
-            },
-            Vec::new(),
-        );
-        forms.split(body, 0, &mut bodies);
-        (bodies.into_iter())
-            .map(|body| {
-                let mut view = Self::from_spliced_body(catalog, route, decl, reading, &body);
-                view.absorb_globals(globals, global_rules);
-                view.map_reading_rules(reading);
-                view.cut = forms.cut;
-                view
+        let mut forms = Forms {
+            room: BODY_VARIANTS,
+            cut: false,
+        };
+        let mut bodies = Vec::new();
+        forms.split(body.clone(), 0, &mut bodies);
+        let unread = match (cut, forms.cut) {
+            (true, _) => Unread::Elements,
+            (false, true) => Unread::Forms(Arc::new(view_of(&body))),
+            (false, false) => Unread::Nothing,
+        };
+        (bodies.iter())
+            .map(|body| Self {
+                unread: unread.clone(),
+                ..view_of(body)
             })
             .collect()
     }
@@ -904,6 +970,7 @@ impl CallView {
                     hole_descriptions: Vec::new(),
                     cwd: false,
                     shape: PosShape::Literal(word.clone()),
+                    grammar: Grammar::default(),
                 }),
                 SplicedKind::Group { repeat, body } => {
                     let eff = group.map_or(*repeat, |outer| {
@@ -1042,6 +1109,7 @@ impl CallView {
             hole_descriptions: Vec::new(),
             cwd: names_cwd(catalog, &hole.shape),
             shape: PosShape::Single(hole.shape.clone()),
+            grammar: Grammar::default(),
         }
     }
 
@@ -1075,6 +1143,7 @@ impl CallView {
             } else {
                 PosShape::Single(first.shape.clone())
             },
+            grammar: Grammar::default(),
         });
     }
 

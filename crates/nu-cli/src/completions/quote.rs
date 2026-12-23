@@ -66,6 +66,14 @@ impl Spelling {
         home: false,
         member: true,
     };
+
+    /// A value that replaces `typed`: in the quote that opens it, if one does.
+    pub(crate) fn of_typed(typed: &str) -> Self {
+        Self {
+            inside: Quote::opened_by(typed),
+            ..Self::default()
+        }
+    }
 }
 
 /// What `word` says, as the parser reads a string: without its quotes and escapes.

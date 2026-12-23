@@ -4,19 +4,18 @@
 
 use crate::{
     call_view::{
-        CallView, OptionView, PosShape, PositionalView, is_sequence_shape, shape_and_completion,
-        words_are_inline,
+        CallView, OptionView, PosShape, PositionalView, shape_and_completion, words_are_inline,
     },
     earley::{
         Binding, Candidate, Compiled, Cursor, Expect, HoleId, Input, Lexeme, Overflow, Parse,
-        begins,
+        Reader, begins,
     },
     router::{
-        Asked, Atom, Catalog, CommandBody, Deferred, Files, Freshness, Inherited, LeafDomain, Note,
-        Part, Router, Section, TailDelegation, Verdict, Witness, World, base_domain, call_cwd,
-        command_delegation, event_value_text, leaf_domain, provider_name, provider_narrows,
-        push_grouped_offer, push_offer, range_within, split_argv_spec, split_subword_argv,
-        sub_range, tail_delegation, typed_prefix, unescape_double_quoted,
+        Answering, Asked, Atom, Catalog, CommandBody, Deferred, Files, Freshness, Inherited,
+        LeafDomain, Note, Part, Section, TailDelegation, Verdict, Witness, World, base_domain,
+        call_cwd, command_delegation, event_value_text, leaf_domain, provider_name,
+        provider_narrows, push_grouped_offer, push_offer, range_within, split_argv_spec,
+        split_subword_argv, sub_range, tail_delegation, typed_prefix, unescape_double_quoted,
     },
     scan::{Event, Kind, Scan},
     script::Quoting,
@@ -448,8 +447,8 @@ fn pairs<'b>(
 }
 
 /// What the first reading of the whole of `input` gives the holes of `compiled`.
-fn given_in(compiled: &Compiled, input: Input<'_>) -> Given {
-    let parse = compiled.parse(input, None).ok();
+fn given_in(reader: &Reader<'_>, compiled: &Compiled, input: Input<'_>) -> Given {
+    let parse = compiled.parse(reader, input, None).ok();
     let reading = parse.as_ref().and_then(|parse| parse.readings.first());
     reading.map_or_else(Given::new, |r| pairs(compiled, &r.bindings, input))
 }
@@ -534,14 +533,14 @@ impl<'x> Parsed<'x> {
         })
     }
 
-    pub(crate) fn parse(&self, cx: &Call<'_, '_>) -> Result<Parse, Overflow> {
+    pub(crate) fn parse(&self, reader: &Reader<'_>, cx: &Call<'_, '_>) -> Result<Parse, Overflow> {
         let (at, offset) = match self.first_word {
             Some(first) => (cx.hole - first, self.at),
             None => (self.at.saturating_sub(self.base).min(self.input.len()), 0),
         };
         let fits = cx.fits;
-        self.compiled
-            .parse(self.input, Some(Cursor { at, offset, fits }))
+        let cursor = Cursor { at, offset, fits };
+        self.compiled.parse(reader, self.input, Some(cursor))
     }
 
     /// What `cand` replaces in the word, and what is typed of it.
@@ -640,14 +639,17 @@ impl Call<'_, '_> {
 
     /// What the words other than the hole give the parameters of the call, and the holes of the
     /// grammars they are read by.
-    pub(crate) fn declared(&self, catalog: &dyn Catalog) -> &Given {
-        self.declared.get_or_init(|| self.read_declared(catalog))
+    pub(crate) fn declared(&self, reader: &Reader<'_>) -> &Given {
+        self.declared.get_or_init(|| self.read_declared(reader))
     }
 
-    fn read_declared(&self, catalog: &dyn Catalog) -> Given {
-        let (view, keys) = (self.view, &self.view.join_keys);
+    fn read_declared(&self, reader: &Reader<'_>) -> Given {
+        let view = self.view;
         let superseded = superseded_switches(view, self.scan, |atom| atom != self.hole);
-        let in_words = |holes: &[ProtoHole], run: Range<usize>| {
+        let read = |grammar: Option<&Compiled>, input: Input<'_>| {
+            grammar.map_or_else(Given::new, |grammar| given_in(reader, grammar, input))
+        };
+        let in_words = |grammar: Option<&Compiled>, holes: &[ProtoHole], run: Range<usize>| {
             if !words_are_inline(holes) {
                 return Given::new();
             }
@@ -655,18 +657,11 @@ impl Call<'_, '_> {
             if run.contains(&self.hole) {
                 words[self.hole - run.start] = None;
             }
-            let compiled = Compiled::for_words(catalog, holes, keys);
-            given_in(&compiled, Input::Words(&words))
+            read(grammar, Input::Words(&words))
         };
-        let in_value = |shape: &SyntaxShape, name: Option<&str>, text: &str| {
-            if is_sequence_shape(catalog, shape)
-                && !matches!(shape.strip_completion(), SyntaxShape::TypeRef(_))
-            {
-                let compiled = Compiled::chars(catalog, shape, name, keys);
-                given_in(&compiled, Input::Chars(text))
-            } else {
-                Given::new()
-            }
+        let in_value = |grammar: Option<&Compiled>, shape: &SyntaxShape, text: &str| {
+            let own = !matches!(shape.strip_completion(), SyntaxShape::TypeRef(_));
+            read(grammar.filter(|_| own), Input::Chars(text))
         };
 
         let mut given = Given::new();
@@ -678,8 +673,8 @@ impl Call<'_, '_> {
             match ev.kind {
                 Kind::Option { slot } if view.options[slot].is_glued() => {
                     if let Some(word) = self.words[ev.atom] {
-                        let compiled = Compiled::for_glued(catalog, &view.options[slot].flag, keys);
-                        given.extend(given_in(&compiled, Input::Chars(word)));
+                        let grammar = view.options[slot].spelling_grammar(reader);
+                        given.extend(read(grammar, Input::Chars(word)));
                     }
                 }
                 Kind::Attached { slot } if view.options[slot].is_glued() => {}
@@ -687,14 +682,16 @@ impl Call<'_, '_> {
                     if ev.atom >= read_to {
                         let run = self.operand_run(slot, ev.atom);
                         read_to = run.end;
-                        given.extend(in_words(holes, run));
+                        let grammar = view.options[slot].value_grammar(reader);
+                        given.extend(in_words(grammar, holes, run));
                     }
                 }
                 Kind::Operand { slot } | Kind::Attached { slot } => {
-                    if let Some(shape) = view.options[slot].value_shape()
+                    let option = &view.options[slot];
+                    if let Some(shape) = option.value_shape()
                         && let Some(text) = event_value_text(self.atoms, ev)
                     {
-                        given.extend(in_value(shape, None, &text));
+                        given.extend(in_value(option.value_grammar(reader), shape, &text));
                     }
                 }
                 Kind::Positional { slot: Some(slot) } => {
@@ -702,14 +699,15 @@ impl Call<'_, '_> {
                         let pos = &view.positionals[slot];
                         given.push(positional_given(pos, text));
                         if let PosShape::Single(shape) = &pos.shape {
-                            given.extend(in_value(shape, Some(&pos.name), text));
+                            given.extend(in_value(pos.grammar(reader), shape, text));
                         }
                     }
                 }
                 Kind::Tail { slot } if ev.atom >= read_to => {
-                    if let PosShape::Words(holes) = &view.positionals[slot].shape {
+                    let pos = &view.positionals[slot];
+                    if let PosShape::Words(holes) = &pos.shape {
                         read_to = self.words.len();
-                        given.extend(in_words(holes, ev.atom..read_to));
+                        given.extend(in_words(pos.grammar(reader), holes, ev.atom..read_to));
                     }
                 }
                 _ => {}
@@ -764,10 +762,10 @@ fn offer_words(
     section.finish_offers();
 }
 
-impl Router<'_> {
+impl Answering<'_> {
     /// Answer the word at the hole of `cx` as `parsed` reads it.
     fn answer_parsed(&self, cx: &Call<'_, '_>, parsed: &Parsed<'_>, sections: &mut Vec<Section>) {
-        match parsed.parse(cx) {
+        match parsed.parse(self.reader, cx) {
             Ok(parse) => self.answer_parse(cx, parsed, &parse, &[], sections),
             Err(_) => sections.push(Section::opaque(
                 parsed.owner_key.to_vec(),
@@ -784,23 +782,25 @@ impl Router<'_> {
         at: usize,
         sections: &mut Vec<Section>,
     ) {
-        let (key, flag) = (cx.view.option_key(opt_idx), &cx.view.options[opt_idx].flag);
-        let compiled = Compiled::for_glued(self.catalog, flag, &cx.view.join_keys);
-        let parsed = Parsed::word(cx, &key, &compiled, &(0..cx.word().len()), at);
-        self.answer_parsed(cx, &parsed, sections);
+        if let Some(grammar) = cx.view.options[opt_idx].spelling_grammar(self.reader) {
+            let (key, whole) = (cx.view.option_key(opt_idx), 0..cx.word().len());
+            let parsed = Parsed::word(cx, &key, grammar, &whole, at);
+            self.answer_parsed(cx, &parsed, sections);
+        }
     }
 
     pub(crate) fn answer_words(
         &self,
         cx: &Call<'_, '_>,
         owner_key: &[String],
-        holes: &[ProtoHole],
+        grammar: Option<&Compiled>,
         run: Range<usize>,
         at: usize,
         sections: &mut Vec<Section>,
     ) {
-        let compiled = Compiled::for_words(self.catalog, holes, &cx.view.join_keys);
-        if let Some(parsed) = Parsed::words(cx, owner_key, &compiled, run, at) {
+        if let Some(parsed) =
+            grammar.and_then(|grammar| Parsed::words(cx, owner_key, grammar, run, at))
+        {
             self.answer_parsed(cx, &parsed, sections);
         }
     }
@@ -811,7 +811,7 @@ impl Router<'_> {
         cx: &Call<'_, '_>,
         owner_key: &[String],
         shape: &SyntaxShape,
-        slot_name: Option<&str>,
+        grammar: Option<&Compiled>,
         bind_key: Option<&str>,
         range: Range<usize>,
         at: usize,
@@ -822,9 +822,8 @@ impl Router<'_> {
         if self.try_answer_argv_of(cx, shape, range.clone(), at, sections) {
             return;
         }
-        if is_sequence_shape(self.catalog, shape) {
-            let compiled = Compiled::chars(self.catalog, shape, slot_name, &cx.view.join_keys);
-            let parsed = Parsed::word(cx, owner_key, &compiled, &range, at);
+        if let Some(grammar) = grammar {
+            let parsed = Parsed::word(cx, owner_key, grammar, &range, at);
             return self.answer_parsed(cx, &parsed, sections);
         }
         self.answer_leaf_slot(
@@ -835,7 +834,7 @@ impl Router<'_> {
                 shape,
                 bind_key,
                 scope_keys: &cx.view.join_keys,
-                given: std::slice::from_ref(cx.declared(self.catalog)),
+                given: std::slice::from_ref(cx.declared(self.reader)),
                 typed: cx.typed(&range, at),
                 range,
                 skip,
@@ -857,7 +856,7 @@ impl Router<'_> {
         at: usize,
         sections: &mut Vec<Section>,
     ) -> bool {
-        let Some((cmd, split)) = split_argv_spec(self.catalog, shape) else {
+        let Some((cmd, split)) = split_argv_spec(self.reader.catalog, shape) else {
             return false;
         };
         if let Some((atoms, _, Some((hole, typed)))) = split_subword_argv(
@@ -893,7 +892,7 @@ impl Router<'_> {
             return;
         }
         if let Some(from) = q.command_from
-            && let Some(cmd) = command_delegation(self.catalog, q.shape)
+            && let Some(cmd) = command_delegation(self.reader.catalog, q.shape)
         {
             return self.answer_command_body(
                 CommandBody {
@@ -921,7 +920,7 @@ impl Router<'_> {
         if q.hole_lexeme.is_none()
             && q.range.start == 0
             && let Some(TailDelegation::Script { remote_dest: None }) =
-                tail_delegation(self.catalog, q.shape)
+                tail_delegation(self.reader.catalog, q.shape)
         {
             return self.answer_script(
                 q.owner_key.to_vec(),
@@ -953,7 +952,7 @@ impl Router<'_> {
             Some(replace.clone()),
             Verdict::Offered,
         );
-        match leaf_domain(self.catalog, q.shape) {
+        match leaf_domain(self.reader.catalog, q.shape) {
             LeafDomain::Words(ws) => offer_words(
                 cx,
                 &mut section,
@@ -967,7 +966,7 @@ impl Router<'_> {
                 if let Verdict::Deferred(Deferred::Custom { otherwise, .. }) = &mut section.verdict
                     && *self.world == World::Local
                 {
-                    let (base, _) = shape_and_completion(self.catalog, q.shape);
+                    let (base, _) = shape_and_completion(self.reader.catalog, q.shape);
                     *otherwise = match base_domain(base) {
                         LeafDomain::Paths { dirs } => Some(files(dirs)),
                         LeafDomain::Any if !is_hole => Some(files(false)),
@@ -1001,7 +1000,8 @@ impl Router<'_> {
                 }
             }
             LeafDomain::Paths { dirs } => section.verdict = path_verdict(dirs),
-            LeafDomain::System { table, .. } => match self.catalog.system(table, self.world) {
+            LeafDomain::System { table, .. } => match self.reader.catalog.system(table, self.world)
+            {
                 Some(items) => {
                     section.ordered |= matches!(table, BuiltinTable::Users | BuiltinTable::Signals);
                     offer_words(cx, &mut section, &q, items, true);
@@ -1088,7 +1088,7 @@ impl Router<'_> {
                 continue;
             };
             let def = compiled.hole(hole);
-            if structured && command_delegation(self.catalog, &def.shape).is_some() {
+            if structured && command_delegation(self.reader.catalog, &def.shape).is_some() {
                 continue;
             }
             let (range, typed) = parsed.typed(word, cand);
@@ -1097,7 +1097,7 @@ impl Router<'_> {
                 cand,
                 input,
                 outer,
-                def.inline.then(|| cx.declared(self.catalog)),
+                def.inline.then(|| cx.declared(self.reader)),
             );
             // What the word already gave this hole, as the items of a list, isn't offered again.
             let given_here: BTreeSet<String> = (cand.readings.first().into_iter())
@@ -1126,7 +1126,7 @@ impl Router<'_> {
                             part: Part::Capture(def.key().unwrap_or("_").to_owned()),
                             shape: &def.shape,
                             bind_key: def.key(),
-                            scope_keys: &def.scope_keys,
+                            scope_keys: def.scope_keys.as_deref().unwrap_or(&cx.view.join_keys),
                             given: &given,
                             range,
                             typed,
@@ -1241,9 +1241,9 @@ impl Router<'_> {
         fixed: &[FixedColumn],
         q: &SlotQuery<'_>,
     ) {
-        let declared = cx.declared(self.catalog);
+        let declared = cx.declared(self.reader);
         let reading = q.given.first().map_or(&[][..], Vec::as_slice);
-        let params: Vec<(String, Vec<String>)> = provider_params(self.catalog, decl_id)
+        let params: Vec<(String, Vec<String>)> = provider_params(self.reader.catalog, decl_id)
             .iter()
             .filter_map(|p| {
                 let vals = [reading, declared, cx.inherited.values]
@@ -1257,12 +1257,12 @@ impl Router<'_> {
             })
             .collect();
 
-        let name = provider_name(self.catalog, decl_id);
+        let name = provider_name(self.reader.catalog, decl_id);
         let mut asked = Asked::at(cx.atoms, cx.hole, q.range.clone(), q.typed);
         asked.cwd = cx.cwd();
         // A provider is asked for a value, which is the last that the scan reads of a word.
         asked.site = cx.site(cx.scan.of_atom(cx.hole).last());
-        let Some(provided) = self.catalog.provide_table(decl_id, &params, &asked) else {
+        let Some(provided) = self.reader.catalog.provide_table(decl_id, &params, &asked) else {
             section.verdict = Verdict::Empty("unavailable");
             return;
         };
@@ -1286,7 +1286,7 @@ impl Router<'_> {
             (section.loading, section.verdict) = (true, Verdict::Empty("refreshing"));
             return;
         }
-        let narrows = provider_narrows(self.catalog, decl_id);
+        let narrows = provider_narrows(self.reader.catalog, decl_id);
         // An answer that says its rows are in order (`options: {sort: false}`) keeps it where a
         // column of it is read, as it does where the answer is offered as it is.
         section.ordered = provided.envelope.as_deref().is_some_and(keeps_order);

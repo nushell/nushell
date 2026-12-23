@@ -18,6 +18,7 @@ pub(crate) use route::{Route, RouteReading, Routed, again_calls, call_cwd, route
 
 use crate::{
     call_view::{FormPart, list_words, shape_and_completion},
+    earley::Reader,
     scan::{Event, Kind},
     script::{Quoting, ScriptWord, decoded_offset_in_script_word, split_simple_command},
     table::Table,
@@ -25,7 +26,7 @@ use crate::{
 };
 use nu_protocol::{
     BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, OptionalValue,
-    RuleKind, Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
+    RouteAlias, RuleKind, Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
 };
 use std::{borrow::Cow, collections::BTreeSet, fmt, ops::Range, sync::Arc};
 
@@ -215,9 +216,8 @@ pub trait Declarations {
         None
     }
 
-    /// The aliases named under `head` (`alias "git co" = git checkout`), each as the words of its
-    /// name and of the command it stands for, so that a call names that command by them.
-    fn aliases(&self, _head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    /// The aliases named under `head`, so that a call names by them the commands they stand for.
+    fn aliases(&self, _head: &str) -> Vec<RouteAlias> {
         Vec::new()
     }
 }
@@ -723,7 +723,7 @@ impl Declarations for SyntaxOnlyCatalog<'_> {
     fn resolve_type(&self, id: TypeAliasId) -> Option<TypeDef<'_>> {
         self.0.resolve_type(id)
     }
-    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    fn aliases(&self, head: &str) -> Vec<RouteAlias> {
         self.0.aliases(head)
     }
 }
@@ -792,7 +792,14 @@ pub struct Router<'a> {
     pub world: &'a World,
 }
 
-impl<'a> Router<'a> {
+/// One answer as it is made: every call and script the words hand on is read by the same
+/// [`Reader`], so the answer as a whole takes no more than [`Reader::ANSWER`].
+pub(crate) struct Answering<'a> {
+    pub(crate) reader: &'a Reader<'a>,
+    pub(crate) world: &'a World,
+}
+
+impl Router<'_> {
     pub fn answer(
         &self,
         atoms: &[Atom<'_>],
@@ -800,8 +807,12 @@ impl<'a> Router<'a> {
         typed_in_hole: usize,
         fits: &dyn Fn(&str, &str) -> bool,
     ) -> Answer {
+        let answering = Answering {
+            reader: &Reader::new(self.catalog, Reader::ANSWER),
+            world: self.world,
+        };
         let mut sections = Vec::new();
-        self.route_call(atoms, 0, hole, typed_in_hole, fits, None, 0, &mut sections);
+        answering.route_call(atoms, 0, hole, typed_in_hole, fits, None, 0, &mut sections);
         let has_primary = sections.iter().any(|sec| {
             sec.delegated
                 || matches!(sec.verdict, Verdict::Deferred(_))
@@ -826,16 +837,13 @@ impl<'a> Router<'a> {
         hole: usize,
         typed_in_hole: usize,
     ) -> Option<CallHelp> {
-        describe::describe_call(
-            &SyntaxOnlyCatalog(self.catalog),
-            atoms,
-            0,
-            hole,
-            typed_in_hole,
-            0,
-        )
+        let catalog = SyntaxOnlyCatalog(self.catalog);
+        let reader = Reader::new(&catalog, Reader::ANSWER);
+        describe::describe_call(&reader, atoms, 0, hole, typed_in_hole, 0)
     }
+}
 
+impl Answering<'_> {
     /// Unified handler for delegated command tails, option bodies (`-exec ... ;`), and sequence
     /// command holes (`--until` / `--placeholder`).
     pub(crate) fn answer_command_body(&self, b: CommandBody<'_>, sections: &mut Vec<Section>) {
@@ -854,7 +862,7 @@ impl<'a> Router<'a> {
             let is_path =
                 typed.starts_with(['.', '~', '/']) || typed.contains(std::path::is_separator);
             if let Some(cmds) = (!is_path)
-                .then(|| self.catalog.commands(self.world, typed, b.fits))
+                .then(|| self.reader.catalog.commands(self.world, typed, b.fits))
                 .flatten()
             {
                 sec.delegated = true;
@@ -1005,8 +1013,8 @@ impl<'a> Router<'a> {
         let inner_words: Vec<Option<&str>> = inner_atoms.iter().map(|a| a.text).collect();
         let inner_typed = decoded_offset_in_script_word(&text, &swords[shole], cursor);
         let before = sections.len();
-        Router {
-            catalog: self.catalog,
+        Answering {
+            reader: self.reader,
             world: target_world,
         }
         .answer_command_body(

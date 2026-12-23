@@ -22,8 +22,8 @@ pub use call_view::{CallView, Terminator};
 pub use check::check;
 pub use highlight::{Highlight, Highlights, Role, highlight};
 pub use refresh::{
-    CacheEntry, FileRead, FileReads, Kept, Request, RequestKind, SourceKey, Stop, TableCache,
-    Ticket, WeakStop, Weigh,
+    CacheEntry, Depth, FileRead, FileReads, Kept, Request, RequestKind, SourceKey, Stop,
+    TableCache, Ticket, WeakStop, Weigh,
 };
 pub use router::{
     ActiveSlot, Answer, Asked, At, Atom, Bound, CallHelp, Catalog, Declarations, Deferred, Files,

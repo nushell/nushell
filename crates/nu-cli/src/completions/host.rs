@@ -6,12 +6,14 @@
 //! - [`stopped_by`]: an engine whose evaluation ends, with the programs it started, when its run
 //!   is stopped, so that no run keeps a worker of the pool for good;
 //! - [`LatestSlot`]: persistent single-worker latest-wins coalescing runner for per-keystroke UI
-//!   tasks (status line probes, const previews, and history hint validation).
+//!   tasks (status line probes, const previews, history hint validation, and the completion
+//!   modules a line names).
 //!
 //! A job that cannot be run, as where no thread can be started for it, is dropped: what it holds
-//! is let go of, as a [`Ticket`](nu_completion::Ticket) that ends its run with nothing.
+//! is let go of, as a [`Ticket`](nu_completion::Ticket) that ends its run with nothing. One that
+//! panics is let go of as well, and its thread goes on with the next.
 
-use crate::completions::EVALUATION_STACK_SIZE;
+use crate::completions::{EVALUATION_STACK_SIZE, catch_completion_panic};
 use nu_completion::{Stop, WeakStop};
 use nu_protocol::{
     Signals,
@@ -21,7 +23,6 @@ use nu_utils::time::Instant;
 use std::{
     collections::VecDeque,
     io,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -145,7 +146,7 @@ impl EvalPool {
                 loop {
                     if let Some(task) = state.queue.pop_front() {
                         drop(state);
-                        let _ = catch_unwind(AssertUnwindSafe(task));
+                        let _ = catch_completion_panic(task);
                         state = lock(mutex);
                     } else {
                         state.idle += 1;
@@ -270,7 +271,7 @@ fn watch(deadlines: &Deadlines) {
         if !expired.is_empty() {
             drop(pending);
             for (run, expire) in expired {
-                expire(&run);
+                let _ = catch_completion_panic(|| expire(&run));
             }
             pending = lock(&deadlines.pending);
             continue;
@@ -375,12 +376,13 @@ impl LatestSlot {
         if state.closed {
             return;
         }
-        state.job = Some(Box::new(job));
+        let superseded = state.job.replace(Box::new(job));
         let start_thread = !state.spawned;
         if start_thread {
             state.spawned = true;
         }
         drop(state);
+        drop(superseded);
 
         if start_thread {
             self.spawn_worker();
@@ -395,16 +397,13 @@ impl LatestSlot {
         state.busy || state.job.is_some()
     }
 
-    #[cfg(test)]
-    pub(crate) fn wait_idle(&self) {
-        let mut state = lock(&self.inner.state);
-        while state.busy || state.job.is_some() {
-            state = self
-                .inner
-                .idle
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+    /// Wait until every job submitted is over, `patience` at most: whether they are.
+    pub(crate) fn wait_idle(&self, patience: Duration) -> bool {
+        let state = lock(&self.inner.state);
+        let working = |state: &mut LatestState| state.busy || state.job.is_some();
+        let waited = self.inner.idle.wait_timeout_while(state, patience, working);
+        let (_state, timeout) = waited.unwrap_or_else(PoisonError::into_inner);
+        !timeout.timed_out()
     }
 
     fn spawn_worker(&self) {
@@ -416,7 +415,7 @@ impl LatestSlot {
                 if let Some(task) = state.job.take() {
                     state.busy = true;
                     drop(state);
-                    let _ = catch_unwind(AssertUnwindSafe(task));
+                    let _ = catch_completion_panic(task);
                     state = lock(&inner.state);
                     state.busy = false;
                     if state.job.is_none() {
@@ -584,8 +583,7 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 19);
 
         drop(release_tx);
-        slot.wait_idle();
-        assert!(!slot.is_busy());
+        assert!(slot.wait_idle(Duration::from_secs(10)) && !slot.is_busy());
         assert_eq!(*lock(&ran), vec![20]);
         assert_eq!(dropped.load(Ordering::Relaxed), 20);
     }

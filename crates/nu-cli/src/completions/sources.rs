@@ -14,7 +14,7 @@ use nu_utils::NuCow;
 use crate::completions::{
     Candidates, Context,
     completion_common::surround_remove,
-    quote::{Quote, Spelling, quote},
+    quote::{Spelling, quote},
     taking,
     usage::Used,
 };
@@ -252,11 +252,7 @@ pub(crate) fn overlays(ctx: &Context) -> Candidates {
         {
             continue;
         }
-        let value = if name.starts_with('-') || nu_utils::needs_quoting(name) {
-            nu_utils::escape_quote_string(name)
-        } else {
-            name.clone()
-        };
+        let value = quote(name, Spelling::of_typed(&ctx.prefix_str()));
         let item = ctx.offer(value, SuggestionKind::Value(Type::String));
         candidates.push_as(name.clone(), item.shown_as(name));
     }
@@ -415,10 +411,7 @@ pub(crate) fn exports(
         needle: Some(surround_remove(prefix.as_ref())),
         ..Candidates::default()
     };
-    let spelling = Spelling {
-        inside: Quote::opened_by(prefix.as_ref()),
-        ..Spelling::default()
-    };
+    let spelling = Spelling::of_typed(&prefix);
     let mut push = |name: &str, desc: Option<String>, extra: Option<Vec<String>>, kind| {
         let mut item = ctx.offer(quote(name, spelling), kind).described(desc);
         item.suggestion.extra = extra;

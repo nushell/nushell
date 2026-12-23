@@ -12,7 +12,7 @@ use super::{
     SemanticSuggestion,
     cache::PathEntries,
     completion_options::NuMatcher,
-    quote::{Quote, Spelling, quote},
+    quote::{Spelling, quote},
     usage::Used,
 };
 
@@ -42,9 +42,13 @@ pub(crate) fn scan_path_executables(
     cache: Option<&super::cache::CacheView>,
     trace: Option<&super::trace::Trace>,
 ) -> Arc<PathEntries> {
-    let dirs: Vec<PathBuf> = nu_engine::env::path_str(engine_state, stack, Span::unknown())
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
+    // A directory that `PATH` names twice, as each shell in a shell may add its own to it, has
+    // nothing to add the second time.
+    let mut seen = HashSet::new();
+    let path = nu_engine::env::path_str(engine_state, stack, Span::unknown()).unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|dir| seen.insert(dir.clone()))
+        .collect();
     cache.map_or_else(
         || Arc::new(PathEntries::scan(&dirs)),
         |c| c.path_entries(&dirs, trace),
@@ -127,10 +131,7 @@ fn visible_internals(
     let working_set = context.working_set;
     let span = to_reedline_span(context.span, context.offset);
     let (mut found, mut renames) = (Vec::new(), Vec::new());
-    let spelling = Spelling {
-        inside: Quote::opened_by(context.prefix_str().as_ref()),
-        ..Spelling::default()
-    };
+    let spelling = Spelling::of_typed(&context.prefix_str());
     let spell = |s: &str| {
         if quoted {
             quote(s, spelling).into_owned()

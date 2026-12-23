@@ -2,21 +2,23 @@
 //! opening, and reading elimination (`ruled_out`).
 
 use super::{
-    Atom, Catalog, Declarations, Inherited, MAX_DEPTH, attached_slice, command_delegation,
-    event_value_text, terminated, typed_prefix,
+    Atom, Catalog, Inherited, MAX_DEPTH, attached_slice, command_delegation, event_value_text,
+    terminated, typed_prefix,
 };
 use crate::{
     call_view::{
         CallView, OptionArity, OptionView, PosKind, PosShape, RuleView, SplicedKind,
         shape_and_completion, splice_elements, visit_spliced,
     },
-    check::{mismatches, positional_mismatches},
-    earley::{MAX_ITEMS, Overflow, Work},
+    check::{Mismatches, option_mismatches, positional_mismatches},
+    earley::Reader,
     scan::{Event, Kind, Scan, cluster_mentions_option, positionals_for},
     table::Table,
     values::{Call, Given, filter_table_rows, given_options_upto, provider_params},
 };
-use nu_protocol::{Completion, ExternDecl, RoutePart, SyntaxShape, TableRef, TableSource};
+use nu_protocol::{
+    Completion, ExternDecl, RouteAlias, RoutePart, SyntaxShape, TableRef, TableSource,
+};
 use std::{cell::OnceCell, collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
@@ -32,11 +34,7 @@ struct RouteNode {
 
 impl RouteNode {
     /// The routes of `family`, under `head`, with the `aliases` that name them.
-    fn build(
-        head: &str,
-        family: &[Arc<ExternDecl>],
-        aliases: &[(Vec<String>, Vec<String>)],
-    ) -> Self {
+    fn build(head: &str, family: &[Arc<ExternDecl>], aliases: &[RouteAlias]) -> Self {
         let mut root = Self {
             word: head.to_owned(),
             ..Self::default()
@@ -66,7 +64,7 @@ impl RouteNode {
         }
         // An alias that names a subcommand by another last word (`alias "git co" = git
         // checkout`) is a name of that subcommand, as `extern "git checkout(co)"` gives one.
-        for (name, target) in aliases {
+        for RouteAlias { name, target } in aliases {
             let (Some((word, parents)), Some((_, target_parents))) =
                 (name.split_last(), target.split_last())
             else {
@@ -236,7 +234,7 @@ impl Route<'_> {
     /// where they rule out each.
     pub(crate) fn likely_call<'c, 'a>(
         &'c self,
-        catalog: &dyn Catalog,
+        reader: &Reader<'_>,
         atoms: &'c [Atom<'a>],
         words: &'c [Option<&'a str>],
         hole: usize,
@@ -245,7 +243,7 @@ impl Route<'_> {
         let call = |reading| self.call(reading, atoms, words, hole, &|_, _| true, depth);
         let possible = match self.readings.as_slice() {
             [_] => None,
-            several => (several.iter().map(call)).find(|c| !ruled_out(c, catalog)),
+            several => (several.iter().map(call)).find(|c| !ruled_out(c, reader)),
         };
         possible.or_else(|| self.readings.first().map(call))
     }
@@ -293,7 +291,7 @@ fn append_globals(
 
 /// Route the call of `words` whose head is word `base`, up to word `hole`.
 pub(crate) fn route<'w>(
-    catalog: &dyn Catalog,
+    reader: &Reader<'_>,
     atoms: &[Atom<'w>],
     words: &[Option<&'w str>],
     spreads: &[bool],
@@ -301,6 +299,7 @@ pub(crate) fn route<'w>(
     hole: usize,
     expand: bool,
 ) -> Routed<'w> {
+    let catalog = reader.catalog;
     let Some(head) = words[base] else {
         return Routed::Unknown;
     };
@@ -336,14 +335,14 @@ pub(crate) fn route<'w>(
             let (view, opened) = open_sections_with_leading(
                 view,
                 &node.sections,
-                catalog,
+                reader,
                 words,
                 spreads,
                 scan_from,
                 hole,
                 &leading,
             );
-            let scan = Scan::of(&view, catalog, words, spreads, scan_from, hole);
+            let scan = Scan::of(&view, reader, words, spreads, scan_from, hole);
             let reach = scan
                 .events
                 .iter()
@@ -557,7 +556,7 @@ fn same_flag(view: &CallView, other: &CallView, name: &str) -> bool {
 fn open_sections_with_leading(
     reading: &CallView,
     keyed: &[Arc<ExternDecl>],
-    catalog: &dyn Declarations,
+    reader: &Reader<'_>,
     words: &[Option<&str>],
     spreads: &[bool],
     from: usize,
@@ -569,7 +568,7 @@ fn open_sections_with_leading(
     }
     let (mut opened, mut view) = (Vec::<Arc<ExternDecl>>::new(), reading.clone());
     for _ in 0..=keyed.len() {
-        let scan = Scan::of(&view, catalog, words, spreads, from, hole);
+        let scan = Scan::of(&view, reader, words, spreads, from, hole);
         let now: Vec<Arc<ExternDecl>> = keyed
             .iter()
             .filter(|section| {
@@ -605,7 +604,7 @@ fn open_sections_with_leading(
             break;
         }
         opened = now;
-        view = reading.with_sections(catalog, &opened);
+        view = reading.with_sections(reader.catalog, &opened);
     }
     (view, opened)
 }
@@ -615,7 +614,7 @@ fn open_sections_with_leading(
 /// route names another.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_route<'a, R>(
-    catalog: &dyn Catalog,
+    reader: &Reader<'_>,
     atoms: &[Atom<'a>],
     base: usize,
     hole: usize,
@@ -629,7 +628,7 @@ pub(crate) fn resolve_route<'a, R>(
     }
     let words: Vec<Option<&str>> = atoms.iter().map(|a| a.text).collect();
     let spreads: Vec<bool> = atoms.iter().map(|a| a.spread).collect();
-    match route(catalog, atoms, &words, &spreads, base, hole, expand) {
+    match route(reader, atoms, &words, &spreads, base, hole, expand) {
         Routed::Unknown => None,
         // The command line the hole is in is the one after the last end before it: a call of
         // its own, no deeper than the one it is a command line of.
@@ -640,7 +639,7 @@ pub(crate) fn resolve_route<'a, R>(
                 .cloned()
                 .collect();
             let hole = hole - (end + 1) + (head - base);
-            resolve_route(catalog, &again, 0, hole, cwd, depth, expand, f)
+            resolve_route(reader, &again, 0, hole, cwd, depth, expand, f)
         }
         Routed::Expanded { at, expansion } => {
             let alias = &atoms[at];
@@ -658,7 +657,7 @@ pub(crate) fn resolve_route<'a, R>(
                 .chain(atoms[at + 1..].iter().cloned())
                 .collect();
             resolve_route(
-                catalog,
+                reader,
                 &expanded,
                 base,
                 hole + expansion.len() - 1,
@@ -814,16 +813,15 @@ pub(crate) fn is_written(call: &Call<'_, '_>, typed_in_hole: usize) -> bool {
 /// Whether the words of `call` rule its reading out: a word it has no place for, a value that is
 /// none where the reading puts it, as checking reads it or by the rows a provider last gave, or
 /// options that break its rules. A value too long to read rules nothing out.
-pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> bool {
+pub(crate) fn ruled_out(call: &Call<'_, '_>, reader: &Reader<'_>) -> bool {
     let (view, scan, hole) = (call.view, call.scan, call.hole);
-    let cwd = call.cwd();
-    let mut work = Work::of(MAX_ITEMS);
-    let unfit = |read: Result<Vec<_>, Overflow>| read.is_ok_and(|unfit| !unfit.is_empty());
+    let (catalog, cwd) = (reader.catalog, call.cwd());
+    let unfit = |read: Mismatches| read.is_ok_and(|unfit| !unfit.is_empty());
     let unsourced = |shape: &SyntaxShape, bind_key: &str, text: &str| {
         let Some(Completion::Table(source)) = shape_and_completion(catalog, shape).1 else {
             return false;
         };
-        let declared = call.declared(catalog);
+        let declared = call.declared(reader);
         !fits_table_source(
             source,
             Some(bind_key),
@@ -845,21 +843,15 @@ pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> bool {
             else {
                 return false;
             };
-            unfit(mismatches(
-                catalog,
-                &view.join_keys,
-                shape,
-                None,
-                &text,
-                &mut work,
-            )) || unsourced(shape, &option.bind_key(), &text)
+            unfit(option_mismatches(reader, option, &text))
+                || unsourced(shape, &option.bind_key(), &text)
         }
         Kind::Positional { slot: Some(slot) } => {
             let Some(text) = call.words[ev.atom] else {
                 return false;
             };
             let positional = &view.positionals[slot];
-            unfit(positional_mismatches(catalog, view, slot, text, &mut work))
+            unfit(positional_mismatches(reader, positional, text))
                 || matches!(&positional.shape, PosShape::Single(shape) if unsourced(shape, positional.bind_key(), text))
         }
         _ => false,

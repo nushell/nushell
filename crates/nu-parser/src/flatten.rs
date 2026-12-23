@@ -885,7 +885,7 @@ pub struct FlattenedBlock {
 /// Flatten `block` and refine arguments of calls to declared `extern` commands (including shipped
 /// wrappers) using `nu-completion`'s syntax-only highlighter.
 ///
-/// No provider runs; each call is bounded by [`nu_completion::highlight::BUDGET`].
+/// No provider runs, and a call that takes too long to read at each key press is left plain.
 pub fn flatten_block_with_externs(working_set: &StateWorkingSet, block: &Block) -> FlattenedBlock {
     let raw_shapes = flatten_block_plain(working_set, block);
     let declared = highlight_declared_calls(working_set, block);
@@ -922,7 +922,7 @@ fn highlight_declared_calls(working_set: &StateWorkingSet, block: &Block) -> Hig
         if !catalog.has_family(head) {
             return Vec::new();
         }
-        nu_completion::highlight(&catalog, &atoms, nu_completion::highlight::BUDGET)
+        nu_completion::highlight(&catalog, &atoms)
             .into_iter()
             .collect()
     };

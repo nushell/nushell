@@ -17,7 +17,7 @@
 
 use super::{data, host};
 use nu_completion::{
-    FileRead, FileReads, Freshness, Kept, SourceKey, Stop, Table, TableCache, Ticket, Weigh,
+    Depth, FileRead, FileReads, Freshness, Kept, SourceKey, Stop, Table, TableCache, Ticket, Weigh,
     offered,
 };
 use nu_protocol::{
@@ -136,7 +136,7 @@ impl Refresh {
             Self::Traced { .. } => &[],
         };
         (paths.iter())
-            .map(|path| FileRead::now(path.clone(), true))
+            .map(|path| FileRead::now(path.clone(), Depth::Tree))
             .collect()
     }
 
@@ -431,7 +431,11 @@ pub(crate) fn closure_told(
 }
 
 /// A signature of the environment sources run in: the configuration and the environment
-/// variables, excluding volatile per-prompt variables, combined order-independently.
+/// variables, `$env.config` as well, but for the volatile ones that each prompt sets, combined
+/// order-independently.
+///
+/// Whether it tells all of them is not said. A database or a data frame in the environment, as
+/// what `stor open` gives, has no hash, and is no reason to keep nothing of any source.
 pub(crate) fn env_signature(engine_state: &EngineState, stack: &Stack) -> u64 {
     let mut hasher = DefaultHasher::new();
     engine_state.config_epoch().hash(&mut hasher);
@@ -440,7 +444,6 @@ pub(crate) fn env_signature(engine_state: &EngineState, stack: &Stack) -> u64 {
         if !VOLATILE.contains(&name.as_str()) {
             let mut var = DefaultHasher::new();
             name.hash(&mut var);
-            // What a closure is, the configuration's epoch says.
             hash_value(&value, &mut var);
             vars = vars.wrapping_add(var.finish());
         }
@@ -451,7 +454,7 @@ pub(crate) fn env_signature(engine_state: &EngineState, stack: &Stack) -> u64 {
 
 /// Hashes `value` by all it holds, and says whether that tells it: text, numbers, times, bytes,
 /// ranges, cell paths, and the lists and records of them do. A closure, an error or a custom value
-/// does not, though all beside it is hashed.
+/// does not, though all beside it is hashed, and which block a closure runs, with what it captured.
 fn hash_value(value: &Value, hasher: &mut DefaultHasher) -> bool {
     std::mem::discriminant(value).hash(hasher);
     match value {
@@ -485,7 +488,18 @@ fn hash_value(value: &Value, hasher: &mut DefaultHasher) -> bool {
             }
             return whole;
         }
-        Value::Closure { .. } | Value::Error { .. } | Value::Custom { .. } => return false,
+        Value::Closure { val, .. } => {
+            val.block_id.get().hash(hasher);
+            for (_, captured) in &val.captures {
+                hash_value(captured, hasher);
+            }
+            return false;
+        }
+        Value::Custom { val, .. } => {
+            val.type_name().hash(hasher);
+            return false;
+        }
+        Value::Error { .. } => return false,
     }
     true
 }
@@ -532,9 +546,8 @@ mod tests {
         let marker = dir.path().join("marker");
         let write = |contents: &str| {
             std::fs::write(&marker, contents).expect("written");
-            let then = std::time::SystemTime::now() - Duration::from_secs(3600);
-            filetime::set_file_mtime(&marker, filetime::FileTime::from_system_time(then))
-                .expect("dated");
+            // Until a change of it is told from the one before.
+            std::thread::sleep(Duration::from_millis(100));
         };
         write("1");
         let paths = vec![marker.clone()];

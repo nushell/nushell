@@ -8,6 +8,7 @@
 use super::{Atom, Quoting, Router, SyntaxOnlyCatalog, event_value_text, route::resolve_route};
 use crate::{
     call_view::{OptionArity, PosKind, PosShape},
+    earley::Reader,
     scan::{Event, Kind},
     values::{Call, superseded_switches, switch_target},
 };
@@ -221,8 +222,9 @@ impl Router<'_> {
     /// are the words of. `None` where no declaration reads the call.
     pub fn site_at(&self, atoms: &[Atom<'_>], hole: usize, typed_in_hole: usize) -> Option<Site> {
         let catalog = SyntaxOnlyCatalog(self.catalog);
+        let reader = Reader::new(&catalog, Reader::ANSWER);
         resolve_route(
-            &catalog,
+            &reader,
             atoms,
             0,
             hole,
@@ -230,7 +232,7 @@ impl Router<'_> {
             0,
             false,
             &mut |atoms, words, route, hole, depth| {
-                let call = route.likely_call(&catalog, atoms, words, hole, depth)?;
+                let call = route.likely_call(&reader, atoms, words, hole, depth)?;
                 Some(call.site(call.scan.at(hole, typed_in_hole)))
             },
         )
