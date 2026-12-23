@@ -82,8 +82,9 @@ pub(crate) fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     url::Url::from_str(uri.as_str()).ok()?.to_file_path().ok()
 }
 
+/// Returns a local file path or a virtual document name normalized like the parser's file names.
 pub(crate) fn uri_to_file_path_or_virtual(uri: &Uri) -> PathBuf {
-    uri_to_path(uri).unwrap_or_else(|| PathBuf::from(uri.as_str()))
+    uri_to_path(uri).unwrap_or_else(|| nu_path::expand_to_real_path(uri.as_str()))
 }
 
 pub(crate) fn span_to_range(span: &Span, file: &FullTextDocument, offset: usize) -> Range {

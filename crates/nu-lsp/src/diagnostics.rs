@@ -203,12 +203,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn publish_diagnostics_for_non_file_uri_does_not_panic() {
+    #[rstest]
+    #[case::untitled("untitled:Untitled-1")]
+    #[case::with_authority("vscode-vfs://github/org/repo/script.nu")]
+    fn publish_diagnostics_for_virtual_document(#[case] uri: &str) {
         use std::str::FromStr;
 
         let (client_connection, _recv) = initialize_language_server(None, None);
-        let uri = lsp_types::Uri::from_str("untitled:Untitled-1").unwrap();
+        let uri = lsp_types::Uri::from_str(uri).unwrap();
         let notification = crate::tests::open(
             &client_connection,
             uri.clone(),
