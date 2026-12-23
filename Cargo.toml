@@ -258,19 +258,11 @@ rustc-hash = "2.1.2"
 # because we use unversioned api to allow users set up their own
 # crypto providers (grep for "unversioned").
 # Patch updates are allowed though.
-rustls = { version = "~0.23.46", default-features = false, features = [
-  "std",
-  "tls12",
-] }
+rustls = { version = "~0.23.46", default-features = false, features = ["std", "tls12"] }
 rustls-native-certs = "0.8.4"
 serde-saphyr = "3.0.0"
 scopeguard = { version = "1.2.0" }
-ndarray = { version = "0.17", features = [
-  "serde",
-  "approx",
-  "rayon",
-  "matrixmultiply-threading",
-] }
+ndarray = { version = "0.17", features = ["serde", "approx", "rayon", "matrixmultiply-threading"] }
 semver = "1.0.28"
 serde = { version = "1.0" }
 serde_json = "1.0.157"
@@ -321,7 +313,7 @@ winreg = "0.56"
 # equivalent to -D warnings
 warnings = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ci)"] }
-linker_messages = "allow"                                     # silence '__eh_frame section too large (max 16MB)' on macos
+linker_messages = "allow" # silence '__eh_frame section too large (max 16MB)' on macos
 
 [workspace.lints.clippy]
 # Warning: workspace lints affect library code as well as tests, so don't enable lints that would be too noisy in tests like that.
@@ -360,9 +352,7 @@ nu-lsp = { workspace = true, optional = true }
 nu-mcp = { workspace = true, optional = true }
 nu-parser = { workspace = true }
 nu-path = { workspace = true }
-nu-plugin-engine = { workspace = true, features = [
-  "local-socket",
-], optional = true }
+nu-plugin-engine = { workspace = true, features = ["local-socket"], optional = true }
 nu-protocol = { workspace = true, features = ["os"] }
 nu-std = { workspace = true }
 nu-system = { workspace = true }
@@ -401,10 +391,7 @@ nix = { workspace = true, default-features = false, features = [
 windows-sys = { workspace = true, features = ["Win32_System_Environment"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = [
-  "Win32_Foundation",
-  "Win32_System_Threading",
-] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 nu-glob = { path = "./crates/nu-glob", version = "0.118.1" }
@@ -457,7 +444,10 @@ dap = ["dep:nu-dap"]
 
 lsp = ["dep:nu-lsp"]
 
-mcp = ["dep:nu-mcp", "nu-mcp/mcp"]
+mcp = [
+  "dep:nu-mcp",
+  "nu-mcp/mcp",
+]
 
 network = ["nu-command/network"]
 native-tls = ["nu-command/native-tls"]
@@ -482,7 +472,10 @@ static-link-openssl = ["dep:openssl"]
 
 # Optional system clipboard support in `reedline`, this behavior has problematic compatibility with some systems.
 # Missing X server/ Wayland can cause issues
-system-clipboard = ["reedline/system_clipboard", "nu-cli/system-clipboard"]
+system-clipboard = [
+  "reedline/system_clipboard",
+  "nu-cli/system-clipboard",
+]
 
 # Stable (Default)
 trash-support = ["nu-command/trash-support"]
