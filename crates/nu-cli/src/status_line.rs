@@ -1239,7 +1239,7 @@ mod tests {
         for (marked, want) in cases {
             let pos = marked.find('‸').unwrap_or(marked.len());
             let line = marked.replace('‸', "");
-            status_line.preview.slot.wait_idle();
+            status_line.preview.slot.wait_idle(Duration::from_secs(10));
             assert_eq!(said_at(status_line, &line, pos), *want, "{marked:?}");
         }
     }
@@ -1478,7 +1478,7 @@ mod tests {
         let mut slow = status_line(only("preview"));
         slow.preview.budget = Duration::ZERO;
         assert_eq!(said(&mut slow, "1..1000000 | math sum"), "");
-        slow.preview.slot.wait_idle();
+        slow.preview.slot.wait_idle(Duration::from_secs(10));
 
         // An evaluation that was given up on may still run: the paint doesn't wait for it.
         let mut busy = status_line(only("preview"));

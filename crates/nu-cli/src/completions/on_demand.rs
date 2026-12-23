@@ -10,7 +10,7 @@
 //! would. A module whose commands would shadow commands that are something else, as one of
 //! `find` would, is named only by the program (`^find`), and loaded as `use <module>` would.
 
-use super::host::lock;
+use super::host::{LatestSlot, lock};
 use nu_parser::parse;
 use nu_protocol::{
     Config, DeclId,
@@ -23,7 +23,7 @@ use std::{
     io::Read,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, SystemTime},
 };
 
@@ -48,27 +48,31 @@ pub(crate) type Repaint = Box<dyn Fn() + Send + Sync>;
 /// The completion modules of a session: where they are, and what was loaded of them for the
 /// line being edited. It holds no engine state but weakly, as every engine state of the session
 /// holds it: what was merged is held by whoever reads it, and by the prompt under way.
-#[derive(Default)]
 pub(crate) struct OnDemand {
-    index: Mutex<Indexed>,
-    /// Told when the index is read.
-    indexed: Condvar,
+    index: Mutex<Arc<Index>>,
+    /// Reads the index again for the prompt begun last.
+    indexing: LatestSlot,
     prompt: Mutex<Prompt>,
-    /// Told when a module lands, or fails to.
-    landed: Condvar,
+    /// Parses the modules of the line asked about last, and nothing else does: no module is
+    /// loaded twice over an engine state.
+    loading: LatestSlot,
     repaint: Mutex<Option<Repaint>>,
     /// The modules that failed to parse when a line that named them ran: they were reported
     /// then, and are not tried again until they change.
     failed: Mutex<HashSet<Module>>,
 }
 
-/// The index read last, and the directories it is to be of while it is read again.
-#[derive(Default)]
-struct Indexed {
-    index: Arc<Index>,
-    /// The directories that the read under way is of, until it ends: a read that ends finds
-    /// whether it is still of the directories wanted, and else reads them.
-    reading: Option<Vec<PathBuf>>,
+impl Default for OnDemand {
+    fn default() -> Self {
+        Self {
+            index: Mutex::default(),
+            indexing: LatestSlot::new("completion modules"),
+            prompt: Mutex::default(),
+            loading: LatestSlot::new("completion module"),
+            repaint: Mutex::default(),
+            failed: Mutex::default(),
+        }
+    }
 }
 
 /// The modules found in the directories, by the commands they export.
@@ -160,7 +164,6 @@ struct Prompt {
     loaded: Vec<(Module, StateDelta)>,
     /// The modules that failed to parse over it.
     broken: HashSet<Module>,
-    loading: bool,
     /// Each engine state the deltas were merged into, how many were, and the result, which is
     /// held by whoever reads it, and by the prompt under way.
     merged: Vec<(Weak<EngineState>, usize, Weak<EngineState>)>,
@@ -317,21 +320,17 @@ impl OnDemand {
         if !taken || !under_way {
             return self;
         }
-        let index = Arc::clone(&lock(&self.index).index);
         Arc::new(Self {
-            index: Mutex::new(Indexed {
-                index,
-                reading: None,
-            }),
+            index: Mutex::new(self.index()),
             failed: Mutex::new(lock(&self.failed).clone()),
             ..Self::default()
         })
     }
 
     /// Start a prompt: read the directories again, on a thread of their own, where what they
-    /// hold changed, and paint the line again with `repaint` whenever a module lands. `repaint`
-    /// is only made when there is a directory to load from. The prompt holds what is merged for
-    /// it until it is dropped.
+    /// hold changed, and paint the line again with `repaint` once they are, and whenever a module
+    /// lands. `repaint` is only made when there is a directory to load from. The prompt holds
+    /// what is merged for it until it is dropped.
     pub(crate) fn begin(
         self: &Arc<Self>,
         engine_state: &EngineState,
@@ -342,67 +341,35 @@ impl OnDemand {
         *lock(&self.repaint) = (!dirs.is_empty()).then(repaint);
         let held = Arc::new(Held::default());
         lock(&self.prompt).held = Arc::downgrade(&held);
-        if lock(&self.index).reading.replace(dirs).is_none() {
-            let this = Arc::clone(self);
-            let spawned = std::thread::Builder::new()
-                .name("completion modules".into())
-                .spawn(move || {
-                    this.reindex();
-                    this.repaint();
-                });
-            if spawned.is_err() {
-                lock(&self.index).reading = None;
-                self.indexed.notify_all();
+        let this = Arc::clone(self);
+        self.indexing.submit(move || {
+            if this.reindex(&dirs) {
+                this.repaint();
             }
-        }
+        });
         Prompting { _held: held }
     }
 
     /// Read the directories again where what they hold changed, before going on: for a caller
     /// with no prompt to have begun, as `commandline complete` in a script.
     pub(crate) fn read_now(&self, engine_state: &EngineState, config: &Config) {
-        let dirs = directories(engine_state, config);
-        let reading = self.index_read().reading.replace(dirs).is_some();
-        if !reading {
-            self.reindex();
-        }
+        self.indexing.wait_idle(PATIENCE);
+        self.reindex(&directories(engine_state, config));
     }
 
-    /// The index once no read of it is under way, waiting for one [no longer](PATIENCE) than for
-    /// a module.
-    fn index_read(&self) -> MutexGuard<'_, Indexed> {
-        let mut indexed = lock(&self.index);
-        while indexed.reading.is_some() {
-            let (waited, timeout) = (self.indexed.wait_timeout(indexed, PATIENCE))
-                .unwrap_or_else(PoisonError::into_inner);
-            indexed = waited;
-            if timeout.timed_out() {
-                break;
-            }
-        }
-        indexed
+    fn index(&self) -> Arc<Index> {
+        Arc::clone(&lock(&self.index))
     }
 
-    /// Read the index of the directories wanted, where what they hold is not what it was read
-    /// of, for as long as others are wanted by the time it is read.
-    fn reindex(&self) {
-        let mut indexed = lock(&self.index);
-        while let Some(wanted) = indexed.reading.clone() {
-            let index = Arc::clone(&indexed.index);
-            drop(indexed);
-            let survey = Survey::of(&wanted);
-            let index = match survey == index.survey {
-                true => index,
-                false => Arc::new(Index::read(survey)),
-            };
-            indexed = lock(&self.index);
-            indexed.index = index;
-            if indexed.reading.as_ref() == Some(&wanted) {
-                indexed.reading = None;
-            }
+    /// Read the index of `dirs`, where what they hold is not what it was read of: whether it was.
+    fn reindex(&self, dirs: &[PathBuf]) -> bool {
+        let survey = Survey::of(dirs);
+        let changed = survey != self.index().survey;
+        if changed {
+            let index = Arc::new(Index::read(survey));
+            *lock(&self.index) = index;
         }
-        drop(indexed);
-        self.indexed.notify_all();
+        changed
     }
 
     fn repaint(&self) {
@@ -412,123 +379,91 @@ impl OnDemand {
     }
 
     /// `base` with the modules that `line` names merged in: those loaded already, and with
-    /// [`Wait::Yes`] those that aren't yet. With [`Wait::No`] the rest is parsed on a thread of
-    /// its own, and the line painted again once it lands.
+    /// [`Wait::Yes`] those that aren't yet, for as long as [`PATIENCE`] lasts. The line is painted
+    /// again once more of them land, which is how a caller that does not wait gets the rest.
     pub(crate) fn engine_for(
         self: &Arc<Self>,
         base: &Arc<EngineState>,
         line: &str,
         wait: Wait,
     ) -> Arc<EngineState> {
-        let index = Arc::clone(&lock(&self.index).index);
-        if index.modules.is_empty() {
+        if self.index().modules.is_empty() {
             return Arc::clone(base);
         }
-        let failed = lock(&self.failed).clone();
-        let mut prompt = lock(&self.prompt);
-        prompt.start_over(base);
+        lock(&self.prompt).start_over(base);
         // What the modules loaded for the line hand words to is wanted as the line is, a few
         // modules deep: `delta` hands its words to `git log`, which the git module declares.
         for _ in 0..HANDED_DEPTH {
-            let named = prompt.named(base, line);
-            let mut wanted = prompt.wanted(&index, &failed, base, &named);
-            if wait == Wait::Yes {
-                while prompt.loading {
-                    let (waited, timeout) = self
-                        .landed
-                        .wait_timeout(prompt, PATIENCE)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    prompt = waited;
-                    if timeout.timed_out() {
-                        return prompt.merged_into(base);
-                    }
-                }
-                let named = prompt.named(base, line);
-                wanted = prompt.wanted(&index, &failed, base, &named);
-            }
-            if wanted.is_empty() || prompt.loading {
+            if self.wanted(base, line).is_empty() {
                 break;
             }
-            prompt.loading = true;
-            drop(prompt);
-            let waits = wait == Wait::Yes;
-            match wait {
-                Wait::Yes => self.load(base, wanted),
-                Wait::No => {
-                    let (this, base) = (Arc::clone(self), Arc::clone(base));
-                    let spawned = std::thread::Builder::new()
-                        .name("completion module".into())
-                        .stack_size(super::EVALUATION_STACK_SIZE)
-                        .spawn(move || {
-                            this.load(&base, wanted);
-                            this.repaint();
-                        });
-                    if spawned.is_err() {
-                        self.finish_loading(&mut lock(&self.prompt));
-                    }
+            let (this, over, line) = (Arc::clone(self), Arc::clone(base), line.to_owned());
+            self.loading.submit(move || {
+                if this.load(&over, &line) {
+                    this.repaint();
                 }
-            }
-            prompt = lock(&self.prompt);
-            if !waits {
+            });
+            if wait == Wait::No || !self.loading.wait_idle(PATIENCE) {
                 break;
             }
         }
-        prompt.merged_into(base)
+        match self.prompt_over(base) {
+            Some(mut prompt) => prompt.merged_into(base),
+            None => Arc::clone(base),
+        }
     }
 
-    /// Parse `wanted` over `base`, one after the other, unless the prompt moves on.
-    fn load(&self, base: &Arc<EngineState>, wanted: Vec<(Module, Binding)>) {
-        let stamp = Some(Stamp::of(base));
-        for (module, binding) in wanted {
-            let over = {
-                let mut prompt = lock(&self.prompt);
-                if prompt.over != stamp {
-                    break;
-                }
-                prompt.merged_into(base)
+    /// The prompt, unless it moved on to another engine state than `base`.
+    fn prompt_over(&self, base: &EngineState) -> Option<MutexGuard<'_, Prompt>> {
+        let prompt = lock(&self.prompt);
+        (prompt.over == Some(Stamp::of(base))).then_some(prompt)
+    }
+
+    /// The modules that `line` names, and those loaded for it, that are to be loaded over `base`.
+    fn wanted(&self, base: &Arc<EngineState>, line: &str) -> Vec<(Module, Binding)> {
+        let Some(mut prompt) = self.prompt_over(base) else {
+            return Vec::new();
+        };
+        let line = prompt.named(base, line);
+        prompt.wanted(&self.index(), &lock(&self.failed), base, &line)
+    }
+
+    /// Parse the modules that `line` names over `base`, one after the other, unless the prompt
+    /// moves on: whether any landed.
+    fn load(&self, base: &Arc<EngineState>, line: &str) -> bool {
+        let mut landed = false;
+        for (module, binding) in self.wanted(base, line) {
+            let Some(over) = (self.prompt_over(base)).map(|mut prompt| prompt.merged_into(base))
+            else {
+                break;
             };
             let parsed = module.parse(&over, binding);
-            let mut prompt = lock(&self.prompt);
-            if prompt.over != stamp {
+            let Some(mut prompt) = self.prompt_over(base) else {
                 break;
-            }
+            };
             match parsed {
-                Ok(delta) => prompt.loaded.push((module, delta)),
+                Ok(delta) => {
+                    prompt.loaded.push((module, delta));
+                    landed = true;
+                }
                 Err(()) => {
                     prompt.broken.insert(module);
                 }
             }
         }
-        self.finish_loading(&mut lock(&self.prompt));
-    }
-
-    fn finish_loading(&self, prompt: &mut Prompt) {
-        prompt.loading = false;
-        self.landed.notify_all();
+        landed
     }
 
     /// Before `line` runs: merge into `engine_state` the modules loaded while it was edited,
     /// and parse those it names that were not, reporting the ones that fail.
     pub(crate) fn merge_into(&self, engine_state: &mut EngineState, line: &str) {
         *lock(&self.repaint) = None;
-        let index = Arc::clone(&self.index_read().index);
-        let loaded = {
-            let mut prompt = lock(&self.prompt);
-            while prompt.loading {
-                let (waited, timeout) = self
-                    .landed
-                    .wait_timeout(prompt, PATIENCE)
-                    .unwrap_or_else(PoisonError::into_inner);
-                prompt = waited;
-                if timeout.timed_out() {
-                    break;
-                }
-            }
-            let fits = prompt.over == Some(Stamp::of(engine_state));
-            let Prompt { loaded, .. } = std::mem::take(&mut *prompt);
-            if fits { loaded } else { Vec::new() }
-        };
-        for (_, delta) in loaded {
+        self.indexing.wait_idle(PATIENCE);
+        self.loading.wait_idle(PATIENCE);
+        let index = self.index();
+        let Prompt { over, loaded, .. } = std::mem::take(&mut *lock(&self.prompt));
+        let fits = over == Some(Stamp::of(engine_state));
+        for (_, delta) in loaded.into_iter().filter(|_| fits) {
             if let Err(err) = engine_state.merge_delta(delta) {
                 report_shell_error(None, engine_state, &err);
                 break;
@@ -561,7 +496,6 @@ impl Prompt {
         if self.over != stamp {
             *self = Self {
                 over: stamp,
-                loading: self.loading,
                 held: std::mem::take(&mut self.held),
                 ..Self::default()
             };
@@ -899,8 +833,8 @@ fn is_command_word(word: &str) -> bool {
 impl OnDemand {
     /// Index `dirs` now, as [`OnDemand::begin`] would on a thread of its own.
     pub(crate) fn index_now(&self, dirs: &[&Path]) {
-        lock(&self.index).reading = Some(dirs.iter().map(|dir| dir.to_path_buf()).collect());
-        self.reindex();
+        let dirs: Vec<_> = dirs.iter().map(|dir| dir.to_path_buf()).collect();
+        self.reindex(&dirs);
     }
 }
 
@@ -952,7 +886,7 @@ mod tests {
         let dir = modules();
         let on_demand = OnDemand::default();
         on_demand.index_now(&[dir.path()]);
-        let index = Arc::clone(&lock(&on_demand.index).index);
+        let index = on_demand.index();
         let mut found: Vec<_> = index.modules.keys().map(String::as_str).collect();
         found.sort_unstable();
         assert_eq!(
@@ -1114,12 +1048,7 @@ mod tests {
         std::thread::spawn(move || {
             let on_demand = OnDemand::default();
             on_demand.index_now(&[&path]);
-            let found: Vec<_> = lock(&on_demand.index)
-                .index
-                .modules
-                .keys()
-                .cloned()
-                .collect();
+            let found: Vec<_> = on_demand.index().modules.keys().cloned().collect();
             let _ = indexed.send(found);
         });
         let found = found.recv_timeout(Duration::from_secs(10));
@@ -1137,12 +1066,7 @@ mod tests {
         let commands = |path: &str, text: &str| {
             fs::write(dir.path().join(path), text).expect("written");
             on_demand.read_now(&base, base.get_config());
-            let mut found: Vec<_> = lock(&on_demand.index)
-                .index
-                .modules
-                .keys()
-                .cloned()
-                .collect();
+            let mut found: Vec<_> = on_demand.index().modules.keys().cloned().collect();
             found.sort_unstable();
             found
         };
