@@ -55,10 +55,11 @@ impl Command for SysCpu {
                 example: "sys cpu",
                 result: None,
             },
-            Example::plain(
-                "Show every available column, including CPU usage",
-                "sys cpu --long | select name cpu_usage",
-            ),
+            Example {
+                description: "Show every available column, including CPU usage",
+                example: "sys cpu --long | select name cpu_usage",
+                result: None,
+            },
         ]
     }
 }

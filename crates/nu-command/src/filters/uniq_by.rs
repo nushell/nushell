@@ -167,38 +167,56 @@ impl Command for UniqBy {
                     }),
                 ])),
             },
-            Example::with_result(
-                "Get the rows whose column value occurs more than once.",
-                "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --repeated",
-                vec![test_record! { "fruit" => "apple", "count" => 9 }],
-            ),
-            Example::with_result(
-                "Count how many times each distinct value occurs.",
-                "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --count",
-                vec![
-                    test_record! {
-                        "value" => test_record! { "fruit" => "apple", "count" => 9 },
-                        "count" => 2,
-                    },
-                    test_record! {
-                        "value" => test_record! { "fruit" => "pear", "count" => 3 },
-                        "count" => 1,
-                    },
-                ],
-            ),
-            Example::with_result(
-                "Treat values that differ only in case as duplicates.",
-                "[[fruit count]; [apple 9] [Apple 2] [pear 3]] | uniq-by fruit --ignore-case",
-                vec![
-                    test_record! { "fruit" => "apple", "count" => 9 },
-                    test_record! { "fruit" => "pear", "count" => 3 },
-                ],
-            ),
-            Example::with_result(
-                "Return only the values that occur once.",
-                "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --unique",
-                vec![test_record! { "fruit" => "pear", "count" => 3 }],
-            ),
+            Example {
+                description: "Get the rows whose column value occurs more than once.",
+                example: "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --repeated",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "fruit" => Value::test_string("apple"),
+                    "count" => Value::test_int(9),
+                })])),
+            },
+            Example {
+                description: "Count how many times each distinct value occurs.",
+                example: "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --count",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "value" => Value::test_record(record! {
+                            "fruit" => Value::test_string("apple"),
+                            "count" => Value::test_int(9),
+                        }),
+                        "count" => Value::test_int(2),
+                    }),
+                    Value::test_record(record! {
+                        "value" => Value::test_record(record! {
+                            "fruit" => Value::test_string("pear"),
+                            "count" => Value::test_int(3),
+                        }),
+                        "count" => Value::test_int(1),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Treat values that differ only in case as duplicates.",
+                example: "[[fruit count]; [apple 9] [Apple 2] [pear 3]] | uniq-by fruit --ignore-case",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "fruit" => Value::test_string("apple"),
+                        "count" => Value::test_int(9),
+                    }),
+                    Value::test_record(record! {
+                        "fruit" => Value::test_string("pear"),
+                        "count" => Value::test_int(3),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Return only the values that occur once.",
+                example: "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --unique",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "fruit" => Value::test_string("pear"),
+                    "count" => Value::test_int(3),
+                })])),
+            },
             Example {
                 description: "Get rows from table filtered by a nested cell path.",
                 example: "[{a: 1, b: {c: 10}}, {a: 2, b: {c: 10}}, {a: 3, b: {c: 20}}] | uniq-by b.c",

@@ -442,10 +442,11 @@ impl Command for Ls {
                 example: "['/path/to/directory' '/path/to/file'] | each {|| ls -D $in } | flatten",
                 result: None,
             },
-            Example::plain(
-                "Show the disk usage and MIME type of each entry.",
-                "ls --du --mime-type | select name size type",
-            ),
+            Example {
+                description: "Show the disk usage and MIME type of each entry.",
+                example: "ls --du --mime-type | select name size type",
+                result: None,
+            },
         ]
     }
 }

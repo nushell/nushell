@@ -39,7 +39,11 @@ macro_rules! extern_attrs {
                 }
             }
             fn examples(&self) -> Vec<Example<'_>> {
-                vec![$(Example::plain($ex_desc, $ex_code)),+]
+                vec![$(Example {
+                    description: $ex_desc,
+                    example: $ex_code,
+                    result: None,
+                }),+]
             }
         }
     )*};

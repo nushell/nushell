@@ -204,11 +204,14 @@ produce a table, a list will produce a list, and a record will produce a record.
                     }),
                 ])),
             },
-            Example::with_result(
-                "Select a column whose name differs only in case.",
-                "[{A: a0} {A: a1}] | select --ignore-case a",
-                vec![test_record! { "a" => "a0" }, test_record! { "a" => "a1" }],
-            ),
+            Example {
+                description: "Select a column whose name differs only in case.",
+                example: "[{A: a0} {A: a1}] | select --ignore-case a",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "a" => Value::test_string("a0") }),
+                    Value::test_record(record! { "a" => Value::test_string("a1") }),
+                ])),
+            },
         ]
     }
 }
@@ -293,6 +296,8 @@ fn select(
         input
     };
 
+    let column_names: Vec<String> = columns.iter().map(CellPath::to_column_name).collect();
+
     match input {
         PipelineData::Value(v, metadata, ..) => {
             let span = v.span();
@@ -303,11 +308,11 @@ fn select(
                     .into_iter()
                     .map(move |input_val| {
                         if !columns.is_empty() {
-                            let mut record = Record::new();
-                            for path in &columns {
+                            let mut record = Record::with_capacity(columns.len());
+                            for (path, name) in columns.iter().zip(&column_names) {
                                 match input_val.follow_cell_path(&path.members) {
                                     Ok(fetcher) => {
-                                        record.push(path.to_column_name(), fetcher.into_owned());
+                                        record.push(name.clone(), fetcher.into_owned());
                                     }
                                     Err(e) => return Value::error(e, call_span),
                                 }
@@ -325,11 +330,11 @@ fn select(
                     )),
                 _ => {
                     if !columns.is_empty() {
-                        let mut record = Record::new();
+                        let mut record = Record::with_capacity(columns.len());
 
-                        for cell_path in columns {
+                        for (cell_path, name) in columns.into_iter().zip(column_names) {
                             let result = v.follow_cell_path(&cell_path.members)?;
-                            record.push(cell_path.to_column_name(), result.into_owned());
+                            record.push(name, result.into_owned());
                         }
 
                         Ok(Value::record(record, call_span)
@@ -343,11 +348,11 @@ fn select(
         PipelineData::ListStream(stream, metadata, ..) => Ok(stream
             .map(move |x| {
                 if !columns.is_empty() {
-                    let mut record = Record::new();
-                    for path in &columns {
+                    let mut record = Record::with_capacity(columns.len());
+                    for (path, name) in columns.iter().zip(&column_names) {
                         match x.follow_cell_path(&path.members) {
                             Ok(value) => {
-                                record.push(path.to_column_name(), value.into_owned());
+                                record.push(name.clone(), value.into_owned());
                             }
                             Err(e) => return Value::error(e, call_span),
                         }

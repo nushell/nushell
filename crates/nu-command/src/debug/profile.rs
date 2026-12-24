@@ -182,20 +182,21 @@ confusing the id/parent_id hierarchy."#
                 example: "debug profile { source $nu.config-path } --max-depth 4",
                 result: None,
             },
-            Example::plain(
-                "Keep the full source of every instruction, which is shortened by default.",
-                "debug profile { source $nu.config-path } --expand-source",
-            ),
+            Example {
+                description: "Keep the full source of every instruction, which is shortened by default.",
+                example: "debug profile { source $nu.config-path } --expand-source",
+                result: None,
+            },
             Example {
                 description: "Report instruction durations as duration values rather than milliseconds.",
                 example: "debug profile { 1 + 2 } --duration-values | get duration.0 | describe",
                 result: Some(Value::test_string("duration")),
             },
-            Example::with_result(
-                "Report the source line of each instruction alongside the instruction itself.",
-                r#"debug profile { 1 + 2 } --lines | where source == "1" | get line.0"#,
-                1,
-            ),
+            Example {
+                description: "Report the source line of each instruction alongside the instruction itself.",
+                example: r#"debug profile { 1 + 2 } --lines | where source == "1" | get line.0"#,
+                result: Some(Value::test_int(1)),
+            },
         ]
     }
 }

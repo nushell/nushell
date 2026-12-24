@@ -900,6 +900,9 @@ mod tests {
         let (completer, _) = cli_menu("", "{|token| print --raw -n 'marker'; ['picked']}");
         let mut completer = completer.with_terminal_taken(terminal.clone());
         assert!(!completer.interactive);
+        // Test output goes through this lock too. Holding it keeps the harness, which prints from
+        // another thread, from writing between the escape sequences.
+        let _stdout = std::io::stdout().lock();
         print!("start");
         {
             let _kitty = terminal.kitty_scope(true);

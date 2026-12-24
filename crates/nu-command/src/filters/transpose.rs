@@ -131,16 +131,20 @@ impl Command for Transpose {
                     "c2" =>  Value::test_int(2),
                 })),
             },
-            Example::with_result(
-                "Use the first column as headers and keep the last value for repeated fields.",
-                "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-last",
-                test_record! { "1" => "y" },
-            ),
-            Example::with_result(
-                "Use the first column as headers and keep every value for repeated fields.",
-                "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-all",
-                test_record! { "1" => ["x", "y"] },
-            ),
+            Example {
+                description: "Use the first column as headers and keep the last value for repeated fields.",
+                example: "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-last",
+                result: Some(Value::test_record(
+                    record! { "1" => Value::test_string("y") },
+                )),
+            },
+            Example {
+                description: "Use the first column as headers and keep every value for repeated fields.",
+                example: "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-all",
+                result: Some(Value::test_record(record! {
+                    "1" => Value::test_list(vec![Value::test_string("x"), Value::test_string("y")]),
+                })),
+            },
         ]
     }
 }
