@@ -443,13 +443,7 @@ fn rm(
         ) {
             Ok(answer) => answer,
             Err(err) => {
-                return Err(stop_early(
-                    err,
-                    first_error,
-                    &verbose_out,
-                    engine_state,
-                    stack,
-                ));
+                return stop_early(err, first_error, &verbose_out, engine_state, stack);
             }
         };
         if let Err(e) = interaction {
@@ -470,13 +464,7 @@ fn rm(
 
     for (f, span) in all_targets {
         if let Err(err) = engine_state.signals().check(&call.head) {
-            return Err(stop_early(
-                err,
-                first_error,
-                &verbose_out,
-                engine_state,
-                stack,
-            ));
+            return stop_early(err, first_error, &verbose_out, engine_state, stack);
         }
 
         let is_empty = || match f.read_dir() {
@@ -515,13 +503,7 @@ fn rm(
                 ) {
                     Ok(answer) => answer,
                     Err(err) => {
-                        return Err(stop_early(
-                            err,
-                            first_error,
-                            &verbose_out,
-                            engine_state,
-                            stack,
-                        ));
+                        return stop_early(err, first_error, &verbose_out, engine_state, stack);
                     }
                 };
 
@@ -573,13 +555,7 @@ fn rm(
                     }) {
                         Ok(result) => result,
                         Err(err) => {
-                            return Err(stop_early(
-                                err,
-                                first_error,
-                                &verbose_out,
-                                engine_state,
-                                stack,
-                            ));
+                            return stop_early(err, first_error, &verbose_out, engine_state, stack);
                         }
                     }
                 };
@@ -658,7 +634,7 @@ fn stop_early(
     verbose_out: &[Value],
     engine_state: &EngineState,
     stack: &Stack,
-) -> ShellError {
+) -> Result<PipelineData, ShellError> {
     if let Some(first_error) = first_error {
         nu_protocol::report_shell_error(Some(stack), engine_state, &first_error);
     }
@@ -672,7 +648,7 @@ fn stop_early(
             _ => {}
         }
     }
-    err
+    Err(err)
 }
 
 #[cfg(test)]
