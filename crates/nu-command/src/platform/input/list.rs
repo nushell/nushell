@@ -574,7 +574,6 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
         let prompt: Option<String> = call.opt(engine_state, stack, 0)?;
         let multi = call.has_flag(engine_state, stack, "multi")?;
         let fuzzy = call.has_flag(engine_state, stack, "fuzzy")?;
-        let no_sort = call.has_flag(engine_state, stack, "no-sort")?;
         let index = call.has_flag(engine_state, stack, "index")?;
         let display_flag: Option<Value> = call.get_flag(engine_state, stack, "display")?;
         let no_footer = call.has_flag(engine_state, stack, "no-footer")?;
@@ -585,7 +584,7 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
         let config = stack.get_config(engine_state);
         let style_computer = StyleComputer::from_config(engine_state, stack);
         let mut input_list_config = InputListConfig::from_nu_config(&config, &style_computer, head);
-        input_list_config.no_sort = no_sort;
+        input_list_config.no_sort = call.has_flag(engine_state, stack, "no-sort")?;
         if no_footer {
             input_list_config.show_footer = false;
         }
@@ -1143,8 +1142,6 @@ struct SelectWidget<'a> {
     refined_base_indices: Vec<usize>,
     /// Whether to match filter text against each column independently (table mode only)
     per_column: bool,
-    /// Whether to keep the original input order instead of sorting fuzzy matches by score
-    no_sort: bool,
     /// Whether settings changed since last render (for footer update)
     settings_changed: bool,
     /// Cached selected marker string (computed once, doesn't change at runtime)
@@ -1172,7 +1169,6 @@ impl<'a> SelectWidget<'a> {
         per_column: bool,
         stream_state: StreamState<'a>,
     ) -> Self {
-        let no_sort = config.no_sort;
         let filtered_indices: Vec<usize> = (0..items.len()).collect();
         let matcher = Self::make_matcher();
         // Pre-compute the selected marker string (doesn't change at runtime)
@@ -1221,7 +1217,6 @@ impl<'a> SelectWidget<'a> {
             last_stream_footer_update: nu_utils::time::Instant::now(),
             refined_base_indices: Vec::new(),
             per_column,
-            no_sort,
             settings_changed: false,
             selected_marker_cached,
             stream_reader: stream_state.stream_reader,
@@ -2977,7 +2972,7 @@ impl<'a> SelectWidget<'a> {
                 return;
             };
             // Sort by score descending unless the caller requested the original input order
-            if !self.no_sort {
+            if !self.config.no_sort {
                 scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
             }
             self.filtered_indices = scored.into_iter().map(|(i, _)| i).collect();
@@ -4806,7 +4801,7 @@ mod test {
 
         let mut unsorted = make_widget(&["zzfoo", "foo"]);
         unsorted.mode = SelectMode::Fuzzy;
-        unsorted.no_sort = true;
+        unsorted.config.no_sort = true;
         unsorted.filter_text = "foo".to_string();
         unsorted.update_filter();
         assert_eq!(unsorted.filtered_indices, vec![0, 1]);
