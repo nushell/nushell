@@ -137,6 +137,24 @@ impl ListStream {
         }
     }
 
+    /// End the stream in front of its first error, like a `try` block ends at an error.
+    ///
+    /// The values before the error are kept. `exit` and Ctrl-C aren't held back.
+    pub fn end_at_error(self) -> Self {
+        self.modify(|mut iter| {
+            let mut ended = false;
+            std::iter::from_fn(move || {
+                if ended {
+                    return None;
+                }
+                let value = iter.next();
+                ended =
+                    matches!(&value, Some(Value::Error { error, .. }) if error.ends_try_stream());
+                value.filter(|_| !ended)
+            })
+        })
+    }
+
     /// Create a new [`ListStream`] whose values are the results of applying the given function
     /// to each of the values in the original [`ListStream`].
     pub fn map(self, mapping: impl FnMut(Value) -> Value + Send + 'static) -> Self {
