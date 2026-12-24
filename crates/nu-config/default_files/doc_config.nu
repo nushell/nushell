@@ -1263,7 +1263,9 @@ $env.config.abbreviations = {}
 # A menu `source` whose last call is an `@interactive` command keeps its `print` output
 # inline with its picker. Other menu sources print above the prompt after the source returns.
 #
-# Default: completion_menu, ide_completion_menu, history_menu, help_menu.
+# Default: completion_menu, ide_completion_menu, history_menu, help_menu, examples_menu.
+# examples_menu (Alt+Down) lists the examples of the command at the cursor; the one taken replaces
+# what is typed of the command.
 # Inspect with `$env.config.menus`. Assigning this list replaces it, defaults
 # included, so add menus with `++=`. Assigning only your own menus removes the
 # defaults, which also turns off Tab completion. Like any list it is stored as

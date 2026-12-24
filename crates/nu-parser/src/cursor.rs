@@ -120,7 +120,6 @@ pub enum Wants<'a> {
     },
     Attribute,
     AttributableItem,
-    TypeName,
     Redirection,
     Path,
     Literal,
@@ -129,15 +128,28 @@ pub enum Wants<'a> {
     Spec(SpecPart),
 }
 
-/// What the cursor completes inside an `extern` body/route or `type` right-hand side.
+/// What the cursor completes inside an `extern` body/route or `type` right-hand side, or where the
+/// type of a variable or a parameter is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpecPart {
     CompleterSource,
-    CompleterColumn { source: String },
-    CompleterFilterKey { source: String },
-    CompleterFilterValue { source: String, key: String },
-    RouteFlag { parent: String },
-    TypeName,
+    CompleterColumn {
+        source: String,
+    },
+    CompleterFilterKey {
+        source: String,
+    },
+    CompleterFilterValue {
+        source: String,
+        key: String,
+    },
+    RouteFlag {
+        parent: String,
+    },
+    /// A type, which in the grammar of a program can be one that only a word of it has.
+    TypeName {
+        of_word: bool,
+    },
 }
 
 /// Steps through the bytes of `bytes` that are outside a quote, until `step` breaks. Whether
@@ -635,7 +647,10 @@ impl<'a> Analyzer<'a> {
             }
             return self.here(leaf.span, Wants::Redirection);
         }
-        if let Some(found) = self.spec_site(path) {
+        if let Some(found) = self
+            .spec_site(path)
+            .or_else(|| (path.iter().rev()).find_map(|(_, expr)| self.declared_type(expr)))
+        {
             return found;
         }
         let typed = self.slice(leaf.span);
@@ -928,6 +943,9 @@ impl<'a> Analyzer<'a> {
         }
         let words = Words::of(self.ws, start, self.at, opener);
         let last = last_element(block, self.at);
+        if let Some(found) = last.and_then(|(_, declaration)| self.declared_type(declaration)) {
+            return found;
+        }
         let after = |(_, element): &(Role, &Expression)| {
             let end = element.span.end;
             words
@@ -1432,7 +1450,7 @@ impl<'a> Analyzer<'a> {
             }
         }
         let wants = if saw_colon {
-            Wants::TypeName
+            Wants::Spec(SpecPart::TypeName { of_word: false })
         } else {
             Wants::Literal
         };
@@ -1578,6 +1596,42 @@ impl<'a> Analyzer<'a> {
             }
         };
         Some(self.site(replace, typed, wants))
+    }
+    /// The site in the type of what `declaration` declares: the variable of a `let`, a `mut` or a
+    /// `const`, or a parameter of a `def`. What is typed of one is read by its text, as the
+    /// parser gives up on it until all of it is there.
+    fn declared_type(self, declaration: &Expression) -> Option<CursorSite<'a>> {
+        let written = self.bytes(Span::new(declaration.span.start, self.at));
+        let written = written.strip_prefix(b"export ").unwrap_or(written);
+        let keyword_end = written.iter().position(u8::is_ascii_whitespace)?;
+        let (keyword, declared) = written.split_at(keyword_end);
+        let declared = match keyword {
+            b"let" | b"mut" | b"const" if !declared.contains(&b'=') => declared,
+            b"def" => {
+                let parameters = &declared[declared.iter().position(|b| *b == b'[')?..];
+                let mut depth = 0usize;
+                walk_unquoted(parameters, |_, b| {
+                    match b {
+                        b'[' => depth += 1,
+                        b']' => depth -= 1,
+                        _ => {}
+                    }
+                    match depth {
+                        0 => ControlFlow::Break(()),
+                        _ => ControlFlow::Continue(()),
+                    }
+                });
+                (depth > 0).then_some(parameters)?
+            }
+            _ => return None,
+        };
+        let (SpecPart::TypeName { .. }, typed) = spec_part(declared, false)? else {
+            return None;
+        };
+        Some(self.here(
+            Span::new(self.at - typed, self.at),
+            Wants::Spec(SpecPart::TypeName { of_word: false }),
+        ))
     }
     fn spec_site(self, path: &[(Role, &'a Expression)]) -> Option<CursorSite<'a>> {
         let (call_at, call) =
@@ -2116,7 +2170,7 @@ fn spec_part(before: &[u8], in_route: bool) -> Option<(SpecPart, usize)> {
         });
     }
     matches!(before[..start].trim_ascii_end().last(), Some(b':' | b'<'))
-        .then_some((SpecPart::TypeName, typed))
+        .then_some((SpecPart::TypeName { of_word: true }, typed))
 }
 /// Extract [`Atom`]s and `(atoms, hole, typed_in_hole)` for an [`Expr::ExternalCall`] at `cursor`.
 pub fn external_atoms<'a>(
@@ -2739,6 +2793,12 @@ pub(crate) mod tests {
     #[case::a_variable("let ok = true; while not $o⌶", Expect::Var("$o"))]
     #[case::a_variable_redirected_to("ls o> $f⌶", Expect::Var("$f"))]
     #[case::the_type_of_a_parameter("{|row: in⌶", Expect::Type("in"))]
+    #[case::the_type_of_a_variable("let x: ⌶", Expect::Type(""))]
+    #[case::the_type_of_a_variable_typed("mut x: list<in⌶", Expect::Type("in"))]
+    #[case::the_type_of_a_variable_that_is_set("let x: st⌶ = 'a'", Expect::Type("st"))]
+    #[case::the_type_of_a_variable_in_a_block("do { let x: ⌶", Expect::Type(""))]
+    #[case::the_type_of_what_def_takes("def foo [x: ⌶", Expect::Type(""))]
+    #[case::the_type_of_what_def_takes_next("export def foo [x: int, --y: fi⌶] { }", Expect::Type("fi"))]
     #[case::a_column_of_a_parameter("{|row| $row.⌶", Expect::CellPath)]
     #[case::a_column_in_an_interpolation(r#"let x = {a: 1}; $"hello ($x.⌶""#, Expect::CellPath)]
     #[case::a_column_in_an_open_interpolation(r#"let x = {a: 1}; $"hello ($x.⌶"#, Expect::CellPath)]
@@ -2765,7 +2825,7 @@ pub(crate) mod tests {
                 (Expect::Arg(name, index), Wants::Call { call, slot, .. }) => {
                     assert_eq!((ws.get_decl(call.decl_id).name(), *slot), (*name, Slot::Positional(*index)));
                 }
-                (Expect::Var(prefix), Wants::Variable) | (Expect::Type(prefix), Wants::TypeName) => {
+                (Expect::Var(prefix), Wants::Variable) | (Expect::Type(prefix), Wants::Spec(SpecPart::TypeName { of_word: false })) => {
                     assert_eq!(site.prefix, *prefix);
                 }
                 (Expect::RowCond, Wants::RowCondition { .. }) => assert!(site.condition.is_some()),
@@ -2847,9 +2907,9 @@ pub(crate) mod tests {
     #[case::a_filter_key("[b: string@git-refs.name(", false, Some((SpecPart::CompleterFilterKey { source: "git-refs".into() }, 0)))]
     #[case::a_second_filter_key("[b: string@refs(kind: x, st", false, Some((SpecPart::CompleterFilterKey { source: "refs".into() }, 2)))]
     #[case::a_filter_value("[b: string@git-refs.name(kind: br", false, Some((SpecPart::CompleterFilterValue { source: "git-refs".into(), key: "kind".into() }, 2)))]
-    #[case::a_type("[host: st", false, Some((SpecPart::TypeName, 2)))]
-    #[case::a_type_of_a_list("[-J: list<", false, Some((SpecPart::TypeName, 0)))]
-    #[case::a_type_in_a_group("[(user: ", false, Some((SpecPart::TypeName, 0)))]
+    #[case::a_type("[host: st", false, Some((SpecPart::TypeName { of_word: true }, 2)))]
+    #[case::a_type_of_a_list("[-J: list<", false, Some((SpecPart::TypeName { of_word: true }, 0)))]
+    #[case::a_type_in_a_group("[(user: ", false, Some((SpecPart::TypeName { of_word: true }, 0)))]
     #[case::in_a_string(r#"[(user: string "@""#, false, None)]
     #[case::in_a_quoted_flag(r#"["-c:"#, false, None)]
     #[case::a_short_flag("[--long(-s", false, None)]

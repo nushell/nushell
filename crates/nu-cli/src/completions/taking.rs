@@ -3,6 +3,7 @@
 //! only a closure opens.
 
 use super::{Detail, SemanticSuggestion};
+use nu_parser::cursor;
 use nu_protocol::{DeclId, SuggestionKind, SyntaxShape, Type, engine::EngineState};
 use reedline::Opening;
 use std::path::is_separator;
@@ -115,6 +116,17 @@ pub(crate) fn has_members(ty: &Type) -> bool {
             Type::Record(_) | Type::Table(_) | Type::Any | Type::Custom(_)
         ),
     }
+}
+
+/// `text` up to its first `<placeholder>`, which the cursor is left at, if it has one that is not
+/// in a string.
+pub(super) fn next_placeholder(text: &str) -> Option<Opening> {
+    let start = (cursor::placeholders(text).map(|found| found.start))
+        .find(|start| cursor::placeholder_at(text, *start).is_some())?;
+    Some(Opening {
+        text: text[..start].to_owned(),
+        cursor: start,
+    })
 }
 
 /// The closure `item` opens once taken, when it is a command that takes only a closure (`each`)

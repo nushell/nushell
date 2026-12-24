@@ -152,10 +152,13 @@ fn visible_internals(
     let (mut found, mut renames) = (Vec::new(), Vec::new());
     let typed = context.prefix_str();
     let spelling = Spelling::of_typed(&typed);
-    // A command that is typed whole, with a word after it, is the one its subcommand is of.
-    let command = (typed.split_once(' '))
-        .map(|(command, _)| command.as_bytes())
-        .filter(|command| working_set.find_decl(command).is_some());
+    // A command that is typed whole, with a word after it, is the one its subcommand is of, by
+    // its name or the one it is an alias of.
+    let command = (typed.split_once(' ')).and_then(|(name, _)| {
+        let command = working_set.get_decl(working_set.find_decl(name.as_bytes())?);
+        let target = renamed(command).map(|id| working_set.get_decl(id).name());
+        Some([name, target.unwrap_or(name)])
+    });
     let spell = |s: &str| {
         if quoted {
             quote(s, spelling).into_owned()
@@ -170,10 +173,12 @@ fn visible_internals(
     let files = executable_files(context);
     let installed = LazyCell::new(|| Installed::of(&files, context));
     working_set.traverse_commands(|name_bytes, declaration_id| {
-        let is_of = |command: &[u8]| {
-            (name_bytes.strip_prefix(command)).is_some_and(|rest| rest.starts_with(b" "))
+        let is_of = |command: &str| {
+            (name_bytes.strip_prefix(command.as_bytes())).is_some_and(|rest| rest.starts_with(b" "))
         };
-        if !named.insert(name_bytes.to_vec()) || !command.is_none_or(is_of) {
+        if !named.insert(name_bytes.to_vec())
+            || !command.is_none_or(|names| names.into_iter().any(is_of))
+        {
             return;
         }
         let command = working_set.get_decl(declaration_id);

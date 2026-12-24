@@ -652,7 +652,13 @@ impl CompletionQuery {
             let replaced = self.typed.get(start..cursor);
             if let Some(end) = self.placeholder {
                 item.suggestion.span.end = end;
-                item.suggestion.append_whitespace = false;
+                // What is finished goes on to the next placeholder, if there is one.
+                if std::mem::take(&mut item.suggestion.append_whitespace)
+                    && let Some(next) = taking::next_placeholder(&self.after)
+                {
+                    item.suggestion.span.end += next.cursor;
+                    item.suggestion.opening = Some(next);
+                }
             } else if replaced.is_some_and(|word| word.starts_with(['"', '\'', '`'])) {
                 item.suggestion.span.end = self.quoted_end(start);
                 taking::keep_what_follows(&self.after, cursor, item);
@@ -660,7 +666,8 @@ impl CompletionQuery {
                 item.suggestion.span.end += taking::rest_of_word(&self.after, item);
             }
             // The space that would follow the value is already there, or none belongs there.
-            let follows = self.after.get(item.suggestion.span.end - cursor..);
+            let from = self.placeholder.unwrap_or(cursor);
+            let follows = self.after.get(item.suggestion.span.end - from..);
             let closes = |c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'');
             if follows.is_some_and(|follows| follows.starts_with(closes)) {
                 item.suggestion.append_whitespace = false;
@@ -693,7 +700,8 @@ impl CompletionQuery {
                 .checked_sub(cursor)
                 .and_then(|p| self.after.get(p..))
             {
-                item.suggestion.opening = taking::closure_opening(item, engine_state, follows);
+                let opening = taking::closure_opening(item, engine_state, follows);
+                item.suggestion.opening = opening.or(item.suggestion.opening.take());
             }
         }
     }
@@ -2219,7 +2227,6 @@ impl<'engine> CompletionEngine<'engine> {
             | Wants::Path
             | Wants::RecordKey { .. }
             | Wants::RecordValue { .. }
-            | Wants::TypeName
             | Wants::Literal
             | Wants::RowCondition { .. } => match argument_at(frames, at) {
                 Some((kind, argument)) => {

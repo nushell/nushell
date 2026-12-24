@@ -1,7 +1,7 @@
 use crate::{
     NuHelpCompleter,
     completion_panel::NuPanel,
-    completions::{Late, TerminalTaken},
+    completions::{ExamplesCompleter, Late, TerminalTaken},
     menus::{MenuLine, NuMenuCompleter, SourceMode, SourcedMenu, refreshed_menu, refreshing_menu},
 };
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -100,12 +100,20 @@ fn engine_menu<M: MenuBuilder + 'static>(menu: M, engine_state: &Arc<EngineState
     ))
 }
 
+/// The menu that lists the examples of the command at the cursor.
+const EXAMPLES_MENU: &str = "examples_menu";
+
 /// Whether `menu` is shown as a [`PanelMenu`]: a completion menu or its refreshing twin that is
 /// laid out as it is by default or as a list. Another layout is one that was asked for.
 fn is_panel(menu: &ParsedMenu, config: &Config) -> Result<bool, ShellError> {
     let name = menu.name.to_expanded_string("", config);
     let name = refreshed_menu(&name).unwrap_or(&name);
-    if menu.source.is_some() || !matches!(name, "completion_menu" | "ide_completion_menu") {
+    if menu.source.is_some()
+        || !matches!(
+            name,
+            "completion_menu" | "ide_completion_menu" | EXAMPLES_MENU
+        )
+    {
         return Ok(false);
     }
     let stock = |stock: &ParsedMenu| {
@@ -206,7 +214,15 @@ fn add_panel_menu(
     let panel_menu = SourcedMenu::abandoning(panel_menu)
         .refreshing_twin(&engine_state)
         .told_by(late);
-    Ok(line_editor.with_menu(ReedlineMenu::EngineCompleter(Box::new(panel_menu))))
+    let menu = Box::new(panel_menu);
+    Ok(line_editor.with_menu(if name == EXAMPLES_MENU {
+        ReedlineMenu::WithCompleter {
+            menu,
+            completer: Box::new(ExamplesCompleter::new(engine_state)),
+        }
+    } else {
+        ReedlineMenu::EngineCompleter(menu)
+    }))
 }
 
 fn get_style(record: &Record, name: &'static str, span: Span) -> Option<Style> {

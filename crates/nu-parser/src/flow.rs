@@ -684,8 +684,11 @@ fn follows(
         Follows::Merge if is_unknown(input) || given("prefix") || given("suffix") => None,
         Follows::Merge if given("anti") => Some(input.clone()),
         Follows::Merge => {
-            let both = Type::one_of([input.clone(), of(args.first()?)]);
-            reshaped(input, both.own_columns())
+            let given = of(args.first()?).own_columns();
+            let mut columns = input.own_columns();
+            columns.retain(|(name, _)| !given.iter().any(|(other, _)| other == name));
+            columns.extend(given);
+            reshaped(input, columns)
         }
         Follows::Select | Follows::Reject => {
             with_columns(input, &columns()?, rule == Follows::Select)

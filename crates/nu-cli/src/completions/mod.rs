@@ -13,6 +13,7 @@ mod data;
 pub(crate) mod declared;
 mod delegation;
 mod dotnu_completions;
+mod examples;
 pub(crate) mod host;
 mod language;
 pub(crate) mod on_demand;
@@ -60,6 +61,7 @@ pub(crate) use custom_completions::{
 };
 pub use custom_completions::{completion_source_is_active, flush_completion_warnings};
 pub(crate) use data::evaluate_text;
+pub(crate) use examples::ExamplesCompleter;
 pub use nu_protocol::SuggestionKind;
 pub use on_demand::Loaded;
 pub use preview::preview_path;
