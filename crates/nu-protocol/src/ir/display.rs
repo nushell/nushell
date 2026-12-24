@@ -257,7 +257,11 @@ impl fmt::Display for FmtInstruction<'_> {
             Instruction::UpdateVarBinaryOp { update, rhs } => {
                 let var = FmtVar::new(self.engine_state, update.var_id);
                 let op = update.op.item;
-                write!(f, "{:WIDTH$} {var}, {op:?}, {rhs}", "update-var-binary-op")
+                write!(f, "{:WIDTH$} {var}", "update-var-binary-op")?;
+                for member in &update.path {
+                    write!(f, ".{member}")?;
+                }
+                write!(f, ", {op:?}, {rhs}")
             }
             Instruction::Jump { index } => {
                 write!(f, "{:WIDTH$} {index}", "jump")

@@ -305,7 +305,7 @@ pub fn group_by(
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
-    input: PipelineData,
+    mut input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
     let head = call.head;
     let groupers: Vec<Spanned<Grouper>> = call.rest(engine_state, stack, 0)?;
@@ -322,6 +322,11 @@ pub fn group_by(
         (KeyMode::Display(&config), None)
     };
 
+    let mut metadata = input.take_metadata().and_then(|md| md.for_collect());
+    // Groups aren't KDL node rows, so `to kdl` mustn't write them as such.
+    if let Some(md) = &mut metadata {
+        crate::formats::kdl::KdlMetadata::clear(md);
+    }
     let values = input.into_iter().collect_values()?;
     if values.is_empty() {
         let val = if to_table {
@@ -329,7 +334,7 @@ pub fn group_by(
         } else {
             Value::record(Record::new(), head)
         };
-        return Ok(val.into_pipeline_data());
+        return Ok(val.into_pipeline_data().set_metadata(metadata));
     }
 
     let grouped = match &groupers[..] {
@@ -349,7 +354,7 @@ pub fn group_by(
         None => grouped.into_record(head),
     };
 
-    Ok(value.into_pipeline_data())
+    Ok(value.into_pipeline_data().set_metadata(metadata))
 }
 
 fn groupers_to_column_names(groupers: &[Spanned<Grouper>]) -> Result<Vec<String>, ShellError> {

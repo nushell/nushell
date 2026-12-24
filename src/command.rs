@@ -1551,9 +1551,8 @@ fn prevalidate_short_groups_before_lexopt(args: &[OsString]) -> Result<(), CliEr
             continue;
         }
 
-        // Flags that take command/script strings - stop all validation after these
-        if arg == "-c" || arg == "--commands" {
-            // Everything after -c/--commands is nushell code, not CLI args
+        // Stop validation at end-of-options (`--`) or flags that take command/script strings
+        if arg == "--" || arg == "-c" || arg == "--commands" {
             break;
         }
 
@@ -2152,6 +2151,24 @@ mod tests {
             assert!(parsed.nu.commands.is_none());
             assert_eq!(parsed.script_name, slash_alias);
             assert_eq!(parsed.args_to_script, vec![r#""42 + 1""#.to_string()]);
+        }
+    }
+
+    #[test]
+    fn dash_prefixed_script_after_end_of_options() {
+        for script in ["-test.nu", "-foo=bar.nu", "-", "-c"] {
+            let args = vec![
+                OsString::from("nu"),
+                OsString::from("--"),
+                OsString::from(script),
+                OsString::from("arg"),
+            ];
+
+            let parsed = parse_cli_args(args).expect("should parse dash-prefixed script after --");
+
+            assert!(parsed.nu.commands.is_none());
+            assert_eq!(parsed.script_name, script);
+            assert_eq!(parsed.args_to_script, vec!["arg".to_string()]);
         }
     }
 

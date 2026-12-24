@@ -67,6 +67,17 @@ pub enum ParseWarning {
         #[label("this pattern matches no number below 0")]
         span: Span,
     },
+    /// Something after a pipe that can't use its input, like `5 | 3` or `$list | ls`. The input
+    /// is dropped without being read, which is hardly ever what was meant.
+    #[error("Pipeline input is ignored")]
+    #[diagnostic(code(nu::parser::ignored_pipeline_input))]
+    IgnoredPipelineInput {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
+    },
 }
 
 impl ParseWarning {
@@ -99,7 +110,8 @@ impl ParseWarning {
             ParseWarning::Deprecated { span, .. }
             | ParseWarning::InvalidExample { span, .. }
             | ParseWarning::RangeCountsDown { span, .. }
-            | ParseWarning::RangePatternWithoutStart { span } => *span,
+            | ParseWarning::RangePatternWithoutStart { span }
+            | ParseWarning::IgnoredPipelineInput { span, .. } => *span,
         }
     }
 }
@@ -110,9 +122,10 @@ impl Reportable for ParseWarning {
             ParseWarning::Deprecated { report_mode, .. } => *report_mode,
             // A module that hasn't changed isn't parsed again, so this comes up once per edit.
             ParseWarning::InvalidExample { .. } => ReportMode::EveryUse,
-            // Each literal is its own warning, reported whenever its code is parsed.
+            // Each literal or pipeline is its own warning, reported whenever its code is parsed.
             ParseWarning::RangeCountsDown { .. }
-            | ParseWarning::RangePatternWithoutStart { .. } => ReportMode::EveryUse,
+            | ParseWarning::RangePatternWithoutStart { .. }
+            | ParseWarning::IgnoredPipelineInput { .. } => ReportMode::EveryUse,
         }
     }
 }
@@ -128,7 +141,8 @@ impl Hash for ParseWarning {
                 label.hash(state);
             }
             ParseWarning::InvalidExample { span, label, .. }
-            | ParseWarning::RangeCountsDown { span, label, .. } => {
+            | ParseWarning::RangeCountsDown { span, label, .. }
+            | ParseWarning::IgnoredPipelineInput { span, label, .. } => {
                 span.start.hash(state);
                 span.end.hash(state);
                 label.hash(state);

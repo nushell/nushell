@@ -178,8 +178,9 @@ fn jik_object_to_value(
     span: Span,
     ignore_types: bool,
 ) -> Result<Value, ShellError> {
-    let mut record = Record::new();
-    let mut keys = std::collections::HashSet::new();
+    let total = entries.len().saturating_add(children.len());
+    let mut record = Record::with_capacity(total);
+    let mut keys = std::collections::HashSet::with_capacity(total);
 
     for entry in entries {
         let Some(name) = entry.name() else {
@@ -188,26 +189,26 @@ fn jik_object_to_value(
                 span,
             ));
         };
-        let key = name.value().to_string();
-        if !keys.insert(key.clone()) {
+        let key = name.value();
+        if !keys.insert(key) {
             return Err(invalid_jik(
                 &format!("duplicate object key '{key}' in JiK node"),
                 span,
             ));
         }
-        record.insert(key, entry_to_jik_literal(entry, span, ignore_types)?);
+        record.push(key, entry_to_jik_literal(entry, span, ignore_types)?);
     }
 
     for child in children {
-        let key = child.name().value().to_string();
-        if !keys.insert(key.clone()) {
+        let key = child.name().value();
+        if !keys.insert(key) {
             return Err(invalid_jik(
                 &format!("duplicate object key '{key}' in JiK node"),
                 span,
             ));
         }
         // Child encodes key; value is the JiK interpretation of the child node.
-        record.insert(key, jik_node_to_value(child, span, ignore_types)?);
+        record.push(key, jik_node_to_value(child, span, ignore_types)?);
     }
 
     Ok(record.into_value(span))
