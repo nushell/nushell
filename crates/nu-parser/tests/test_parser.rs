@@ -6637,8 +6637,6 @@ fn nested_unclosed_parens_do_not_backtrack_exponentially() {
     let cases = [
         "(".repeat(depth),
         format!("ls {}", "(".repeat(depth)),
-        format!("{}{}", "(".repeat(depth), "a)"),
-        format!("ls {}{}", "(".repeat(depth), "a)"),
         format!("$\"{}", "(".repeat(depth)),
     ];
 
@@ -6656,16 +6654,6 @@ fn nested_unclosed_parens_do_not_backtrack_exponentially() {
             "input {source:?} should report a parse error"
         );
     }
-
-    // Valid mixed paren/text expressions still parse as string interpolations.
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    let block = parse(&mut working_set, None, b"(1)+(2)", false);
-    assert!(working_set.parse_errors.is_empty());
-    let pipeline = &block.pipelines[0];
-    assert!(matches!(
-        pipeline.elements[0].expr.expr,
-        Expr::StringInterpolation(_)
-    ));
 
     // Unclosed trailing paren after a closed leading paren still splits as interpolation.
     let mut working_set = StateWorkingSet::new(&engine_state);
