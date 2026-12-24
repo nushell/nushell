@@ -681,15 +681,15 @@ fn follows(
         Follows::Enumerate => Some(Type::Table(
             [("index", Type::Int), ("item", row_of(input))].into(),
         )),
-        Follows::Merge | Follows::MergeDeep
-            if is_unknown(input) || given("prefix") || given("suffix") =>
-        {
-            None
-        }
-        Follows::Merge if given("anti") => Some(input.clone()),
-        Follows::Merge | Follows::MergeDeep => {
-            let given = Some(of(args.first()?)).filter(|given| !is_unknown(given))?;
-            merged(input, &given, rule == Follows::MergeDeep)
+        Follows::Merge | Follows::MergeDeep | Follows::Join if is_unknown(input) => None,
+        Follows::Join if given("anti") => Some(input.clone()),
+        Follows::Merge | Follows::MergeDeep | Follows::Join => {
+            let (first, keys) = args.split_first()?;
+            let given = Some(of(first)).filter(|given| !is_unknown(given))?;
+            match rule {
+                Follows::Join => joined(input, &given, keys, call),
+                _ => merged(input, &given, rule == Follows::MergeDeep),
+            }
         }
         Follows::Select | Follows::Reject => {
             with_columns(input, &columns()?, rule == Follows::Select)
@@ -729,6 +729,44 @@ fn merged(ty: &Type, given: &Type, deep: bool) -> Option<Type> {
     reshaped(ty, columns)
 }
 
+/// The columns of `ty` and of `given`, named as `join` names them: a key they share is there once.
+fn joined(ty: &Type, given: &Type, keys: &[&Expression], call: &Call) -> Option<Type> {
+    let shared = match keys {
+        [key] => Some(literal_string(key)?),
+        [left, right] => {
+            let (left, right) = (literal_string(left)?, literal_string(right)?);
+            (left == right).then_some(left)
+        }
+        _ => return None,
+    };
+    let affix = |flag| match flag_value(call, flag) {
+        Some(affix) => literal_string(affix),
+        None => Some(String::new()),
+    };
+    let (prefix, suffix) = (affix("prefix")?, affix("suffix")?);
+    let mut columns = ty.own_columns();
+    for (name, new) in given.own_columns() {
+        let taken = |name: &String| columns.iter().any(|(known, _)| known == name);
+        if shared.as_ref() == Some(&name) && taken(&name) {
+            continue;
+        }
+        let mut name = format!("{prefix}{name}{suffix}");
+        while taken(&name) {
+            name.push('_');
+        }
+        columns.push((name, new));
+    }
+    reshaped(ty, columns)
+}
+
+/// What was given to `flag`, the last time it was.
+fn flag_value<'c>(call: &'c Call, flag: &str) -> Option<&'c Expression> {
+    call.named_iter()
+        .rev()
+        .find(|(name, ..)| name.item == flag)
+        .and_then(|(_, _, value)| value.as_ref())
+}
+
 fn with_columns(ty: &Type, names: &[String], keep: bool) -> Option<Type> {
     let cols = ty.own_columns();
     let chosen = if keep {
@@ -762,12 +800,7 @@ fn renamed(ty: &Type, call: &Call) -> Option<Type> {
         return None;
     }
     let all = ty.own_columns().into_iter();
-    let column_flag = call
-        .named_iter()
-        .rev()
-        .find(|(name, _, _)| name.item == "column")
-        .and_then(|(_, _, value)| value.as_ref());
-    let cols = match column_flag {
+    let cols = match flag_value(call, "column") {
         Some(pairs) => {
             let record = match &pairs.expr {
                 Expr::FullCellPath(p) if p.tail.is_empty() => &p.head,
