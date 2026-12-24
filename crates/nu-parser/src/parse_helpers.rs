@@ -173,7 +173,7 @@ pub fn trim_quotes_str(s: &str) -> &str {
 /// frames between recursive parser entry points in unoptimized builds.
 const PARSE_STACK_RED_ZONE: usize = 256 * 1024;
 
-/// Fallback nesting depth limit used only on targets where
+/// Fallback nesting depth limit used on musl and on targets where
 /// [`stacker::remaining_stack`] returns `None`.
 pub(crate) const MAX_PARSE_DEPTH: usize = 1024;
 
@@ -204,7 +204,14 @@ pub(crate) fn enter_parse_depth(
     working_set: &mut StateWorkingSet,
     span: Span,
 ) -> Option<ParseDepthGuard> {
-    let guard = match stacker::remaining_stack() {
+    // musl's pthread_getattr_np reports only the mapped part of the main thread's
+    // stack (rust-lang/stacker#155), so remaining_stack() is far too low there.
+    let remaining = if cfg!(target_env = "musl") {
+        None
+    } else {
+        stacker::remaining_stack()
+    };
+    let guard = match remaining {
         Some(remaining) if remaining < PARSE_STACK_RED_ZONE => None,
         Some(_) => Some(ParseDepthGuard { decrement: false }),
         None => PARSE_DEPTH.with(|depth| {
