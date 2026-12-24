@@ -412,14 +412,14 @@ pub fn analyze<'a>(
     }
     let path = path_at(block, az.ws, az.at);
     if path.is_empty() {
-        return az.analyze_gap(block, file_span.start, None);
+        return az.what_is_assigned(az.analyze_gap(block, file_span.start, None));
     }
     let mut found = az.analyze_path(&path, file_span.start);
     let inner = std::mem::take(&mut found.frames);
     found.frames = frames(az.ws, block, &path);
     found.frames.extend(inner);
     found.condition = found.condition.or_else(|| condition_of(&path));
-    found
+    az.what_is_assigned(found)
 }
 
 /// The block to complete in when `block`, a parse of text that stops at `at`, lost a group the
@@ -549,6 +549,26 @@ impl<'a> Analyzer<'a> {
             Wants::Literal
         };
         self.site(replace, prefix, wants)
+    }
+
+    /// `found` as an assignment takes it: `$env.x = foo` runs a command, and a program only where
+    /// a `^` says it is one, as the word is as likely a string that lacks its quotes.
+    fn what_is_assigned(self, mut found: CursorSite<'a>) -> CursorSite<'a> {
+        let assigned_here = |frame: &Frame<'a>| match &unwrap_collect(frame.element).expr {
+            Expr::BinaryOp(_, op, _) => {
+                matches!(expr_operator(self.ws, op), Some(Operator::Assignment(_)))
+                    && op.span.end <= found.replace.start
+                    && self.blank(op.span.end, found.replace.start)
+            }
+            _ => false,
+        };
+        if let Wants::Command { scope } = &mut found.wants
+            && *scope == CommandScope::All
+            && found.frames.iter().any(assigned_here)
+        {
+            *scope = CommandScope::InternalsOnly;
+        }
+        found
     }
 
     fn blank(self, from: usize, to: usize) -> bool {
@@ -698,7 +718,8 @@ impl<'a> Analyzer<'a> {
                 let opener = around
                     .and_then(|open| self.bytes(Span::new(open, open + 1)).first().copied())
                     .and_then(Opener::of);
-                let start = around.map_or(file_start, |open| open + 1);
+                // What is assigned is a block that nothing is written around.
+                let start = around.map_or(file_start, |open| open + usize::from(opener.is_some()));
                 let words = Words::of(self.ws, start, self.at, opener);
                 if words.open {
                     return self.point(Wants::Literal);
@@ -731,6 +752,10 @@ impl<'a> Analyzer<'a> {
                     Some(scope) => self.here(word, Wants::Command { scope }),
                     None => self.here(word, Wants::Path),
                 };
+            }
+            // A word in quotes is a value, and one in backticks still names a command.
+            if Quoted::whole(self.bytes(leaf.span)).is_some_and(|quoted| quoted.quote != b'`') {
+                return self.here(leaf.span, Wants::Literal);
             }
             return self.command(leaf.span, leaf.span);
         }
@@ -2690,6 +2715,13 @@ pub(crate) mod tests {
     #[case::after_not_alone("not ⌶", Expect::Lit)]
     #[case::after_a_bang("! ⌶", Expect::Lit)]
     #[case::after_if_not("if not ⌶", Expect::Lit)]
+    #[case::a_string_that_is_assigned("$env.FOO = 'b⌶", Expect::Lit)]
+    #[case::a_string_that_begins_a_statement("'foo'⌶", Expect::Lit)]
+    #[case::a_string_that_a_block_gives("if true { 'none'⌶", Expect::Lit)]
+    #[case::a_command_that_is_assigned("$env.FOO = fa⌶", Expect::Cmd("fa", CommandScope::InternalsOnly))]
+    #[case::a_program_that_is_assigned("$env.FOO = ^fa⌶", Expect::Cmd("fa", CommandScope::ExternalsOnly))]
+    #[case::piped_on_in_an_assignment("$env.FOO = ls | fa⌶", Expect::Cmd("fa", CommandScope::All))]
+    #[case::a_program_that_is_bound("let x = fa⌶", Expect::Cmd("fa", CommandScope::All))]
     #[case::the_name_of_a_type("export type ⌶", Expect::Lit)]
     #[case::the_members_of_a_module("use mod.nu [⌶", Expect::Lit)]
     #[case::in_a_parenthesized_condition("let a = true; if ($a and ⌶", Expect::Lit)]

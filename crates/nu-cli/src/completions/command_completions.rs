@@ -153,6 +153,19 @@ fn visible_internals(
         }
     };
 
+    // What is after a bar takes what is piped into it: a statement, or a command for something
+    // else, is an error there, by the rule the parser has for it.
+    let after_bar = context.after_bar();
+    let takes_input = |id: DeclId| {
+        after_bar.is_none_or(|piped| {
+            let takes = &working_set.get_signature_shared(id).input_output_types;
+            let takes_nothing =
+                !takes.is_empty() && takes.iter().all(|(input, _)| *input == Type::Nothing);
+            working_set.get_decl(id).is_known_external()
+                || !takes_nothing && working_set.decl_output_type(id, Some(piped)).is_some()
+        })
+    };
+
     // The traversal goes from the innermost scope out, so the first command of a name is the
     // one the name calls: a later one of the same name is shadowed, and is not offered beside it.
     let mut named = HashSet::new();
@@ -176,7 +189,15 @@ fn visible_internals(
         }
         let name = spell(&raw_name);
         let matched = probe.matches(&name);
-        if let Some(target) = renamed(command) {
+        if !takes_input(declaration_id) {
+            return;
+        }
+        // A command that another took the name of is only called by its alias.
+        let called = |id: &DeclId| {
+            let name = working_set.get_decl(*id).name();
+            working_set.find_decl(name.as_bytes()) == Some(*id)
+        };
+        if let Some(target) = renamed(command).filter(called) {
             renames.push((name, target, matched));
         } else if matched && (!command.is_known_external() || installed.has(&raw_name)) {
             found.push((
@@ -438,8 +459,9 @@ fn run_on(context: &Context) -> Option<SemanticSuggestion> {
     if named(&typed).is_some() {
         return None;
     }
-    let ends = typed.char_indices().skip(2).map(|(at, _)| at);
-    let (at, kind) = (ends.rev()).find_map(|at| Some((at, named(&typed[..at])?)))?;
+    let from = typed.char_indices().nth(2)?.0;
+    let mut ends = typed[from..].char_indices().rev().map(|(at, _)| from + at);
+    let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at])?)))?;
     let (name, rest) = typed.split_at(at);
     super::taking::space_between(&context.offer("", kind), name, rest, &typed)
 }

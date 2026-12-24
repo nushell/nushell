@@ -151,11 +151,42 @@ fn a_command_that_takes_what_is_piped_in_is_offered_first() {
     };
     let last_that_takes = ["first", "find", "flatten"].map(place).into_iter().max();
     let (fd, fs) = (program("fd"), program("fs"));
-    let first_that_does_not = [fd.as_str(), fs.as_str(), "for"]
-        .map(place)
-        .into_iter()
-        .min();
+    let first_that_does_not = [fd.as_str(), fs.as_str()].map(place).into_iter().min();
     assert!(last_that_takes < first_that_does_not, "{values:?}");
+}
+
+/// After a bar are only the commands that the parser lets take what is piped. What begins a block
+/// is on its own, though its input is piped into it.
+#[rstest]
+#[case::a_statement("ls | f⌶", "for", false)]
+#[case::a_statement_after_a_program("^x | f⌶", "for", false)]
+#[case::one_for_nothing("ls | version⌶", "version", false)]
+#[case::one_for_text("ls | str tri⌶", "str trim", true)]
+#[case::one_for_a_number("ls | math ab⌶", "math abs", false)]
+#[case::in_a_block("ls | each { version⌶", "version", true)]
+#[case::on_its_own("version⌶", "version", true)]
+fn a_command_is_offered_after_a_bar_where_it_takes_what_is_piped(
+    #[case] line: &str,
+    #[case] name: &str,
+    #[case] offered: bool,
+) {
+    let shell = Shell::new();
+    let asked = shell.at(line);
+    let values = asked.values();
+    assert_eq!(
+        values.iter().any(|value| *value == name),
+        offered,
+        "{values:?}"
+    );
+}
+
+/// A command whose name another took is offered by its alias, which is all that still calls it.
+#[test]
+fn a_command_that_another_took_the_name_of_is_offered_by_its_alias() {
+    let shell = Shell::new().with_source("alias ls-core = ls\ndef ls [] {}");
+    let asked = shell.at("ls⌶");
+    let of_ls = asked.values().into_iter().filter(|v| v.starts_with("ls"));
+    assert_eq!(of_ls.collect::<Vec<_>>(), ["ls", "ls-core"]);
 }
 
 /// A shell whose command `pick` takes one of `words`.

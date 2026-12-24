@@ -941,6 +941,9 @@ pub(crate) struct CompletionSite<'a> {
     pub contexts: Vec<Level<'a>>,
     pub nests: Vec<Nest<'a>>,
     pub piped: Option<Type>,
+    /// Whether `piped` comes over a bar right before the word's command, and not into the block
+    /// that its pipeline begins.
+    pub after_bar: bool,
     pub prior: Option<Span>,
     pub feed: Option<Span>,
     pub rows: Option<Type>,
@@ -960,6 +963,7 @@ impl<'a> CompletionSite<'a> {
             contexts: Vec::new(),
             nests: Vec::new(),
             piped: None,
+            after_bar: false,
             prior: None,
             feed: None,
             rows: None,
@@ -1123,6 +1127,11 @@ impl<'a> Context<'a> {
     /// The type piped into the word's call.
     pub(crate) fn piped(&self) -> Option<&'a Type> {
         self.site?.piped.as_ref()
+    }
+    /// What is piped into the word's command where a bar is before it.
+    pub(crate) fn after_bar(&self) -> Option<&'a Type> {
+        self.piped()
+            .filter(|_| self.site.is_some_and(|site| site.after_bar))
     }
     /// The statements before the word's pipeline that its values depend on.
     pub(crate) fn prelude(&self) -> &'a [Span] {
@@ -2087,6 +2096,7 @@ impl<'engine> CompletionEngine<'engine> {
                     .and_then(|n| n.input.clone())
                     .or_else(|| piped::block_input(ws, &site.nests))
             });
+        site.after_bar = own.is_some_and(|idx| site.nests[idx].input.is_some());
         site.prior = own.and_then(|idx| site.nests[idx].prior.or(site.nests[idx].feed));
         site.feed = own.and_then(|idx| site.nests[idx].feed);
 
@@ -2118,13 +2128,15 @@ impl<'engine> CompletionEngine<'engine> {
                 .and_then(|f| descent_expression(f.element, ws, at))
                 .and_then(nested_block)
                 .map(|id| ws.get_block(id).as_ref());
-            site.piped = after_pipe(
+            let over_bar = after_pipe(
                 fresh.unwrap_or(block),
                 ws,
                 at,
                 &flow.within_nests(&site.nests),
-            )
-            .or_else(|| fresh.and_then(|_| piped::block_input(ws, &site.nests)));
+            );
+            site.after_bar = over_bar.is_some();
+            site.piped =
+                over_bar.or_else(|| fresh.and_then(|_| piped::block_input(ws, &site.nests)));
         }
         Self::finalize_site(site, context, contents)
     }
