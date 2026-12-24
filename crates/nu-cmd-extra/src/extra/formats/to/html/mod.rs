@@ -333,16 +333,14 @@ fn html_table(table: Vec<Value>, headers: Vec<String>, raw: bool, config: &Confi
     for row in table {
         if let Value::Record { val: row, .. } = row {
             output_string.push_str("<tr>");
-            let mut index_map: Option<HashMap<&str, &Value>> = None;
+            // A row whose columns are exactly the headers is read in order. Any other row goes
+            // through a map, which keeps the last of repeated columns like `Record::get` does.
+            let by_name: Option<HashMap<&str, &Value>> = (!row.columns().eq(&headers))
+                .then(|| row.iter().map(|(k, v)| (k.as_str(), v)).collect());
             for (i, header) in headers.iter().enumerate() {
-                let data = match row.get_index(i) {
-                    Some((col, v)) if col == header => Some(v),
-                    _ => {
-                        let map = index_map.get_or_insert_with(|| {
-                            row.iter().map(|(k, v)| (k.as_str(), v)).collect()
-                        });
-                        map.get(header.as_str()).copied()
-                    }
+                let data = match &by_name {
+                    None => row.get_index(i).map(|(_, v)| v),
+                    Some(map) => map.get(header.as_str()).copied(),
                 };
                 output_string.push_str("<td>");
                 if let Some(val) = data {
@@ -367,24 +365,17 @@ fn push_html_value(out: &mut String, value: &Value, raw: bool, config: &Config) 
         }
         other => {
             let text = other.to_abbreviated_string(config);
-            if raw {
-                push_with_br(out, &text);
-            } else {
-                let escaped = v_htmlescape::escape_fmt(&text).to_string();
-                push_with_br(out, &escaped);
+            for (i, line) in text.split('\n').enumerate() {
+                if i > 0 {
+                    out.push_str("<br>");
+                }
+                if raw {
+                    out.push_str(line);
+                } else {
+                    let _ = write!(out, "{}", v_htmlescape::escape_fmt(line));
+                }
             }
         }
-    }
-}
-
-fn push_with_br(out: &mut String, text: &str) {
-    let mut first = true;
-    for part in text.split('\n') {
-        if !first {
-            out.push_str("<br>");
-        }
-        out.push_str(part);
-        first = false;
     }
 }
 
@@ -742,12 +733,17 @@ mod tests {
         let mut r3 = nu_protocol::Record::new();
         r3.push("c", Value::test_int(3));
         r3.push("a", Value::test_int(2));
+        // Repeated column keeps its last value, matching `Record::get`.
+        let mut r4 = nu_protocol::Record::new();
+        r4.push("a", Value::test_int(1));
+        r4.push("a", Value::test_int(9));
 
         let html = html_table(
             vec![
                 Value::test_record(r1),
                 Value::test_record(r2),
                 Value::test_record(r3),
+                Value::test_record(r4),
             ],
             vec!["a".into(), "b".into(), "c".into()],
             false,
@@ -755,7 +751,7 @@ mod tests {
         );
         assert_eq!(
             html,
-            "<table><thead><tr><th>a</th><th>b</th><th>c</th></tr></thead><tbody><tr><td>1</td><td>x<br>y</td><td></td></tr><tr><td></td><td>&lt;b&gt;</td><td></td></tr><tr><td>2</td><td></td><td>3</td></tr></tbody></table>"
+            "<table><thead><tr><th>a</th><th>b</th><th>c</th></tr></thead><tbody><tr><td>1</td><td>x<br>y</td><td></td></tr><tr><td></td><td>&lt;b&gt;</td><td></td></tr><tr><td>2</td><td></td><td>3</td></tr><tr><td>9</td><td></td><td></td></tr></tbody></table>"
         );
     }
 }
