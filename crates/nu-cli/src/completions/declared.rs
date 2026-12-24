@@ -3,29 +3,31 @@
 //! and Nushell's completion engine + `completion` CLI commands.
 
 use super::{
-    Candidates, Context, Detail, HelpAt, HelpFor, Order, Origin, SemanticSuggestion, Slot, Source,
-    System, ask, ask_as,
+    Candidates, Context, Detail, HelpAt, Order, Origin, SemanticSuggestion, Slot, Source, System,
+    ask, ask_as,
     cache::is_live,
-    command_completions::is_executable_command,
+    command_completions::{executable_files, is_executable_command, run_name},
     completer::CompletionEngine,
     completion_options::NuMatcher,
     custom_completions::{UserCompletion, asked_input},
-    data, delegation, host,
+    data, delegation, host, quote,
     tables::{self, Refresh, Told},
-    to_reedline_span,
+    taking, to_reedline_span,
     trace::Role,
+    usage::Used,
 };
 use nu_completion::{
     Answer, Asked, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files, Freshness,
     Kept, Offer, Part, Provided, Router, Section, Site, Stop, SyntaxOnlyCatalog, Table, TypeDef,
     Verdict, World,
+    script::{Dialect, InScript},
 };
 use nu_engine::eval_ir_call;
 pub(crate) use nu_parser::WorkingSetCatalog as HighlightCatalog;
 use nu_parser::cursor::{self, Wants};
 use nu_protocol::{
-    BuiltinTable, Category, DeclId, ExternDecl, Hooks, PipelineData, PositionalArg, RouteAlias,
-    Signature, Span, SuggestionKind, SyntaxShape, Type, TypeAliasId, Value,
+    BuiltinTable, DeclId, ExternDecl, Hooks, PipelineData, PositionalArg, RouteAlias, Signature,
+    Span, SuggestionKind, SyntaxShape, Type, TypeAliasId, Value,
     engine::{CommandType, Stack, StateWorkingSet},
     ir,
 };
@@ -33,7 +35,7 @@ use reedline::Suggestion;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     sync::{Arc, OnceLock},
@@ -503,43 +505,32 @@ impl Catalog for NuCatalog<'_> {
         if *world != World::Local {
             return None;
         }
-        let (mut seen, mut out) = (HashSet::new(), Vec::new());
-        self.working_set.traverse_commands(|name_bytes, decl_id| {
+        let mut described = HashMap::new();
+        self.working_set.traverse_commands(|name, decl_id| {
             let decl = self.working_set.get_decl(decl_id);
-            if !decl.is_known_external() || decl.signature().category == Category::Removed {
-                return;
-            }
-            if let Ok(name) = std::str::from_utf8(name_bytes)
-                && !name.contains(' ')
-                && fits(typed, name)
-                && seen.insert(name.to_owned())
-            {
-                let desc = (!decl.description().is_empty()).then(|| decl.description().to_owned());
-                out.push((name.to_owned(), desc));
+            if decl.is_known_external() && !decl.description().is_empty() {
+                (described.entry(name.to_owned())).or_insert_with(|| decl.description().to_owned());
             }
         });
 
         // A limit below none is none.
         let max_results = self.config().completions.external.max_results;
         let max_results = usize::try_from(max_results).unwrap_or(0);
-        let files = super::command_completions::scan_path_executables(
-            self.engine_state,
-            &self.stack,
-            Some(&self.cache),
-            None,
-        );
-        let mut path_count = 0usize;
-        for (file_name, file_path) in files.iter() {
-            if path_count < max_results
-                && !seen.contains(file_name)
-                && fits(typed, file_name)
-                && is_executable_command(&file_path)
-            {
-                seen.insert(file_name.to_owned());
-                path_count += 1;
-                out.push((file_name.to_owned(), None));
-            }
-        }
+        let files = executable_files(self.context);
+        let mut seen = HashSet::new();
+        let mut out: Vec<_> = (files.iter())
+            .filter(|(file, path)| {
+                !seen.contains(file)
+                    && fits(typed, file)
+                    && is_executable_command(path)
+                    && seen.insert(*file)
+            })
+            .map(|(file, _)| {
+                let description = described.get(run_name(file).as_bytes());
+                (file.to_owned(), description.cloned())
+            })
+            .take(max_results)
+            .collect();
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Some(out)
     }
@@ -688,15 +679,40 @@ fn typed_range(sec: &Section, offer: &Offer) -> Range<usize> {
         .unwrap_or_else(|| offer.replace.clone())
 }
 
+/// Put what has the same heading together, after what has none, so that a list says each heading
+/// once. A list ranked by the name being typed has the best match first, whatever it is headed.
+fn under_headings(found: &mut [SemanticSuggestion], names_one: bool) {
+    if names_one {
+        for item in found {
+            item.detail.group_title = None;
+        }
+        return;
+    }
+    let mut titles = vec![None];
+    for item in found.iter() {
+        if !titles.contains(&item.detail.group_title) {
+            titles.push(item.detail.group_title.clone());
+        }
+    }
+    found.sort_by_key(|item| titles.iter().position(|t| *t == item.detail.group_title));
+}
+
 fn offer_suggestion(
     sec: &Section,
     offer: &Offer,
     provider: &Option<String>,
-    token_span: reedline::Span,
+    context: &Context,
     program: &str,
 ) -> (String, SemanticSuggestion) {
+    let token_span = to_reedline_span(context.span, context.offset);
+    let typed_end = context.buffer.len();
+    // What a module that was only read for this line declares is not there to be shown.
+    let declared = |name: &str| {
+        (context.working_set.find_decl(name.as_bytes()))
+            .filter(|id| id.get() < context.working_set.permanent_state.num_decls())
+    };
     let offer_span = reedline::Span::new(offer.replace.start, offer.replace.end);
-    let (value, display_override, span, match_text) = if offer.raw_custom {
+    let (mut value, display_override, span, match_text) = if offer.raw_custom {
         let span = if offer.replace.start <= token_span.start + 1 {
             token_span
         } else {
@@ -715,13 +731,20 @@ fn offer_suggestion(
     };
     let kind = Some(match offer.kind {
         Part::OptionName => SuggestionKind::Flag,
-        Part::Dispatch => SuggestionKind::Command(CommandType::External, None),
+        Part::Dispatch => SuggestionKind::Command(
+            CommandType::External,
+            declared(&format!("{program} {}", offer.insert)),
+        ),
         _ => SuggestionKind::Value(Type::String),
     });
-    let append_whitespace = !matches!(offer.kind, Part::Capture(_)) && !value.ends_with('=');
-    let help_at = (!sec.delegated).then(|| {
+    let is_whole = taking::ends_an_argument(&offer.value, kind.as_ref());
+    // The quote that closes a value is written once it is over.
+    if !is_whole && value != offer.value && !offer.raw_custom && offer.replace.end >= typed_end {
+        value.truncate(value.trim_end_matches(['"', '\'', '`']).len());
+    }
+    let help_at = (declared(program).filter(|_| !sec.delegated)).map(|command| {
         Arc::new(HelpAt {
-            command: HelpFor::External(program.to_owned()),
+            command,
             slot: Slot::FlagName,
         })
     });
@@ -730,7 +753,7 @@ fn offer_suggestion(
         display_override,
         description: offer.description.clone(),
         span,
-        append_whitespace,
+        append_whitespace: is_whole && !matches!(offer.kind, Part::Capture(_)),
         ..Suggestion::default()
     };
     let section = provider.clone().or_else(|| match offer.kind {
@@ -782,16 +805,16 @@ pub(crate) fn suggestions_from_answer(
 
     let (mut deferred_cmds, mut deferred_paths, mut deferred_custom) =
         (Vec::new(), Vec::new(), Vec::new());
-    let mut pre_filtered = Vec::new();
+    let (mut pre_filtered, mut operators) = (Vec::new(), Vec::new());
     type RankedGroup = (bool, Vec<(String, SemanticSuggestion)>);
     let mut grouped_ranked: BTreeMap<(usize, usize), RankedGroup> = BTreeMap::new();
     let mut seen_keys = HashSet::new();
 
     for sec in &answer.sections {
         match &sec.verdict {
-            Verdict::Deferred(Deferred::CommandLine { byte_start, .. }) => {
-                push_unique(&mut deferred_cmds, *byte_start);
-            }
+            Verdict::Deferred(Deferred::CommandLine {
+                byte_start, script, ..
+            }) => push_unique(&mut deferred_cmds, (*byte_start, script)),
             Verdict::Deferred(Deferred::Paths(files)) => push_unique(&mut deferred_paths, files),
             Verdict::Deferred(Deferred::Custom {
                 provider,
@@ -813,15 +836,15 @@ pub(crate) fn suggestions_from_answer(
                         continue;
                     }
                     let (match_text, item) =
-                        offer_suggestion(sec, offer, &provider, token_span, program);
+                        offer_suggestion(sec, offer, &provider, context, program);
                     let span = item.suggestion.span;
                     if !seen_keys.insert((item.suggestion.value.clone(), span.start, span.end)) {
                         continue;
                     }
-                    let keep_raw = offer.pre_filtered
-                        || (raw_typed.is_empty() && sec.owner.part == Part::Terminator);
-                    if keep_raw {
+                    if offer.pre_filtered {
                         pre_filtered.push(item);
+                    } else if raw_typed.is_empty() && !offer.value.contains(char::is_alphanumeric) {
+                        operators.push(item);
                     } else {
                         let typed = if offer.raw_custom {
                             span.start..span.end
@@ -865,6 +888,7 @@ pub(crate) fn suggestions_from_answer(
             } else {
                 Order::Ranked
             },
+            used: Some(Used::Argument),
             ..Candidates::default()
         };
         if (start, end) != (token_span.start, token_span.end) {
@@ -874,7 +898,10 @@ pub(crate) fn suggestions_from_answer(
         for (match_text, item) in items {
             candidates.push_as(match_text, item);
         }
-        out.extend(candidates.suggestions(context));
+        let mut found = candidates.suggestions(context);
+        let names_one = !raw_typed.trim_start_matches('-').is_empty();
+        under_headings(&mut found, names_one);
+        out.extend(found);
     }
     let needs_env_assign = answer.sections.iter().any(|sec| {
         let on_hole = matches!(
@@ -886,11 +913,22 @@ pub(crate) fn suggestions_from_answer(
     if needs_env_assign {
         out.extend(ask([Source::System(System::EnvAssignments)], context));
     }
-    for byte_start in deferred_cmds {
-        if let Some(delegated) =
-            delegation::complete(context, byte_start, delegation::Sources::default())
-        {
-            out.extend(delegated);
+    for (byte_start, script) in deferred_cmds {
+        // What follows a word that says a script, as the quote that ends it, is not of the script.
+        let line = script.as_ref().map_or(*context, |(_, word)| {
+            let end = (context.offset + word.end).min(context.span.end);
+            context.token(Span::new(context.span.start.min(end), end))
+        });
+        let reader = script
+            .as_ref()
+            .map_or(Dialect::Shell, |(script, _)| script.reader());
+        let sources = delegation::Sources::default();
+        if let Some(delegated) = delegation::complete(&line, byte_start, reader, sources) {
+            out.extend(in_script(delegated, script.as_ref(), |item| {
+                let (_, word) = script.as_ref()?;
+                let start = item.suggestion.span.start.checked_sub(word.start)?;
+                Some(start..item.suggestion.span.end.min(word.end) - word.start)
+            }));
         }
     }
     for (provider, answer, origin, otherwise) in deferred_custom {
@@ -914,30 +952,71 @@ pub(crate) fn suggestions_from_answer(
     for files in deferred_paths {
         out.extend(files_of(files, context));
     }
+    // `^` may come before a revision and `..` between two, but a revision is what is wanted.
+    out.extend(Candidates::kept(operators).suggestions(context));
     Some(out)
 }
 
 /// The files that `files` names of a call, for the part of the line it says they replace and
 /// in the directory it says the call runs in.
 fn files_of(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
-    let listed = list_files(files, context);
-    let Some((script, part)) = &files.script else {
-        return listed;
+    in_script(list_files(files, context), files.script.as_ref(), |_| {
+        files.script.as_ref().map(|(_, part)| part.clone())
+    })
+}
+
+/// `items` as a script says them, where they are for the word of one: each is written over the
+/// `part` of what the word says, in the quotes of the script and of the line.
+fn in_script(
+    items: Vec<SemanticSuggestion>,
+    script: Option<&(InScript, Range<usize>)>,
+    part: impl Fn(&SemanticSuggestion) -> Option<Range<usize>>,
+) -> Vec<SemanticSuggestion> {
+    let Some((script, _)) = script else {
+        return items;
     };
-    (listed.into_iter())
+    (items.into_iter())
         .filter_map(|mut item| {
-            let path = item.suggestion.display_value().to_owned();
-            let (replace, value) = script.edit(part, &path)?;
+            let shown = item.suggestion.display_value().to_owned();
+            let value = &item.suggestion.value;
+            let said = match script.reader() {
+                Dialect::Nushell => Cow::Borrowed(value.as_str()),
+                Dialect::Shell => quote::unquote(value),
+            };
+            let (replace, value) = script.edit(&part(&item)?, &said)?;
             item.suggestion.span = reedline::Span::new(replace.start, replace.end);
             item.suggestion.value = value;
-            Some(item.shown_as(path))
+            Some(item.shown_as(shown))
         })
         .collect()
 }
 
+/// `range` of `line`, with the quote it directly follows, which a name is written with, and the one
+/// that closes it.
+fn with_quotes(line: &str, range: &Range<usize>) -> Range<usize> {
+    let before = line.get(..range.start).unwrap_or("");
+    let Some(mark) = before
+        .chars()
+        .next_back()
+        .filter(|c| quote::QUOTES.contains(c))
+    else {
+        return range.clone();
+    };
+    let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+    if word.matches(mark).count() != 1 {
+        return range.clone();
+    }
+    let closed = line
+        .get(range.end..)
+        .is_some_and(|rest| rest.starts_with(mark));
+    range.start - 1..range.end + usize::from(closed)
+}
+
 fn list_files(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
-    let start = context.offset + files.replace.start;
-    let target_span = Span::new(start, (context.offset + files.replace.end).max(start));
+    let line = Span::new(context.offset, context.span.end.max(context.offset));
+    let line = String::from_utf8_lossy(context.working_set.get_span_contents(line));
+    let Range { start, end } = with_quotes(&line, &files.replace);
+    let target_span = Span::new(context.offset + start, context.offset + end.max(start));
     let target = if target_span != context.span {
         context.token(target_span)
     } else {

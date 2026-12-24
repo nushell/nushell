@@ -467,17 +467,18 @@ mod tests {
             "kind": 14
         }
     ]))]
+    // `alias` takes nothing from a pipe, so what does comes before it.
     #[case::fallback_whitespace("fallback.nu", (3, 2), None, serde_json::json!([
         {
-            "label": "alias",
-            "labelDetails": { "description": "keyword" },
-            "detail": "Alias a command (with optional flags) to a new name.",
+            "label": "all",
+            "labelDetails": { "description": "built-in" },
+            "detail": "Test if every element of the input fulfills a predicate expression.",
             "textEdit": {
                 "range": { "start": { "line": 3, "character": 2 }, "end": { "line": 3, "character": 2 }, },
-                "newText": "alias ${1:name} = ${2:initial_value}"
+                "newText": "all ${1:predicate}"
             },
             "insertTextFormat": 2,
-            "kind": 14
+            "kind": 3
         }
     ]))]
     // Equality is offered first, then inequality.

@@ -1,8 +1,6 @@
 use fancy_regex::{Regex, escape};
-use nu_ansi_term::Style;
-use nu_color_config::StyleComputer;
 use nu_engine::command_prelude::*;
-use nu_protocol::Config;
+use nu_protocol::{Config, SearchHighlight};
 
 #[derive(Clone)]
 pub struct Find;
@@ -57,7 +55,7 @@ impl Command for Find {
             )
             .switch(
                 "no-highlight",
-                "No-highlight mode: find without marking with ansi code.",
+                "Don't highlight the matches when the results are shown.",
                 Some('n'),
             )
             .switch("invert", "Invert the match.", Some('v'))
@@ -91,12 +89,9 @@ impl Command for Find {
                 result: None,
             },
             Example {
-                description: "Search and highlight text for a term in a string.",
+                description: "Search for a term in a string. The match is highlighted when it's shown.",
                 example: "'Cargo.toml' | find Cargo",
-                result: Some(Value::test_string(
-                    "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mCargo\u{1b}[0m\u{1b}[39m.toml\u{1b}[0m"
-                        .to_owned(),
-                )),
+                result: Some(Value::test_string("Cargo.toml".to_owned())),
             },
             Example {
                 description: "Search a number or a file size in a list of numbers.",
@@ -110,14 +105,7 @@ impl Command for Find {
                 description: "Search a char in a list of string.",
                 example: "[moe larry curly] | find l",
                 result: Some(Value::list(
-                    vec![
-                        Value::test_string(
-                            "\u{1b}[39m\u{1b}[0m\u{1b}[41;39ml\u{1b}[0m\u{1b}[39marry\u{1b}[0m",
-                        ),
-                        Value::test_string(
-                            "\u{1b}[39mcur\u{1b}[0m\u{1b}[41;39ml\u{1b}[0m\u{1b}[39my\u{1b}[0m",
-                        ),
-                    ],
+                    vec![Value::test_string("larry"), Value::test_string("curly")],
                     Span::test_data(),
                 )),
             },
@@ -126,14 +114,8 @@ impl Command for Find {
                 example: r#"[abc odb arc abf] | find --regex "b.""#,
                 result: Some(Value::list(
                     vec![
-                        Value::test_string(
-                            "\u{1b}[39ma\u{1b}[0m\u{1b}[41;39mbc\u{1b}[0m\u{1b}[39m\u{1b}[0m"
-                                .to_string(),
-                        ),
-                        Value::test_string(
-                            "\u{1b}[39ma\u{1b}[0m\u{1b}[41;39mbf\u{1b}[0m\u{1b}[39m\u{1b}[0m"
-                                .to_string(),
-                        ),
+                        Value::test_string("abc".to_string()),
+                        Value::test_string("abf".to_string()),
                     ],
                     Span::test_data(),
                 )),
@@ -143,14 +125,8 @@ impl Command for Find {
                 example: r#"[aBc bde Arc abf] | find "ab" -i"#,
                 result: Some(Value::list(
                     vec![
-                        Value::test_string(
-                            "\u{1b}[39m\u{1b}[0m\u{1b}[41;39maB\u{1b}[0m\u{1b}[39mc\u{1b}[0m"
-                                .to_string(),
-                        ),
-                        Value::test_string(
-                            "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mab\u{1b}[0m\u{1b}[39mf\u{1b}[0m"
-                                .to_string(),
-                        ),
+                        Value::test_string("aBc".to_string()),
+                        Value::test_string("abf".to_string()),
                     ],
                     Span::test_data(),
                 )),
@@ -160,7 +136,7 @@ impl Command for Find {
                 example: r#"[[version name]; ['0.1.0' nushell] ['0.1.1' fish] ['0.2.0' zsh]] | find --regex "nu""#,
                 result: Some(Value::test_list(vec![Value::test_record(record! {
                         "version" => Value::test_string("0.1.0"),
-                        "name" => Value::test_string("\u{1b}[39m\u{1b}[0m\u{1b}[41;39mnu\u{1b}[0m\u{1b}[39mshell\u{1b}[0m".to_string()),
+                        "name" => Value::test_string("nushell".to_string()),
                 })])),
             },
             Example {
@@ -182,12 +158,7 @@ impl Command for Find {
                 example: r#"[["Larry", "Moe"], ["Victor", "Marina"]] | find --regex "rr""#,
                 result: Some(Value::list(
                     vec![Value::list(
-                        vec![
-                            Value::test_string(
-                                "\u{1b}[39mLa\u{1b}[0m\u{1b}[41;39mrr\u{1b}[0m\u{1b}[39my\u{1b}[0m",
-                            ),
-                            Value::test_string("Moe"),
-                        ],
+                        vec![Value::test_string("Larry"), Value::test_string("Moe")],
                         Span::test_data(),
                     )],
                     Span::test_data(),
@@ -205,7 +176,7 @@ impl Command for Find {
                 )),
             },
             Example {
-                description: "Remove ANSI sequences from result.",
+                description: "Don't highlight the matches.",
                 example: "[[foo bar]; [abc 123] [def 456]] | find --no-highlight 123",
                 result: Some(Value::list(
                     vec![Value::test_record(record! {
@@ -221,7 +192,7 @@ impl Command for Find {
                 result: Some(Value::list(
                     vec![Value::test_record(record! {
                             "col1" => Value::test_string(
-                                "\u{1b}[39m\u{1b}[0m\u{1b}[41;39mmoe\u{1b}[0m\u{1b}[39m\u{1b}[0m"
+                                "moe"
                                     .to_string(),
                             ),
                             "col2" => Value::test_string("larry".to_string()),
@@ -235,12 +206,8 @@ impl Command for Find {
                 example: "'Violets are red\nAnd roses are blue\nWhen metamaterials\nAlter their hue' | find ue",
                 result: Some(Value::list(
                     vec![
-                        Value::test_string(
-                            "\u{1b}[39mAnd roses are bl\u{1b}[0m\u{1b}[41;39mue\u{1b}[0m\u{1b}[39m\u{1b}[0m",
-                        ),
-                        Value::test_string(
-                            "\u{1b}[39mAlter their h\u{1b}[0m\u{1b}[41;39mue\u{1b}[0m\u{1b}[39m\u{1b}[0m",
-                        ),
+                        Value::test_string("And roses are blue"),
+                        Value::test_string("Alter their hue"),
                     ],
                     Span::test_data(),
                 )),
@@ -249,15 +216,13 @@ impl Command for Find {
                 description: "Find in a multi-line string without splitting the input into a list of lines.",
                 example: "'Violets are red\nAnd roses are blue\nWhen metamaterials\nAlter their hue' | find --multiline ue",
                 result: Some(Value::test_string(
-                    "\u{1b}[39mViolets are red\nAnd roses are bl\u{1b}[0m\u{1b}[41;39mue\u{1b}[0m\u{1b}[39m\nWhen metamaterials\nAlter their h\u{1b}[0m\u{1b}[41;39mue\u{1b}[0m\u{1b}[39m\u{1b}[0m",
+                    "Violets are red\nAnd roses are blue\nWhen metamaterials\nAlter their hue",
                 )),
             },
             Example {
                 description: "Find and highlight the last occurrence in a string.",
                 example: "'hello world hello' | find --rfind hello",
-                result: Some(Value::test_string(
-                    "\u{1b}[39mhello world \u{1b}[0m\u{1b}[41;39mhello\u{1b}[0m\u{1b}[39m\u{1b}[0m",
-                )),
+                result: Some(Value::test_string("hello world hello")),
             },
             Example {
                 description: "Return only matching parts of a string.",
@@ -323,7 +288,14 @@ impl Command for Find {
             split_string_if_multiline(input, call.head)
         };
 
-        find_in_pipelinedata(pattern, columns_to_search, engine_state, stack, input)
+        find_in_pipelinedata(
+            pattern,
+            columns_to_search,
+            engine_state,
+            stack,
+            input,
+            call.head,
+        )
     }
 }
 
@@ -338,7 +310,7 @@ struct MatchPattern {
     /// case-insensitive match
     ignore_case: bool,
 
-    /// return a modified version of the value where matching parts are highlighted
+    /// ask the command that shows the results to highlight the matching parts
     highlight: bool,
 
     /// return the values that aren't a match instead
@@ -349,12 +321,6 @@ struct MatchPattern {
 
     /// search from the end (find last occurrence)
     rfind: bool,
-
-    /// style of the non-highlighted string sections
-    string_style: Style,
-
-    /// style of the highlighted string sections
-    highlight_style: Style,
 }
 
 fn get_match_pattern_from_arguments(
@@ -394,14 +360,6 @@ fn get_match_pattern_from_arguments(
                 .expect("has flag"),
         });
     }
-
-    let style_computer = StyleComputer::from_config(engine_state, stack);
-    // Currently, search results all use the same style.
-    // Also note that this sample string is passed into user-written code (the closure that may or may not be
-    // defined for "string").
-    let string_style = style_computer.compute("string", &Value::string("search result", span));
-    let highlight_style =
-        style_computer.compute("search_result", &Value::string("search result", span));
 
     let (regex_str, search_terms) = match (regex, terms.as_slice()) {
         (Some(_), [_, ..]) => {
@@ -466,124 +424,18 @@ fn get_match_pattern_from_arguments(
         only_matching,
         highlight,
         rfind,
-        string_style,
-        highlight_style,
     })
 }
 
 // map functions
-
-fn highlight_matches_in_string(pattern: &MatchPattern, val: String) -> String {
-    if !pattern.regex.is_match(&val).unwrap_or(false) {
-        return val;
-    }
-
-    let stripped_val = nu_utils::strip_ansi_string_unlikely(val);
-
-    if pattern.rfind {
-        highlight_last_match(pattern, &stripped_val)
-    } else {
-        highlight_all_matches(pattern, &stripped_val)
-    }
-}
-
-fn highlight_last_match(pattern: &MatchPattern, text: &str) -> String {
-    // Find the last match using fold to avoid collecting all matches
-    let last_match = pattern.regex.find_iter(text).fold(None, |_, m| m.ok());
-
-    match last_match {
-        Some(m) => {
-            let start = m.start();
-            let end = m.end();
-            format!(
-                "{}{}{}",
-                pattern.string_style.paint(&text[..start]),
-                pattern.highlight_style.paint(&text[start..end]),
-                pattern.string_style.paint(&text[end..])
-            )
-        }
-        None => pattern.string_style.paint(text).to_string(),
-    }
-}
-
-fn highlight_all_matches(pattern: &MatchPattern, text: &str) -> String {
-    let mut last_match_end = 0;
-    let mut highlighted = String::new();
-
-    for cap in pattern.regex.captures_iter(text) {
-        let Ok(capture) = cap else {
-            return pattern.string_style.paint(text).to_string();
-        };
-
-        let Some(m) = capture.get(0) else { continue };
-
-        highlighted.push_str(
-            &pattern
-                .string_style
-                .paint(&text[last_match_end..m.start()])
-                .to_string(),
-        );
-        highlighted.push_str(
-            &pattern
-                .highlight_style
-                .paint(&text[m.start()..m.end()])
-                .to_string(),
-        );
-        last_match_end = m.end();
-    }
-
-    highlighted.push_str(
-        &pattern
-            .string_style
-            .paint(&text[last_match_end..])
-            .to_string(),
-    );
-    highlighted
-}
-
-fn highlight_matches_in_value(
-    pattern: &MatchPattern,
-    value: Value,
-    columns_to_search: &[String],
-) -> Value {
-    if !pattern.highlight || pattern.invert {
-        return value;
-    }
-    let span = value.span();
-
-    match value {
-        Value::Record { val: record, .. } => {
-            let col_select = !columns_to_search.is_empty();
-
-            // TODO: change API to mutate in place
-            let mut record = record.into_owned();
-
-            for (col, val) in record.iter_mut() {
-                if col_select && !columns_to_search.contains(col) {
-                    continue;
-                }
-
-                *val = highlight_matches_in_value(pattern, std::mem::take(val), &[]);
-            }
-
-            Value::record(record, span)
-        }
-        Value::List { vals, .. } => vals
-            .into_iter()
-            .map(|item| highlight_matches_in_value(pattern, item, &[]))
-            .collect::<Vec<Value>>()
-            .into_value(span),
-        Value::String { val, .. } => highlight_matches_in_string(pattern, val).into_value(span),
-        _ => value,
-    }
-}
 
 fn find_in_pipelinedata(
     pattern: MatchPattern,
     columns_to_search: Vec<String>,
     engine_state: &EngineState,
     stack: &mut Stack,
-    input: PipelineData,
+    mut input: PipelineData,
+    head: Span,
 ) -> Result<PipelineData, ShellError> {
     let config = stack.get_config(engine_state);
 
@@ -597,55 +449,50 @@ fn find_in_pipelinedata(
         );
     }
 
-    let map_pattern = pattern.clone();
-    let map_columns_to_search = columns_to_search.clone();
+    let mut metadata = match input {
+        // The lines aren't the file or format that the metadata describes.
+        PipelineData::ByteStream(..) => None,
+        _ => input.take_metadata(),
+    };
+    if pattern.highlight && !pattern.invert {
+        // The matches are highlighted when the results are shown. The data stays as it is.
+        let metadata = metadata.get_or_insert_default();
+        // The results are search results now, not the text of a format.
+        metadata.content_type = None;
+        metadata.set_search_highlight(
+            head,
+            &SearchHighlight {
+                regex: pattern.regex.as_str().to_owned(),
+                columns: columns_to_search.clone(),
+                last_match_only: pattern.rfind,
+            },
+        );
+    }
 
-    match input {
-        PipelineData::Empty => Ok(PipelineData::empty()),
-        PipelineData::Value(_, _) => input
-            .filter(
-                move |value| {
-                    value_should_be_printed(&pattern, value, &columns_to_search, &config)
-                        != pattern.invert
-                },
-                engine_state.signals(),
-            )?
-            .map(
-                move |x| highlight_matches_in_value(&map_pattern, x, &map_columns_to_search),
-                engine_state.signals(),
-            ),
-        PipelineData::ListStream(stream, metadata) => {
-            let stream = stream.modify(|iter| {
-                iter.filter(move |value| {
-                    value_should_be_printed(&pattern, value, &columns_to_search, &config)
-                        != pattern.invert
-                })
-                .map(move |x| highlight_matches_in_value(&map_pattern, x, &map_columns_to_search))
-            });
-
-            Ok(PipelineData::list_stream(stream, metadata))
-        }
+    let found = match input {
         PipelineData::ByteStream(stream, ..) => {
             let span = stream.span();
-            if let Some(lines) = stream.lines() {
-                let mut output: Vec<Value> = vec![];
-                for line in lines {
-                    let line = line?;
-                    if string_should_be_printed(&pattern, &line) != pattern.invert {
-                        if pattern.highlight && !pattern.invert {
-                            output
-                                .push(highlight_matches_in_string(&pattern, line).into_value(span))
-                        } else {
-                            output.push(line.into_value(span))
-                        }
-                    }
+            let Some(lines) = stream.lines() else {
+                return Ok(PipelineData::empty());
+            };
+            let mut output: Vec<Value> = vec![];
+            for line in lines {
+                let line = line?;
+                if string_should_be_printed(&pattern, &line) != pattern.invert {
+                    output.push(line.into_value(span));
                 }
-                Ok(Value::list(output, span).into_pipeline_data())
-            } else {
-                Ok(PipelineData::empty())
             }
+            Value::list(output, span).into_pipeline_data()
         }
-    }
+        input => input.filter(
+            move |value| {
+                value_should_be_printed(&pattern, value, &columns_to_search, &config)
+                    != pattern.invert
+            },
+            engine_state.signals(),
+        )?,
+    };
+    Ok(found.set_metadata(metadata))
 }
 
 fn find_only_matching_in_pipelinedata(
@@ -752,7 +599,7 @@ fn only_matching_matches_in_scalar(
 
 fn only_matching_matches_in_string(pattern: &MatchPattern, text: &str, span: Span) -> Vec<Value> {
     // Build the match iterator once; `rfind` keeps the last forward match
-    // (matching `highlight_last_match`), otherwise all non-empty matches.
+    // (matching the highlighting), otherwise all non-empty matches.
     let mut matches = Vec::new();
     for found in pattern.regex.find_iter(text) {
         match found {
@@ -874,13 +721,6 @@ pub fn find_internal(
     highlight: bool,
     head: Span,
 ) -> Result<PipelineData, ShellError> {
-    let span = input.span().unwrap_or(head);
-
-    let style_computer = StyleComputer::from_config(engine_state, stack);
-    let string_style = style_computer.compute("string", &Value::string("search result", span));
-    let highlight_style =
-        style_computer.compute("search_result", &Value::string("search result", span));
-
     let regex_str = format!("(?i){}", escape(search_term));
 
     let regex = engine_state.compile_regex(regex_str.as_str(), head)?;
@@ -893,8 +733,6 @@ pub fn find_internal(
         invert: false,
         only_matching: false,
         rfind: false,
-        string_style,
-        highlight_style,
     };
 
     let columns_to_search = columns_to_search
@@ -902,7 +740,7 @@ pub fn find_internal(
         .map(|str| String::from(*str))
         .collect();
 
-    find_in_pipelinedata(pattern, columns_to_search, engine_state, stack, input)
+    find_in_pipelinedata(pattern, columns_to_search, engine_state, stack, input, head)
 }
 
 #[cfg(test)]
@@ -924,8 +762,6 @@ mod tests {
             invert: false,
             only_matching: true,
             rfind: false,
-            string_style: Style::new(),
-            highlight_style: Style::new(),
         };
         let error = Value::error(
             ShellError::Generic(
@@ -952,8 +788,6 @@ mod tests {
             invert: false,
             only_matching: true,
             rfind: false,
-            string_style: Style::new(),
-            highlight_style: Style::new(),
         };
 
         let matches = only_matching_matches_in_value(
@@ -976,8 +810,6 @@ mod tests {
             invert: false,
             only_matching: true,
             rfind: false,
-            string_style: Style::new(),
-            highlight_style: Style::new(),
         };
 
         // An exact scalar match (e.g. an expanded range element) is returned.
@@ -1002,8 +834,6 @@ mod tests {
             invert: false,
             only_matching: true,
             rfind: false,
-            string_style: Style::new(),
-            highlight_style: Style::new(),
         };
 
         let record = Value::test_record(nu_protocol::record! {

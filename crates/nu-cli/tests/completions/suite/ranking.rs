@@ -23,6 +23,9 @@ fn shell() -> Shell {
              def 'mygit checkout' [branch: string@branches] {}
              def prune [branch: string@branches] {}
              def ordinals [] { [first second third fourth] }
+             extern vcs []
+             extern 'vcs cherry' []
+             extern 'vcs commit' [--all(-a), --message(-m): string]
              def nth [ordinal: string@ordinals] {}",
         )
 }
@@ -51,6 +54,8 @@ fn after(shell: &Shell, ran: &Ran, line: &str) -> Asked {
     "prune ⌶",
     &["dev", "main"]
 )]
+#[case::a_command_of_a_program(&["vcs commit --message x"; 3], "vcs ⌶", &["commit", "cherry"])]
+#[case::a_flag(&["vcs commit --message x"; 3], "vcs commit --⌶", &["--message", "--all"])]
 #[case::the_order_of_the_completer(&[], "nth ⌶", &["first", "second", "third", "fourth"])]
 #[case::before_the_order_of_the_completer(
     &["nth fourth", "nth third", "nth fourth"],
@@ -146,11 +151,51 @@ fn a_command_that_takes_what_is_piped_in_is_offered_first() {
     };
     let last_that_takes = ["first", "find", "flatten"].map(place).into_iter().max();
     let (fd, fs) = (program("fd"), program("fs"));
-    let first_that_does_not = [fd.as_str(), fs.as_str(), "for"]
-        .map(place)
-        .into_iter()
-        .min();
+    let first_that_does_not = [fd.as_str(), fs.as_str()].map(place).into_iter().min();
     assert!(last_that_takes < first_that_does_not, "{values:?}");
+}
+
+/// After a bar, a command that the parser does not let take what is piped comes after those it
+/// does. What begins a block is on its own, though its input is piped into it.
+#[rstest]
+#[case::a_statement("ls | f⌶", &["first", "for"])]
+#[case::a_statement_after_a_program("^x | f⌶", &["find", "for"])]
+#[case::a_group("ls | ⌶", &["str", "cd"])]
+#[case::one_for_a_number("ls | math a⌶", &["math avg", "math abs"])]
+#[case::in_a_block("ls | each { f⌶", &["for", "format"])]
+#[case::on_its_own("f⌶", &["for", "format"])]
+fn a_command_that_cannot_take_what_is_piped_comes_last(
+    #[case] line: &str,
+    #[case] in_order: &[&str],
+) {
+    let shell = Shell::new();
+    let asked = shell.at(line);
+    let mut values = asked.values().into_iter();
+    for name in in_order {
+        assert!(
+            values.any(|value| value == *name),
+            "`{name}` in {in_order:?}"
+        );
+    }
+}
+
+/// A name typed out comes before those it is only a part of, and once a word follows it, it is
+/// the command that the word goes on from.
+#[test]
+fn a_name_typed_out_is_the_one_meant() {
+    let shell =
+        Shell::new().with_source("def git [] {}\ndef 'git push' [] {}\ndef 'jj git push' [] {}");
+    shell.at("git⌶").lists(&["git", "git push", "jj git push"]);
+    shell.at("git pu⌶").lists(&["git push"]);
+}
+
+/// A command whose name another took is offered by its alias, which is all that still calls it.
+#[test]
+fn a_command_that_another_took_the_name_of_is_offered_by_its_alias() {
+    let shell = Shell::new().with_source("alias ls-core = ls\ndef ls [] {}");
+    let asked = shell.at("ls⌶");
+    let of_ls = asked.values().into_iter().filter(|v| v.starts_with("ls"));
+    assert_eq!(of_ls.collect::<Vec<_>>(), ["ls", "ls-core"]);
 }
 
 /// A shell whose command `pick` takes one of `words`.
@@ -437,4 +482,26 @@ fn the_commands_of_a_command_are_offered_after_its_name() {
          | sort | str join ','",
     );
     assert_eq!(kinds, "checkout:command,cherry:value");
+}
+
+/// What may be written around a value comes after the values, and the options of one heading are
+/// listed together, after those that have none, until a name is typed.
+#[rstest]
+#[case::operators("vcs log ⌶", &["main", "dev", "^"])]
+#[case::headings("tool --⌶", &["--plain", "--json", "--yaml", "--loud", "--zero"])]
+#[case::a_name_typed("tool --o⌶", &["--loud", "--json", "--zero"])]
+fn a_list_has_an_order_to_read_it_in(#[case] line: &str, #[case] listed: &[&str]) {
+    Shell::new()
+        .with_source(
+            "def refs [] { {options: {sort: false}, completions: [main dev]} }
+             type revs = [('^')? from: string@refs ('..' to: string@refs)?]
+             extern 'vcs log' [range: revs]
+             # Output
+             type output = (--json, --yaml)
+             # Noise
+             type noise = (--loud, --zero)
+             extern tool [...output, ...noise, --plain]",
+        )
+        .at(line)
+        .lists(listed);
 }

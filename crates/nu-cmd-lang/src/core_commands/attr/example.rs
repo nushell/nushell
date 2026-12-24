@@ -119,13 +119,13 @@ impl Command for AttrExample {
     def double []: [number -> number] { $in * 2 }"###,
                 result: None,
             },
-            Example::with_result(
-                "Attach an example to the flags it demonstrates.",
-                r#"@example "list a branch" { branches --branch main } --result [main] --for [--branch]
+            Example {
+                description: "Attach an example to the flags it demonstrates.",
+                example: r#"@example "list a branch" { branches --branch main } --result [main] --for [--branch]
     def branches [--branch: string] { [$branch] }
     branches --branch main"#,
-                ["main"],
-            ),
+                result: Some(Value::test_list(vec![Value::test_string("main")])),
+            },
         ]
     }
 }

@@ -53,6 +53,7 @@ impl Command for Join {
 
     fn signature(&self) -> Signature {
         Signature::build("join")
+            .follows(Follows::Merge)
             .required(
                 "right-table",
                 SyntaxShape::table(),
@@ -214,27 +215,47 @@ impl Command for Join {
                     "y" => Value::test_nothing(),
                 })])),
             },
-            Example::with_result(
-                "Inner join two tables, keeping only rows that match on both sides",
-                "[{id: 1 x: 10}] | join --inner [{id: 1 y: 20} {id: 2 y: 30}] id",
-                vec![test_record! { "id" => 1, "x" => 10, "y" => 20 }],
-            ),
-            Example::with_result(
-                "Right join, keeping rows from the right table even when they have no match",
-                "[{id: 1 x: 10}] | join --right [{id: 1 y: 20} {id: 2 y: 30}] id",
-                vec![
-                    test_record! { "id" => 1, "x" => 10, "y" => 20 },
-                    test_record! { "id" => 2, "x" => (), "y" => 30 },
-                ],
-            ),
-            Example::with_result(
-                "Outer join, keeping unmatched rows from both tables",
-                "[{id: 1 x: 10}] | join --outer [{id: 2 y: 20}] id",
-                vec![
-                    test_record! { "id" => 1, "x" => 10, "y" => () },
-                    test_record! { "id" => 2, "x" => (), "y" => 20 },
-                ],
-            ),
+            Example {
+                description: "Inner join two tables, keeping only rows that match on both sides",
+                example: "[{id: 1 x: 10}] | join --inner [{id: 1 y: 20} {id: 2 y: 30}] id",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "id" => Value::test_int(1),
+                    "x" => Value::test_int(10),
+                    "y" => Value::test_int(20),
+                })])),
+            },
+            Example {
+                description: "Right join, keeping rows from the right table even when they have no match",
+                example: "[{id: 1 x: 10}] | join --right [{id: 1 y: 20} {id: 2 y: 30}] id",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "id" => Value::test_int(1),
+                        "x" => Value::test_int(10),
+                        "y" => Value::test_int(20),
+                    }),
+                    Value::test_record(record! {
+                        "id" => Value::test_int(2),
+                        "x" => Value::test_nothing(),
+                        "y" => Value::test_int(30),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Outer join, keeping unmatched rows from both tables",
+                example: "[{id: 1 x: 10}] | join --outer [{id: 2 y: 20}] id",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "id" => Value::test_int(1),
+                        "x" => Value::test_int(10),
+                        "y" => Value::test_nothing(),
+                    }),
+                    Value::test_record(record! {
+                        "id" => Value::test_int(2),
+                        "x" => Value::test_nothing(),
+                        "y" => Value::test_int(20),
+                    }),
+                ])),
+            },
         ]
     }
 }
@@ -608,6 +629,16 @@ fn lookup_table<'a>(rows: &'a [Value], on: &str, cap: usize) -> JoinLookup<'a> {
     map
 }
 
+/// Returns `k` with `prefix`/`suffix` applied when either is configured.
+fn renamed_key(k: &str, rename: &RightColumnRename) -> String {
+    format!(
+        "{}{}{}",
+        rename.prefix.as_deref().unwrap_or(""),
+        k,
+        rename.suffix.as_deref().unwrap_or("")
+    )
+}
+
 // Merge `left` and `right` records, renaming keys in `right` where they clash
 // with keys in `left`. Emit a shared join column once, keeping the left value
 // when both records have it.
@@ -617,41 +648,70 @@ fn merge_records(
     shared_key: Option<&str>,
     rename: &RightColumnRename,
 ) -> Record {
-    let cap = max(left.len(), right.len());
-    let mut seen = HashSet::with_capacity(cap);
+    let cap = left.len() + right.len();
+    let has_rename = rename.prefix.is_some() || rename.suffix.is_some();
     let mut record = Record::with_capacity(cap);
+
+    // Avoid allocating hash sets for narrow records, where linear scans are faster.
+    if cap <= 32 {
+        for (k, v) in left {
+            record.push(k.clone(), v.clone());
+        }
+        for (k, v) in right {
+            let k_shared = shared_key == Some(k.as_str());
+            if k_shared && record.contains(k) {
+                continue;
+            }
+            let mut out_key = if has_rename {
+                renamed_key(k, rename)
+            } else if record.contains(k) {
+                format!("{k}_")
+            } else {
+                k.clone()
+            };
+            // Ensure the output key is truly unique. If not, keep appending "_" until it is.
+            while record.contains(&out_key) {
+                out_key.push('_');
+            }
+            record.push(out_key, v.clone());
+        }
+        return record;
+    }
+
+    // Borrow unmodified keys from `left` and `right` so non-colliding columns don't allocate
+    // a second `String` just to live in the uniqueness set.
+    let mut seen: HashSet<&str> = HashSet::with_capacity(cap);
+    let mut renamed: HashSet<String> = HashSet::new();
     for (k, v) in left {
         record.push(k.clone(), v.clone());
-        seen.insert(k.clone());
+        seen.insert(k.as_str());
     }
 
     for (k, v) in right {
         let k_shared = shared_key == Some(k.as_str());
-        // Do not output shared join key twice
-        if k_shared && seen.contains(k) {
+        // Do not output shared join key twice (check `renamed` too in case an earlier
+        // renamed right column took the join key's name).
+        if k_shared && (seen.contains(k.as_str()) || renamed.contains(k.as_str())) {
             continue;
         }
 
-        let mut out_key = if rename.prefix.is_some() || rename.suffix.is_some() {
-            format!(
-                "{}{}{}",
-                rename.prefix.as_deref().unwrap_or(""),
-                k,
-                rename.suffix.as_deref().unwrap_or("")
-            )
-        } else if seen.contains(k) {
+        let mut out_key = if has_rename {
+            renamed_key(k, rename)
+        } else if seen.contains(k.as_str()) || renamed.contains(k.as_str()) {
             format!("{k}_")
         } else {
-            k.clone()
+            record.push(k.clone(), v.clone());
+            seen.insert(k.as_str());
+            continue;
         };
 
         // Ensure the output key is truly unique. If not, keep appending "_" until it is.
-        while seen.contains(&out_key) {
+        while seen.contains(out_key.as_str()) || renamed.contains(out_key.as_str()) {
             out_key.push('_');
         }
 
         record.push(out_key.clone(), v.clone());
-        seen.insert(out_key);
+        renamed.insert(out_key);
     }
     record
 }
@@ -663,5 +723,75 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Join)
+    }
+
+    fn make_record(pairs: &[(&str, i64)]) -> Record {
+        let mut r = Record::with_capacity(pairs.len());
+        for (k, v) in pairs {
+            r.push((*k).to_string(), Value::test_int(*v));
+        }
+        r
+    }
+
+    #[test]
+    fn merge_records_handles_collisions_and_renames_narrow_and_wide() {
+        let no_rename = RightColumnRename {
+            prefix: None,
+            suffix: None,
+        };
+        let prefixed = RightColumnRename {
+            prefix: Some("r_".to_string()),
+            suffix: None,
+        };
+
+        // Narrow path (<= 32 total columns): shared key, chained '_' collisions, and rename clash.
+        let left = make_record(&[("id", 1), ("a", 2), ("a_", 3), ("r_b", 4)]);
+        let right = make_record(&[("id", 10), ("a", 20), ("a_", 30), ("b", 40)]);
+        let merged = merge_records(&left, &right, Some("id"), &no_rename);
+        let cols: Vec<&str> = merged.columns().map(String::as_str).collect();
+        assert_eq!(cols, vec!["id", "a", "a_", "r_b", "a__", "a___", "b"]);
+
+        let merged_prefixed = merge_records(&left, &right, Some("id"), &prefixed);
+        let cols: Vec<&str> = merged_prefixed.columns().map(String::as_str).collect();
+        assert_eq!(cols, vec!["id", "a", "a_", "r_b", "r_a", "r_a_", "r_b_"]);
+
+        // Shared key missing on left should still be emitted from right (with rename applied).
+        let left_no_id = make_record(&[("x", 1)]);
+        let right_with_id = make_record(&[("id", 2)]);
+        let merged_missing = merge_records(&left_no_id, &right_with_id, Some("id"), &prefixed);
+        let cols: Vec<&str> = merged_missing.columns().map(String::as_str).collect();
+        assert_eq!(cols, vec!["x", "r_id"]);
+
+        // Wide path (> 32 total columns): exercise borrowed `seen` + `renamed` sets.
+        let mut wide_left = Record::with_capacity(25);
+        let mut wide_right = Record::with_capacity(25);
+        wide_left.push("id".to_string(), Value::test_int(1));
+        wide_right.push("id".to_string(), Value::test_int(2));
+        for i in 0..20 {
+            wide_left.push(format!("c{i}"), Value::test_int(i));
+            wide_right.push(format!("r{i}"), Value::test_int(i));
+        }
+        wide_left.push("dup".to_string(), Value::test_int(100));
+        wide_left.push("dup_".to_string(), Value::test_int(101));
+        wide_right.push("dup".to_string(), Value::test_int(200));
+        wide_right.push("dup_".to_string(), Value::test_int(201));
+
+        let wide_merged = merge_records(&wide_left, &wide_right, Some("id"), &no_rename);
+        let wide_cols: Vec<&str> = wide_merged.columns().map(String::as_str).collect();
+        assert_eq!(wide_cols.len(), 45);
+        assert!(wide_cols.contains(&"dup__"));
+        assert!(wide_cols.contains(&"dup___"));
+        assert_eq!(wide_cols.iter().filter(|c| **c == "id").count(), 1);
+
+        // Wide path: right `d` becomes `r_d`, the join key, so right's own `r_d` is dropped.
+        let mut wide_x = make_record(&[("x", 1)]);
+        for i in 0..31 {
+            wide_x.push(format!("p{i}"), Value::test_int(i));
+        }
+        let right_d = make_record(&[("d", 2), ("r_d", 3)]);
+        let merged = merge_records(&wide_x, &right_d, Some("r_d"), &prefixed);
+        let cols: Vec<&str> = merged.columns().map(String::as_str).collect();
+        assert_eq!(cols.len(), 33);
+        assert_eq!(cols.last(), Some(&"r_d"));
     }
 }

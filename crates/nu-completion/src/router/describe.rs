@@ -2,8 +2,8 @@
 //! (`-exec ... ;` / `--until` / `--placeholder`) expectations and completion helpers.
 
 use super::{
-    ActiveSlot, Atom, CallHelp, Declarations, Note, ReadingHelp, Section, SlotSummary,
-    TailDelegation, Verdict, argv_of_atoms, command_delegation,
+    ActiveSlot, Atom, CallHelp, Declarations, Note, ReadingHelp, Script, Section, SlotSummary,
+    Stray, TailDelegation, Use, Verdict, argv_of_atoms, command_delegation,
     route::{Selector, active_positionals, resolve_route, ruled_out},
     tail_delegation, typed_prefix, unquoted_attached_range,
 };
@@ -108,7 +108,6 @@ pub(super) fn describe_call(
         hole,
         None,
         depth,
-        false,
         &mut |atoms, words, route, hole, depth| {
             let check_alive = route.readings.len() > 1;
             let at = typed_prefix(words[hole].unwrap_or(""), typed_in_hole).len();
@@ -120,39 +119,34 @@ pub(super) fn describe_call(
                     return delegated;
                 }
                 evaluated.push((describe_reading(reader, &call, at, &route.selectors), alive));
-                strays.push(
-                    r.scan
-                        .events
-                        .iter()
-                        .filter(|ev| ev.atom != hole)
-                        .find_map(|ev| {
-                            let word = words[ev.atom]?.to_owned();
-                            match ev.kind {
-                                Kind::Unknown => {
-                                    Some(ActiveSlot::Unexpected { word, option: true })
-                                }
-                                Kind::Positional { slot: None } => Some(ActiveSlot::Unexpected {
-                                    word,
-                                    option: false,
-                                }),
-                                _ => None,
-                            }
-                        }),
-                );
+                strays.push(r.scan.events.iter().find_map(|ev| {
+                    let option = match ev.kind {
+                        Kind::Unknown => true,
+                        Kind::Positional { slot: None } => false,
+                        _ => return None,
+                    };
+                    (ev.atom != hole && words[ev.atom].is_some()).then_some((ev.atom, option, r))
+                }));
             }
-
-            if let Some(Some(stray)) = strays.first()
-                && strays.iter().all(Option::is_some)
-            {
-                return CallHelp {
-                    route: route.route_key,
-                    readings: vec![ReadingHelp {
-                        active: stray.clone(),
-                        remaining: Vec::new(),
-                        description: String::new(),
-                    }],
-                };
-            }
+            // The reading that has a place for the most words is the one that is meant. What an
+            // alias is called is not known here, but one is short.
+            let may_be_alias = |at: usize| {
+                route.unexpanded == Some(at) && words[at].is_some_and(|word| word.len() < 5)
+            };
+            let stray = (strays.into_iter().collect::<Option<Vec<_>>>())
+                .and_then(|strays| strays.into_iter().rev().max_by_key(|&(at, ..)| at))
+                .filter(|&(at, ..)| !may_be_alias(at))
+                .map(|(at, option, reading)| Stray {
+                    word: words[at].unwrap_or_default().to_owned(),
+                    written: atoms[at].span.clone(),
+                    option,
+                    known: match option {
+                        true => (reading.view.options.iter())
+                            .map(|option| option.leading.clone())
+                            .collect(),
+                        false => route.subcommands.clone(),
+                    },
+                });
 
             let any_alive = evaluated.iter().any(|(_, alive)| *alive);
             let mut readings: Vec<ReadingHelp> = evaluated
@@ -179,6 +173,7 @@ pub(super) fn describe_call(
             CallHelp {
                 route: route.route_key,
                 readings,
+                stray,
             }
         },
     )
@@ -214,7 +209,10 @@ fn describe_delegated(reader: &Reader<'_>, cx: &Call<'_, '_>, at: usize) -> Opti
                             })
                             .flatten()
                     }
-                    _ => None,
+                    TailDelegation::Script { .. } => {
+                        describe_script(reader, &cx.atoms[start..], cx.hole - start, at, cx.depth)
+                    }
+                    TailDelegation::Command(_) | TailDelegation::Nushell => None,
                 },
                 PosShape::Words(_) if cx.hole > start => {
                     describe_words_body(reader, cx, pos, start, at)
@@ -244,6 +242,40 @@ fn describe_delegated(reader: &Reader<'_>, cx: &Call<'_, '_>, at: usize) -> Opti
                 placeholder,
                 opt.description.clone(),
             ))
+        }
+        kind => {
+            let shape = match kind {
+                Kind::Operand { slot } => cx.view.options[slot].value_shape()?,
+                Kind::Positional { slot: Some(slot) } => match &cx.view.positionals[slot].shape {
+                    PosShape::Single(shape) => shape,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let script = matches!(
+                tail_delegation(reader.catalog, shape),
+                Some(TailDelegation::Script { .. })
+            );
+            let atom = cx.atoms.get(cx.hole..=cx.hole).filter(|_| script)?;
+            describe_script(reader, atom, 0, at, cx.depth)
+        }
+    }
+}
+
+/// The command at the cursor of the script that `atoms` say, `at` bytes into the one at `hole`.
+fn describe_script(
+    reader: &Reader<'_>,
+    atoms: &[Atom<'_>],
+    hole: usize,
+    at: usize,
+    depth: usize,
+) -> Option<CallHelp> {
+    let mut script = Script::of(atoms);
+    let under = script.under(hole, at)?;
+    match script.used(under.token)? {
+        Use::Of { argv, at } if at > 0 => {
+            let call = script.call(&argv);
+            describe_call(reader, &call, 0, at, under.typed, depth + 1)
         }
         _ => None,
     }
@@ -332,6 +364,7 @@ fn describe_body_help(
         return CallHelp {
             route: view.route.clone(),
             readings: vec![reading_of(active)],
+            stray: None,
         };
     }
     let expected: Vec<String> = body_expectations(until, placeholder, &words[cmd_start..hole])
@@ -356,6 +389,7 @@ fn describe_body_help(
     CallHelp {
         route: view.route.clone(),
         readings: vec![body_reading.unwrap_or_else(|| reading_of(ActiveSlot::Delegated))],
+        stray: None,
     }
 }
 

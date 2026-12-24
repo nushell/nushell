@@ -30,6 +30,16 @@ fn a_forgotten_space_is_put_back(#[case] line: &str, #[case] meant: &str) {
     assert_eq!(repaired(line), meant);
 }
 
+/// A word that names a program begins with no other command, however it is spelled.
+#[rstest]
+#[case::a_program_that_begins_with_a_command("lsof⌶")]
+#[case::with_arguments("lsof⌶ -i")]
+fn a_program_is_not_read_as_a_command_and_its_argument(#[case] line: &str) {
+    for offer in Shell::new().with_programs(&["lsof"]).at(line).offers {
+        assert!(!offer.taken.starts_with("ls "), "{}", offer.taken);
+    }
+}
+
 /// A program whose name was mistyped is the one offer for the name, once its arguments are
 /// being typed.
 #[test]

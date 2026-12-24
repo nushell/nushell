@@ -167,17 +167,19 @@ fn the_other_machine_is_asked_once() {
 }
 
 /// A line that is handed back from inside a quote is written for the shell that reads the
-/// quote: what that shell would split or end the quote on is escaped.
+/// quote: what that shell would split or end the quote on is escaped. It is the same line
+/// where what is handed back begins with the quote.
 #[rstest]
-#[case::single("'", "xcmd 'cat ⌶", &[r#"a\"b"#, r"my\ notes", "plain"])]
-#[case::double(r#"\""#, "xcmd \"cat ⌶", &[r#"a\\\"b"#, r"it\\'s", r"my\\ notes", "plain"])]
+#[case::single("xcmd 'cat ⌶", &[r#"a\"b"#, r"my\ notes", "plain"])]
+#[case::closed("xcmd 'cat ⌶'", &[r#"a\"b"#, r"my\ notes", "plain"])]
+#[case::double("xcmd \"cat ⌶", &[r#"a\\\"b"#, r"it\\'s", r"my\\ notes", "plain"])]
 fn a_line_inside_a_quote_is_written_for_the_shell_that_reads_it(
-    #[case] quote: &str,
+    #[values(5, 6)] from: usize,
     #[case] line: &str,
     #[case] offers: &[&str],
 ) {
     handing_back(&format!(
-        "{{delegate: {{from: 6, inside: \"{quote}\", paths: {{|dir| [\"it's\", 'a\"b', 'my notes', 'plain']}}}}}}"
+        "{{delegate: {{from: {from}, paths: {{|dir| [\"it's\", 'a\"b', 'my notes', 'plain']}}}}}}"
     ))
     .by_prefix()
     .at(line)
@@ -241,6 +243,30 @@ fn a_script_in_one_word_is_completed_as_a_command_line(#[case] line: &str) {
         .offers(&["one", "two"]);
 }
 
+/// A script that Nushell runs is completed as a line of its own, in the quotes it is in.
+#[rstest]
+#[case::a_command("nu -c 'ls | upsert⌶'", "nu -c 'ls | upsert'")]
+#[case::left_open("nu -c 'ls | upsert⌶", "nu -c 'ls | upsert")]
+#[case::a_column("nu -c 'ls | get na⌶'", "nu -c 'ls | get name'")]
+#[case::an_external("nu -c 'pick tw⌶'", "nu -c 'pick two'")]
+#[case::other_quotes(r#"nu -c "open 'my⌶""#, r#"nu -c "open 'my file'""#)]
+#[case::a_space("nu -c 'open my⌶'", "nu -c 'open `my file`'")]
+fn a_script_for_nushell_is_a_line_of_its_own(#[case] line: &str, #[case] taken: &str) {
+    let asked = Shell::new()
+        .by_prefix()
+        .with_files(&["my file"])
+        .with_source(
+            "def names [] { [one two] }
+             extern pick [...words: string@names]
+             extern nu [-c: string@(script nu)]",
+        )
+        .at(line);
+    let lines: Vec<String> = (asked.offers.iter())
+        .map(|offer| offer.taken.replace(CURSOR, "").trim_end().to_owned())
+        .collect();
+    assert_eq!(lines, [taken]);
+}
+
 /// What a script is given is written for the shell that runs it, and that for the quotes the
 /// script is in, which are changed where they cannot hold it.
 #[rstest]
@@ -254,6 +280,8 @@ fn a_script_in_one_word_is_completed_as_a_command_line(#[case] line: &str) {
 #[case::left_open_in_the_script("single 'pick \"pl⌶", r#"single 'pick "plain""#)]
 #[case::a_plain_function("single 'listed my⌶", r"single 'listed my\ notes")]
 #[case::an_envelope("single 'enveloped my⌶", r"single 'enveloped my\ notes")]
+#[case::that_narrows_itself("single 'narrowed zz⌶", r"single 'narrowed my\ notes")]
+#[case::that_is_narrowed("single 'token my⌶", r"single 'token my\ notes")]
 #[case::a_file("single 'cat my⌶", r"single 'cat my\ file")]
 #[case::a_script_in_a_script("single \"single 'pick my⌶", r#"single "single 'pick my\\ notes'"#)]
 fn what_a_script_is_given_is_written_for_its_shell(#[case] line: &str, #[case] taken: &str) {
@@ -264,9 +292,13 @@ fn what_a_script_is_given_is_written_for_its_shell(#[case] line: &str, #[case] t
             "def refs [] { [[name]; [r#'a'b`touch x`'#] ['my notes'] [plain]] }
              def said [] { ['my notes'] }
              def told [] { {completions: ['my notes']} }
+             def narrow [] { {completions: ['my notes'], options: {filter: false}} }
+             def tokens [token] { {completions: ['my notes' plain], options: {filter: true}} }
              extern pick [ref: string@refs.name]
              extern listed [ref: string@said]
              extern enveloped [ref: string@told]
+             extern narrowed [ref: string@narrow]
+             extern token [ref: string@tokens]
              extern cat [file: path]
              extern single [script: string@(script sh)]",
         )

@@ -1,30 +1,82 @@
 //! What is wrong with a line, as the status line says it.
 
-use super::{Place, rows_into};
+use super::{Place, effective_line, rows_into};
 use crate::{
-    completions::{condition, rank::nearest},
+    completions::{condition, keywords_of, rank::nearest},
     syntax_highlight::LineParseCache,
+    syntax_layout::Layout,
     validation::is_incomplete,
 };
-use nu_parser::math_result_type;
+use nu_parser::{
+    cursor::{has_subcommands, subcommands, words},
+    math_result_type,
+};
 use nu_protocol::{
     BlockId, IN_VARIABLE_ID, ParseError, Span, Type, VarId,
     ast::{Argument, Expr, Expression, FullCellPath, Operator, PathMember, Traverse},
     casing::Casing,
     engine::{EngineState, Stack, StateWorkingSet},
 };
-use std::{cell::OnceCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::OnceCell,
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 /// Something wrong with a line: what is said of it, and the text it is about.
-pub(super) struct Fault {
-    pub(super) span: Span,
+#[derive(Clone)]
+pub(crate) struct Fault {
+    pub(crate) span: Span,
     pub(super) note: String,
+}
+
+/// Finds what is wrong with the line of a prompt: once, for the highlighter to mark the words at
+/// fault and for the status line to say what is wrong with them.
+#[derive(Clone)]
+pub(crate) struct Faults(Arc<Mutex<Checked>>);
+
+struct Checked {
+    programs: Programs,
+    /// What was last asked about, by its parse and the cursor, and what was wrong.
+    last: Option<(Arc<Layout>, usize, Option<Fault>)>,
+}
+
+impl Faults {
+    pub(crate) fn new(
+        engine_state: Arc<EngineState>,
+        stack: Arc<Stack>,
+        cache: LineParseCache,
+    ) -> Self {
+        Self(Arc::new(Mutex::new(Checked {
+            programs: Programs::new(engine_state, stack, cache),
+            last: None,
+        })))
+    }
+
+    /// What is wrong with `line`, read in `engine_state`, while the cursor is at `pos`.
+    pub(crate) fn at(&self, engine_state: &EngineState, line: &str, pos: usize) -> Option<Fault> {
+        let mut checked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Checked { programs, last } = &mut *checked;
+        let line = effective_line(&programs.cache, engine_state, line, pos);
+        let parsed = programs.cache.parsed(engine_state, line);
+        if let Some((layout, at, fault)) = last
+            && Arc::ptr_eq(layout, &parsed.layout)
+            && *at == pos
+        {
+            return fault.clone();
+        }
+        let fault = Place::read(engine_state, &parsed, line, pos, |place| {
+            place.fault(programs)
+        });
+        *last = Some((parsed.layout, pos, fault.clone()));
+        fault
+    }
 }
 
 impl Place<'_> {
     /// The fault to say: the one the cursor is on, or else the first. What is still being typed
     /// is not a fault yet, and a line whose imports are not loaded has errors it doesn't have.
-    pub(super) fn fault(&self, programs: &mut Programs) -> Option<Fault> {
+    fn fault(&self, programs: &mut Programs) -> Option<Fault> {
         if self.parsed.skipped_module_load {
             return None;
         }
@@ -87,33 +139,100 @@ impl Place<'_> {
             let span = error.span();
             awaits_input(error) && span.start <= self.cursor() && typed <= span.end
         };
-        let finished = errors.iter().filter(|error| !next_token(error));
+        let finished = (errors.iter()).filter(|error| !next_token(error) && !self.is_named(error));
         let error = self.spoken(finished, |error| error.span())?;
+        if let Some(fault) = self.word_slip(error) {
+            return self.spoken([fault], |fault| fault.span);
+        }
         Some(Fault {
             span: error.span(),
             note: remedy(error, self.working_set).unwrap_or_else(|| error.headline_and_label()),
         })
     }
 
-    /// A word before the cursor that the declaration of the external has no place for.
+    /// Whether `error` is about what is piped into a command whose name the cursor is still in:
+    /// `into` takes nothing, and `into int`, of which `into in` is typed, does.
+    fn is_named(&self, error: &ParseError) -> bool {
+        let ParseError::InputMismatch(_, head) = error else {
+            return false;
+        };
+        let Some(next) = (head.end <= self.cursor()).then(|| {
+            self.working_set
+                .get_span_contents(Span::new(head.end, self.cursor()))
+        }) else {
+            return false;
+        };
+        !next.trim_ascii_start().iter().any(u8::is_ascii_whitespace)
+            && has_subcommands(self.working_set, self.working_set.get_span_contents(*head))
+    }
+
+    /// The word that is why a command failed to parse with `error`: one that is no subcommand of a
+    /// command that has no other use for a word, or one misspelling a keyword. The parser reads
+    /// `els` as a part of the condition, and says so of what comes before it.
+    fn word_slip(&self, error: &ParseError) -> Option<Fault> {
+        let (ws, failed) = (self.working_set, error.span());
+        let mut calls = Vec::new();
+        self.parsed.block.flat_map(
+            ws,
+            &|expr| match &expr.expr {
+                Expr::Call(call) if expr.span.contains_span(failed) => vec![(expr.span, call)],
+                _ => vec![],
+            },
+            &mut calls,
+        );
+        let (span, call) = calls.into_iter().min_by_key(|(span, _)| span.len())?;
+        if let ParseError::ExtraPositional(..) = error
+            && let between = Span::new(call.head.end, failed.start.max(call.head.end))
+            && ws.get_span_contents(between).trim_ascii().is_empty()
+        {
+            let known = subcommands(ws, ws.get_span_contents(call.head));
+            let word = String::from_utf8_lossy(ws.get_span_contents(failed));
+            let command = String::from_utf8_lossy(ws.get_span_contents(call.head));
+            let meant = nearest(&word, known.iter().map(String::as_str));
+            let meant = meant.map_or(String::new(), |meant| format!(": `{meant}`?"));
+            return (!known.is_empty()).then(|| Fault {
+                span: failed,
+                note: format!("`{word}` is no subcommand of `{command}`{meant}"),
+            });
+        }
+        let signature = ws.get_decl_signature_shared(call.decl_id);
+        let mut keywords = Vec::new();
+        for arg in (signature.required_positional.iter()).chain(&signature.optional_positional) {
+            keywords_of(&arg.shape, &mut keywords);
+        }
+        let keywords = (keywords.iter()).filter_map(|word| std::str::from_utf8(word).ok());
+        let after = Span::new(call.head.end, span.end.max(call.head.end));
+        (words(ws.get_span_contents(after)).into_iter()).find_map(|(range, word)| {
+            let word = std::str::from_utf8(word).ok()?;
+            let meant = nearest(word, keywords.clone())?;
+            Some(Fault {
+                span: Span::new(after.start + range.start, after.start + range.end),
+                note: format!("`{word}` is no keyword of `{}`: `{meant}`?", signature.name),
+            })
+        })
+    }
+
+    /// A word that the declaration of the external has no place for, and that misspells one it
+    /// has. Any other may be right: the program knows more than is declared of it, and what is
+    /// declared to be all there is the parser checks.
     fn stray_word(&self) -> Option<Fault> {
         let help = self.extern_help.as_ref()?;
-        let nu_completion::ActiveSlot::Unexpected { word, option } = &help.readings.first()?.active
-        else {
-            return None;
+        let stray = help
+            .stray
+            .as_ref()
+            .filter(|stray| !stray.written.is_empty())?;
+        let word = match stray.option {
+            true => stray.word.split('=').next()?,
+            false => &stray.word,
         };
-        let before = self.before_cursor();
-        let last = before.rfind(char::is_whitespace).unwrap_or(0);
-        let start = before[..last].rfind(word.as_str()).unwrap_or(last);
+        let meant = nearest(word, stray.known.iter().map(String::as_str))?;
+        let kind = if stray.option { "option" } else { "subcommand" };
         let route = help.route.join(" ");
-        Some(Fault {
-            span: self.global(start, start + word.len()),
-            note: if *option {
-                format!("`{word}` is no option of `{route}`")
-            } else {
-                format!("`{word}` is one more word than `{route}` takes")
-            },
-        })
+        let fault = Fault {
+            span: self.global(stray.written.start, stray.written.end),
+            note: format!("`{word}` is no {kind} of `{route}`: `{meant}`?"),
+        };
+        self.spoken([fault], |fault| fault.span)
     }
 
     /// The faults of the row conditions of the line: an operator of another language, a column
@@ -321,7 +440,7 @@ fn remedy(error: &ParseError, working_set: &StateWorkingSet) -> Option<String> {
 
 /// The programs of the session, as the highlighter finds them, and what was meant by a word that
 /// names none.
-pub(super) struct Programs {
+struct Programs {
     engine_state: Arc<EngineState>,
     stack: Arc<Stack>,
     cache: LineParseCache,
@@ -332,11 +451,7 @@ pub(super) struct Programs {
 }
 
 impl Programs {
-    pub(super) fn new(
-        engine_state: Arc<EngineState>,
-        stack: Arc<Stack>,
-        cache: LineParseCache,
-    ) -> Self {
+    fn new(engine_state: Arc<EngineState>, stack: Arc<Stack>, cache: LineParseCache) -> Self {
         Self {
             engine_state,
             stack,

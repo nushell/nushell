@@ -197,10 +197,16 @@ pub(crate) fn active_overlay_frames<'a>(
     frames
 }
 
-/// Environment variable names with `$env` doc summaries.
+/// Environment variable names, each of the type of what it holds, with `$env` doc summaries.
 pub(crate) fn env_vars(ctx: &Context) -> Candidates {
     let mut candidates = Candidates::default();
-    for name in ctx.stack.get_env_var_names(ctx.working_set.permanent_state) {
+    for (name, value) in ctx.stack.get_env_vars(ctx.working_set.permanent_state) {
+        // What a record or a table is made of is shown beside the list.
+        let ty = match value.get_type() {
+            Type::Record(_) => Type::record(),
+            Type::Table(_) => Type::table(),
+            ty => ty,
+        };
         let (description, help) = match config_doc(&name) {
             Some((first, rest)) => (
                 Some(first),
@@ -209,7 +215,7 @@ pub(crate) fn env_vars(ctx: &Context) -> Candidates {
             None => (None, None),
         };
         let mut item = ctx
-            .offer(name, SuggestionKind::Value(Type::String))
+            .offer(name, SuggestionKind::Value(ty))
             .described(description);
         item.detail.help = help;
         candidates.push(item);

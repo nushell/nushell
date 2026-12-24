@@ -6,7 +6,7 @@
 //! preview: the examples of the command that use it.
 
 use super::{
-    HelpAt, HelpFor, Slot,
+    HelpAt, Slot,
     preview::{Canvas, add_block, after_first_line, wrap},
 };
 use crate::syntax_highlight::highlight_syntax;
@@ -18,7 +18,7 @@ use nu_protocol::{
     engine::{EngineState, StateWorkingSet},
 };
 use reedline::{PanelPreview, StyledText};
-use std::ops::ControlFlow;
+use std::{collections::HashSet, ops::ControlFlow};
 
 const FOLDED_ROWS: usize = 12;
 const UNFOLDED_ROWS: usize = 80;
@@ -27,10 +27,11 @@ const PROSE_ROWS: usize = 12;
 const COMPOSED_EXAMPLES: usize = 6;
 const FOLDED_EXAMPLES: usize = 2;
 
-struct Sample {
-    description: String,
-    code: String,
-    result: Option<Value>,
+/// An example of a command, whose description says more than the command's own.
+pub(super) struct Sample {
+    pub(super) description: String,
+    pub(super) code: String,
+    pub(super) result: Option<Value>,
     about: Vec<String>,
 }
 
@@ -81,7 +82,8 @@ pub(super) fn command(
         ExamplesMode::Off => Vec::new(),
         _ => samples(canvas.engine_state, decl_id),
     };
-    rank(canvas.engine_state, &mut examples, decl.name(), input);
+    let line = input.unwrap_or_default();
+    rank(canvas.engine_state, &mut examples, decl.name(), input, line);
 
     let folded = mode == ExamplesMode::Folded;
     let mut out = PanelPreview::default();
@@ -114,10 +116,26 @@ pub(super) fn command(
     Ok(out)
 }
 
-/// Put the examples first that take the kind of input the line has, or none where it has none.
-fn rank(engine_state: &EngineState, samples: &mut [Sample], name: &str, input: Option<&str>) {
+/// Put the examples first that take the kind of input the line has, or none where it has none,
+/// and of those the ones that share the most words with `line`: after `ls`, the ones that `ls`
+/// begins.
+fn rank(
+    engine_state: &EngineState,
+    samples: &mut [Sample],
+    name: &str,
+    input: Option<&str>,
+    line: &str,
+) {
     let head = name.split(' ').next().unwrap_or(name);
     let piped = input.map(|input| shape_of(engine_state, input));
+    let words_of = |text: &str| -> HashSet<Vec<u8>> {
+        let words = cursor::words(text.as_bytes()).into_iter();
+        words
+            .filter(|(_, word)| word.iter().any(u8::is_ascii_alphanumeric))
+            .map(|(_, word)| word.to_vec())
+            .collect()
+    };
+    let said = words_of(line);
     samples.sort_by_cached_key(|sample| {
         let fits = match (&piped, input_of(&sample.code, head)) {
             (Some(piped), Some(input)) => {
@@ -126,12 +144,20 @@ fn rank(engine_state: &EngineState, samples: &mut [Sample], name: &str, input: O
             (None, None) => 1,
             _ => 0,
         };
-        std::cmp::Reverse(fits)
+        let shared = words_of(&sample.code).intersection(&said).count();
+        std::cmp::Reverse((fits, shared))
     });
 }
 
 /// What the first line of `code` pipes into the command `head`, if it pipes anything.
 fn input_of<'a>(code: &'a str, head: &str) -> Option<&'a str> {
+    let (input, _) = piped_into(code, head)?;
+    Some(input).filter(|input| !input.is_empty())
+}
+
+/// `code` before and after the bar that its first line pipes something into the command `head`
+/// with, if it pipes anything.
+fn piped_into<'a>(code: &'a str, head: &str) -> Option<(&'a str, &'a str)> {
     let line = code.lines().next()?;
     let (pipe, _) = cursor::words(line.as_bytes())
         .into_iter()
@@ -142,9 +168,32 @@ fn input_of<'a>(code: &'a str, head: &str) -> Option<&'a str> {
                     .and_then(|after| after.split_whitespace().next())
                     == Some(head)
         })?;
-    line.get(..pipe.start)
-        .map(str::trim)
-        .filter(|input| !input.is_empty())
+    Some((code[..pipe.start].trim(), code[pipe.end..].trim_start()))
+}
+
+/// The examples of `decl_id` to take in place of `typed`, which `input` is piped into: those that
+/// fit first, each without what it pipes in where the line has an input of its own.
+pub(super) fn to_take(
+    engine_state: &EngineState,
+    decl_id: DeclId,
+    input: Option<&str>,
+    typed: &str,
+) -> impl Iterator<Item = Sample> {
+    let name = engine_state.get_decl(decl_id).name().to_owned();
+    let mut samples = samples(engine_state, decl_id);
+    let line = format!("{} {typed}", input.unwrap_or_default());
+    rank(engine_state, &mut samples, &name, input, &line);
+    let piped = input.is_some();
+    samples.into_iter().map(move |sample| {
+        let head = name.split(' ').next().unwrap_or(&name);
+        match piped_into(&sample.code, head).filter(|_| piped) {
+            Some((_, rest)) => Sample {
+                code: rest.to_owned(),
+                ..sample
+            },
+            None => sample,
+        }
+    })
 }
 
 fn shape_of(engine_state: &EngineState, text: &str) -> Option<&'static str> {
@@ -195,12 +244,9 @@ pub(super) fn at(
     input: Option<&str>,
     alone: bool,
 ) -> Option<Examples> {
-    let HelpFor::Decl(id) = &at.command else {
-        return None;
-    };
-    let decl = engine_state.get_decl(*id);
+    let decl = engine_state.get_decl(at.command);
     let signature = decl.signature();
-    let mut examples = samples(engine_state, *id);
+    let mut examples = samples(engine_state, at.command);
 
     let flag = match &at.slot {
         Slot::FlagName if value.starts_with('-') => {
@@ -239,7 +285,7 @@ pub(super) fn at(
         (None, Some((index, name))) => {
             let uses = |sample: &Sample| {
                 if sample.about.is_empty() {
-                    positionals_given(engine_state, &sample.code, *id) > index
+                    positionals_given(engine_state, &sample.code, at.command) > index
                 } else {
                     sample.about.contains(&name)
                 }
@@ -256,7 +302,8 @@ pub(super) fn at(
     if examples.is_empty() || (using.is_none() && !alone) {
         return None;
     }
-    rank(engine_state, &mut examples, decl.name(), input);
+    let line = input.unwrap_or_default();
+    rank(engine_state, &mut examples, decl.name(), input, line);
     Some(Examples {
         samples: examples,
         using,
@@ -409,17 +456,24 @@ mod tests {
     fn examples_that_take_the_input_of_the_line_come_first() {
         let (engine, _, _) = test_engine("");
         let ranked = |input: Option<&str>| {
-            let codes = ["sort-by a", "'a b' | sort-by a", "[[a]; [1]] | sort-by b"];
+            let codes = [
+                "sort-by a",
+                "'a b' | sort-by a",
+                "[[a]; [1]] | sort-by b",
+                "ls | sort-by size",
+            ];
             let mut samples = codes.map(|code| Sample {
                 description: String::new(),
                 code: code.into(),
                 result: None,
                 about: Vec::new(),
             });
-            rank(&engine, &mut samples, "sort-by", input);
+            let line = input.unwrap_or_default();
+            rank(&engine, &mut samples, "sort-by", input, line);
             samples.map(|sample| sample.code)[0].clone()
         };
-        assert_eq!(ranked(Some("ls")), "[[a]; [1]] | sort-by b");
+        assert_eq!(ranked(Some("[[b]; [2]]")), "[[a]; [1]] | sort-by b");
+        assert_eq!(ranked(Some("ls")), "ls | sort-by size");
         assert_eq!(ranked(Some("'x'")), "'a b' | sort-by a");
         assert_eq!(ranked(None), "sort-by a");
     }

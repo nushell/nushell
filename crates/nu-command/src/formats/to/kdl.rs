@@ -236,11 +236,11 @@ impl Command for ToKdl {
                     Value::test_record(record! { "a" => Value::test_int(2) }),
                 ])),
             },
-            Example::with_result(
-                "Encode non-roundtrippable values lossily instead of failing.",
-                "{|| 1 + 1} | to kdl --non-roundtrip lossy",
-                "- \"{|| 1 + 1}\"\n",
-            ),
+            Example {
+                description: "Encode non-roundtrippable values lossily instead of failing.",
+                example: "{|| 1 + 1} | to kdl --non-roundtrip lossy",
+                result: Some(Value::test_string("- \"{|| 1 + 1}\"\n")),
+            },
         ]
     }
 }

@@ -195,10 +195,11 @@ impl Command for Glob {
                 example: r#"glob "**/*.txt" --follow-symlinks"#,
                 result: None,
             },
-            Example::plain(
-                "Search for files only, skipping directories.",
-                r#"glob "**/*" --no-dir"#,
-            ),
+            Example {
+                description: "Search for files only, skipping directories.",
+                example: r#"glob "**/*" --no-dir"#,
+                result: None,
+            },
         ]
     }
 

@@ -57,6 +57,8 @@ fn asked(log: &PathBuf) -> Vec<String> {
 #[case::after_wrappers_on_the_host("ssh host sudo env A=1 fo⌶")]
 #[case::in_a_pipeline("echo hi | ssh host fo⌶")]
 #[case::run_as_a_program("^ssh host fo⌶")]
+#[case::in_a_string("ssh host 'fo⌶")]
+#[case::after_a_command_of_a_string("ssh host 'sudo fo⌶'")]
 fn a_command_of_the_host_is_completed_on_the_host(#[case] line: &str) {
     let (shell, _) = ssh();
     shell.at(line).offers(&["fob", "foo"]).replaces("fo");

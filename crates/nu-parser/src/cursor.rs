@@ -120,7 +120,6 @@ pub enum Wants<'a> {
     },
     Attribute,
     AttributableItem,
-    TypeName,
     Redirection,
     Path,
     Literal,
@@ -129,15 +128,28 @@ pub enum Wants<'a> {
     Spec(SpecPart),
 }
 
-/// What the cursor completes inside an `extern` body/route or `type` right-hand side.
+/// What the cursor completes inside an `extern` body/route or `type` right-hand side, or where the
+/// type of a variable or a parameter is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpecPart {
     CompleterSource,
-    CompleterColumn { source: String },
-    CompleterFilterKey { source: String },
-    CompleterFilterValue { source: String, key: String },
-    RouteFlag { parent: String },
-    TypeName,
+    CompleterColumn {
+        source: String,
+    },
+    CompleterFilterKey {
+        source: String,
+    },
+    CompleterFilterValue {
+        source: String,
+        key: String,
+    },
+    RouteFlag {
+        parent: String,
+    },
+    /// A type, which in the grammar of a program can be one that only a word of it has.
+    TypeName {
+        of_word: bool,
+    },
 }
 
 /// Steps through the bytes of `bytes` that are outside a quote, until `step` breaks. Whether
@@ -412,14 +424,14 @@ pub fn analyze<'a>(
     }
     let path = path_at(block, az.ws, az.at);
     if path.is_empty() {
-        return az.analyze_gap(block, file_span.start, None);
+        return az.what_is_assigned(az.analyze_gap(block, file_span.start, None));
     }
     let mut found = az.analyze_path(&path, file_span.start);
     let inner = std::mem::take(&mut found.frames);
     found.frames = frames(az.ws, block, &path);
     found.frames.extend(inner);
     found.condition = found.condition.or_else(|| condition_of(&path));
-    found
+    az.what_is_assigned(found)
 }
 
 /// The block to complete in when `block`, a parse of text that stops at `at`, lost a group the
@@ -551,6 +563,26 @@ impl<'a> Analyzer<'a> {
         self.site(replace, prefix, wants)
     }
 
+    /// `found` as an assignment takes it: `$env.x = foo` runs a command, and a program only where
+    /// a `^` says it is one, as the word is as likely a string that lacks its quotes.
+    fn what_is_assigned(self, mut found: CursorSite<'a>) -> CursorSite<'a> {
+        let assigned_here = |frame: &Frame<'a>| match &unwrap_collect(frame.element).expr {
+            Expr::BinaryOp(_, op, _) => {
+                matches!(expr_operator(self.ws, op), Some(Operator::Assignment(_)))
+                    && op.span.end <= found.replace.start
+                    && self.blank(op.span.end, found.replace.start)
+            }
+            _ => false,
+        };
+        if let Wants::Command { scope } = &mut found.wants
+            && *scope == CommandScope::All
+            && found.frames.iter().any(assigned_here)
+        {
+            *scope = CommandScope::InternalsOnly;
+        }
+        found
+    }
+
     fn blank(self, from: usize, to: usize) -> bool {
         self.bytes(Span::new(from.min(to), to))
             .iter()
@@ -615,7 +647,10 @@ impl<'a> Analyzer<'a> {
             }
             return self.here(leaf.span, Wants::Redirection);
         }
-        if let Some(found) = self.spec_site(path) {
+        if let Some(found) = self
+            .spec_site(path)
+            .or_else(|| (path.iter().rev()).find_map(|(_, expr)| self.declared_type(expr)))
+        {
             return found;
         }
         let typed = self.slice(leaf.span);
@@ -698,7 +733,8 @@ impl<'a> Analyzer<'a> {
                 let opener = around
                     .and_then(|open| self.bytes(Span::new(open, open + 1)).first().copied())
                     .and_then(Opener::of);
-                let start = around.map_or(file_start, |open| open + 1);
+                // What is assigned is a block that nothing is written around.
+                let start = around.map_or(file_start, |open| open + usize::from(opener.is_some()));
                 let words = Words::of(self.ws, start, self.at, opener);
                 if words.open {
                     return self.point(Wants::Literal);
@@ -731,6 +767,10 @@ impl<'a> Analyzer<'a> {
                     Some(scope) => self.here(word, Wants::Command { scope }),
                     None => self.here(word, Wants::Path),
                 };
+            }
+            // A word in quotes is a value, and one in backticks still names a command.
+            if Quoted::whole(self.bytes(leaf.span)).is_some_and(|quoted| quoted.quote != b'`') {
+                return self.here(leaf.span, Wants::Literal);
             }
             return self.command(leaf.span, leaf.span);
         }
@@ -903,6 +943,9 @@ impl<'a> Analyzer<'a> {
         }
         let words = Words::of(self.ws, start, self.at, opener);
         let last = last_element(block, self.at);
+        if let Some(found) = last.and_then(|(_, declaration)| self.declared_type(declaration)) {
+            return found;
+        }
         let after = |(_, element): &(Role, &Expression)| {
             let end = element.span.end;
             words
@@ -1331,6 +1374,23 @@ impl<'a> Analyzer<'a> {
                 return is_read(self.ws, lhs)
                     .then(|| self.here(op_expr.span, Wants::Operator { lhs }));
             }
+            // An item of the list that `in` looks through is compared as one value is.
+            let list = match &rhs.expr {
+                Expr::FullCellPath(path) if path.tail.is_empty() => &path.head.expr,
+                written => written,
+            };
+            if let (Expr::List(items), Some(op @ Operator::Comparison(Comparison::In | Comparison::NotIn))) =
+                (list, expr_operator(self.ws, op_expr))
+                && rhs.span.start < self.at
+                && (self.at < rhs.span.end || self.bytes(rhs.span).last() != Some(&b']'))
+            {
+                let wants = Wants::Operand { lhs, op };
+                let typed = items.iter().find(|item| item.expr().span.touches(self.at));
+                return Some(match typed {
+                    Some(item) => self.here(item.expr().span, wants),
+                    None => self.point(wants),
+                });
+            }
             let non_atom_rhs = is_scope_expr(&rhs.expr) || matches!(
                     rhs.expr,
                     Expr::Call(_) | Expr::ExternalCall(..) | Expr::Record(_) | Expr::List(_)
@@ -1390,7 +1450,7 @@ impl<'a> Analyzer<'a> {
             }
         }
         let wants = if saw_colon {
-            Wants::TypeName
+            Wants::Spec(SpecPart::TypeName { of_word: false })
         } else {
             Wants::Literal
         };
@@ -1536,6 +1596,42 @@ impl<'a> Analyzer<'a> {
             }
         };
         Some(self.site(replace, typed, wants))
+    }
+    /// The site in the type of what `declaration` declares: the variable of a `let`, a `mut` or a
+    /// `const`, or a parameter of a `def`. What is typed of one is read by its text, as the
+    /// parser gives up on it until all of it is there.
+    fn declared_type(self, declaration: &Expression) -> Option<CursorSite<'a>> {
+        let written = self.bytes(Span::new(declaration.span.start, self.at));
+        let written = written.strip_prefix(b"export ").unwrap_or(written);
+        let keyword_end = written.iter().position(u8::is_ascii_whitespace)?;
+        let (keyword, declared) = written.split_at(keyword_end);
+        let declared = match keyword {
+            b"let" | b"mut" | b"const" if !declared.contains(&b'=') => declared,
+            b"def" => {
+                let parameters = &declared[declared.iter().position(|b| *b == b'[')?..];
+                let mut depth = 0usize;
+                walk_unquoted(parameters, |_, b| {
+                    match b {
+                        b'[' => depth += 1,
+                        b']' => depth -= 1,
+                        _ => {}
+                    }
+                    match depth {
+                        0 => ControlFlow::Break(()),
+                        _ => ControlFlow::Continue(()),
+                    }
+                });
+                (depth > 0).then_some(parameters)?
+            }
+            _ => return None,
+        };
+        let (SpecPart::TypeName { .. }, typed) = spec_part(declared, false)? else {
+            return None;
+        };
+        Some(self.here(
+            Span::new(self.at - typed, self.at),
+            Wants::Spec(SpecPart::TypeName { of_word: false }),
+        ))
     }
     fn spec_site(self, path: &[(Role, &'a Expression)]) -> Option<CursorSite<'a>> {
         let (call_at, call) =
@@ -1802,10 +1898,18 @@ fn condition_of<'a>(path: &[(Role, &'a Expression)]) -> Option<(&'a Call, usize)
             .then(|| (call.as_ref(), call.positionals_before(arg)))
     })
 }
-fn has_keyword_subcommands(ws: &StateWorkingSet, word: &[u8]) -> bool {
-    let mut found = false;
+/// Whether the commands that `word` names go on with another word.
+pub fn has_subcommands(ws: &StateWorkingSet, word: &[u8]) -> bool {
+    !subcommands(ws, word).is_empty()
+}
+/// The words that go on from `command` to its subcommands, as `sum` does from `math`.
+pub fn subcommands(ws: &StateWorkingSet, command: &[u8]) -> Vec<String> {
+    let mut found = Vec::new();
     ws.traverse_commands(|name, _| {
-        found |= name.strip_prefix(word).is_some_and(|r| r.starts_with(b" "));
+        let rest = (name.strip_prefix(command)).and_then(|rest| rest.strip_prefix(b" "));
+        if let Some(word) = rest.and_then(|rest| rest.split(|&byte| byte == b' ').next()) {
+            found.push(String::from_utf8_lossy(word).into_owned());
+        }
     });
     found
 }
@@ -1872,12 +1976,12 @@ fn command_group_active(ws: &StateWorkingSet, span: Span, at: usize) -> Option<u
     let is_kw = ws
         .find_decl(word)
         .is_some_and(|id| ws.get_decl(id).command_type() == CommandType::Keyword);
-    if !(matches!(word, b"export" | b"overlay") || (is_kw && has_keyword_subcommands(ws, word))) {
+    if !(matches!(word, b"export" | b"overlay") || (is_kw && has_subcommands(ws, word))) {
         return None;
     }
     if let Some(sec) = second
         && at > sec.end
-        && !has_keyword_subcommands(ws, ws.get_span_contents(Span::new(first.start, sec.end)))
+        && !has_subcommands(ws, ws.get_span_contents(Span::new(first.start, sec.end)))
     {
         return None;
     }
@@ -1896,7 +2000,7 @@ fn is_command_group_call(ws: &StateWorkingSet, call: &Call, sig: &Signature) -> 
         && sig.rest_positional.is_none()
         && !sig.allows_unknown_args
         && (matches!(decl.name(), "export" | "overlay")
-            || has_keyword_subcommands(ws, decl.name().as_bytes()))
+            || has_subcommands(ws, decl.name().as_bytes()))
 }
 fn is_file_redirection(token: &[u8], allow_bare: bool) -> bool {
     if token == b"2>" {
@@ -2066,7 +2170,7 @@ fn spec_part(before: &[u8], in_route: bool) -> Option<(SpecPart, usize)> {
         });
     }
     matches!(before[..start].trim_ascii_end().last(), Some(b':' | b'<'))
-        .then_some((SpecPart::TypeName, typed))
+        .then_some((SpecPart::TypeName { of_word: true }, typed))
 }
 /// Extract [`Atom`]s and `(atoms, hole, typed_in_hole)` for an [`Expr::ExternalCall`] at `cursor`.
 pub fn external_atoms<'a>(
@@ -2651,6 +2755,8 @@ pub(crate) mod tests {
     #[case::a_later_match_arm("let row = {type: 'file'}; match $row.type { a => 1, di⌶", Expect::Cmp("$row.type", Comparison::Equal, "di", false))]
     #[case::a_match_guard("let row = {type: 'file'}; match $row.type { 'dir' => 1, _ if $row.type == ⌶", Expect::Cmp("$row.type", Comparison::Equal, "", false))]
     #[case::a_column_compared_after_not("ls | where not type == ⌶", Expect::Cmp("type", Comparison::Equal, "", true))]
+    #[case::a_column_in_a_list("ls | where type in [⌶", Expect::Cmp("type", Comparison::In, "", true))]
+    #[case::a_column_in_a_longer_list("ls | where type not-in [file di⌶]", Expect::Cmp("type", Comparison::NotIn, "di", true))]
     #[case::a_column_compared("where size > ⌶", Expect::Cmp("size", Comparison::GreaterThan, "", true))]
     #[case::a_row_condition_after_not("ls | where not ⌶", Expect::RowCond)]
     #[case::a_row_condition_after_and("where size > 10 and ⌶", Expect::RowCond)]
@@ -2670,6 +2776,13 @@ pub(crate) mod tests {
     #[case::after_not_alone("not ⌶", Expect::Lit)]
     #[case::after_a_bang("! ⌶", Expect::Lit)]
     #[case::after_if_not("if not ⌶", Expect::Lit)]
+    #[case::a_string_that_is_assigned("$env.FOO = 'b⌶", Expect::Lit)]
+    #[case::a_string_that_begins_a_statement("'foo'⌶", Expect::Lit)]
+    #[case::a_string_that_a_block_gives("if true { 'none'⌶", Expect::Lit)]
+    #[case::a_command_that_is_assigned("$env.FOO = fa⌶", Expect::Cmd("fa", CommandScope::InternalsOnly))]
+    #[case::a_program_that_is_assigned("$env.FOO = ^fa⌶", Expect::Cmd("fa", CommandScope::ExternalsOnly))]
+    #[case::piped_on_in_an_assignment("$env.FOO = ls | fa⌶", Expect::Cmd("fa", CommandScope::All))]
+    #[case::a_program_that_is_bound("let x = fa⌶", Expect::Cmd("fa", CommandScope::All))]
     #[case::the_name_of_a_type("export type ⌶", Expect::Lit)]
     #[case::the_members_of_a_module("use mod.nu [⌶", Expect::Lit)]
     #[case::in_a_parenthesized_condition("let a = true; if ($a and ⌶", Expect::Lit)]
@@ -2680,6 +2793,12 @@ pub(crate) mod tests {
     #[case::a_variable("let ok = true; while not $o⌶", Expect::Var("$o"))]
     #[case::a_variable_redirected_to("ls o> $f⌶", Expect::Var("$f"))]
     #[case::the_type_of_a_parameter("{|row: in⌶", Expect::Type("in"))]
+    #[case::the_type_of_a_variable("let x: ⌶", Expect::Type(""))]
+    #[case::the_type_of_a_variable_typed("mut x: list<in⌶", Expect::Type("in"))]
+    #[case::the_type_of_a_variable_that_is_set("let x: st⌶ = 'a'", Expect::Type("st"))]
+    #[case::the_type_of_a_variable_in_a_block("do { let x: ⌶", Expect::Type(""))]
+    #[case::the_type_of_what_def_takes("def foo [x: ⌶", Expect::Type(""))]
+    #[case::the_type_of_what_def_takes_next("export def foo [x: int, --y: fi⌶] { }", Expect::Type("fi"))]
     #[case::a_column_of_a_parameter("{|row| $row.⌶", Expect::CellPath)]
     #[case::a_column_in_an_interpolation(r#"let x = {a: 1}; $"hello ($x.⌶""#, Expect::CellPath)]
     #[case::a_column_in_an_open_interpolation(r#"let x = {a: 1}; $"hello ($x.⌶"#, Expect::CellPath)]
@@ -2706,7 +2825,7 @@ pub(crate) mod tests {
                 (Expect::Arg(name, index), Wants::Call { call, slot, .. }) => {
                     assert_eq!((ws.get_decl(call.decl_id).name(), *slot), (*name, Slot::Positional(*index)));
                 }
-                (Expect::Var(prefix), Wants::Variable) | (Expect::Type(prefix), Wants::TypeName) => {
+                (Expect::Var(prefix), Wants::Variable) | (Expect::Type(prefix), Wants::Spec(SpecPart::TypeName { of_word: false })) => {
                     assert_eq!(site.prefix, *prefix);
                 }
                 (Expect::RowCond, Wants::RowCondition { .. }) => assert!(site.condition.is_some()),
@@ -2788,9 +2907,9 @@ pub(crate) mod tests {
     #[case::a_filter_key("[b: string@git-refs.name(", false, Some((SpecPart::CompleterFilterKey { source: "git-refs".into() }, 0)))]
     #[case::a_second_filter_key("[b: string@refs(kind: x, st", false, Some((SpecPart::CompleterFilterKey { source: "refs".into() }, 2)))]
     #[case::a_filter_value("[b: string@git-refs.name(kind: br", false, Some((SpecPart::CompleterFilterValue { source: "git-refs".into(), key: "kind".into() }, 2)))]
-    #[case::a_type("[host: st", false, Some((SpecPart::TypeName, 2)))]
-    #[case::a_type_of_a_list("[-J: list<", false, Some((SpecPart::TypeName, 0)))]
-    #[case::a_type_in_a_group("[(user: ", false, Some((SpecPart::TypeName, 0)))]
+    #[case::a_type("[host: st", false, Some((SpecPart::TypeName { of_word: true }, 2)))]
+    #[case::a_type_of_a_list("[-J: list<", false, Some((SpecPart::TypeName { of_word: true }, 0)))]
+    #[case::a_type_in_a_group("[(user: ", false, Some((SpecPart::TypeName { of_word: true }, 0)))]
     #[case::in_a_string(r#"[(user: string "@""#, false, None)]
     #[case::in_a_quoted_flag(r#"["-c:"#, false, None)]
     #[case::a_short_flag("[--long(-s", false, None)]

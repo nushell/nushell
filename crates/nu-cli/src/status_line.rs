@@ -14,7 +14,7 @@ use crate::{
     signature_help::{SignatureLabel, find_active_call, in_closure_params},
     syntax_highlight::{LineParseCache, ParsedHighlight},
 };
-use faults::Programs;
+pub(crate) use faults::Faults;
 use nu_ansi_term::{Color, Style};
 use nu_color_config::{StyleComputer, get_shape_color};
 use nu_completion::{ActiveSlot, CallHelp, Declarations, ReadingHelp, SlotSummary, Stop};
@@ -28,7 +28,8 @@ use nu_protocol::{
     Config, Flag, OptionalValue, PipelineData, Signature, Span, StatusLineConfig, SyntaxShape,
     Type, Value,
     ast::{
-        Argument, Block, Call, Expr, FlagRef, Pipeline, PipelineElement, Slot, Traverse, path_at,
+        Argument, Block, Call, Expr, Expression, FlagRef, Pipeline, PipelineElement, Slot,
+        Traverse, path_at,
     },
     engine::{EngineState, Stack, StateDelta, StateWorkingSet},
     eval_const::eval_const_subexpression,
@@ -60,6 +61,10 @@ const INDENT: &str = "  ";
 /// them.
 const MAX_CHOICES: usize = 3;
 
+/// The longest form of a word that the status line spells out; a longer one leaves no room for
+/// what the word is.
+const MAX_FORM: usize = 24;
+
 type Segments = Vec<(Style, String)>;
 
 /// The [`reedline::StatusLine`] of the REPL, built for each prompt.
@@ -71,7 +76,7 @@ pub(crate) struct NuStatusLine {
     config: StatusLineConfig,
     styles: StatusStyles,
     preview: ConstPreview,
-    programs: Programs,
+    faults: Faults,
 }
 
 /// How the parts of the status line are drawn.
@@ -155,22 +160,71 @@ fn is_empty_pair_at(line: &str, pos: usize) -> bool {
     )
 }
 
+/// `line` without the closing delimiters that auto-pairs put after the cursor, where they
+/// hold nothing yet or an error reaches them: what `(1 + )` lacks is still to be typed.
+fn effective_line<'a>(
+    cache: &LineParseCache,
+    engine_state: &EngineState,
+    line: &'a str,
+    pos: usize,
+) -> &'a str {
+    let (before, tail) = line.split_at(pos);
+    if !is_auto_pair_tail(tail) {
+        return line;
+    }
+    let unfinished = || {
+        let parsed = cache.parsed(engine_state, line);
+        let cursor = parsed.global_span_offset + pos;
+        parsed.errors.iter().any(|error| error.span().end >= cursor)
+    };
+    if is_empty_pair_at(line, pos) || unfinished() {
+        before
+    } else {
+        line
+    }
+}
+
 /// A line, and the place in it the status is about.
 struct Place<'a> {
     line: &'a str,
     /// The cursor, a byte offset of `line`.
     pos: usize,
-    columns: u16,
     engine_state: &'a EngineState,
     parsed: &'a ParsedHighlight,
     working_set: &'a StateWorkingSet<'a>,
     /// What the cursor is at.
     wants: &'a Wants<'a>,
+    /// The word the cursor is in, or the empty one that it would begin.
+    word: Span,
     /// What may come at the cursor, in a call of a declared external.
     extern_help: Option<CallHelp>,
 }
 
 impl Place<'_> {
+    /// What `about` makes of the cursor at `pos` in `line`, which `parsed` is the parse of.
+    fn read<T>(
+        engine_state: &EngineState,
+        parsed: &ParsedHighlight,
+        line: &str,
+        pos: usize,
+        about: impl FnOnce(&Place) -> T,
+    ) -> T {
+        let working_set = parsed.working_set(engine_state);
+        let offset = parsed.global_span_offset;
+        let span = Span::new(offset, offset + line.len());
+        let site = cursor::analyze(&working_set, &parsed.block, span, offset + pos);
+        about(&Place {
+            line,
+            pos,
+            engine_state,
+            parsed,
+            working_set: &working_set,
+            wants: &site.wants,
+            word: site.replace,
+            extern_help: extern_help_of(&site.wants, &working_set, offset + pos, offset),
+        })
+    }
+
     fn offset(&self) -> usize {
         self.parsed.global_span_offset
     }
@@ -194,7 +248,7 @@ impl reedline::StatusLine for NuStatusLine {
         let pos = line.floor_char_boundary(pos);
         let engine_state =
             with_modules(self.on_demand.as_ref(), &self.engine_state, line, Wait::No);
-        let line = self.effective_line(&engine_state, line, pos);
+        let line = effective_line(&self.parse_cache, &engine_state, line, pos);
         if line.trim().is_empty() {
             // The REPL highlights the empty line first, which replaces the
             // cached parse. This covers callers that skip the highlighter.
@@ -203,23 +257,9 @@ impl reedline::StatusLine for NuStatusLine {
         }
 
         let parsed = self.parse_cache.parsed(&engine_state, line);
-        let working_set = parsed.working_set(&engine_state);
         let offset = parsed.global_span_offset;
-        let span = Span::new(offset, offset + line.len());
-        let site = cursor::analyze(&working_set, &parsed.block, span, offset + pos);
-        let place = Place {
-            line,
-            pos,
-            columns,
-            engine_state: &engine_state,
-            parsed: &parsed,
-            working_set: &working_set,
-            wants: &site.wants,
-            extern_help: extern_help_of(&site.wants, &working_set, offset + pos, offset),
-        };
-
         let fault = (self.config.errors)
-            .then(|| place.fault(&mut self.programs))
+            .then(|| self.faults.at(&engine_state, line, pos))
             .flatten();
         let (segments, anchor) = match fault {
             Some(fault) => (
@@ -227,9 +267,13 @@ impl reedline::StatusLine for NuStatusLine {
                 fault.span.start.saturating_sub(offset),
             ),
             None => {
-                let (mut segments, mut anchor) = self.help(&place);
+                let (mut segments, mut anchor) =
+                    Place::read(&engine_state, &parsed, line, pos, |place| {
+                        self.help(place, columns)
+                    });
                 if self.config.preview
                     && !parsed.skipped_module_load
+                    && let working_set = parsed.working_set(&engine_state)
                     && let Some(value) = self.preview.preview(&parsed, &working_set, &engine_state)
                 {
                     if segments.is_empty() {
@@ -259,7 +303,7 @@ impl NuStatusLine {
         styles: StatusStyles,
     ) -> Self {
         Self {
-            programs: Programs::new(engine_state.clone(), stack, parse_cache.clone()),
+            faults: Faults::new(engine_state.clone(), stack, parse_cache.clone()),
             engine_state,
             on_demand: None,
             parse_cache,
@@ -277,37 +321,19 @@ impl NuStatusLine {
         self
     }
 
-    /// `line` without the closing delimiters that auto-pairs put after the cursor, where they
-    /// hold nothing yet or an error reaches them: what `(1 + )` lacks is still to be typed.
-    fn effective_line<'a>(&self, engine_state: &EngineState, line: &'a str, pos: usize) -> &'a str {
-        let (before, tail) = line.split_at(pos);
-        if !is_auto_pair_tail(tail) {
-            return line;
-        }
-        let unfinished = || {
-            let parsed = self.parse_cache.parsed(engine_state, line);
-            let cursor = parsed.global_span_offset + pos;
-            parsed.errors.iter().any(|error| error.span().end >= cursor)
-        };
-        if is_empty_pair_at(line, pos) || unfinished() {
-            before
-        } else {
-            line
-        }
+    /// What finds the faults that this says, and the style they are said in, for the highlighter
+    /// to mark the words at fault in it.
+    pub(crate) fn faults(&self) -> Option<(Faults, Style)> {
+        (self.config.errors).then(|| (self.faults.clone(), self.styles.error))
     }
 
     /// What the call at the cursor takes next or the pipeline hands on, and where in the line
     /// that belongs.
-    fn help(&self, place: &Place) -> (Segments, usize) {
+    fn help(&self, place: &Place, columns: u16) -> (Segments, usize) {
         let before = place.before_cursor();
-        let boundary = before
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| c.is_whitespace() || "|;{([".contains(c));
-        let anchor = match boundary {
-            Some((at, '|' | ';')) if at + 1 == place.pos => at,
-            Some((at, c)) => at + c.len_utf8(),
-            None => 0,
+        let anchor = match before.strip_suffix(['|', ';']) {
+            Some(ended) => ended.len(),
+            None => (place.word.start.saturating_sub(place.offset())).min(place.pos),
         };
         let (block, working_set) = (&place.parsed.block, place.working_set);
         // The last character typed before the cursor.
@@ -316,14 +342,17 @@ impl NuStatusLine {
             return (vec![], anchor);
         };
         // While a command's name is typed the menu offers commands: what the call takes and
-        // gives is said once a word follows the name.
-        if find_active_call(block, working_set, search, true)
-            .is_some_and(|active| active.in_head && place.cursor() <= active.call.head.end)
-        {
+        // gives is said once a word follows the name. A condition that has begun is the menu's
+        // as well, which says what may come next in it.
+        if find_active_call(block, working_set, search, true).is_some_and(|active| {
+            let condition = |arg: &Expression| matches!(arg.expr, Expr::RowCondition(_));
+            (active.in_head && place.cursor() <= active.call.head.end)
+                || active.positional_at(place.cursor()).is_some_and(condition)
+        }) {
             return (vec![], anchor);
         }
         if self.config.signature {
-            let segments = self.signature(place, search);
+            let segments = self.signature(place, search, columns);
             if !segments.is_empty() {
                 return (segments, anchor);
             }
@@ -415,9 +444,9 @@ impl NuStatusLine {
 
     /// What the call around `search` takes at the cursor and after it, or what is handed on to
     /// the next one.
-    fn signature(&self, place: &Place, search: usize) -> Segments {
+    fn signature(&self, place: &Place, search: usize, columns: u16) -> Segments {
         if let Some(help) = &place.extern_help {
-            return self.extern_signature(help, place);
+            return self.extern_signature(help, place, columns);
         }
         let (block, working_set, cursor) = (&place.parsed.block, place.working_set, place.cursor());
         let active = find_active_call(block, working_set, search, true);
@@ -454,7 +483,7 @@ impl NuStatusLine {
                 return vec![];
             };
             let ty = type_parts(&ty, self.styles.types, self.styles.active);
-            return self.fit(vec![ty], Some(&flag.desc), place.columns);
+            return self.fit(vec![ty], Some(&flag.desc), columns);
         }
         let index = active.positionals_before(cursor);
         if let Some(arg) = active.positional_at(cursor) {
@@ -486,7 +515,7 @@ impl NuStatusLine {
         let mut parts = vec![self.typed_slot(slot, ty.as_deref())];
         parts.extend(rest.iter().map(|part| self.plain(part)));
         let description = parameter.map(|parameter| parameter.desc.as_str());
-        self.fit(parts, description, place.columns)
+        self.fit(parts, description, columns)
     }
 
     fn plain(&self, part: &str) -> Segments {
@@ -495,7 +524,21 @@ impl NuStatusLine {
 
     /// What may come next in the call of an external, by the readings of its declarations that
     /// the words typed so far leave.
-    fn extern_signature(&self, help: &CallHelp, place: &Place) -> Segments {
+    fn extern_signature(&self, help: &CallHelp, place: &Place, columns: u16) -> Segments {
+        // After a word that the command has no place for, neither is known to have the next.
+        if help.stray.as_ref().is_some_and(|stray| !stray.option) {
+            return vec![];
+        }
+        // The name of a command is the menu's until it is written out.
+        let names_a_command = |reading: &ReadingHelp| match &reading.active {
+            ActiveSlot::Subcommand { .. } => true,
+            ActiveSlot::Positional(slot) => slot.shape == "command",
+            ActiveSlot::Sequence { expected, .. } => expected.iter().any(|it| it == "<command>"),
+            _ => false,
+        };
+        if place.word.start < place.cursor() && help.readings.iter().any(names_a_command) {
+            return vec![];
+        }
         let route = help.route.join(" ");
         let has_flags = (help.route.first()).is_some_and(|head| {
             let family = HighlightCatalog(place.working_set).family(head);
@@ -548,7 +591,7 @@ impl NuStatusLine {
                 parts.push(self.plain(&format!("│ +{} more", others.len())));
             }
         }
-        self.fit(parts, *description, place.columns)
+        self.fit(parts, *description, columns)
     }
 
     /// The slot of an external that the cursor is in, and what its declaration says of it.
@@ -592,7 +635,10 @@ impl NuStatusLine {
                 active: next,
                 description,
             } => {
-                let segments = if !form.is_empty() {
+                let long = form.iter().map(|written| written.text.len()).sum::<usize>() > MAX_FORM;
+                let segments = if long {
+                    self.typed_slot(&format!("<{slot_name}>"), Some(shape))
+                } else if !form.is_empty() {
                     // How the word is written, the parts that may come next standing out.
                     let mut segments = self.plain(&format!("{slot_name}: "));
                     segments.extend(form.iter().map(|written| {
@@ -1258,6 +1304,8 @@ mod tests {
             ("sort-by", ""), ("cargo build", ""), ("ls | each {|f| $f.name | cargo", ""),
             ("let x = ", ""), ("ls --al", ""), ("ls --all", ""), ("ls | length ", ""),
             ("ls | select name type ", ""),
+            // A condition that has begun.
+            ("ls | where nope ", ""), ("ls | where type == ", ""), ("ls | where size > 1kb and ", ""),
             // What is handed on.
             ("[[a b]; [1 2]] | ", "table<a, b>"), ("{a: 1, b: 2} | ", "record<a, b>"),
             ("[1 2] | ", "list<int>"), ("ls | where size > 0b | ", "table<name, type, size, modified>"),
@@ -1273,7 +1321,7 @@ mod tests {
             ("ls | select ", "...(rest: cell-path)"),
             ("sort-by ", "...(comparator:"),
             ("into datetime --format ", "string   Specify"),
-            ("ls | where nope ", "<condition>"),
+            ("ls | where ", "<condition>"),
         ] {
             let said = said(&mut status_line, line);
             assert!(said.starts_with(start), "{line}: {said}");
@@ -1291,6 +1339,8 @@ mod tests {
         let cases = [
             ("ls --hepl ", "✗ `ls` has no flag `--hepl`: `--help`?"),
             ("ls --hepl", ""),
+            ("if true {1} els {2} ", "✗ `els` is no keyword of `if`: `else`?"),
+            ("try {1} cacth {2} ", "✗ `cacth` is no keyword of `try`: `catch`?"),
             ("ls --he‸pl x", "✗ `ls` has no flag `--hepl`: `--help`?"),
             ("ls --hepl | str downca‸se --nope x", "✗ `ls` has no flag `--hepl`: `--help`?"),
             (r#"let x: int = "a" "#, "✗ Type mismatch: expected int, found string"),
@@ -1303,6 +1353,10 @@ mod tests {
             ("const c = ('a-b' | split column '-' col col) ",
                 "✗ Record field or table column used twice: col: field redefined here"),
             ("$X + 1", "✗ Variable not found"),
+            // A command whose name goes on takes what its first word alone does not.
+            ("'a' | into in", ""), ("'a' | str ", ""),
+            ("'a' | math smu x", "✗ `smu` is no subcommand of `math`: `sum`?"),
+            ("'a' | math zzz x", "✗ `zzz` is no subcommand of `math`"),
             // What auto-pairs put after the cursor doesn't finish the text before it.
             ("let x: int = (‸)", ""), ("(1 + ‸)", ""),
             ("(ls --hepl ‸)", "✗ `ls` has no flag `--hepl`: `--help`?"),
@@ -1585,7 +1639,7 @@ mod tests {
             ("mycp ", "<source: path> <dest> │ +1 more   Source file"),
             ("git annotate HEAD file ", "[options]   Annotate file lines with commit information"),
             ("git annotate HEAD file extra ", ""),
-            ("pair ", "<one: string> <two>   Take one or two"), ("tool b", "<subcommand>"),
+            ("pair ", "<one: string> <two>   Take one or two"), ("tool b", ""),
             ("co ma", "target: <rev>[(~|^)[<int>]]…   The revision"), ("git ", "<subcommand>"),
             ("runner -exec ", "-exec: <command>   Run a command; end with `;` or `+`"),
             ("runner -exec rm ", "-exec ...(arguments)   Run a command; end with `;` or `+`"),
@@ -1598,10 +1652,13 @@ mod tests {
         );
         #[rustfmt::skip]
         let faults = [
-            ("git annotate HEAD file extra ", "✗ `extra` is one more word than `git annotate` takes"),
-            ("git annotate --hepl ", "✗ `--hepl` is no option of `git annotate`"),
-            ("single one two ", "✗ `two` is one more word than `single` takes"),
-            ("single one two", ""),
+            // spellchecker:off
+            ("arch --versoin ", "✗ `--versoin` is no option of `arch`: `--version`?"),
+            ("arch --versoin", ""), ("arch --versoin x", "✗ `--versoin` is no option of `arch`: `--version`?"),
+            ("git anotate HEAD ", "✗ `anotate` is no subcommand of `git`: `annotate`?"),
+            // spellchecker:on
+            // What isn't declared may be there all the same.
+            ("git annotate HEAD file extra ", ""), ("git annotate --other ", ""), ("git frob x ", ""),
         ];
         check(
             &mut status_line_in(base_engine(), source, only("errors")),
@@ -1616,6 +1673,7 @@ mod tests {
             ("sudo git annotate HEAD~1 ", "<file: path>   The file to annotate"),
             ("sudo FOO=1 git annotate HEAD~1 ", "<file: path>   The file to annotate"),
             ("env FOO=1 tmux attach-session -t ", "-t <target-session>   Session to attach to"),
+            ("sudo git", ""), ("sudo git annotate", ""), ("sudo git ", "<subcommand>"),
         ];
         check(
             &mut status_line_in(base_engine(), &source, only("signature")),
@@ -1777,7 +1835,6 @@ mod tests {
     fn auto_pairs_leave_the_slot_as_typed() {
         let mut status_line = status_line(no_preview());
         for (before, after, start) in [
-            ("ls | where (", ")", "<condition>"),
             (r#"str replace ""#, r#"""#, "<find: string>"),
             (r#"str replace "foo"#, r#"""#, "<find: string>"),
         ] {

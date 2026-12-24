@@ -230,7 +230,6 @@ impl Router<'_> {
             hole,
             None,
             0,
-            false,
             &mut |atoms, words, route, hole, depth| {
                 let call = route.likely_call(&reader, atoms, words, hole, depth)?;
                 Some(call.site(call.scan.at(hole, typed_in_hole)))

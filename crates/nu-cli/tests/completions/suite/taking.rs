@@ -13,6 +13,8 @@ fn shell() -> Shell {
              def switch [...branches: string@branches] {}
              def words [] { [{value: 'kept', append_whitespace: false} 'plain ' 'user@' 'key='] }
              def say [word: string@words] {}
+             def refs [] { [main~ 'HEAD@{' 'HEAD~2'] }
+             extern show [ref: string@refs]
              extern rebase [branch: string@[main topic], from?: string@[v1 v2], --onto(-o): string@[v1 v2]]",
         )
 }
@@ -55,8 +57,30 @@ fn taking_an_offer_replaces_the_word_at_the_cursor(
 #[case::a_value_that_ends_in_a_space("say ⌶", "plain", "say plain ⌶")]
 #[case::a_value_before_its_host("say ⌶", "user@", "say user@⌶")]
 #[case::a_value_before_what_it_is_set_to("say ⌶", "key=", "say key=⌶")]
+#[case::a_value_that_counts_on("show m⌶", "main~", "show main~⌶")]
+#[case::a_brace_that_is_not_over("show HEAD@⌶", "HEAD@{", "show HEAD@{⌶")]
+#[case::a_quote_that_was_opened("show 'm⌶", "main~", "show main~⌶")]
+#[case::a_whole_reference("show HEAD~⌶", "HEAD~2", "show HEAD~2 ⌶")]
 fn a_space_follows_what_is_finished(#[case] line: &str, #[case] offer: &str, #[case] after: &str) {
     assert_eq!(shell().at(line).taking(offer), after);
+}
+
+/// A file whose name must be quoted is written in quotes of its own, in place of any that were
+/// opened for it.
+#[rstest]
+#[case::none("play m⌶", "`my song`", "play `my song` ⌶")]
+#[case::one_that_is_open("play 'm⌶", "'my song'", "play 'my song' ⌶")]
+#[case::one_that_is_closed("play \"m⌶\"", "\"my song\"", "play \"my song\" ⌶")]
+#[case::one_after_a_flag("play --from='m⌶", "'my song'", "play --from='my song' ⌶")]
+fn a_file_is_taken_in_the_quotes_around_it(
+    #[case] line: &str,
+    #[case] offer: &str,
+    #[case] after: &str,
+) {
+    let shell = Shell::new()
+        .with_files(&["my song"])
+        .with_source("extern play [file: path, --from: path]");
+    assert_eq!(shell.at(line).taking(offer), after);
 }
 
 /// The end of a line is no space after what is finished, however a file ends its lines.
@@ -82,21 +106,17 @@ fn a_command_is_taken_with_the_closure_it_takes(
 }
 
 /// A `<word>` in the line stands for a value that is still to be given: wherever the cursor is
-/// in it, the values of its place are offered, and the one that is taken replaces all of it.
+/// in it, the values of its place are offered, and the one that is taken replaces all of it and
+/// goes on to the next.
 #[test]
 fn a_placeholder_is_replaced_by_the_value_it_stands_for() {
     const LINE: &str = "rebase <branch> <from> --onto <ref>";
     let shell = shell().by_prefix();
     for cursor in 7..=15 {
         let asked = shell.ask(LINE, cursor);
-        asked.offers(&["main", "topic"]).replaces("<branch>");
+        asked.offers(&["main", "topic"]);
+        assert_eq!(asked.taking("main"), "rebase main ⌶<from> --onto <ref>");
     }
-    assert_eq!(
-        shell
-            .at("rebase <br⌶anch> <from> --onto <ref>")
-            .taking("main"),
-        "rebase main⌶ <from> --onto <ref>"
-    );
     shell.at(LINE).offers(&["v1", "v2"]).replaces("<ref>");
 }
 

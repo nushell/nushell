@@ -47,7 +47,7 @@ pub(crate) fn candidates(part: &SpecPart, ctx: &Context) -> Candidates {
         }
         SpecPart::CompleterFilterValue { source, key } => offer.values(source, key),
         SpecPart::RouteFlag { parent } => offer.flags(parent),
-        SpecPart::TypeName => offer.types(),
+        SpecPart::TypeName { of_word } => offer.types(*of_word),
     }
     offer.candidates
 }
@@ -186,7 +186,7 @@ impl<'c> Offer<'c> {
         }
     }
 
-    fn types(&mut self) {
+    fn types(&mut self, of_word: bool) {
         for name in BUILTIN_TYPE_NAMES {
             self.push(
                 String::from_utf8_lossy(name).into_owned(),
@@ -194,7 +194,7 @@ impl<'c> Offer<'c> {
                 SuggestionKind::Value(Type::Any),
             );
         }
-        for (name, desc) in BUILTIN_HOLES {
+        for (name, desc) in BUILTIN_HOLES.into_iter().filter(|_| of_word) {
             self.push(name, Some(desc.into()), SuggestionKind::Value(Type::String));
         }
         let ws = self.ctx.working_set;

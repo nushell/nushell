@@ -494,15 +494,23 @@ pub enum Follows {
     Fill,
     /// The rows as `item`, each beside its `index` (`enumerate`).
     Enumerate,
+    /// The columns of the input and those of the first argument (`merge`, `join`), unless
+    /// `--prefix` or `--suffix` renames the argument's, or `--anti` leaves them out.
+    Merge,
+    /// As [`Merge`](Self::Merge), and a record in both is merged in its turn (`merge deep`).
+    MergeDeep,
 }
 
-/// A column of the table a command gives, see [`Signature::columns`].
+/// A column of the table or record a command gives, see [`Signature::columns`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputColumn {
     pub name: String,
     pub ty: Type,
     /// The long name of the switch that adds the column. `None` for one that is always there.
     pub flag: Option<String>,
+    /// The words the column usually holds, where they are few. See [`Signature::column_values`].
+    #[serde(default)]
+    pub values: Vec<String>,
 }
 
 /// Signature information of a [`Command`]
@@ -535,8 +543,8 @@ pub struct Signature {
     /// parameter.
     #[serde(default)]
     pub hands_rows: bool,
-    /// The columns of the output table, for a command whose switches decide which there are.
-    /// `input_output_types` holds for every call, so it says `table` there.
+    /// The columns of the output table or record, for a command whose switches or build decide
+    /// which there are. `input_output_types` holds for every call, so it says `table` there.
     #[serde(default)]
     pub columns: Vec<OutputColumn>,
 }
@@ -627,18 +635,31 @@ impl Signature {
         self
     }
 
-    /// Declare columns of the output table: those that are always there, or with `flag` those
-    /// that switch adds.
-    pub fn columns<const N: usize>(
+    /// Declare columns of the output table or record: those that are always there, or with `flag`
+    /// those that switch adds.
+    pub fn columns<'a>(
         mut self,
         flag: Option<&str>,
-        columns: [(&str, Type); N],
+        columns: impl IntoIterator<Item = (&'a str, Type)>,
     ) -> Signature {
+        let columns = columns.into_iter();
         self.columns.extend(columns.map(|(name, ty)| OutputColumn {
             name: name.into(),
             ty,
             flag: flag.map(Into::into),
+            values: Vec::new(),
         }));
+        self
+    }
+
+    /// Declare the words that `column`, declared with [`Self::columns`], usually holds, the most
+    /// common first. They are what completion offers to compare it with; it may hold others.
+    pub fn column_values(mut self, column: &str, values: &[&str]) -> Signature {
+        let declared = self.columns.iter_mut().find(|c| c.name == column);
+        debug_assert!(declared.is_some(), "`{}` has no `{column}`", self.name);
+        if let Some(declared) = declared {
+            declared.values = values.iter().map(ToString::to_string).collect();
+        }
         self
     }
 

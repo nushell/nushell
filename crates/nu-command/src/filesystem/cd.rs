@@ -178,10 +178,11 @@ impl Command for Cd {
                 example: "/home",
                 result: None,
             },
-            Example::plain(
-                "Change to the parent directory, resolving symbolic links to their physical location first.",
-                "cd --physical ..",
-            ),
+            Example {
+                description: "Change to the parent directory, resolving symbolic links to their physical location first.",
+                example: "cd --physical ..",
+                result: None,
+            },
         ]
     }
 }

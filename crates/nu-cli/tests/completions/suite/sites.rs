@@ -52,6 +52,15 @@ fn a_new_line_in_parentheses_goes_on_with_the_command() {
         .ranks(&["is-terminal"]);
 }
 
+/// After the colon of what is declared comes a type, and none of those only a program's word has.
+#[rstest]
+#[case::a_variable("let x: du⌶")]
+#[case::a_parameter("def f [x: du⌶")]
+#[case::a_parameter_of_a_closure("do {|x: du⌶")]
+fn a_declaration_takes_a_type(#[case] line: &str) {
+    Shell::new().at(line).ranks(&["duration"]);
+}
+
 /// A comment is not code, and a `#` is not always a comment.
 #[test]
 fn nothing_is_offered_in_a_comment() {

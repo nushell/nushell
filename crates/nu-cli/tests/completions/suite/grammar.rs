@@ -195,6 +195,7 @@ fn shell(spec: &str) -> Shell {
 #[case::by_a_name_the_user_gave(GIT, "git sw d⌶", &["dev"])]
 #[case::by_a_name_for_another_command(GIT, "git co ⌶", &["dev", "main", "v1.0"])]
 #[case::by_another_name_of_its_own(TMUX, "tmux neww -⌶", &["-F", "-d", "-t"])]
+#[case::and_no_other_program(TMUX, "tmux ⌶", &["new-window", "split-window"])]
 #[case::by_what_it_begins_with(TMUX, "tmux new-w -⌶", &["-F", "-d", "-t"])]
 #[case::after_another_on_the_line(TMUX, "tmux neww -d ';' split-window -⌶", &["-h", "-t"])]
 fn what_a_grammar_reads_is_offered(
@@ -316,13 +317,15 @@ fn flags_are_offered_when_they_can_be_taken() {
 #[test]
 fn an_expression_is_completed_term_by_term() {
     const TERMS: [&str; 6] = ["-delete", "-exec", "-name", "-newer", "-print", "-type"];
-    let shell = shell(FIND).with_programs(&["alpha-bin"]);
+    let shell = shell(FIND).with_programs(&["alpha-bin", "zed-tool"]);
     shell.at("find . '(' -name x -o -⌶").offers(&TERMS);
 
     shell
         .at("find . -name x -exec ⌶")
-        .includes(&[&program("alpha-bin"), "zed-tool"]);
-    shell.at("find . -name x -exec zed⌶").offers(&["zed-tool"]);
+        .includes(&[&program("alpha-bin"), &program("zed-tool")]);
+    shell
+        .at("find . -name x -exec zed⌶")
+        .offers(&[&program("zed-tool")]);
     shell.at("find . -exec rm ⌶").lists(&["'{}'"]);
     shell.at("find . -exec rm '{}' ⌶").ranks(&["';'", "+"]);
     for given in ["{}", "$f"] {
@@ -342,7 +345,7 @@ fn an_expression_is_completed_term_by_term() {
 /// own, and a value that was begun in a quote goes on in it.
 #[rstest]
 #[case::braces("braces foo ⌶", &["'{}'"])]
-#[case::a_sign_after_a_word("kvcmd mykey⌶", &["'mykey='"])]
+#[case::a_sign_after_a_word("kvcmd mykey⌶", &["'mykey="])]
 #[case::a_sign_in_a_quote("kvcmd 'mykey⌶", &["="])]
 fn text_of_a_value_is_quoted_where_it_must_be(#[case] line: &str, #[case] offers: &[&str]) {
     shell(WORDS).at(line).lists(offers);
@@ -483,4 +486,16 @@ fn a_structured_value_goes_on_with_what_is_typed_of_it() {
     shell
         .at("t --c nightly-⌶")
         .excludes(&["nightly -", "nightly"]);
+}
+
+/// The flag a `[no-]` makes says what the flag it is written with says.
+#[test]
+fn a_negated_flag_says_what_it_negates() {
+    Shell::new()
+        .with_source("extern tool [\n    --[no-]track(-t) # Follow the branch\n]")
+        .at("tool --⌶")
+        .describes(&[
+            ("--no-track", "Opposite of --track: Follow the branch"),
+            ("--track", "Follow the branch"),
+        ]);
 }

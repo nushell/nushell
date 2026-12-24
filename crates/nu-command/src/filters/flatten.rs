@@ -175,91 +175,123 @@ enum TableInside {
     },
 }
 
+/// Stores retained outer column names, switching to a `HashSet` past 16 entries so narrow
+/// records avoid hash-set overhead while wide records avoid quadratic collision checks.
+enum RetainedColumns {
+    Small(Vec<String>),
+    Large(HashSet<String>),
+}
+
+impl RetainedColumns {
+    fn new() -> Self {
+        Self::Small(Vec::new())
+    }
+
+    fn insert(&mut self, name: String, capacity_hint: usize) {
+        match self {
+            Self::Small(vec) if vec.len() < 16 => vec.push(name),
+            Self::Small(vec) => {
+                let mut set = HashSet::with_capacity(capacity_hint);
+                set.extend(vec.drain(..));
+                set.insert(name);
+                *self = Self::Large(set);
+            }
+            Self::Large(set) => {
+                set.insert(name);
+            }
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Small(vec) => vec.iter().any(|c| c == name),
+            Self::Large(set) => set.contains(name),
+        }
+    }
+}
+
 fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
     let tag = item.span();
 
     match item {
         Value::Record { val, .. } => {
             let val = val.into_owned();
+            // Compute requested column matches once per outer field instead of re-allocating
+            // `CellPath::to_column_name()` across all three passes.
+            let col_matches: Vec<Option<&CellPath>> = if columns.is_empty() {
+                Vec::new()
+            } else {
+                let column_names: Vec<String> =
+                    columns.iter().map(CellPath::to_column_name).collect();
+                val.columns()
+                    .map(|column| {
+                        column_names
+                            .iter()
+                            .position(|name| name == column)
+                            .map(|i| &columns[i])
+                    })
+                    .collect()
+            };
+            let need_flatten_at = |idx: usize| columns.is_empty() || col_matches[idx].is_some();
+
             // Top-level columns that keep their name in the output. A lifted inner field
             // that collides with one of these is renamed to `<parent>_<field>` instead of
             // silently being overwritten (or overwriting it), regardless of field order.
-            let retained_outer_columns: Vec<String> = val
-                .iter()
-                .filter_map(|(column, value)| {
-                    let column_requested = columns.iter().find(|c| c.to_column_name() == *column);
-                    let need_flatten = columns.is_empty() || column_requested.is_some();
-
-                    let will_flatten = match value {
-                        Value::Record { .. } => need_flatten,
-                        Value::List { vals, .. } => {
-                            all && vals.iter().all(|value| value.as_record().is_ok())
-                                && need_flatten
-                        }
-                        _ => false,
-                    };
-
-                    (!will_flatten).then_some(column.clone())
-                })
-                .collect();
+            let mut retained_outer_columns = RetainedColumns::new();
+            for (idx, (column, value)) in val.iter().enumerate() {
+                let need_flatten = need_flatten_at(idx);
+                let will_flatten = match value {
+                    Value::Record { .. } => need_flatten,
+                    Value::List { vals, .. } => {
+                        all && vals.iter().all(|value| value.as_record().is_ok()) && need_flatten
+                    }
+                    _ => false,
+                };
+                if !will_flatten {
+                    retained_outer_columns.insert(column.clone(), val.len());
+                }
+            }
 
             // Reserve the new names of the columns that will be renamed to `<parent>_<field>`,
             // so that we can handle situations where the lifted field will first collide and
             // be renamed, and then collide again with the new name. No further renaming is
             // allowed after the first rename, so an error will be thrown instead.
-            let reserved_renames: HashSet<String> = val
-                .iter()
-                .filter_map(|(column, value)| match value {
-                    Value::Record { val, .. } => {
-                        let column_requested =
-                            columns.iter().find(|c| c.to_column_name() == *column);
-                        let need_flatten = columns.is_empty() || column_requested.is_some();
-                        if !need_flatten {
-                            return None;
+            let mut reserved_renames: HashSet<String> = HashSet::new();
+            for (idx, (column, value)) in val.iter().enumerate() {
+                if !need_flatten_at(idx) {
+                    continue;
+                }
+                if let Value::Record { val: inner, .. } = value {
+                    for col in inner.columns() {
+                        if retained_outer_columns.contains(col) {
+                            reserved_renames.insert(format!("{column}_{col}"));
                         }
-
-                        let renames: Vec<String> = val
-                            .columns()
-                            .filter(|col| retained_outer_columns.contains(col))
-                            .map(|col| format!("{column}_{col}"))
-                            .collect();
-                        Some(renames)
                     }
-                    _ => None,
-                })
-                .flatten()
-                .collect();
+                }
+            }
 
-            let mut out = IndexMap::<String, Value>::new();
+            let mut out = IndexMap::<String, Value>::with_capacity(val.len());
             let mut inner_table = None;
 
-            for (column, value) in val.into_iter() {
-                let column_requested = columns.iter().find(|c| c.to_column_name() == column);
-                let need_flatten = { columns.is_empty() || column_requested.is_some() };
+            for (idx, (column, value)) in val.into_iter().enumerate() {
+                let column_requested = col_matches.get(idx).copied().flatten();
+                let need_flatten = need_flatten_at(idx);
                 let span = value.span();
 
                 match value {
-                    Value::Record { ref val, .. } => {
-                        if need_flatten {
-                            for (col, val) in val.clone().into_owned() {
-                                let val_span = val.span();
-                                let name = if out.contains_key(&col)
-                                    || retained_outer_columns.contains(&col)
-                                    || reserved_renames.contains(&col)
-                                {
-                                    format!("{column}_{col}")
-                                } else {
-                                    col
-                                };
-                                if let Some(previous) = out.insert(name.clone(), val) {
-                                    let error =
-                                        column_defined_twice(name, previous.span(), val_span);
-                                    return vec![error];
-                                }
+                    Value::Record { val: inner, .. } if need_flatten => {
+                        for (col, val) in inner.into_owned() {
+                            let name = if out.contains_key(&col)
+                                || retained_outer_columns.contains(&col)
+                                || reserved_renames.contains(&col)
+                            {
+                                format!("{column}_{col}")
+                            } else {
+                                col
+                            };
+                            if let Err(error) = insert_unique(&mut out, name, val) {
+                                return vec![error];
                             }
-                        } else if let Some(previous) = out.insert(column.clone(), value) {
-                            let error = column_defined_twice(column, previous.span(), span);
-                            return vec![error];
                         }
                     }
                     Value::List { vals, .. } => {
@@ -288,10 +320,9 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
                                     parent_column_name: column,
                                     parent_column_index: out.len(),
                                 });
-                            } else if let Some(previous) =
-                                out.insert(column.clone(), Value::list_shared(vals, span))
+                            } else if let Err(error) =
+                                insert_unique(&mut out, column, Value::list_shared(vals, span))
                             {
-                                let error = column_defined_twice(column, previous.span(), span);
                                 return vec![error];
                             }
                         } else if !columns.is_empty() {
@@ -307,10 +338,9 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
                                     vals.into_owned(),
                                     out.len(),
                                 ));
-                            } else if let Some(previous) =
-                                out.insert(column.clone(), Value::list_shared(vals, span))
+                            } else if let Err(error) =
+                                insert_unique(&mut out, column, Value::list_shared(vals, span))
                             {
-                                let error = column_defined_twice(column, previous.span(), span);
                                 return vec![error];
                             }
                         } else {
@@ -319,8 +349,7 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
                         }
                     }
                     _ => {
-                        if let Some(previous) = out.insert(column.clone(), value) {
-                            let error = column_defined_twice(column, previous.span(), span);
+                        if let Err(error) = insert_unique(&mut out, column, value) {
                             return vec![error];
                         }
                     }
@@ -330,31 +359,20 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
             let mut expanded = vec![];
             match inner_table {
                 Some(TableInside::Entries(column, entries, parent_column_index)) => {
+                    // `parent_column_index` was `out.len()` when the list was found, so it is in bounds.
+                    let (before, after) = out.as_slice().split_at(parent_column_index);
+                    expanded.reserve(entries.len());
                     for entry in entries {
-                        let base = out.clone();
-                        let mut record = Record::new();
-                        let mut index = 0;
-                        for (col, val) in base.into_iter() {
-                            // meet the flattened column, push them to result record first
-                            // this can avoid output column order changed.
-                            if index == parent_column_index
-                                && let Err(error) =
-                                    push_unique(&mut record, column.clone(), entry.clone())
-                            {
+                        // `out` has unique keys, so the columns before the flattened one can't collide.
+                        let mut record = IndexMap::with_capacity(out.len() + 1);
+                        record.extend(before.iter().map(|(col, val)| (col.clone(), val.clone())));
+                        let after = after.iter().map(|(col, val)| (col.clone(), val.clone()));
+                        for (col, val) in std::iter::once((column.clone(), entry)).chain(after) {
+                            if let Err(error) = insert_unique(&mut record, col, val) {
                                 return vec![error];
                             }
-                            if let Err(error) = push_unique(&mut record, col, val) {
-                                return vec![error];
-                            }
-                            index += 1;
                         }
-                        // the flattened column may be the last column in the original table.
-                        if index == parent_column_index
-                            && let Err(error) = push_unique(&mut record, column.clone(), entry)
-                        {
-                            return vec![error];
-                        }
-                        expanded.push(Value::record(record, tag));
+                        expanded.push(Value::record(record.into_iter().collect(), tag));
                     }
                 }
                 Some(TableInside::FlattenedRows {
@@ -362,47 +380,28 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
                     parent_column_name,
                     parent_column_index,
                 }) => {
+                    let (before, after) = out.as_slice().split_at(parent_column_index);
+                    expanded.reserve(records.len());
                     for inner_record in records {
-                        let base = out.clone();
-                        let mut record = Record::new();
-                        let mut index = 0;
-
-                        for (base_col, base_val) in base {
-                            // meet the flattened column, push them to result record first
-                            // this can avoid output column order changed.
-                            if index == parent_column_index {
-                                for (col, val) in &inner_record {
-                                    let name = if record.contains(col) || out.contains_key(col) {
-                                        format!("{parent_column_name}_{col}")
-                                    } else {
-                                        col.clone()
-                                    };
-                                    if let Err(error) = push_unique(&mut record, name, val.clone())
-                                    {
-                                        return vec![error];
-                                    }
-                                }
-                            }
-                            if let Err(error) = push_unique(&mut record, base_col, base_val) {
+                        let mut record = IndexMap::with_capacity(out.len() + inner_record.len());
+                        record.extend(before.iter().map(|(col, val)| (col.clone(), val.clone())));
+                        for (col, val) in inner_record {
+                            let name = if record.contains_key(&col) || out.contains_key(&col) {
+                                format!("{parent_column_name}_{col}")
+                            } else {
+                                col
+                            };
+                            if let Err(error) = insert_unique(&mut record, name, val) {
                                 return vec![error];
                             }
-                            index += 1;
                         }
-
-                        // the flattened column may be the last column in the original table.
-                        if index == parent_column_index {
-                            for (col, val) in inner_record {
-                                let name = if record.contains(&col) || out.contains_key(&col) {
-                                    format!("{parent_column_name}_{col}")
-                                } else {
-                                    col
-                                };
-                                if let Err(error) = push_unique(&mut record, name, val) {
-                                    return vec![error];
-                                }
+                        for (col, val) in after {
+                            if let Err(error) = insert_unique(&mut record, col.clone(), val.clone())
+                            {
+                                return vec![error];
                             }
                         }
-                        expanded.push(Value::record(record, tag));
+                        expanded.push(Value::record(record.into_iter().collect(), tag));
                     }
                 }
                 None => {
@@ -428,14 +427,23 @@ fn column_defined_twice(col_name: String, first_use: Span, second_use: Span) -> 
     )
 }
 
-/// Push `name`: `val` onto `record` if `name` is not present in `record`
-fn push_unique(record: &mut Record, name: String, val: Value) -> Result<(), Value> {
-    if let Some(previous) = record.get(&name) {
-        let error = column_defined_twice(name, previous.span(), val.span());
-        return Err(error);
+/// Insert `name`: `val` into `record` if `name` is not already present
+fn insert_unique(
+    record: &mut IndexMap<String, Value>,
+    name: String,
+    val: Value,
+) -> Result<(), Value> {
+    match record.entry(name) {
+        indexmap::map::Entry::Occupied(entry) => {
+            let previous_span = entry.get().span();
+            let name = entry.key().clone();
+            Err(column_defined_twice(name, previous_span, val.span()))
+        }
+        indexmap::map::Entry::Vacant(entry) => {
+            entry.insert(val);
+            Ok(())
+        }
     }
-    record.push(name, val);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -445,5 +453,26 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Flatten)
+    }
+
+    #[test]
+    fn flatten_wide_record_renames_lifted_field_colliding_with_later_column() {
+        let mut inner = Record::new();
+        inner.push("c0".to_string(), Value::test_int(99));
+        inner.push("unique".to_string(), Value::test_int(100));
+        // `nested` comes first, so `out` is still empty and only `RetainedColumns` can see
+        // the collision. `c0` went into the `Vec` before the switch to `Large` at 16 entries.
+        let mut outer = Record::with_capacity(21);
+        outer.push("nested".to_string(), Value::test_record(inner));
+        for i in 0..20 {
+            outer.push(format!("c{i}"), Value::test_int(i));
+        }
+
+        let out = flat_value(&[], Value::test_record(outer), false);
+        assert_eq!(out.len(), 1);
+        let rec = out[0].as_record().expect("flattened record");
+        assert_eq!(rec.get("nested_c0").and_then(|v| v.as_int().ok()), Some(99));
+        assert_eq!(rec.get("c0").and_then(|v| v.as_int().ok()), Some(0));
+        assert_eq!(rec.get("unique").and_then(|v| v.as_int().ok()), Some(100));
     }
 }

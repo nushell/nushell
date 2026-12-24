@@ -13,6 +13,7 @@ mod data;
 pub(crate) mod declared;
 mod delegation;
 mod dotnu_completions;
+mod examples;
 pub(crate) mod host;
 mod language;
 pub(crate) mod on_demand;
@@ -33,10 +34,10 @@ mod usage;
 /// process, which no panic guard can catch.
 pub(crate) const EVALUATION_STACK_SIZE: usize = 32 * 1024 * 1024;
 
-pub(crate) use arg_value_completion::ArgValueCompletion;
+pub(crate) use arg_value_completion::{ArgValueCompletion, keywords_of};
 pub(crate) use base::to_reedline_span;
 pub use base::{Detail, Origin, SemanticSuggestion};
-pub(crate) use base::{ENV_VAR_SOURCE, HelpAt, HelpFor, Kinds, Slot, kind_name};
+pub(crate) use base::{ENV_VAR_SOURCE, HelpAt, Kinds, Slot, kind_name};
 pub(crate) use base::{Source, ask, ask_as};
 pub(crate) use cache::CompletionCache;
 
@@ -60,6 +61,7 @@ pub(crate) use custom_completions::{
 };
 pub use custom_completions::{completion_source_is_active, flush_completion_warnings};
 pub(crate) use data::evaluate_text;
+pub(crate) use examples::ExamplesCompleter;
 pub use nu_protocol::SuggestionKind;
 pub use on_demand::Loaded;
 pub use preview::preview_path;

@@ -11,12 +11,12 @@ use crate::{
         opening_bracket,
     },
     router::{
-        Atom, Declarations, LeafDomain, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog,
+        Atom, Declarations, LeafDomain, MAX_DEPTH, Route, Routed, Script, SyntaxOnlyCatalog,
         TailDelegation, again_calls, argv_of_atoms, command_delegation, leaf_domain, route,
         split_argv_spec, split_subword_argv, sub_range, tail_delegation, unquoted_attached_range,
     },
     scan::{Event, Kind},
-    script::Quoting,
+    script::{Quoting, Token, is_shell_builtin},
 };
 use nu_protocol::SyntaxShape;
 use std::ops::Range;
@@ -24,6 +24,9 @@ use std::ops::Range;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     Command,
+    /// A program that is run where what is known of those here says nothing: on another machine,
+    /// or by a shell that has it built in.
+    CommandElsewhere,
     Subcommand,
     Flag,
     Keyword,
@@ -63,8 +66,26 @@ pub fn highlight(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Option<Highl
         spans: Vec::new(),
         brackets: Vec::new(),
     };
-    let known = painter.call(atoms, 0);
+    let known = painter.call(atoms, Place::default());
     (known && !reader.is_spent()).then(|| painter.finish())
+}
+
+/// Where a call is made.
+#[derive(Debug, Clone, Copy, Default)]
+struct Place {
+    /// How many calls it is within.
+    depth: usize,
+    /// Whether another machine makes it.
+    elsewhere: bool,
+}
+
+impl Place {
+    fn within(self) -> Self {
+        Self {
+            depth: self.depth + 1,
+            ..self
+        }
+    }
 }
 
 struct Painter<'c> {
@@ -93,16 +114,20 @@ impl Painter<'_> {
         }
     }
 
-    /// Paint the call of `atoms`, `depth` calls in, and each command line it runs one after
+    /// Paint the call of `atoms` that is made at `place`, and each command line it runs one after
     /// another (`tmux a ; b`). Returns whether a family reads it.
-    fn call(&mut self, atoms: &[Atom<'_>], depth: usize) -> bool {
+    fn call(&mut self, atoms: &[Atom<'_>], place: Place) -> bool {
         let Some(head) = atoms.first() else {
             return false;
         };
-        if depth > 0 {
-            self.paint(word_span(head), Role::Command);
+        if place.depth > 0 {
+            let role = match place.elsewhere {
+                true => Role::CommandElsewhere,
+                false => Role::Command,
+            };
+            self.paint(word_span(head), role);
         }
-        if depth >= MAX_DEPTH || self.reader.is_spent() {
+        if place.depth >= MAX_DEPTH || self.reader.is_spent() {
             return false;
         }
         let (mut calls, mut known) = (vec![atoms.to_vec()], false);
@@ -113,7 +138,7 @@ impl Painter<'_> {
             let hole = atoms.len();
             let words: Vec<Option<&str>> = line.iter().map(|a| a.text).collect();
             let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
-            match route(self.reader, &line, &words, &spreads, 0, hole, false) {
+            match route(self.reader, &line, &words, &spreads, 0, hole) {
                 Routed::Unknown => continue,
                 Routed::Again { head, ends } => {
                     ends.iter()
@@ -122,7 +147,7 @@ impl Painter<'_> {
                     calls.extend(again.into_iter().rev().map(|(call, _)| call));
                 }
                 Routed::Expanded { .. } => {}
-                Routed::Call(route) => self.route(&route, &line, &words, hole, depth),
+                Routed::Call(route) => self.route(&route, &line, &words, hole, place),
             }
             known = true;
         }
@@ -135,7 +160,7 @@ impl Painter<'_> {
         atoms: &[Atom<'_>],
         words: &[Option<&str>],
         hole: usize,
-        depth: usize,
+        place: Place,
     ) {
         route
             .route_words
@@ -144,10 +169,63 @@ impl Painter<'_> {
         for (view, scan, range) in &route.leading {
             let s = scan.events.partition_point(|e| e.atom < range.start);
             let e = scan.events.partition_point(|e| e.atom < range.end);
-            self.events(view, &scan.events[s..e], atoms, hole, depth);
+            self.events(view, &scan.events[s..e], atoms, hole, place);
         }
-        if let Some(call) = route.likely_call(self.reader, atoms, words, hole, depth) {
-            self.events(call.view, &call.scan.events, atoms, hole, depth);
+        // What follows a word that may be an alias is read by its form alone.
+        let read = route.unexpanded.unwrap_or(hole);
+        if let Some(unread) = atoms
+            .get(read..hole)
+            .and_then(|unread| unread.split_first())
+        {
+            self.paint(word_span(unread.0), Role::Subcommand);
+            self.by_form(unread.1);
+        }
+        if let Some(call) = route.likely_call(self.reader, atoms, words, hole, place.depth) {
+            self.events(call.view, &call.scan.events, atoms, read, place);
+        }
+    }
+
+    /// Paint the words of a command that nothing is known of: an option looks like one.
+    fn by_form(&mut self, atoms: &[Atom<'_>]) {
+        let bare = |atom: &&Atom<'_>| atom.quoting == Quoting::Bare;
+        let words = atoms
+            .iter()
+            .filter(bare)
+            .filter_map(|atom| Some((atom, atom.text?)));
+        for (atom, word) in words.take_while(|(_, word)| *word != "--") {
+            if word.len() > 1 && word.starts_with('-') {
+                let name = word.find('=').unwrap_or(word.len());
+                self.paint(sub_range(atom, 0..name), Role::Flag);
+            }
+        }
+    }
+
+    /// Paint the commands of the script that `atoms` say, which are made at `place`.
+    fn script(&mut self, atoms: &[Atom<'_>], place: Place) {
+        let script = Script::of(atoms);
+        for token in script.tokens() {
+            if let Token::Control(at) | Token::Redirect(at) = token
+                && let Some(span) = script.lift(at)
+            {
+                self.paint(span, Role::Operator);
+            }
+        }
+        for simple in script.commands() {
+            for atom in script.call(&simple.keywords) {
+                self.paint(word_span(&atom), Role::Keyword);
+            }
+            for atom in script.call(&simple.files) {
+                self.paint(word_span(&atom), Role::Value(Value::Path));
+            }
+            let call = script.call(&simple.argv);
+            let built_in = |atom: &Atom<'_>| atom.text.is_some_and(is_shell_builtin);
+            let place = Place {
+                elsewhere: place.elsewhere || call.first().is_some_and(built_in),
+                ..place
+            };
+            if !self.call(&call, place) {
+                self.by_form(call.get(1..).unwrap_or_default());
+            }
         }
     }
 
@@ -157,7 +235,7 @@ impl Painter<'_> {
         events: &[Event],
         atoms: &[Atom<'_>],
         hole: usize,
-        depth: usize,
+        place: Place,
     ) {
         let events = &events[..events.partition_point(|ev| ev.atom < hole)];
         let reader = self.reader;
@@ -181,7 +259,7 @@ impl Painter<'_> {
                     }
                     let opt = &view.options[slot];
                     if let Some(grammar) = opt.spelling_grammar(reader) {
-                        self.chars(grammar, SubId::ROOT, atom, whole, depth, true);
+                        self.chars(grammar, SubId::ROOT, atom, whole, place, true);
                     } else if let Some(shape) = opt.value_shape() {
                         let sub = match atom.text {
                             Some(t) if atom.quoting == Quoting::Bare => {
@@ -189,7 +267,7 @@ impl Painter<'_> {
                             }
                             _ => ev.sub.clone(),
                         };
-                        self.value(opt.value_grammar(reader), shape, atom, sub, depth);
+                        self.value(opt.value_grammar(reader), shape, atom, sub, place);
                     }
                 }
                 Kind::Operand { slot }
@@ -198,14 +276,14 @@ impl Painter<'_> {
                         && let Some(grammar) = option.value_grammar(reader) =>
                 {
                     let run = run_of(&events[i..], Kind::Operand { slot });
-                    self.words(grammar, atoms, &run, depth);
+                    self.words(grammar, atoms, &run, place);
                     i += run.len();
                     continue;
                 }
                 Kind::Operand { slot } => {
                     let option = &view.options[slot];
                     if let Some(shape) = option.value_shape() {
-                        self.value(option.value_grammar(reader), shape, atom, whole, depth);
+                        self.value(option.value_grammar(reader), shape, atom, whole, place);
                     }
                 }
                 Kind::Positional { slot: Some(slot) } => {
@@ -215,10 +293,10 @@ impl Painter<'_> {
                             self.paint(sub_range(atom, whole), literal_role(w))
                         }
                         (PosShape::Single(shape), grammar) => {
-                            self.value(grammar, shape, atom, whole, depth)
+                            self.value(grammar, shape, atom, whole, place)
                         }
                         (PosShape::Words(_), Some(grammar)) => {
-                            self.words(grammar, atoms, &[ev.atom], depth)
+                            self.words(grammar, atoms, &[ev.atom], place)
                         }
                         (PosShape::Words(_), None) => {}
                     }
@@ -229,26 +307,28 @@ impl Painter<'_> {
                     match &pos.shape {
                         PosShape::Words(_) => {
                             if let Some(grammar) = pos.grammar(reader) {
-                                self.words(grammar, atoms, &run, depth)
+                                self.words(grammar, atoms, &run, place)
                             }
                         }
                         PosShape::Single(shape) => match tail_delegation(reader.catalog, shape) {
                             Some(TailDelegation::Command(_)) => {
-                                _ = self.call(&slice_atoms(&run), depth + 1)
+                                _ = self.call(&slice_atoms(&run), place.within())
                             }
                             Some(TailDelegation::ArgvWords(cmd)) => {
                                 let (line, prefix) = argv_of_atoms(&cmd, &slice_atoms(&run));
                                 if prefix > 0 {
-                                    self.call(&line, depth + 1);
+                                    self.call(&line, place.within());
                                 }
                             }
-                            Some(TailDelegation::Script { .. }) => {
-                                self.paint(word_span(atom), Role::Command)
+                            Some(TailDelegation::Script { remote_dest }) => {
+                                let mut place = place.within();
+                                place.elsewhere |= remote_dest.is_some();
+                                self.script(&slice_atoms(&run), place)
                             }
-                            None => {
+                            Some(TailDelegation::Nushell) | None => {
                                 for atom in run.iter().map(|&a| &atoms[a]) {
                                     let whole = 0..atom.text.map_or(0, str::len);
-                                    self.value(pos.grammar(reader), shape, atom, whole, depth);
+                                    self.value(pos.grammar(reader), shape, atom, whole, place);
                                 }
                             }
                         },
@@ -261,7 +341,7 @@ impl Painter<'_> {
                 }
                 Kind::Body { slot } => {
                     let run = run_of(&events[i..], Kind::Body { slot });
-                    self.call(&slice_atoms(&run), depth + 1);
+                    self.call(&slice_atoms(&run), place.within());
                     i += run.len();
                     continue;
                 }
@@ -280,13 +360,13 @@ impl Painter<'_> {
         shape: &SyntaxShape,
         atom: &Atom<'_>,
         range: Range<usize>,
-        depth: usize,
+        place: Place,
     ) {
         if let Some(grammar) = grammar {
-            self.chars(grammar, SubId::ROOT, atom, range, depth, false);
+            self.chars(grammar, SubId::ROOT, atom, range, place, false);
         } else {
             let span = sub_range(atom, range.clone());
-            self.paint_leaf_shape(shape, None, atom, range, span, depth);
+            self.paint_leaf_shape(shape, None, atom, range, span, place);
         }
     }
 
@@ -297,7 +377,7 @@ impl Painter<'_> {
         atom: &Atom<'_>,
         range: Range<usize>,
         paint_span: Range<usize>,
-        depth: usize,
+        place: Place,
     ) {
         if let Some((cmd, split)) = split_argv_spec(self.reader.catalog, shape) {
             if let Some((line, seps, _)) = split_subword_argv(
@@ -309,12 +389,25 @@ impl Painter<'_> {
                 false,
             ) {
                 seps.into_iter().for_each(|s| self.paint(s, Role::Operator));
-                self.call(&line, depth + 1);
+                self.call(&line, place.within());
             }
             return;
         }
-        if command_delegation(self.reader.catalog, shape).is_some() {
-            return self.paint(paint_span, Role::Command);
+        let whole = hole.is_none() && range.start == 0;
+        match tail_delegation(self.reader.catalog, shape) {
+            Some(TailDelegation::Script { remote_dest }) if whole => {
+                let mut place = place.within();
+                place.elsewhere |= remote_dest.is_some();
+                return self.script(std::slice::from_ref(atom), place);
+            }
+            Some(TailDelegation::Command(_)) => {
+                let role = match place.elsewhere {
+                    true => Role::CommandElsewhere,
+                    false => Role::Command,
+                };
+                return self.paint(paint_span, role);
+            }
+            _ => {}
         }
         if let Some(h) = hole {
             match &h.lexeme {
@@ -348,7 +441,7 @@ impl Painter<'_> {
         sub: SubId,
         atom: &Atom<'_>,
         slice_range: Range<usize>,
-        depth: usize,
+        place: Place,
         glued: bool,
     ) {
         let offset = slice_range.start;
@@ -369,7 +462,7 @@ impl Painter<'_> {
                     atom,
                     range.clone(),
                     sub_range(atom, range),
-                    depth,
+                    place,
                 );
             } else if let Some(role) = read_role(
                 piece.read,
@@ -388,7 +481,7 @@ impl Painter<'_> {
         });
     }
 
-    fn words(&mut self, compiled: &Compiled, atoms: &[Atom<'_>], run: &[usize], depth: usize) {
+    fn words(&mut self, compiled: &Compiled, atoms: &[Atom<'_>], run: &[usize], place: Place) {
         let words: Vec<Option<&str>> = run.iter().map(|&a| atoms[a].text).collect();
         let input = Input::Words(&words);
         let Ok(derivation) = compiled.derive(self.reader, SubId::ROOT, input) else {
@@ -405,13 +498,13 @@ impl Painter<'_> {
                         && compiled
                             .sub_leading_literal(sub)
                             .is_some_and(|lit| lit.starts_with(['-', '+']));
-                    self.chars(compiled, sub, atom, 0..text.len(), depth, glued);
+                    self.chars(compiled, sub, atom, 0..text.len(), place, glued);
                 } else if command_delegation(self.reader.catalog, &hole.shape).is_some() {
                     let mut cmd = vec![atom.clone()];
                     while let Some(next) = pieces.next_if(|p| p.read == Read::Hole(id)) {
                         cmd.push(atoms[run[next.range.start]].clone());
                     }
-                    self.call(&cmd, depth + 1);
+                    self.call(&cmd, place.within());
                 } else {
                     self.paint_leaf_shape(
                         &hole.shape,
@@ -419,7 +512,7 @@ impl Painter<'_> {
                         atom,
                         0..text.len(),
                         word_span(atom),
-                        depth,
+                        place,
                     );
                 }
             } else if let Some(role) = read_role(piece.read, text, false) {

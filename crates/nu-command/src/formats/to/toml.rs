@@ -32,11 +32,11 @@ impl Command for ToToml {
                 example: "{foo: 1 bar: 'qwe'} | to toml",
                 result: Some(Value::test_string("foo = 1\nbar = \"qwe\"\n")),
             },
-            Example::with_result(
-                "Serialize a value that has no TOML equivalent, such as a closure.",
-                "{f: {|| 1 + 1}} | to toml --serialize",
-                "f = \"{|| 1 + 1}\"\n",
-            ),
+            Example {
+                description: "Serialize a value that has no TOML equivalent, such as a closure.",
+                example: "{f: {|| 1 + 1}} | to toml --serialize",
+                result: Some(Value::test_string("f = \"{|| 1 + 1}\"\n")),
+            },
             Example {
                 description: "Fields that are null are left out, since TOML has no null.",
                 example: "{foo: 1 bar: null} | to toml",

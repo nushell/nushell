@@ -234,14 +234,16 @@ impl Command for Du {
                 example: "du | where apparent >= 1MB",
                 result: None,
             },
-            Example::plain(
-                "Measure the size of each top-level entry in a directory.",
-                "du --max-depth 1 .",
-            ),
-            Example::plain(
-                "Skip build output while measuring a directory tree.",
-                "du --exclude target",
-            ),
+            Example {
+                description: "Measure the size of each top-level entry in a directory.",
+                example: "du --max-depth 1 .",
+                result: None,
+            },
+            Example {
+                description: "Skip build output while measuring a directory tree.",
+                example: "du --exclude target",
+                result: None,
+            },
         ]
     }
 }

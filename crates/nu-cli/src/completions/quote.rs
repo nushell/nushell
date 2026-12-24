@@ -47,6 +47,28 @@ impl Quote {
             _ => None,
         }
     }
+
+    /// The quote that `typed` opens and doesn't close.
+    pub fn left_open_by(typed: &str) -> Option<Self> {
+        let quote = Self::opened_by(typed)?;
+        let mut said = typed[1..].chars();
+        while let Some(c) = said.next() {
+            match c {
+                '\\' if quote == Self::Double => _ = said.next(),
+                c if quote.delimiter().starts_with(c) => return None,
+                _ => {}
+            }
+        }
+        Some(quote)
+    }
+
+    pub(crate) fn delimiter(self) -> &'static str {
+        match self {
+            Self::Double => "\"",
+            Self::Single => "'",
+            Self::Backtick => "`",
+        }
+    }
 }
 
 /// How the token is going to be read.

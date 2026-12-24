@@ -558,9 +558,8 @@ $env.config.completions.external.max_results = 100
 #   paths: closure     {|dir| ...} returns the entry names in `dir` (directories end in `/`,
 #                      `dir` is `.` when none is typed) in place of the local filesystem.
 #   commands: closure  {|| ...} returns command names in place of those on PATH.
-#   inside: string     the quote (`'`, `"` or a backtick) that `from` is inside of, as in
-#                      `ssh host 'cat f`; names are then escaped for that string.
 #   path: bool         `from` starts one path of the other machine (`scp host:dir/f`).
+# In a string of a line for another machine (`ssh host 'cat f`), what the string says is completed.
 # What `paths` and `commands` return is kept for about 30 seconds. A `from` that is negative,
 # past the end of the line or inside a character declines, as `null` does. The same is built
 # in for sudo, doas, env, nice, nohup, time, timeout, watch, xargs and exec.
@@ -1263,7 +1262,9 @@ $env.config.abbreviations = {}
 # A menu `source` whose last call is an `@interactive` command keeps its `print` output
 # inline with its picker. Other menu sources print above the prompt after the source returns.
 #
-# Default: completion_menu, ide_completion_menu, history_menu, help_menu.
+# Default: completion_menu, ide_completion_menu, history_menu, help_menu, examples_menu.
+# examples_menu (Alt+Down) lists the examples of the command at the cursor; the one taken replaces
+# what is typed of the command.
 # Inspect with `$env.config.menus`. Assigning this list replaces it, defaults
 # included, so add menus with `++=`. Assigning only your own menus removes the
 # defaults, which also turns off Tab completion. Like any list it is stored as

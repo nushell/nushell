@@ -4760,6 +4760,7 @@ dependencies = [
  "rstest",
  "same-file",
  "serde_json",
+ "signal-hook 0.3.18",
  "simplelog",
  "tango-bench",
  "tempfile",
@@ -4995,6 +4996,7 @@ dependencies = [
  "rayon",
  "reedline",
  "rmp",
+ "ron",
  "roxmltree",
  "rstest",
  "rstest_reuse",
@@ -7888,7 +7890,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.54.0"
-source = "git+https://github.com/philocalyst/reedline?branch=feat%2Fcompletion-panel#9404eb335e848fc06eefd7a0de4e5d8e4b932f8b"
+source = "git+https://github.com/philocalyst/reedline?branch=feat%2Fcompletion-panel#5d757d3006a6de90aae3ad60a84d1a0b03b33f62"
 dependencies = [
  "arboard",
  "crossterm",
@@ -8164,6 +8166,20 @@ checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
 dependencies = [
  "rmp",
  "serde",
+]
+
+[[package]]
+name = "ron"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97b3fe97c18ff24299ea56f802c5693eb34266fb0bc8317f4e101debc8a3ceaf"
+dependencies = [
+ "bitflags 2.13.1",
+ "indexmap 2.14.1",
+ "serde",
+ "serde_derive",
+ "typeid",
+ "unicode-ident",
 ]
 
 [[package]]

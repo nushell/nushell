@@ -22,6 +22,16 @@ pub(crate) struct ArgValueCompletion<'a> {
     pub cursor: usize,
 }
 
+/// Adds to `found` the words that a value of `shape` may begin with, where that is a keyword and
+/// what follows it.
+pub(crate) fn keywords_of<'s>(shape: &'s SyntaxShape, found: &mut Vec<&'s [u8]>) {
+    match shape {
+        SyntaxShape::Keyword(word, _) => found.push(word),
+        SyntaxShape::OneOf(shapes) => (shapes.iter()).for_each(|shape| keywords_of(shape, found)),
+        _ => {}
+    }
+}
+
 impl<'a> ArgValueCompletion<'a> {
     /// The positional words of the call before this argument, as one text, and where the first
     /// starts: `str` in `help str jo`. `None` when there are none.
@@ -121,13 +131,6 @@ impl<'a> ArgValueCompletion<'a> {
     /// the argument before it still waits for what follows its own, and never a word that an
     /// earlier argument of the call has: `try {} catch {} ` is left `finally`.
     pub(crate) fn keywords(&self) -> Vec<String> {
-        fn words<'s>(shape: &'s SyntaxShape, found: &mut Vec<&'s [u8]>) {
-            match shape {
-                SyntaxShape::Keyword(word, _) => found.push(word),
-                SyntaxShape::OneOf(shapes) => shapes.iter().for_each(|shape| words(shape, found)),
-                _ => {}
-            }
-        }
         let keyword = |argument: &'a Argument| match argument.expr() {
             Some(Expression {
                 expr: Expr::Keyword(keyword),
@@ -152,7 +155,7 @@ impl<'a> ArgValueCompletion<'a> {
         }
         let mut found = Vec::new();
         if let Some(shape) = &self.declared_shape {
-            words(shape, &mut found);
+            keywords_of(shape, &mut found);
         }
         found.retain(|word| !earlier().any(|written| &*written.keyword == *word));
         (found.into_iter())

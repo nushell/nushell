@@ -53,6 +53,9 @@ pub const BASENAME: i32 = 10;
 pub const HIDDEN: i32 = -60;
 /// A command that takes the type piped into it, by [`Score::fits`].
 pub const FITS: i32 = 30;
+/// A command that is an error after the bar it would be written after, by [`Score::fits`]: more
+/// than having been run often makes up for.
+pub const MISFITS: i32 = -200;
 /// A candidate that is only a typo away from the needle; one more per extra edit.
 pub const TYPO: i32 = -2000;
 /// Alignment points per typed character a match needs to count as strong.
@@ -528,24 +531,37 @@ pub fn slips(a: &str, b: &str) -> usize {
     damerau_levenshtein(&letters(a), &letters(b))
 }
 
-/// How many [`slips`] a word may be from the name it was meant as: one for each three letters
-/// of it, and two at most. A word of one or two letters is a slip or two from every other short
-/// name, so it misspells none.
-pub fn slips_allowed(word: &str) -> usize {
-    (word.graphemes(true).count() / 3).min(2)
+/// How many [`slips`] `word` is from `name`, if so few that it was likely meant as it: one, and
+/// one more for each four letters past the fourth. A short word is one letter away from too many
+/// others to say which was meant, unless its letters are all there in the name (`gti`, `crgo`),
+/// and one of one or two letters misspells none.
+pub fn misspells(word: &str, name: &str) -> Option<usize> {
+    let long = word.graphemes(true).count();
+    let slips = slips(word, name);
+    let within = match long {
+        0..=2 => false,
+        3..=4 => slips == 1 && has_letters_of(name, word),
+        _ => slips <= long / 4,
+    };
+    (within && slips > 0).then_some(slips)
 }
 
-/// The name among `names` that `word` most likely misspells: no further away than
-/// [`slips_allowed`] and not `word` itself, the fewest slips first, then the shortest.
+/// Whether each letter of `word` is one of `name`, however they are ordered.
+fn has_letters_of(name: &str, word: &str) -> bool {
+    let mut left: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    (word.chars().flat_map(char::to_lowercase)).all(|letter| {
+        let at = left.iter().position(|&other| other == letter);
+        at.map(|at| left.swap_remove(at)).is_some()
+    })
+}
+
+/// The name among `names` that `word` most likely [`misspells`]: the fewest slips first, then
+/// the shortest.
 pub fn nearest<'n>(word: &str, names: impl IntoIterator<Item = &'n str>) -> Option<&'n str> {
-    let max = slips_allowed(word);
-    names
-        .into_iter()
-        .filter(|name| *name != word)
-        .map(|name| (slips(word, name), name))
-        .filter(|(d, _)| *d <= max)
-        .min_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.len().cmp(&y.len())))
-        .map(|(_, name)| name)
+    (names.into_iter())
+        .filter_map(|name| Some((misspells(word, name)?, name.len(), name)))
+        .min_by_key(|&(slips, len, _)| (slips, len))
+        .map(|(.., name)| name)
 }
 
 /// Compare two names so that `file2` comes before `file10`: runs of digits compare as numbers,
@@ -755,13 +771,22 @@ mod tests {
         assert_eq!(prefixes("gruop", "group-by"), [5, 4, 3, 2, 2, 1, 2, 3, 4]);
         assert_eq!(prefixes("", "ab"), [0, 1, 2]);
         assert_eq!(slips("GIT", "gti"), 1);
-        assert_eq!(nearest("gti", ["git", "gist", "grep", "gti"]), Some("git"));
-        assert_eq!(nearest("zzzz", ["git"]), None);
-        // A short word is near every short name, and misspells none of them.
-        assert_eq!(nearest("z", ["zic", "ls"]), None);
-        assert_eq!(nearest("md", ["md5"]), None);
-        assert_eq!(nearest("comit", ["commit"]), Some("commit"));
-        assert_eq!(nearest("chekcuot", ["checkout"]), Some("checkout"));
+        let meant = [
+            ("gti", "git gist grep gti", Some("git")),
+            ("crgo", "argo cargo", Some("cargo")),
+            ("comit", "commit", Some("commit")),
+            ("chekcuot", "checkout", Some("checkout")),
+            ("zzzz", "git", None),
+            // Other tools, that may well be meant.
+            ("node", "code", None),
+            ("npx", "nix", None),
+            ("pacman", "podman", None),
+            ("z", "zic ls", None),
+            ("md", "md5", None),
+        ];
+        for (word, names, expected) in meant {
+            assert_eq!(nearest(word, names.split(' ')), expected, "{word}");
+        }
         // spellchecker:on
     }
 

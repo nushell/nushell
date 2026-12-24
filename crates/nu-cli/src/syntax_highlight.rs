@@ -1,5 +1,6 @@
 use crate::{
     completions::on_demand::{OnDemand, Wait, with_modules},
+    status_line::Faults,
     syntax_layout::{Layout, Paint},
 };
 use log::trace;
@@ -179,6 +180,8 @@ pub struct NuHighlighter {
     cache: LineParseCache,
     /// Where the completion modules come from that a line is read with once it names them.
     on_demand: Option<Arc<OnDemand>>,
+    /// What finds the words at fault, and the style they are marked in.
+    faults: Option<(Faults, Style)>,
 }
 
 impl NuHighlighter {
@@ -188,6 +191,7 @@ impl NuHighlighter {
             stack,
             cache: LineParseCache::default(),
             on_demand: None,
+            faults: None,
         }
     }
 
@@ -195,6 +199,13 @@ impl NuHighlighter {
     #[must_use]
     pub(crate) fn loading_on_demand(mut self, on_demand: Arc<OnDemand>) -> Self {
         self.on_demand = Some(on_demand);
+        self
+    }
+
+    /// Mark the words that the status line says something is wrong with.
+    #[must_use]
+    pub(crate) fn marking(mut self, faults: Option<(Faults, Style)>) -> Self {
+        self.faults = faults;
         self
     }
 
@@ -209,10 +220,21 @@ impl Highlighter for NuHighlighter {
     fn highlight(&self, line: &str, cursor: usize) -> StyledText {
         let (engine_state, parsed) = self.parsed_line(line);
         let config = self.stack.get_config(&engine_state);
-        style_parsed(line, cursor, true, &parsed, &config, |program| {
+        let mut text = style_parsed(line, cursor, true, &parsed, &config, |program| {
             self.cache.resolves(&engine_state, &self.stack, program)
         })
-        .text
+        .text;
+        if let Some((faults, style)) = &self.faults
+            && !line.trim().is_empty()
+            && let pos = line.floor_char_boundary(cursor)
+            && let Some(fault) = faults.at(&engine_state, line, pos)
+            && let Some(at) = fault.span.within_text(parsed.global_span_offset)
+            // What is wrong with more than a word is said, and not painted over all of it.
+            && (line.get(at.start..at.end)).is_some_and(|word| !word.contains(char::is_whitespace))
+        {
+            text.style_range(at.start, at.end, *style);
+        }
+        text
     }
 
     fn should_expand_abbr(&self, line: &str, cursor: usize, context: AbbrExpandContext) -> bool {
@@ -603,7 +625,7 @@ fn external_is_resolved(
 #[cfg(test)]
 mod tests {
     use super::{
-        NuHighlighter, StringOrComment, candidate_closer_offsets, highlight_syntax,
+        Faults, NuHighlighter, StringOrComment, candidate_closer_offsets, highlight_syntax,
         is_escaped_quote, is_quote_in_code, should_insert_pair, string_or_comment_at_end,
         unique_ordered_matches,
     };
@@ -1237,6 +1259,24 @@ mod tests {
         assert_eq!(painted.raw_string(), line, "the whole line is painted");
         let of_part = |(style, text): (Style, String)| std::iter::repeat_n(style, text.len());
         painted.buffer.into_iter().flat_map(of_part).collect()
+    }
+
+    /// The word the status line says something is wrong with is marked in the line, and one that is
+    /// still being typed is not.
+    #[rstest]
+    #[case("ls | where sizes == a ", Some("sizes"))]
+    #[case("ls | where size > 1kb", None)]
+    #[case("definitely-missing-cmd a", Some("definitely-missing-cmd"))]
+    #[case("definitely-missing-cmd", None)]
+    fn the_word_at_fault_is_marked(#[case] line: &str, #[case] at_fault: Option<&str>) {
+        let wrong = Style::new().on(nu_ansi_term::Color::Red);
+        let h = shell_with("");
+        let faults = Faults::new(h.engine_state.clone(), h.stack.clone(), h.parse_cache());
+        let h = h.marking(Some((faults, wrong)));
+        let marked: String = std::iter::zip(line.chars(), styles(&h, line, line.len()))
+            .filter_map(|(c, style)| (style == wrong).then_some(c))
+            .collect();
+        assert_eq!(marked, at_fault.unwrap_or_default(), "{line:?}");
     }
 
     fn style(key: &str) -> Style {

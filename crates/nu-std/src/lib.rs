@@ -151,6 +151,11 @@ pub fn load_standard_library(
         ("mod.nu", "std-rfc/pb", include_str!("../std-rfc/pb/mod.nu")),
         (
             "mod.nu",
+            "std-rfc/program-status",
+            include_str!("../std-rfc/program-status/mod.nu"),
+        ),
+        (
+            "mod.nu",
             "std-rfc/url",
             include_str!("../std-rfc/url/mod.nu"),
         ),

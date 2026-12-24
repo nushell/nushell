@@ -139,10 +139,11 @@ impl Command for UCp {
                 example: "cp myfile ....",
                 result: None,
             },
-            Example::plain(
-                "Copy a file only when the destination does not exist yet.",
-                "cp --no-clobber myfile dir_b",
-            ),
+            Example {
+                description: "Copy a file only when the destination does not exist yet.",
+                example: "cp --no-clobber myfile dir_b",
+                result: None,
+            },
         ]
     }
 

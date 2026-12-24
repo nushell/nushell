@@ -47,11 +47,14 @@ impl Command for Break {
                 example: "loop { break }",
                 result: None,
             },
-            Example::with_result(
-                "Collect values until one says to stop.",
-                "mut seen = []; for i in 1..10 { if $i == 3 { break }; $seen ++= [$i] }; $seen",
-                [1, 2],
-            ),
+            Example {
+                description: "Collect values until one says to stop.",
+                example: "mut seen = []; for i in 1..10 { if $i == 3 { break }; $seen ++= [$i] }; $seen",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(1),
+                    Value::test_int(2),
+                ])),
+            },
         ]
     }
 }

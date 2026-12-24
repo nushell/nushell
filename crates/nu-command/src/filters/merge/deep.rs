@@ -28,6 +28,7 @@ The way lists and tables are merged is controlled by the `--strategy` flag:
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("merge deep")
+            .follows(Follows::MergeDeep)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
@@ -142,13 +143,12 @@ The way lists and tables are merged is controlled by the `--strategy` flag:
             Some("append") => MergeStrategy::Deep(ListMerge::Append),
             Some("prepend") => MergeStrategy::Deep(ListMerge::Prepend),
             Some("overwrite") => MergeStrategy::Deep(ListMerge::Overwrite),
-            Some(_) => {
-                return Err(ShellError::IncorrectValue {
-                    msg: "The list merging strategy must be one one of: table, overwrite, append, prepend".to_string(),
-                    val_span: call.get_flag_span(stack, "strategy").unwrap_or(head),
-                    call_span: head,
-                })
-            }
+            Some(_) => return Err(ShellError::IncorrectValue {
+                msg: "The list merging strategy must be one of: table, overwrite, append, prepend"
+                    .to_string(),
+                val_span: call.get_flag_span(stack, "strategy").unwrap_or(head),
+                call_span: head,
+            }),
         };
 
         merge::typecheck(&input, &merge_value, head)?;

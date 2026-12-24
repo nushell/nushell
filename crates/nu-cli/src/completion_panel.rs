@@ -8,7 +8,7 @@ use crate::status_line::StatusStyles;
 use nu_ansi_term::{Color, Style};
 use nu_color_config::{color_record_to_nustyle, lookup_ansi_color_style};
 use nu_protocol::{
-    Config, SuggestionKind, Value,
+    Config, MenuLayout, ParsedMenu, SuggestionKind, Value,
     engine::{EngineState, Stack},
 };
 use reedline::{MenuBuilder, PanelDelegate, PanelMenu, PanelPreview, Suggestion};
@@ -26,29 +26,22 @@ pub(crate) struct NuPanel {
 }
 
 impl NuPanel {
-    /// The panel of a line edited with `engine_state` and `stack`, whose previews say through
+    /// The panel for `menu` of a line edited with `engine_state` and `stack`, whose previews say through
     /// `late` that they are made after it went on without them.
     pub(crate) fn new(
         engine_state: Arc<EngineState>,
         stack: &Stack,
+        menu: &ParsedMenu,
         config: &Config,
         late: Late,
     ) -> Self {
         let dim = StatusStyles::text_style(&engine_state, stack, config);
         let bar = dim.foreground.unwrap_or(StatusStyles::DEFAULT_COLOR);
         let mut selected_style = Style::new().fg(Color::White).on(bar).bold();
-        let configured = config.menus.iter().find(|m| {
-            matches!(
-                m.name.as_str(),
-                Ok("completion_menu" | "ide_completion_menu")
-            )
-        });
-        let numbered = configured
-            .and_then(|m| m.r#type.as_record().ok()?.get("layout")?.as_str().ok())
-            == Some("list");
+        let numbered = matches!(menu.layout(config), Ok(MenuLayout::List));
 
-        let override_style = |key: &str, fallback: Style| match configured.map(|m| &m.style) {
-            Some(Value::Record { val, .. }) => val.get(key).map_or(fallback, style_of),
+        let override_style = |key: &str, fallback: Style| match &menu.style {
+            Value::Record { val, .. } => val.get(key).map_or(fallback, style_of),
             _ => fallback,
         };
         selected_style = override_style("selected_text", selected_style);
@@ -210,7 +203,8 @@ mod tests {
     fn panel() -> NuPanel {
         let late = Late::new(RepaintSignal::default());
         let engine_state = Arc::new(EngineState::new());
-        NuPanel::new(engine_state, &Stack::new(), &Config::default(), late)
+        let config = Config::default();
+        NuPanel::new(engine_state, &Stack::new(), &config.menus[0], &config, late)
     }
 
     #[test]

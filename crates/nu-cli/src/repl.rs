@@ -933,6 +933,18 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     )
     .loading_on_demand(Arc::clone(&on_demand));
     let parse_cache = highlighter.parse_cache();
+    let style_computer = StyleComputer::from_config(engine_state, &stack_arc);
+    let status_line = config.status_line.enable.then(|| {
+        NuStatusLine::new(
+            engine_reference.clone(),
+            Arc::clone(&stack_arc),
+            parse_cache.clone(),
+            config.status_line,
+            StatusStyles::from_config(&config, &style_computer),
+        )
+        .loading_on_demand(Arc::clone(&on_demand))
+    });
+    let faults = status_line.as_ref().and_then(NuStatusLine::faults);
     let wake = line_editor.wake();
     let terminal_taken = TerminalTaken::new(line_editor.terminal_taken_signal());
     // Reedline's own guard spans the entire read and cannot pause for a completer.
@@ -950,7 +962,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         // try to enable bracketed paste
         // It doesn't work on windows system: https://github.com/crossterm-rs/crossterm/issues/737
         .use_bracketed_paste(cfg!(not(target_os = "windows")) && config.bracketed_paste)
-        .with_highlighter(Box::new(highlighter))
+        .with_highlighter(Box::new(highlighter.marking(faults)))
         .with_validator(Box::new(NuValidator {
             engine_state: engine_reference.clone(),
         }))
@@ -1007,8 +1019,6 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
 
     perf!("reedline builder", start_time, use_color);
 
-    let style_computer = StyleComputer::from_config(engine_state, &stack_arc);
-
     start_time = Instant::now();
     // `color_config.selection` defaults to `{ attr: r }`, the reverse video
     // this used to hardcode.
@@ -1021,20 +1031,9 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     // As of Nov 2022, "hints" color_config closures only get `null` passed in.
     // No meaningful span — this is a synthetic null value for style computation.
     let hint_style = style_computer.compute("hints", &Value::nothing(Span::unknown()));
-    let status_styles = StatusStyles::from_config(&config, &style_computer);
-    line_editor = if config.status_line.enable {
-        line_editor.with_status_line(Box::new(
-            NuStatusLine::new(
-                engine_reference.clone(),
-                Arc::clone(&stack_arc),
-                parse_cache,
-                config.status_line,
-                status_styles,
-            )
-            .loading_on_demand(Arc::clone(&on_demand)),
-        ))
-    } else {
-        line_editor.disable_status_line()
+    line_editor = match status_line {
+        Some(status_line) => line_editor.with_status_line(Box::new(status_line)),
+        None => line_editor.disable_status_line(),
     };
     line_editor = if config.use_ansi_coloring.get(engine_state) && config.show_hints {
         let style = hint_style;

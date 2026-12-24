@@ -1,4 +1,9 @@
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    cell::LazyCell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use crate::completions::{Candidates, Context, delegation::Listed, to_reedline_span};
 use nu_protocol::{
@@ -13,6 +18,7 @@ use super::{
     cache::PathEntries,
     completion_options::NuMatcher,
     quote::{Spelling, quote},
+    rank::{FITS, MISFITS},
     usage::Used,
 };
 
@@ -36,32 +42,17 @@ fn program(name: String, span: reedline::Span) -> SemanticSuggestion {
     SemanticSuggestion::new(name, kind, span)
 }
 
-pub(crate) fn scan_path_executables(
-    engine_state: &nu_protocol::engine::EngineState,
-    stack: &nu_protocol::engine::Stack,
-    cache: Option<&super::cache::CacheView>,
-    trace: Option<&super::trace::Trace>,
-) -> Arc<PathEntries> {
+/// The files of the directories of the `PATH`.
+pub(crate) fn executable_files(context: &Context) -> Arc<PathEntries> {
     // A directory that `PATH` names twice, as each shell in a shell may add its own to it, has
     // nothing to add the second time.
     let mut seen = HashSet::new();
-    let path = nu_engine::env::path_str(engine_state, stack, Span::unknown()).unwrap_or_default();
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path)
+    let engine_state = context.working_set.permanent_state;
+    let path = nu_engine::env::path_str(engine_state, &context.stack, Span::unknown());
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path.unwrap_or_default())
         .filter(|dir| seen.insert(dir.clone()))
         .collect();
-    cache.map_or_else(
-        || Arc::new(PathEntries::scan(&dirs)),
-        |c| c.path_entries(&dirs, trace),
-    )
-}
-
-pub(crate) fn executable_files(context: &Context) -> Arc<PathEntries> {
-    scan_path_executables(
-        context.working_set.permanent_state,
-        &context.stack,
-        Some(&context.cache),
-        context.trace.as_ref(),
-    )
+    context.cache.path_entries(&dirs, context.trace.as_ref())
 }
 
 /// The name the program in the file `file` of the `PATH` is run by: Windows runs `cargo.exe`
@@ -74,6 +65,34 @@ pub(crate) fn run_name(file: &str) -> &str {
             .unwrap_or(file)
     } else {
         file
+    }
+}
+
+/// What of the declared externals can be run: a declaration says how a program is called, and not
+/// that it is there.
+pub(crate) struct Installed<'a> {
+    names: HashSet<&'a str>,
+    cwd: Option<PathBuf>,
+}
+
+impl<'a> Installed<'a> {
+    pub(crate) fn of(files: &'a PathEntries, context: &Context) -> Self {
+        let state = context.working_set.permanent_state;
+        Self {
+            names: files.iter().map(|(file, _)| run_name(file)).collect(),
+            cwd: state.cwd(Some(&context.stack)).ok().map(Into::into),
+        }
+    }
+
+    /// Whether the program that `command` is of, itself or as a subcommand, is there: on the
+    /// `PATH`, or where the path that names it says.
+    pub(crate) fn has(&self, command: &str) -> bool {
+        let program = command.split(' ').next().unwrap_or(command);
+        if program.contains(std::path::is_separator) {
+            let in_cwd = |cwd: &PathBuf| cwd.join(program).exists();
+            return self.cwd.as_ref().is_some_and(in_cwd);
+        }
+        self.names.contains(program)
     }
 }
 
@@ -131,7 +150,13 @@ fn visible_internals(
     let working_set = context.working_set;
     let span = to_reedline_span(context.span, context.offset);
     let (mut found, mut renames) = (Vec::new(), Vec::new());
-    let spelling = Spelling::of_typed(&context.prefix_str());
+    let typed = context.prefix_str();
+    let spelling = Spelling::of_typed(&typed);
+    // A command that is typed whole, with a word after it, is the one its subcommand is of, where
+    // the call does not say already whose subcommands are asked for.
+    let command = (typed.split_once(' '))
+        .filter(|(name, _)| parents.is_empty() && working_set.find_decl(name.as_bytes()).is_some())
+        .map(|(name, _)| name);
     let spell = |s: &str| {
         if quoted {
             quote(s, spelling).into_owned()
@@ -143,8 +168,13 @@ fn visible_internals(
     // The traversal goes from the innermost scope out, so the first command of a name is the
     // one the name calls: a later one of the same name is shadowed, and is not offered beside it.
     let mut named = HashSet::new();
+    let files = executable_files(context);
+    let installed = LazyCell::new(|| Installed::of(&files, context));
     working_set.traverse_commands(|name_bytes, declaration_id| {
-        if !named.insert(name_bytes.to_vec()) {
+        let is_of = |command: &str| {
+            (name_bytes.strip_prefix(command.as_bytes())).is_some_and(|rest| rest.starts_with(b" "))
+        };
+        if !named.insert(name_bytes.to_vec()) || !command.is_none_or(is_of) {
             return;
         }
         let command = working_set.get_decl(declaration_id);
@@ -161,9 +191,14 @@ fn visible_internals(
         }
         let name = spell(&raw_name);
         let matched = probe.matches(&name);
-        if let Some(target) = renamed(command) {
+        // A command that another took the name of is only called by its alias.
+        let called = |id: &DeclId| {
+            let name = working_set.get_decl(*id).name();
+            working_set.find_decl(name.as_bytes()) == Some(*id)
+        };
+        if let Some(target) = renamed(command).filter(called) {
             renames.push((name, target, matched));
-        } else if matched {
+        } else if matched && (!command.is_known_external() || installed.has(&raw_name)) {
             found.push((
                 name.clone(),
                 declared(name, working_set, declaration_id, span),
@@ -325,24 +360,39 @@ fn external_commands(
     out
 }
 
-fn taking(
-    piped: &Type,
-    internals: &[(String, SemanticSuggestion)],
-    context: &Context,
-) -> HashSet<String> {
-    if matches!(piped, Type::Any | Type::Nothing) {
-        return HashSet::new();
-    }
-    internals
-        .iter()
-        .filter_map(|(haystack, suggestion)| match suggestion.detail.kind {
-            Some(SuggestionKind::Command(_, Some(decl_id))) => context
-                .working_set
-                .get_signature_shared(decl_id)
-                .input_output_types
-                .iter()
-                .any(|(input, _)| *input != Type::Any && piped.is_subtype_of(input))
-                .then(|| haystack.clone()),
+/// How each of `internals` fits what is piped into the word: one for this very type best, and one
+/// the parser would not let take it worst. A group fits as its commands do, once one is named.
+fn fitting(internals: &[(String, SemanticSuggestion)], context: &Context) -> HashMap<String, i32> {
+    let working_set = context.working_set;
+    let groups: HashSet<&str> = (internals.iter())
+        .filter_map(|(name, _)| Some(name.rsplit_once(' ')?.0))
+        .collect();
+    let fit = |id: DeclId| {
+        let takes = &working_set.get_signature_shared(id).input_output_types;
+        let is_for = |piped: &Type| {
+            !matches!(piped, Type::Any | Type::Nothing)
+                && (takes.iter())
+                    .any(|(input, _)| *input != Type::Any && piped.is_subtype_of(input))
+        };
+        let refuses = |piped: &Type| {
+            !takes.is_empty() && takes.iter().all(|(input, _)| *input == Type::Nothing)
+                || working_set.decl_output_type(id, Some(piped)).is_none()
+        };
+        let decl = working_set.get_decl(id);
+        if context.piped().is_some_and(is_for) {
+            Some(FITS)
+        } else if !decl.is_known_external()
+            && context.after_bar().is_some_and(refuses)
+            && !groups.contains(decl.name())
+        {
+            Some(MISFITS)
+        } else {
+            None
+        }
+    };
+    (internals.iter())
+        .filter_map(|(haystack, item)| match item.detail.kind {
+            Some(SuggestionKind::Command(_, Some(id))) => Some((haystack.clone(), fit(id)?)),
             _ => None,
         })
         .collect()
@@ -381,10 +431,10 @@ pub(crate) fn commands(
 
     let mut candidates = Candidates {
         used: Some(Used::Command),
-        fits: context
-            .piped()
-            .filter(|_| !quoted)
-            .map_or_else(HashSet::new, |piped| taking(piped, &internals, context)),
+        fits: match quoted {
+            true => HashMap::new(),
+            false => fitting(&internals, context),
+        },
         ..Candidates::default()
     };
     for (haystack, suggestion) in internals {
@@ -395,37 +445,36 @@ pub(crate) fn commands(
     }
     if candidates.items.is_empty()
         && !quoted
-        && let Some(split) = run_on(context, scope.externals())
+        && let Some(split) = run_on(context)
     {
         candidates.push_as(context.prefix_str().into_owned(), split);
     }
     candidates
 }
 
-fn run_on(context: &Context, externals: bool) -> Option<SemanticSuggestion> {
+/// The command that the word typed begins with, and then its first argument, where the space
+/// between them was forgotten. A word that names something itself lacks no space, whether or not
+/// it can be run where it is.
+fn run_on(context: &Context) -> Option<SemanticSuggestion> {
     let typed = context.prefix_str();
-    let files = externals.then(|| executable_files(context));
-    let ends: Vec<usize> = typed.char_indices().skip(2).map(|(at, _)| at).collect();
-    let (at, decl_id) = ends.into_iter().rev().find_map(|at| {
-        let name = &typed[..at];
-        match context.working_set.find_decl(name.as_bytes()) {
-            Some(decl_id) => Some((at, Some(decl_id))),
-            None => files
-                .as_ref()
-                .is_some_and(|f| {
-                    f.iter()
-                        .any(|(file, _)| file == name || run_name(file) == name)
-                })
-                .then_some((at, None)),
-        }
-    })?;
-    let (name, rest) = typed.split_at(at);
-    let kind = match decl_id {
+    // The words before the last are written as they are meant.
+    let last = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+    let files = executable_files(context);
+    let named = |name: &str| match context.working_set.find_decl(name.as_bytes()) {
         Some(id) => {
-            SuggestionKind::Command(context.working_set.get_decl(id).command_type(), Some(id))
+            let command_type = context.working_set.get_decl(id).command_type();
+            Some(SuggestionKind::Command(command_type, Some(id)))
         }
-        None => SuggestionKind::Command(CommandType::External, None),
+        None => (files.iter())
+            .any(|(file, _)| file == name || run_name(file) == name)
+            .then_some(SuggestionKind::Command(CommandType::External, None)),
     };
-    let base = context.offer("", kind);
-    super::taking::space_between(&base, name, rest, &typed)
+    if named(&typed).is_some() {
+        return None;
+    }
+    let from = last + typed.get(last..)?.char_indices().nth(2)?.0;
+    let mut ends = typed[from..].char_indices().rev().map(|(at, _)| from + at);
+    let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at])?)))?;
+    let (name, rest) = typed.split_at(at);
+    super::taking::space_between(&context.offer("", kind), name, rest, &typed)
 }

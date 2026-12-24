@@ -14,7 +14,7 @@ pub use completions::{
     ExternalCompleterConfig,
 };
 pub use datetime_format::DatetimeFormatConfig;
-pub use defaults::default_color_config;
+pub use defaults::{default_color_config, default_menus};
 pub use display_errors::DisplayErrors;
 pub use duration_max_unit::DurationMaxUnit;
 pub use filesize::FilesizeConfig;

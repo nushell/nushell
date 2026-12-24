@@ -2,13 +2,14 @@
 //! at the cursor it replaces, whether a space follows it, and the closure a command that takes
 //! only a closure opens.
 
-use super::{Detail, HelpFor, SemanticSuggestion};
+use super::{Detail, SemanticSuggestion};
+use nu_parser::cursor;
 use nu_protocol::{DeclId, SuggestionKind, SyntaxShape, Type, engine::EngineState};
 use reedline::Opening;
 use std::path::is_separator;
 
 const WORD_ENDS: &[char] = &[
-    '|', ';', '(', ')', '{', '}', '[', ']', ',', '\'', '"', '`', '=', ':', '@',
+    '|', ';', '(', ')', '{', '}', '[', ']', ',', '\'', '"', '`', '=', ':', '@', '#',
 ];
 
 /// Whether the cursor that `typed` ends at is in a word: one that has begun before it. A cursor
@@ -37,6 +38,7 @@ pub(crate) fn rest_of_word(after: &str, item: &SemanticSuggestion) -> usize {
             || (path && is_separator(c))
             || (member && matches!(c, '.' | '?' | '!'))
         {
+            let value = value.trim_end_matches(['"', '\'', '`']);
             return if value.ends_with(c) && !c.is_whitespace() {
                 at + c.len_utf8()
             } else {
@@ -47,11 +49,32 @@ pub(crate) fn rest_of_word(after: &str, item: &SemanticSuggestion) -> usize {
     after.len()
 }
 
+/// Take a directory in quotes for its own part of the path alone, where the word goes on past it
+/// in `after`, the text after the `cursor`: the quote that closes the word is then the word's.
+pub(crate) fn keep_what_follows(after: &str, cursor: usize, item: &mut SemanticSuggestion) {
+    let end = cursor + rest_of_word(after, item);
+    let more = after.get(end - cursor..).is_some_and(|rest| {
+        !rest.is_empty() && !rest.starts_with(['"', '\'', '`']) && !rest.starts_with(is_separator)
+    });
+    if matches!(item.detail.kind, Some(SuggestionKind::Directory))
+        && more
+        && end < item.suggestion.span.end
+        && item.suggestion.value.ends_with(['"', '\'', '`'])
+    {
+        item.suggestion.value.pop();
+        item.suggestion.span.end = end;
+    }
+}
+
 /// Whether a value ends an argument, so that a space should follow it once it is taken.
 pub(crate) fn ends_an_argument(value: &str, kind: Option<&SuggestionKind>) -> bool {
     !matches!(kind, Some(SuggestionKind::Directory))
         && !value.ends_with(|c: char| {
-            is_separator(c) || matches!(c, '@' | '=' | ':' | '.' | ',' | '(' | '[' | '{' | '$')
+            is_separator(c)
+                || matches!(
+                    c,
+                    '@' | '#' | '=' | ':' | '.' | ',' | '~' | '(' | '[' | '{' | '$'
+                )
         })
 }
 
@@ -95,6 +118,17 @@ pub(crate) fn has_members(ty: &Type) -> bool {
     }
 }
 
+/// `text` up to its first `<placeholder>`, which the cursor is left at, if it has one that is not
+/// in a string.
+pub(super) fn next_placeholder(text: &str) -> Option<Opening> {
+    let start = (cursor::placeholders(text).map(|found| found.start))
+        .find(|start| cursor::placeholder_at(text, *start).is_some())?;
+    Some(Opening {
+        text: text[..start].to_owned(),
+        cursor: start,
+    })
+}
+
 /// The closure `item` opens once taken, when it is a command that takes only a closure (`each`)
 /// or a flag that takes one. `follows` is the text after what `item` replaces.
 pub(crate) fn closure_opening(
@@ -123,9 +157,7 @@ pub(crate) fn closure_opening(
             }
         }
         Some(SuggestionKind::Flag) => {
-            let HelpFor::Decl(decl_id) = item.detail.help_at.as_ref()?.command else {
-                return None;
-            };
+            let decl_id = item.detail.help_at.as_ref()?.command;
             known(decl_id).then_some(())?;
             let sig = engine_state.get_decl(decl_id).signature();
             let name = item.suggestion.value.trim_start_matches('-');

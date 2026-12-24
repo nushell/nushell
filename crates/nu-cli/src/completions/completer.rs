@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{
     completions::{
-        ArgValueCompletion, CommandScope, CompletionOptions, HelpAt, HelpFor, Kinds,
-        SemanticSuggestion, Slot, Source, System, ask, ask_as,
+        ArgValueCompletion, CommandScope, CompletionOptions, HelpAt, Kinds, SemanticSuggestion,
+        Slot, Source, System, ask, ask_as,
         base::to_reedline_span,
         cache::{CacheEnv, CacheView, CompletionCache},
         command_completions::{self, executable_files, run_name},
@@ -23,7 +23,7 @@ use crate::{
 use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use nu_completion::RequestKind;
+use nu_completion::{RequestKind, script::Dialect};
 use nu_parser::{
     cursor::{self as syntax, CursorSite, Frame, SpecPart, Wants},
     flow::{self as piped, Flow, Nest},
@@ -470,6 +470,8 @@ pub(crate) struct Operand {
     /// The path to the column in its rows.
     pub members: Vec<PathMember>,
     pub comparison: Comparison,
+    /// The words that the command whose rows they are says the column holds.
+    pub words: Vec<String>,
 }
 
 impl Operand {
@@ -496,6 +498,7 @@ impl Operand {
             head,
             members,
             comparison,
+            words: Vec::new(),
         })
     }
 }
@@ -557,7 +560,7 @@ fn enclosing_argument(site: &CompletionSite) -> Option<Arc<HelpAt>> {
                     && e.span.touches(site.cursor))
         })?;
         Some(Arc::new(HelpAt {
-            command: HelpFor::Decl(call.decl_id),
+            command: call.decl_id,
             slot: Slot::Positional(call.positionals_before(argument)),
         }))
     })
@@ -649,15 +652,24 @@ impl CompletionQuery {
             let replaced = self.typed.get(start..cursor);
             if let Some(end) = self.placeholder {
                 item.suggestion.span.end = end;
-                item.suggestion.append_whitespace = false;
+                // What is finished goes on to the next placeholder, if there is one.
+                if std::mem::take(&mut item.suggestion.append_whitespace)
+                    && let Some(next) = taking::next_placeholder(&self.after)
+                {
+                    item.suggestion.span.end += next.cursor;
+                    item.suggestion.opening = Some(next);
+                }
             } else if replaced.is_some_and(|word| word.starts_with(['"', '\'', '`'])) {
                 item.suggestion.span.end = self.quoted_end(start);
+                taking::keep_what_follows(&self.after, cursor, item);
             } else if in_a_word && replaced.is_some() {
                 item.suggestion.span.end += taking::rest_of_word(&self.after, item);
             }
-            // The space that would follow the value is already there.
-            let follows = self.after.get(item.suggestion.span.end - cursor..);
-            if follows.is_some_and(|follows| follows.starts_with(char::is_whitespace)) {
+            // The space that would follow the value is already there, or none belongs there.
+            let from = self.placeholder.unwrap_or(cursor);
+            let follows = self.after.get(item.suggestion.span.end - from..);
+            let closes = |c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'');
+            if follows.is_some_and(|follows| follows.starts_with(closes)) {
                 item.suggestion.append_whitespace = false;
             }
         }
@@ -688,7 +700,8 @@ impl CompletionQuery {
                 .checked_sub(cursor)
                 .and_then(|p| self.after.get(p..))
             {
-                item.suggestion.opening = taking::closure_opening(item, engine_state, follows);
+                let opening = taking::closure_opening(item, engine_state, follows);
+                item.suggestion.opening = opening.or(item.suggestion.opening.take());
             }
         }
     }
@@ -936,6 +949,9 @@ pub(crate) struct CompletionSite<'a> {
     pub contexts: Vec<Level<'a>>,
     pub nests: Vec<Nest<'a>>,
     pub piped: Option<Type>,
+    /// Whether `piped` comes over a bar right before the word's command, and not into the block
+    /// that its pipeline begins.
+    pub after_bar: bool,
     pub prior: Option<Span>,
     pub feed: Option<Span>,
     pub rows: Option<Type>,
@@ -955,6 +971,7 @@ impl<'a> CompletionSite<'a> {
             contexts: Vec::new(),
             nests: Vec::new(),
             piped: None,
+            after_bar: false,
             prior: None,
             feed: None,
             rows: None,
@@ -1118,6 +1135,11 @@ impl<'a> Context<'a> {
     /// The type piped into the word's call.
     pub(crate) fn piped(&self) -> Option<&'a Type> {
         self.site?.piped.as_ref()
+    }
+    /// What is piped into the word's command where a bar is before it.
+    pub(crate) fn after_bar(&self) -> Option<&'a Type> {
+        self.piped()
+            .filter(|_| self.site.is_some_and(|site| site.after_bar))
     }
     /// The statements before the word's pipeline that its values depend on.
     pub(crate) fn prelude(&self) -> &'a [Span] {
@@ -1334,7 +1356,10 @@ impl<'engine> CompletionEngine<'engine> {
         from: usize,
     ) -> Vec<SemanticSuggestion> {
         let mut ws = StateWorkingSet::for_editing(self.engine_state);
-        let force_prog = !line.starts_with(['^', '%'])
+        let in_nushell = (self.delegation.as_deref())
+            .is_some_and(|delegation| delegation.reader == Dialect::Nushell);
+        let force_prog = !in_nushell
+            && !line.starts_with(['^', '%'])
             && (self.is_remote()
                 || line
                     .split_once(char::is_whitespace)
@@ -1711,7 +1736,13 @@ impl<'engine> CompletionEngine<'engine> {
                     ..context
                 },
             ),
-            SiteKind::Operand(operand) => ask([Source::Operand(operand)], &context),
+            SiteKind::Operand(operand) => ask(
+                [Source::Operand(operand)],
+                &Context {
+                    rows: site.rows.as_ref(),
+                    ..context
+                },
+            ),
             SiteKind::CellPath { path } => {
                 let src = Source::CellPath {
                     path,
@@ -1769,9 +1800,7 @@ impl<'engine> CompletionEngine<'engine> {
                     Some(SuggestionKind::Command(CommandType::External, None)) => run_name(v),
                     _ => v,
                 };
-                v != prog
-                    && !v.contains(' ')
-                    && super::rank::slips(prog, name) <= super::rank::slips_allowed(prog)
+                v != prog && !v.contains(' ') && super::rank::misspells(prog, name).is_some()
             })?;
         meant.suggestion.append_whitespace = false;
         meant.detail.source = Some(Cow::Borrowed("the command meant"));
@@ -1874,11 +1903,13 @@ impl<'engine> CompletionEngine<'engine> {
             // A line that was handed back to itself has found them already.
             merge_new(&mut found, subcommands, context);
         }
-        let help = HelpAt {
-            command: HelpFor::External(clean_prog),
-            slot: Slot::FlagName,
-        };
-        attach_help_at(&mut found, Arc::new(help), true);
+        if let Some(command) = ws.find_decl(clean_prog.as_bytes()) {
+            let help = HelpAt {
+                command,
+                slot: Slot::FlagName,
+            };
+            attach_help_at(&mut found, Arc::new(help), true);
+        }
         found
     }
 
@@ -1900,10 +1931,11 @@ impl<'engine> CompletionEngine<'engine> {
         if matches!(slot, Slot::Positional(_))
             && let Some(operand) = &site.condition_operand
         {
-            return match site.prior.is_some() || site.rows.is_some() {
-                true => ask([Source::Operand(operand)], context),
-                false => Vec::new(),
+            let context = &Context {
+                rows: site.rows.as_ref(),
+                ..*context
             };
+            return ask([Source::Operand(operand)], context);
         }
 
         let awaits_col = Self::awaits_column(site, context);
@@ -2024,7 +2056,7 @@ impl<'engine> CompletionEngine<'engine> {
         leave_out_what_is_written(&mut found, site, call, &sig, ws, offset);
         link_subcommands(&mut found, subcommands, decl.name(), context);
         let help = HelpAt {
-            command: HelpFor::Decl(call.decl_id),
+            command: call.decl_id,
             slot: slot.map_flag(|flag| flag.name().to_owned()),
         };
         attach_help_at(&mut found, Arc::new(help), false);
@@ -2072,6 +2104,7 @@ impl<'engine> CompletionEngine<'engine> {
                     .and_then(|n| n.input.clone())
                     .or_else(|| piped::block_input(ws, &site.nests))
             });
+        site.after_bar = own.is_some_and(|idx| site.nests[idx].input.is_some());
         site.prior = own.and_then(|idx| site.nests[idx].prior.or(site.nests[idx].feed));
         site.feed = own.and_then(|idx| site.nests[idx].feed);
 
@@ -2080,6 +2113,13 @@ impl<'engine> CompletionEngine<'engine> {
         if site.condition_operand.is_some() || site.rows.is_some() || head_src.is_some() {
             site.prior = head_src.as_ref().map(|s| s.span);
             site.feed = head_src.and_then(|s| s.feed);
+        }
+        if let Some(prior) = site.prior
+            && let (Some(operand), _) | (None, SiteKind::Operand(operand)) =
+                (&mut site.condition_operand, &mut site.kind)
+            && let [PathMember::String { val: column, .. }] = operand.members.as_slice()
+        {
+            operand.words = piped::words_of_column(ws, block, prior, column).unwrap_or_default();
         }
 
         site.prelude = prelude_of(&cursor.frames, ws);
@@ -2096,13 +2136,15 @@ impl<'engine> CompletionEngine<'engine> {
                 .and_then(|f| descent_expression(f.element, ws, at))
                 .and_then(nested_block)
                 .map(|id| ws.get_block(id).as_ref());
-            site.piped = after_pipe(
+            let over_bar = after_pipe(
                 fresh.unwrap_or(block),
                 ws,
                 at,
                 &flow.within_nests(&site.nests),
-            )
-            .or_else(|| fresh.and_then(|_| piped::block_input(ws, &site.nests)));
+            );
+            site.after_bar = over_bar.is_some();
+            site.piped =
+                over_bar.or_else(|| fresh.and_then(|_| piped::block_input(ws, &site.nests)));
         }
         Self::finalize_site(site, context, contents)
     }
@@ -2185,7 +2227,6 @@ impl<'engine> CompletionEngine<'engine> {
             | Wants::Path
             | Wants::RecordKey { .. }
             | Wants::RecordValue { .. }
-            | Wants::TypeName
             | Wants::Literal
             | Wants::RowCondition { .. } => match argument_at(frames, at) {
                 Some((kind, argument)) => {

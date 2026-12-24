@@ -17,7 +17,7 @@ use crate::completions::{
     quote::Quote,
     tables::{self, Refresh},
 };
-use nu_completion::{FileReads, Stop};
+use nu_completion::{FileReads, Stop, script::Dialect};
 use nu_engine::eval_block_with_early_return;
 use nu_protocol::{
     PipelineData, RefreshPolicy, ShellError, Span, Value,
@@ -48,18 +48,22 @@ impl Sources {
 }
 
 /// The state a delegated line is completed under, carried by its [`Context`].
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Delegation {
     pub(crate) depth: usize,
     pub(crate) sources: Sources,
     pub(crate) literal: bool,
+    /// Who runs the line. A shell runs the program that has the name of a command of Nushell.
+    pub(crate) reader: Dialect,
 }
 
 impl Delegation {
-    fn step(ctx: &Context, sources: Sources, literal: bool, warn_on_limit: bool) -> Option<Self> {
-        let enclosing = ctx.delegation.as_deref().cloned().unwrap_or_default();
-        if enclosing.depth >= MAX_DEPTH {
-            if warn_on_limit {
+    fn step(ctx: &Context, sources: Sources, literal: bool, reader: Dialect) -> Option<Self> {
+        let (depth, sources) = (ctx.delegation.as_deref()).map_or((0, sources.clone()), |around| {
+            (around.depth, sources.or(&around.sources))
+        });
+        if depth >= MAX_DEPTH {
+            if !literal {
                 report(format!(
                     "completion delegates more than {MAX_DEPTH} levels deep; giving up"
                 ));
@@ -67,9 +71,10 @@ impl Delegation {
             return None;
         }
         Some(Self {
-            depth: enclosing.depth + 1,
-            sources: sources.or(&enclosing.sources),
+            depth: depth + 1,
+            sources,
             literal,
+            reader,
         })
     }
 
@@ -190,14 +195,15 @@ fn listing(
     }
 }
 
-/// Complete `ctx.buffer[from..]` as a command line of its own, under `sources`.
+/// Complete `ctx.buffer[from..]` as a command line of its own that `reader` runs, under `sources`.
 pub(crate) fn complete(
     ctx: &Context,
     from: usize,
+    reader: Dialect,
     sources: Sources,
 ) -> Option<Vec<SemanticSuggestion>> {
     let line = ctx.buffer.get(from..)?;
-    let delegation = Delegation::step(ctx, sources, false, true)?;
+    let delegation = Delegation::step(ctx, sources, false, reader)?;
     let typed_end = ctx.offset + ctx.buffer.len();
     let untyped = (ctx.span.end > typed_end)
         .then(|| {
@@ -230,7 +236,7 @@ pub(crate) fn complete_path(
     sources: Sources,
 ) -> Option<Vec<SemanticSuggestion>> {
     ctx.buffer.get(from..)?;
-    let delegation = Delegation::step(ctx, sources, true, false)?;
+    let delegation = Delegation::step(ctx, sources, true, Dialect::Shell)?;
     let word = Span::new(ctx.offset + from, ctx.span.end.max(ctx.offset + from));
     let engine = CompletionEngine::delegated(ctx, delegation);
     let word_ctx = Context {

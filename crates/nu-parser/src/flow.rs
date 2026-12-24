@@ -88,6 +88,42 @@ pub fn is_binding(working_set: &StateWorkingSet, call: &Call) -> bool {
     is_builtin_of(working_set, call, &["let", "const"])
 }
 
+/// The words that a command run in `source` says the column `column` of its rows holds, the body
+/// of a custom command being read as its call is, up to [`BODIES`] deep.
+pub fn words_of_column(
+    working_set: &StateWorkingSet,
+    block: &Block,
+    source: Span,
+    column: &str,
+) -> Option<Vec<String>> {
+    fn search(
+        ws: &StateWorkingSet,
+        block: &Block,
+        source: Option<Span>,
+        column: &str,
+        depth: usize,
+    ) -> Option<Vec<String>> {
+        block.find_map(ws, &|expr| {
+            let Expr::Call(call) = &expr.expr else {
+                return ControlFlow::Continue(());
+            };
+            if source.is_some_and(|source| !source.contains_span(expr.span)) {
+                return ControlFlow::Continue(());
+            }
+            let words = match ws.get_decl(call.decl_id).block_id() {
+                Some(id) if depth > 0 => search(ws, ws.get_block(id), None, column, depth - 1),
+                _ => (ws.get_decl_signature_shared(call.decl_id).columns.iter())
+                    .find(|declared| declared.name == column && !declared.values.is_empty())
+                    .map(|declared| declared.values.clone()),
+            };
+            words.map_or(ControlFlow::Continue(()), |words| {
+                ControlFlow::Break(Some(words))
+            })
+        })
+    }
+    search(working_set, block, Some(source), column, BODIES)
+}
+
 fn is_per_row(ws: &StateWorkingSet, call: &Call) -> bool {
     ws.get_decl_signature_shared(call.decl_id).hands_rows
 }
@@ -398,16 +434,17 @@ impl<'a> Flow<'a> {
                 .body(self.working_set.get_block(*id), input, depth)
                 .unwrap_or_else(declared),
             Expr::FullCellPath(p) if is_unknown(&element.ty) => self
-                .variable(&p.head, &p.tail, collected, input, depth)
+                .path(&p.head, &p.tail, collected, input, depth)
                 .unwrap_or_else(declared),
             Expr::Var(_) if is_unknown(&element.ty) => self
-                .variable(element, &[], collected, input, depth)
+                .path(element, &[], collected, input, depth)
                 .unwrap_or_else(declared),
             _ => declared(),
         }
     }
 
-    fn variable(
+    /// What is at `tail` of `head`, a variable or what is run in parentheses.
+    fn path(
         &self,
         head: &Expression,
         tail: &[PathMember],
@@ -415,8 +452,9 @@ impl<'a> Flow<'a> {
         input: Option<&Type>,
         depth: usize,
     ) -> Option<Type> {
+        let at_tail = |ty: Type| ty.follow_cell_path(tail).map(|t| t.into_owned());
         let Expr::Var(var_id) = head.expr else {
-            return None;
+            return at_tail(self.within(head, input, collected, depth));
         };
         let standing = collected
             .filter(|(id, _)| *id == var_id)
@@ -429,7 +467,7 @@ impl<'a> Flow<'a> {
             .map(|(_, ty)| ty);
         let held = || self.held(var_id, depth);
         match standing.or(named).cloned().or_else(held) {
-            Some(ty) => ty.follow_cell_path(tail).map(|t| t.into_owned()),
+            Some(ty) => at_tail(ty),
             None => (self.vars?)(head, tail),
         }
     }
@@ -443,12 +481,20 @@ impl<'a> Flow<'a> {
         if let CommandType::Builtin | CommandType::Keyword = cmd.command_type() {
             match switched_columns(&sig, call) {
                 None => return declared,
-                Some(columns) if !columns.is_empty() => return Type::Table(columns.into()),
+                Some(columns) if !columns.is_empty() => {
+                    return match declared {
+                        Type::Record(_) => Type::Record(columns.into()),
+                        _ => Type::Table(columns.into()),
+                    };
+                }
                 Some(_) => {}
             }
             let declared = declared_output(&sig, input).unwrap_or(declared);
             return input
-                .and_then(|inp| follows(sig.follows, call, inp, &declared))
+                .and_then(|inp| {
+                    let of = |arg: &Expression| self.within(arg, None, None, depth);
+                    follows(sig.follows, call, inp, &declared, of)
+                })
                 .unwrap_or(declared);
         }
         match cmd.block_id() {
@@ -557,8 +603,14 @@ fn declared_output(sig: &Signature, input: Option<&Type>) -> Option<Type> {
 }
 
 /// What `rule` makes of `input` for `call`. `declared` is what `input_output_types` gives for it.
-/// `None` where the input or the arguments don't tell.
-fn follows(rule: Follows, call: &Call, input: &Type, declared: &Type) -> Option<Type> {
+/// `of` gives the type of an argument. `None` where the input or the arguments don't tell.
+fn follows(
+    rule: Follows,
+    call: &Call,
+    input: &Type,
+    declared: &Type,
+    of: impl Fn(&Expression) -> Type,
+) -> Option<Type> {
     let args: Vec<&Expression> = call
         .arguments
         .iter()
@@ -629,6 +681,16 @@ fn follows(rule: Follows, call: &Call, input: &Type, declared: &Type) -> Option<
         Follows::Enumerate => Some(Type::Table(
             [("index", Type::Int), ("item", row_of(input))].into(),
         )),
+        Follows::Merge | Follows::MergeDeep
+            if is_unknown(input) || given("prefix") || given("suffix") =>
+        {
+            None
+        }
+        Follows::Merge if given("anti") => Some(input.clone()),
+        Follows::Merge | Follows::MergeDeep => {
+            let given = Some(of(args.first()?)).filter(|given| !is_unknown(given))?;
+            merged(input, &given, rule == Follows::MergeDeep)
+        }
         Follows::Select | Follows::Reject => {
             with_columns(input, &columns()?, rule == Follows::Select)
         }
@@ -646,6 +708,25 @@ fn reshaped(ty: &Type, columns: Vec<(String, Type)>) -> Option<Type> {
         Type::Record(_) => Some(Type::Record(columns.into())),
         _ => None,
     }
+}
+
+/// The columns of `ty` and of `given`, whose type a column in both has, but for a record that is
+/// merged in its turn where the merge is `deep`. What that makes of a list is not followed.
+fn merged(ty: &Type, given: &Type, deep: bool) -> Option<Type> {
+    let mut columns = ty.own_columns();
+    for (name, new) in given.own_columns() {
+        match columns.iter_mut().find(|(known, _)| *known == name) {
+            None => columns.push((name, new)),
+            Some((_, old)) => {
+                *old = match (&*old, &new) {
+                    (Type::Record(_), Type::Record(_)) if deep => merged(old, &new, deep)?,
+                    (_, Type::List(_) | Type::Table(_)) if deep => Type::Any,
+                    _ => new,
+                }
+            }
+        }
+    }
+    reshaped(ty, columns)
 }
 
 fn with_columns(ty: &Type, names: &[String], keep: bool) -> Option<Type> {

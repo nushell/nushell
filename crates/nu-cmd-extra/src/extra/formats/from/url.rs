@@ -41,11 +41,14 @@ impl Command for FromUrl {
                     "fat" =>    Value::test_string("butter"),
                 })),
             },
-            Example::with_result(
-                "Decode plus signs as spaces and percent-escaped bytes as UTF-8 text",
-                "'name=John+Doe&city=New%20York' | from url",
-                test_record! { "name" => "John Doe", "city" => "New York" },
-            ),
+            Example {
+                description: "Decode plus signs as spaces and percent-escaped bytes as UTF-8 text",
+                example: "'name=John+Doe&city=New%20York' | from url",
+                result: Some(Value::test_record(record! {
+                    "name" => Value::test_string("John Doe"),
+                    "city" => Value::test_string("New York"),
+                })),
+            },
         ]
     }
 }

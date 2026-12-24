@@ -188,11 +188,11 @@ pub(crate) struct Route<'w> {
     pub(crate) ancestors: Given,
     pub(crate) route_words: Vec<usize>,
     pub(crate) leading: Vec<(CallView, Scan, Range<usize>)>,
-    /// Whether a word stands where a subcommand goes that names none, which may be an alias
+    /// The word that stands where a subcommand goes and names none, where it may be an alias
     /// `@expand` would read: only a run of its provider can tell what the call is.
-    pub(crate) unexpanded: bool,
-    /// Whether the command reached has subcommands.
-    pub(crate) subcommands: bool,
+    pub(crate) unexpanded: Option<usize>,
+    /// What the subcommands of the command reached go by.
+    pub(crate) subcommands: Vec<String>,
 }
 
 /// A subcommand that may come next.
@@ -262,8 +262,7 @@ fn family_repeat_until(catalog: &dyn Catalog, family: &[Arc<ExternDecl>]) -> Opt
             if found.is_none()
                 && let SplicedKind::Hole(h) = &e.kind
                 && h.rest
-                && let Some(c) = command_delegation(catalog, &h.shape)
-                    .filter(|c| c.repeat && !c.until.is_empty())
+                && let Some(c) = command_delegation(catalog, &h.shape).filter(|c| c.is_several())
             {
                 found = Some(c.until);
             }
@@ -297,7 +296,6 @@ pub(crate) fn route<'w>(
     spreads: &[bool],
     base: usize,
     hole: usize,
-    expand: bool,
 ) -> Routed<'w> {
     let catalog = reader.catalog;
     let Some(head) = words[base] else {
@@ -383,8 +381,7 @@ pub(crate) fn route<'w>(
         ancestor_scans.extend(readings.get(furthest).map(|r| (&r.view, &r.scan)));
         let parent_depth = route_key.len();
 
-        if expand
-            && !node_claims_hole
+        if !node_claims_hole
             && let Some(provider) = node.expand
             && max_reach < hole
             && let Some(word) = words[max_reach].filter(|w| node.match_child(w).is_none())
@@ -440,7 +437,7 @@ pub(crate) fn route<'w>(
                 description: child.description(),
                 aliases: child.aliases.clone(),
             }));
-            if expand && let Some(provider) = node.expand {
+            if let Some(provider) = node.expand {
                 for (word, description) in catalog.expand_names(provider) {
                     if !selectors.iter().any(|s| s.word == word) {
                         selectors.push(Selector {
@@ -455,10 +452,10 @@ pub(crate) fn route<'w>(
 
         let mut keyed = Vec::new();
         node.collect_keyed_sections(&route_key, &mut keyed);
-        let unexpanded = node.expand.is_some()
-            && !node_claims_hole
-            && max_reach < hole
-            && words[max_reach].is_some_and(|w| node.match_child(w).is_none());
+        let names_none = |&at: &usize| words[at].is_some_and(|w| node.match_child(w).is_none());
+        let unexpanded = (node.expand.is_some() && !node_claims_hole && max_reach < hole)
+            .then_some(max_reach)
+            .filter(names_none);
         return Routed::Call(Route {
             route_key,
             node_claims_hole,
@@ -470,7 +467,10 @@ pub(crate) fn route<'w>(
             route_words,
             leading,
             unexpanded,
-            subcommands: !node.children.is_empty(),
+            subcommands: (node.children.values())
+                .flat_map(|child| std::iter::once(&child.word).chain(&child.aliases))
+                .cloned()
+                .collect(),
         });
     }
 }
@@ -620,7 +620,6 @@ pub(crate) fn resolve_route<'a, R>(
     hole: usize,
     cwd: Option<&'a str>,
     depth: usize,
-    expand: bool,
     f: &mut impl for<'w> FnMut(&[Atom<'w>], &[Option<&'w str>], Route<'w>, usize, usize) -> R,
 ) -> Option<R> {
     if depth >= MAX_DEPTH || hole <= base || hole >= atoms.len() {
@@ -628,7 +627,7 @@ pub(crate) fn resolve_route<'a, R>(
     }
     let words: Vec<Option<&str>> = atoms.iter().map(|a| a.text).collect();
     let spreads: Vec<bool> = atoms.iter().map(|a| a.spread).collect();
-    match route(reader, atoms, &words, &spreads, base, hole, expand) {
+    match route(reader, atoms, &words, &spreads, base, hole) {
         Routed::Unknown => None,
         // The command line the hole is in is the one after the last end before it: a call of
         // its own, no deeper than the one it is a command line of.
@@ -639,7 +638,7 @@ pub(crate) fn resolve_route<'a, R>(
                 .cloned()
                 .collect();
             let hole = hole - (end + 1) + (head - base);
-            resolve_route(reader, &again, 0, hole, cwd, depth, expand, f)
+            resolve_route(reader, &again, 0, hole, cwd, depth, f)
         }
         Routed::Expanded { at, expansion } => {
             let alias = &atoms[at];
@@ -664,7 +663,6 @@ pub(crate) fn resolve_route<'a, R>(
                 hole + expansion.len() - 1,
                 cwd,
                 depth + 1,
-                expand,
                 f,
             )
         }
