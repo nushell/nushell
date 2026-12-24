@@ -843,7 +843,7 @@ pub(crate) fn suggestions_from_answer(
                     }
                     if offer.pre_filtered {
                         pre_filtered.push(item);
-                    } else if raw_typed.is_empty() && sec.owner.part == Part::Terminator {
+                    } else if raw_typed.is_empty() && !offer.value.contains(char::is_alphanumeric) {
                         operators.push(item);
                     } else {
                         let typed = if offer.raw_custom {

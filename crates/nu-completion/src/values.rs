@@ -23,7 +23,7 @@ use crate::{
 };
 use nu_protocol::{
     BuiltinTable, DeclId, ExternDecl, FixedColumn, Hole as ProtoHole, RuleKind, SyntaxShape,
-    TableRef, Value,
+    TableRef,
 };
 use std::{cell::OnceCell, cmp::Ordering, collections::BTreeSet, ops::Range, sync::Arc};
 

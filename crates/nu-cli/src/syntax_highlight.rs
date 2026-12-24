@@ -1264,7 +1264,7 @@ mod tests {
     /// The word the status line says something is wrong with is marked in the line, and one that is
     /// still being typed is not.
     #[rstest]
-    #[case("ls | where nmae == a ", Some("nmae"))]
+    #[case("ls | where sizes == a ", Some("sizes"))]
     #[case("ls | where size > 1kb", None)]
     #[case("definitely-missing-cmd a", Some("definitely-missing-cmd"))]
     #[case("definitely-missing-cmd", None)]
