@@ -6633,34 +6633,6 @@ fn deeply_nested_input_returns_parse_error_instead_of_overflowing() {
                     Ok(nu_protocol::PipelineData::empty())
                 }
             }
-            #[derive(Clone)]
-            struct TryMocked;
-            impl Command for TryMocked {
-                fn name(&self) -> &str {
-                    "try"
-                }
-                fn description(&self) -> &str {
-                    ""
-                }
-                fn signature(&self) -> Signature {
-                    Signature::build("try")
-                        .required("try_block", SyntaxShape::Block, "")
-                        .optional(
-                            "catch",
-                            SyntaxShape::Keyword(b"catch".to_vec(), Box::new(SyntaxShape::Any)),
-                            "",
-                        )
-                }
-                fn run(
-                    &self,
-                    _: &EngineState,
-                    _: &mut Stack,
-                    _: &nu_protocol::engine::Call,
-                    _: nu_protocol::PipelineData,
-                ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
-                    Ok(nu_protocol::PipelineData::empty())
-                }
-            }
             setup.add_decl(Box::new(ModuleMocked));
             setup.add_decl(Box::new(TryMocked));
             let _ = engine_state.merge_delta(setup.render());

@@ -5085,6 +5085,7 @@ dependencies = [
  "nu-test-support",
  "nu-utils",
  "rstest",
+ "stacker",
 ]
 
 [[package]]
@@ -5801,6 +5802,7 @@ dependencies = [
  "nu-parser",
  "nu-protocol",
  "nu-utils",
+ "stacker",
  "unicode-width 0.2.2",
 ]
 
