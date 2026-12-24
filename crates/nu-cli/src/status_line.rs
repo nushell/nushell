@@ -525,6 +525,10 @@ impl NuStatusLine {
     /// What may come next in the call of an external, by the readings of its declarations that
     /// the words typed so far leave.
     fn extern_signature(&self, help: &CallHelp, place: &Place, columns: u16) -> Segments {
+        // After a word that the command has no place for, neither is known to have the next.
+        if help.stray.as_ref().is_some_and(|stray| !stray.option) {
+            return vec![];
+        }
         let route = help.route.join(" ");
         let has_flags = (help.route.first()).is_some_and(|head| {
             let family = HighlightCatalog(place.working_set).family(head);

@@ -316,13 +316,15 @@ fn flags_are_offered_when_they_can_be_taken() {
 #[test]
 fn an_expression_is_completed_term_by_term() {
     const TERMS: [&str; 6] = ["-delete", "-exec", "-name", "-newer", "-print", "-type"];
-    let shell = shell(FIND).with_programs(&["alpha-bin"]);
+    let shell = shell(FIND).with_programs(&["alpha-bin", "zed-tool"]);
     shell.at("find . '(' -name x -o -⌶").offers(&TERMS);
 
     shell
         .at("find . -name x -exec ⌶")
-        .includes(&[&program("alpha-bin"), "zed-tool"]);
-    shell.at("find . -name x -exec zed⌶").offers(&["zed-tool"]);
+        .includes(&[&program("alpha-bin"), &program("zed-tool")]);
+    shell
+        .at("find . -name x -exec zed⌶")
+        .offers(&[&program("zed-tool")]);
     shell.at("find . -exec rm ⌶").lists(&["'{}'"]);
     shell.at("find . -exec rm '{}' ⌶").ranks(&["';'", "+"]);
     for given in ["{}", "$f"] {

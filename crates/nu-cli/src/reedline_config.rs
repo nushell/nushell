@@ -10,7 +10,7 @@ use nu_color_config::{color_record_to_nustyle, lookup_ansi_color_style};
 use nu_protocol::{
     Config, EditBindings, EditModeName, KeyCodeSpec, KeyModifier, MenuInputMode, MenuLayout,
     MenuOutputMode, ParsedKeybinding, ParsedMenu, Record, ShellError, Span, Type,
-    VALID_KEYBINDING_MODES, Value,
+    VALID_KEYBINDING_MODES, Value, default_menus,
     engine::{Closure, EngineState, Stack},
     extract_value,
 };
@@ -100,36 +100,21 @@ fn engine_menu<M: MenuBuilder + 'static>(menu: M, engine_state: &Arc<EngineState
     ))
 }
 
-/// True when `menu_type` is `Config::default()`'s untouched `completion_menu` layout record, so
-/// the default `completion_menu` upgrades seamlessly to [`PanelMenu`] while honoring any custom
-/// `columnar` configuration the user explicitly wrote.
-fn is_stock_completion_menu_type(menu_type: &Value) -> bool {
-    let Value::Record { val, .. } = menu_type else {
-        return false;
-    };
-    val.len() == 5
-        && val.get("layout").and_then(|v| v.as_str().ok()) == Some("columnar")
-        && val.get("columns").and_then(|v| v.as_int().ok()) == Some(4)
-        && val.get("col_width").and_then(|v| v.as_int().ok()) == Some(20)
-        && val.get("col_padding").and_then(|v| v.as_int().ok()) == Some(2)
-        && val.get("tab_traversal").and_then(|v| v.as_str().ok()) == Some("horizontal")
-}
-
-/// Whether `menu` is shown as a [`PanelMenu`]: the completion menu and its refreshing twin, unless
-/// their layout says otherwise.
+/// Whether `menu` is shown as a [`PanelMenu`]: a completion menu or its refreshing twin that is
+/// laid out as it is by default or as a list. Another layout is one that was asked for.
 fn is_panel(menu: &ParsedMenu, config: &Config) -> Result<bool, ShellError> {
     let name = menu.name.to_expanded_string("", config);
-    let layout = menu.layout(config)?;
-    Ok(menu.source.is_none()
-        && refreshed_menu(&name).unwrap_or(&name) == "completion_menu"
-        && match layout {
-            MenuLayout::Columnar => is_stock_completion_menu_type(&menu.r#type),
-            MenuLayout::List => true,
-            MenuLayout::Ide | MenuLayout::Description => false,
-        })
+    let name = refreshed_menu(&name).unwrap_or(&name);
+    if menu.source.is_some() || !matches!(name, "completion_menu" | "ide_completion_menu") {
+        return Ok(false);
+    }
+    let stock = |stock: &ParsedMenu| {
+        stock.name.as_str().is_ok_and(|of| of == name) && stock.r#type == menu.r#type
+    };
+    Ok(menu.layout(config)? == MenuLayout::List || default_menus().iter().any(stock))
 }
 
-/// True when `config`'s `completion_menu` resolves to [`PanelMenu`] (so dimmed `blocked_by`
+/// True when a completion menu of `config` resolves to [`PanelMenu`] (so dimmed `blocked_by`
 /// suggestions can be displayed without being selectable).
 pub(crate) fn uses_completion_panel(config: &Config) -> bool {
     config
@@ -196,9 +181,10 @@ fn add_panel_menu(
 ) -> Result<Reedline, ShellError> {
     let name = menu.name.to_expanded_string("", config);
     let late = Late::new(line_editor.repaint_signal());
-    let delegate = NuPanel::new(Arc::clone(&engine_state), stack, config, late.clone());
+    let delegate = NuPanel::new(Arc::clone(&engine_state), stack, menu, config, late.clone());
     let mut panel_menu = delegate
         .configure_menu(PanelMenu::default().with_name(&name))
+        .with_word_chars(COMPLETION_WORD_CHARS)
         .with_delegate(Box::new(delegate));
 
     if let Value::Record { val, .. } = &menu.r#type
@@ -2014,6 +2000,7 @@ fn parse_motion_target(
 mod test {
     use super::*;
     use nu_protocol::record;
+    use rstest::rstest;
 
     #[test]
     fn test_send_event() {
@@ -2497,6 +2484,32 @@ mod test {
         assert!(!config.keybindings.is_empty());
         assert!(!config.menus.is_empty());
         create_keybindings(&config).expect("default keybindings should apply cleanly");
+    }
+
+    /// Whichever completion menu a key opens is the panel, until its layout is one of its own.
+    #[rstest]
+    #[case::the_default("completion_menu", "columnar", None, true)]
+    #[case::the_other_default("ide_completion_menu", "ide", None, true)]
+    #[case::a_list("completion_menu", "list", None, true)]
+    #[case::of_a_width("ide_completion_menu", "ide", Some("max_completion_width"), false)]
+    #[case::of_columns("completion_menu", "columnar", Some("columns"), false)]
+    #[case::another_menu("history_menu", "list", None, false)]
+    fn a_completion_menu_is_the_panel_unless_it_is_laid_out(
+        #[case] name: &str,
+        #[case] layout: &str,
+        #[case] set: Option<&str>,
+        #[case] panel: bool,
+    ) {
+        let config = Config::default();
+        let named = |menu: &&ParsedMenu| menu.name.as_str().is_ok_and(|of| of == name);
+        let mut menu = config.menus.iter().find(named).cloned().unwrap();
+        let mut of = menu.r#type.into_record().unwrap();
+        of.insert("layout", Value::test_string(layout));
+        if let Some(key) = set {
+            of.insert(key, Value::test_int(7));
+        }
+        menu.r#type = Value::test_record(of);
+        assert_eq!(is_panel(&menu, &config).unwrap(), panel);
     }
 
     #[test]

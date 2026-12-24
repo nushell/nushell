@@ -271,6 +271,9 @@ impl Lexer<'_> {
             return inner.find('`').map(|end| from + 1 + end + 1);
         }
         let inner = from + rest.strip_prefix("$(").map(|_| "$(".len())?;
+        if self.depth == NESTED {
+            return None;
+        }
         let mut open = 0usize;
         let within = Lexer {
             at: inner,
@@ -278,7 +281,7 @@ impl Lexer<'_> {
             heredoc: false,
             ..*self
         };
-        for token in within.take_while(|_| self.depth < NESTED) {
+        for token in within {
             let Token::Control(at) = token else { continue };
             match &self.script[at.clone()] {
                 "(" => open += 1,
@@ -385,26 +388,45 @@ pub fn commands(script: &str, tokens: &[Token]) -> Vec<Simple> {
         })
     };
     let (mut read, mut simple) = (Vec::new(), Simple::default());
-    // Whether the words to come are of no program, as those after a `)` or `for` are.
+    // The command that each open bracket is in, where it is one that `<(` gives a file.
+    let mut brackets: Vec<Option<Simple>> = Vec::new();
+    // Whether the words to come are of no program, as those after `for` are.
     let mut alone = false;
     let mut numbered = tokens.iter().enumerate().peekable();
     while let Some((at, token)) = numbered.next() {
         let word = &script[token.written().clone()];
         match token {
+            Token::Control(_) if word == "(" => {
+                let given = match at.checked_sub(1).map(|before| &tokens[before]) {
+                    Some(Token::Redirect(_)) => {
+                        simple.argv.push(at);
+                        Some(std::mem::take(&mut simple))
+                    }
+                    _ => {
+                        // `name (` defines a function.
+                        simple.argv.clear();
+                        read.push(std::mem::take(&mut simple));
+                        None
+                    }
+                };
+                brackets.push(given);
+                alone = false;
+            }
             Token::Control(_) => {
-                // `name (` defines a function.
-                if word == "(" {
-                    simple.argv.clear();
-                }
-                read.push(std::mem::take(&mut simple));
-                alone = word == ")";
+                let goes_on = match word {
+                    ")" => brackets.pop().flatten(),
+                    _ => None,
+                };
+                read.push(std::mem::replace(&mut simple, goes_on.unwrap_or_default()));
+                // What ends a case is followed by the pattern of the next.
+                alone = word == ";;";
             }
             Token::Redirect(_) => simple.files.extend(
                 numbered
                     .next_if(|(_, next)| matches!(next, Token::Word(_) | Token::Expanded(_)))
                     .map(|(file, _)| file),
             ),
-            _ if alone => {}
+            _ if alone && word != "esac" => {}
             _ if !simple.argv.is_empty() => simple.argv.push(at),
             _ if ALONE.contains(&word) => {
                 simple.keywords.push(at);
@@ -416,6 +438,7 @@ pub fn commands(script: &str, tokens: &[Token]) -> Vec<Simple> {
         }
     }
     read.push(simple);
+    read.extend(brackets.into_iter().flatten());
     read
 }
 
@@ -680,7 +703,8 @@ mod tests {
             ("a $(b | c", "a/b/c"),
             ("a \"in $(b `c", "a in /b/c"),
             ("(cd x; ls) 2>log", "cd x/ls"),
-            ("diff <(sort a) <(sort b)", "diff/sort a/sort b"),
+            ("diff <(sort a) b", "sort a/diff ? b"),
+            ("case $x in a) b;; c) d;; esac; e", "b/d/e"),
             ("greet() { echo hi; }; greet you", "echo hi/greet you"),
             ("a 'left open", "a left open"),
             ("cost 5$ a#b", "cost 5$ a#b"),

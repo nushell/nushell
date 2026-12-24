@@ -12,7 +12,7 @@
 //! makes them on a thread of its own.
 
 use super::{
-    Detail, ENV_VAR_SOURCE, SuggestionKind, catch_completion_panic, command_help,
+    Detail, SuggestionKind, catch_completion_panic, command_help,
     completer::isolated_stack,
     host::{LatestSlot, lock, stop_after, stopped_by},
     kind_name,
@@ -365,12 +365,11 @@ impl Canvas<'_> {
         match &detail.kind {
             Some(SuggestionKind::Directory | SuggestionKind::File) => self.path(name),
             Some(SuggestionKind::Variable) => self.variable(name),
-            Some(SuggestionKind::Value(_)) if detail.source.as_deref() == Some(ENV_VAR_SOURCE) => {
-                self.stack
-                    .get_env_var(self.engine_state, name)
-                    .map(|value| self.draw(value.clone(), ROWS))
-                    .transpose()
-            }
+            Some(SuggestionKind::Value(_)) if detail.is_env_var() => self
+                .stack
+                .get_env_var(self.engine_state, name)
+                .map(|value| self.draw(value.clone(), ROWS))
+                .transpose(),
             _ => Ok(None),
         }
     }

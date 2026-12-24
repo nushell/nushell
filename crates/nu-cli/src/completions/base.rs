@@ -305,6 +305,13 @@ pub struct Detail {
     pub blocked_by: Option<String>,
 }
 
+impl Detail {
+    /// Whether the offer is a variable of the environment, whose kind is of what it holds.
+    pub(crate) fn is_env_var(&self) -> bool {
+        self.source.as_deref() == Some(ENV_VAR_SOURCE)
+    }
+}
+
 /// The parameter of a command an offer is a value of, whose help is shown beside it. A word of
 /// a program is in [`Slot::FlagName`]: it is a flag where it looks like one.
 #[derive(Debug, PartialEq)]
@@ -485,9 +492,7 @@ impl Kinds {
             SuggestionKind::Flag => self.flag,
             SuggestionKind::Variable => self.variable,
             SuggestionKind::Operator => self.operator,
-            SuggestionKind::Value(_) if detail.source.as_deref() == Some(ENV_VAR_SOURCE) => {
-                self.variable
-            }
+            SuggestionKind::Value(_) if detail.is_env_var() => self.variable,
             SuggestionKind::Value(ty) => VALUE_SHAPES
                 .iter()
                 .zip(self.values)
@@ -528,6 +533,9 @@ fn one_line(text: &str) -> String {
 }
 
 fn suggestion_type(item: &Suggestion, detail: &Detail) -> Option<String> {
+    if let Some(SuggestionKind::Value(ty)) = &detail.kind {
+        return detail.is_env_var().then(|| ty.to_string());
+    }
     let line = item.description.as_deref()?.lines().next()?.trim();
     let (ty, widest) = match detail.kind.as_ref()? {
         SuggestionKind::CellPath => (line.split(" · ").next()?.trim(), 16),

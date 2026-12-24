@@ -106,14 +106,14 @@ fn a_wrapper_is_offered_programs_only(
 }
 
 /// What is typed of a program finds it, and no command of the shell beside it; whatever comes
-/// after it on the line. A program declared with `extern` is one too.
+/// after it on the line. One that is declared with `extern`, and is not there, cannot be run.
 #[test]
 fn what_is_typed_after_a_wrapper_finds_the_program() {
     for line in ["sudo gr⌶", "sudo gr⌶ > log"] {
         shell()
             .at(line)
-            .includes(&[program("grep").as_str(), "valgrind"])
-            .excludes(&["group-by", "grid"])
+            .includes(&[&program("grep")])
+            .excludes(&["group-by", "grid", "valgrind"])
             .replaces("gr");
     }
 }

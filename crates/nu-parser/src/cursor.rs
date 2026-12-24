@@ -1331,6 +1331,19 @@ impl<'a> Analyzer<'a> {
                 return is_read(self.ws, lhs)
                     .then(|| self.here(op_expr.span, Wants::Operator { lhs }));
             }
+            // An item of the list that `in` looks through is compared as one value is.
+            if let (Expr::List(_), Some(op @ Operator::Comparison(Comparison::In | Comparison::NotIn))) =
+                (&rhs.expr, expr_operator(self.ws, op_expr))
+                && rhs.span.start < self.at
+                && (self.at < rhs.span.end || is_unclosed_bytes(self.bytes(rhs.span)))
+            {
+                let wants = Wants::Operand { lhs, op };
+                return match &path[index + 1..] {
+                    [_] => Some(self.point(wants)),
+                    [_, (_, item)] => Some(self.here(item.span, wants)),
+                    _ => None,
+                };
+            }
             let non_atom_rhs = is_scope_expr(&rhs.expr) || matches!(
                     rhs.expr,
                     Expr::Call(_) | Expr::ExternalCall(..) | Expr::Record(_) | Expr::List(_)
@@ -2651,6 +2664,8 @@ pub(crate) mod tests {
     #[case::a_later_match_arm("let row = {type: 'file'}; match $row.type { a => 1, di⌶", Expect::Cmp("$row.type", Comparison::Equal, "di", false))]
     #[case::a_match_guard("let row = {type: 'file'}; match $row.type { 'dir' => 1, _ if $row.type == ⌶", Expect::Cmp("$row.type", Comparison::Equal, "", false))]
     #[case::a_column_compared_after_not("ls | where not type == ⌶", Expect::Cmp("type", Comparison::Equal, "", true))]
+    #[case::a_column_in_a_list("ls | where type in [⌶", Expect::Cmp("type", Comparison::In, "", true))]
+    #[case::a_column_in_a_longer_list("ls | where type not-in [file di⌶]", Expect::Cmp("type", Comparison::NotIn, "di", true))]
     #[case::a_column_compared("where size > ⌶", Expect::Cmp("size", Comparison::GreaterThan, "", true))]
     #[case::a_row_condition_after_not("ls | where not ⌶", Expect::RowCond)]
     #[case::a_row_condition_after_and("where size > 10 and ⌶", Expect::RowCond)]
