@@ -14,7 +14,7 @@ use crate::{
 
 use nu_protocol::{
     Alias, ParseError, Span, Type,
-    ast::{Argument, Expr, Expression, Pipeline, RecordItem},
+    ast::{Argument, Expr, Expression, Pipeline},
     engine::StateWorkingSet,
 };
 
@@ -102,43 +102,6 @@ fn check_alias_name<'a>(working_set: &mut StateWorkingSet, spans: &'a [Span]) ->
     } else {
         None
     }
-}
-
-/// If `expr` is a `with-env` wrapper, returns the wrapped command expression and its env pairs.
-fn unwrap_with_env(
-    working_set: &StateWorkingSet,
-    expr: &Expression,
-) -> Option<(Expression, Vec<(Expression, Expression)>)> {
-    let Expr::Call(call) = &expr.expr else {
-        return None;
-    };
-    if working_set.get_decl(call.decl_id).name() != "with-env" {
-        return None;
-    }
-    let mut positionals = call.positional_iter();
-    let env_expr = positionals.next()?;
-    let closure_expr = positionals.next()?;
-    if positionals.next().is_some() {
-        return None;
-    }
-    let Expr::Record(items) = &env_expr.expr else {
-        return None;
-    };
-    let mut env_vars = Vec::with_capacity(items.len());
-    for item in items {
-        let RecordItem::Pair(name, value) = item else {
-            return None;
-        };
-        env_vars.push((name.clone(), value.clone()));
-    }
-    let Expr::Closure(block_id) = closure_expr.expr else {
-        return None;
-    };
-    let block = working_set.get_block(block_id);
-    if block.pipelines.len() != 1 || block.pipelines[0].elements.len() != 1 {
-        return None;
-    }
-    Some((block.pipelines[0].elements[0].expr.clone(), env_vars))
 }
 
 pub fn parse_alias(
@@ -302,10 +265,12 @@ pub fn parse_alias(
             // Keep the original resolution through alias chains and later rebindings.
             let (_, _, mut resolved_name, decl_id) =
                 crate::parse_calls::find_longest_decl(working_set, command_spans);
+            let mut inner_env_vars = vec![];
             if let Some(id) = decl_id
                 && let Some(alias) = working_set.get_decl(id).as_alias()
             {
                 resolved_name.clone_from(&alias.resolved_name);
+                inner_env_vars.clone_from(&alias.env_vars);
             }
 
             working_set.search_predecls = true;
@@ -330,9 +295,19 @@ pub fn parse_alias(
                 }
             }
 
-            // Aliasing a command that uses env shorthands keeps those shorthands on this alias
-            // instead of treating the `with-env` wrapper as the aliased command.
-            if let Some((inner, mut inner_env_vars)) = unwrap_with_env(working_set, &expr) {
+            // `parse_call` wraps an alias with shorthands in `with-env`. Keep those shorthands on
+            // this alias instead of treating the wrapper as the aliased command.
+            if !inner_env_vars.is_empty()
+                && let Expr::Call(call) = &expr.expr
+                && working_set.get_decl(call.decl_id).name() == "with-env"
+                && let Some(Argument::Positional(Expression {
+                    expr: Expr::Closure(block_id),
+                    ..
+                })) = call.arguments.get(1)
+                && let Some(inner) = working_set.get_block(*block_id).pipelines.first()
+                && let Some(inner) = inner.elements.first()
+            {
+                expr = inner.expr.clone();
                 // The outer alias's shorthand overrides a variable set by an inner alias.
                 inner_env_vars.retain(|(name, _)| {
                     !env_vars
@@ -340,7 +315,6 @@ pub fn parse_alias(
                         .any(|(outer, _)| outer.as_string() == name.as_string())
                 });
                 env_vars.append(&mut inner_env_vars);
-                expr = inner;
             }
             if !env_vars.is_empty() {
                 expr.span = Span::concat(replacement_spans);
