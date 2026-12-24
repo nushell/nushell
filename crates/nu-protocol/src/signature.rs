@@ -494,11 +494,15 @@ pub enum Follows {
     Fill,
     /// The rows as `item`, each beside its `index` (`enumerate`).
     Enumerate,
-    /// The columns of the input and those of the first argument (`merge`, `join`), unless
-    /// `--prefix` or `--suffix` renames the argument's, or `--anti` leaves them out.
+    /// The columns of the input and those of the first argument, whose value one in both has
+    /// (`merge`).
     Merge,
     /// As [`Merge`](Self::Merge), and a record in both is merged in its turn (`merge deep`).
     MergeDeep,
+    /// The columns of the input and those of the first argument, but for a key they share, each
+    /// between `--prefix` and `--suffix` and with a `_` after it for as long as its name is
+    /// taken (`join`). With `--anti`, the input's alone.
+    Join,
 }
 
 /// A column of the table or record a command gives, see [`Signature::columns`].

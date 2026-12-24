@@ -121,7 +121,20 @@ fn a_table_is_followed_through_definitions(#[case] line: &str) {
 #[case::those_of_a_record_in_both("{a: {b: 1}} | merge deep {a: {c: 'x'}} | get a.⌶", &[("b", "int"), ("c", "string")])]
 #[case::none_where_a_side_is_unknown("def f [x] { {a: 1} | merge $x | get ⌶", &[])]
 #[case::those_joined("[[a]; [1]] | join [[a b]; [1 2]] a | get ⌶", &[("a", "int"), ("b", "int")])]
-#[case::those_joined_and_renamed("[[a]; [1]] | join --suffix _r [[a b]; [1 2]] a | get ⌶", &[])]
+#[case::a_joined_one_whose_name_is_taken(
+    "[[a b]; [1 x]] | join [[a b]; [1 2]] a | get ⌶",
+    &[("a", "int"), ("b", "string"), ("b_", "int")]
+)]
+#[case::those_joined_by_two_keys(
+    "[[a]; [1]] | join [[b a]; [1 x]] a b | get ⌶",
+    &[("a", "int"), ("b", "int"), ("a_", "string")]
+)]
+#[case::those_joined_and_renamed(
+    "[[a]; [1]] | join --prefix p_ --suffix _r [[a b]; [1 2]] a | get ⌶",
+    &[("a", "int"), ("p_b_r", "int")]
+)]
+#[case::those_of_the_input_alone("[[a]; [1]] | join --anti [[a b]; [1 2]] a | get ⌶", &[("a", "int")])]
+#[case::none_where_a_joined_name_is_unknown("def f [s] { [[a]; [1]] | join --suffix $s [[a b]; [1 2]] a | get ⌶", &[])]
 #[case::one_of_a_record("version | get maj⌶", &[("major", "int")])]
 fn a_command_changes_the_columns_of_the_next(#[case] line: &str, #[case] columns: &[(&str, &str)]) {
     shell().at(line).describes(columns);
