@@ -503,6 +503,9 @@ pub struct OutputColumn {
     pub ty: Type,
     /// The long name of the switch that adds the column. `None` for one that is always there.
     pub flag: Option<String>,
+    /// The words the column usually holds, where they are few. See [`Signature::column_values`].
+    #[serde(default)]
+    pub values: Vec<String>,
 }
 
 /// Signature information of a [`Command`]
@@ -638,7 +641,19 @@ impl Signature {
             name: name.into(),
             ty,
             flag: flag.map(Into::into),
+            values: Vec::new(),
         }));
+        self
+    }
+
+    /// Declare the words that `column`, declared with [`Self::columns`], usually holds, the most
+    /// common first. They are what completion offers to compare it with; it may hold others.
+    pub fn column_values(mut self, column: &str, values: &[&str]) -> Signature {
+        let declared = self.columns.iter_mut().find(|c| c.name == column);
+        debug_assert!(declared.is_some(), "`{}` has no `{column}`", self.name);
+        if let Some(declared) = declared {
+            declared.values = values.iter().map(ToString::to_string).collect();
+        }
         self
     }
 
