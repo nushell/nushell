@@ -484,6 +484,40 @@ fn open_ignore_ansi(playground: Playground) -> Result {
 }
 
 #[test]
+fn open_follow_waits_for_new_lines(playground: Playground) -> Result {
+    let code = r#"
+        "a\nb\n" | save app.log
+        job spawn { sleep 300ms; "c\n" | save --append app.log }
+        open --follow app.log | lines | first 3
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["a", "b", "c"])
+}
+
+#[test]
+fn open_follow_does_not_parse_the_file(playground: Playground) -> Result {
+    let code = r#""[1]\n[2]\n" | save log.json; open --follow log.json | lines | first 2"#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["[1]", "[2]"])
+}
+
+#[test]
+fn open_follow_takes_one_file(playground: Playground) -> Result {
+    playground.empty_file("a.log")?;
+    playground.empty_file("b.log")?;
+    let error = test()
+        .cwd(playground.path())
+        .run("open --follow *.log")
+        .expect_shell_error()?;
+    assert_contains("Can only follow one file", error.to_string());
+    Ok(())
+}
+
+#[test]
 fn open_no_parameter() -> Result {
     let err = test().run("open").expect_shell_error()?;
     assert_contains("needs filename", err.to_string());

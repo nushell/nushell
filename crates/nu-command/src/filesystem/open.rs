@@ -13,6 +13,8 @@ use std::{
 use crate::database::SQLiteDatabase;
 use crate::formats::is_dotenv_file;
 
+use super::follow::FollowReader;
+
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
@@ -39,6 +41,7 @@ impl Command for Open {
             "load_file",
             "read_file",
             "cat",
+            "tail",
             "get-content",
         ]
     }
@@ -58,6 +61,11 @@ impl Command for Open {
                 "The file(s) to open.",
             )
             .switch("raw", "Open file as raw binary.", Some('r'))
+            .switch(
+                "follow",
+                "Keep waiting for new data at the end of the file, like `tail -F`. Implies `--raw`.",
+                Some('f'),
+            )
             .category(Category::FileSystem)
     }
 
@@ -68,7 +76,8 @@ impl Command for Open {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let raw = call.has_flag(engine_state, stack, "raw")?;
+        let follow = call.has_flag(engine_state, stack, "follow")?;
+        let raw = follow || call.has_flag(engine_state, stack, "raw")?;
         let call_span = call.head;
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
         let mut paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
@@ -170,6 +179,18 @@ impl Command for Open {
 
                     let file = std::fs::File::open(path)
                         .map_err(|err| IoError::new(err, arg_span, PathBuf::from(path)))?;
+
+                    if follow {
+                        if !output.is_empty() {
+                            return Err(ShellError::Generic(GenericError::new(
+                                "Can only follow one file",
+                                "more than one file",
+                                arg_span,
+                            )));
+                        }
+                        output.push(follow_file(file, cwd.join(path), call_span, engine_state)?);
+                        continue;
+                    }
 
                     #[cfg(feature = "sqlite")]
                     if !raw
@@ -361,6 +382,11 @@ impl Command for Open {
                 result: None,
             },
             Example {
+                description: "Watch a log file for errors.",
+                example: "open --follow app.log | lines | where $it has error",
+                result: None,
+            },
+            Example {
                 description: "Open a file, using the input to get filename.",
                 example: "'myfile.txt' | open",
                 result: None,
@@ -387,6 +413,30 @@ impl Command for Open {
             },
         ]
     }
+}
+
+/// Stream a file and then what is added to it. Pipes and devices already wait for new data, and
+/// they can't be read twice, so they are streamed as usual.
+fn follow_file(
+    file: std::fs::File,
+    path: PathBuf,
+    span: Span,
+    engine_state: &EngineState,
+) -> Result<PipelineData, ShellError> {
+    let signals = engine_state.signals().clone();
+    let io_error = |err| IoError::new(err, span, path.clone());
+    let metadata = PipelineMetadata {
+        data_source: DataSource::FilePath(path.clone()),
+        ..Default::default()
+    };
+    let stream = if file.metadata().map_err(io_error)?.is_file() {
+        let reader =
+            FollowReader::new(file, path.clone(), signals.clone(), span).map_err(io_error)?;
+        ByteStream::read(reader, span, signals, ByteStreamType::Unknown)
+    } else {
+        ByteStream::file(file, span, signals)
+    };
+    Ok(PipelineData::byte_stream(stream, metadata))
 }
 
 /// Reads several byte streams one after another, like nested [`Read::chain`] calls but without
