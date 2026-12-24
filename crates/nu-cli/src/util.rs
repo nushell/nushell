@@ -2,12 +2,11 @@
 
 use crate::last_result::maybe_store_last_result;
 use nu_cmd_base::hook::eval_hook;
-use nu_engine::{eval_block, eval_block_with_early_return, exit::kill_jobs_and_exit};
+use nu_engine::{exit::kill_jobs_and_exit, get_eval_block, get_eval_block_with_early_return};
 use nu_parser::{Token, TokenContents, lex, parse, unescape_unquote_string};
 use nu_protocol::{
     PipelineData, ShellError, Span, Type, Value,
     ast::Block,
-    debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet, env_var_eq},
     process::check_exit_status_future,
     report_error::report_compile_error,
@@ -504,9 +503,9 @@ pub(crate) fn evaluate_parsed_block(
     // Track what this block sets, for `set_last_exit_code_after_source`.
     stack.last_exit_code_written = false;
     let pipeline = if allow_return {
-        eval_block_with_early_return::<WithoutDebug>(engine_state, stack, block, input)
+        get_eval_block_with_early_return(engine_state)(engine_state, stack, block, input)
     } else {
-        eval_block::<WithoutDebug>(engine_state, stack, block, input)
+        get_eval_block(engine_state)(engine_state, stack, block, input)
     }?;
     let mut pipeline_data = pipeline.body;
     // Read before `maybe_store_last_result`, which wraps a stream it copies.
