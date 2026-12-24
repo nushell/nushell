@@ -1214,20 +1214,36 @@ fn eval_instruction<D: DebugContext>(
                 Value::Nothing { .. } => Record::new(),
                 _ => return Err(ShellError::CannotSpreadAsRecord { span: items_span }),
             };
-            // Not using .extend() here because it doesn't handle duplicates
-            for (key, val) in items {
-                if let Some(first_value) = record.insert(&key, val) {
-                    let first_use = ctx
-                        .record_item_of_key(*src_dst, &record, &key)
-                        .map_or_else(|| first_value.span(), |item| item.span);
-                    return Err(ShellError::ColumnDefinedTwice {
-                        col_name: key,
-                        second_use: *span,
-                        first_use,
-                        help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
-                    });
-                }
+            // Not using .extend() alone because it doesn't handle duplicates.
+            // Above 32 keys, check uniqueness with a borrowed HashSet to avoid O(N*M) scans.
+            let duplicate = if record.len() + items.len() > 32 {
+                let mut seen = std::collections::HashSet::with_capacity(record.len() + items.len());
+                seen.extend(record.columns().map(String::as_str));
+                items.columns().find(|key| !seen.insert(key.as_str()))
+            } else {
+                items
+                    .columns()
+                    .enumerate()
+                    .find(|&(i, key)| {
+                        record.contains(key) || items.columns().take(i).any(|k| k == key)
+                    })
+                    .map(|(_, key)| key)
+            };
+            if let Some(key) = duplicate {
+                let first_use = ctx
+                    .record_item_of_key(*src_dst, &record, key)
+                    .map(|item| item.span)
+                    .or_else(|| record.get(key).map(Value::span))
+                    .or_else(|| items.iter().find(|(k, _)| *k == key).map(|(_, v)| v.span()))
+                    .unwrap_or(*span);
+                return Err(ShellError::ColumnDefinedTwice {
+                    col_name: key.clone(),
+                    second_use: *span,
+                    first_use,
+                    help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
+                });
             }
+            record.extend(items);
             ctx.push_record_item(*src_dst, record.len(), *span, true);
             ctx.put_reg(
                 *src_dst,
