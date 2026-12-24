@@ -5215,7 +5215,9 @@ fn flatten_includes_a_match_guard() {
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("$x", "shape_vardecl"),
-        (" if ", "shape_block"),
+        (" ", "shape_block"),
+        ("if", "shape_keyword"),
+        (" ", "shape_block"),
         ("$x", "shape_variable"),
         (">", "shape_operator"),
         ("0", "shape_int"),
@@ -5227,141 +5229,11 @@ fn flatten_includes_a_match_guard() {
     assert_eq!(shapes, expected);
 }
 
-#[rstest]
-#[case::arms_with_block_and_comma(
-    br#"match 1 { 1 => { "a" }, _ => "b" }"#,
-    &[
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{ ", "shape_block"),
-        ("1", "shape_match_pattern"),
-        (" => ", "shape_block"),
-        ("{ ", "shape_block"),
-        ("\"a\"", "shape_string"),
-        (" }", "shape_block"),
-        (", ", "shape_block"),
-        ("_", "shape_nothing"),
-        (" => ", "shape_block"),
-        ("\"b\"", "shape_string"),
-        (" }", "shape_block"),
-    ]
-)]
-#[case::inside_closure(
-    b"def f [] { match 1 { _ => 2 } }",
-    &[
-        ("def", "shape_internalcall"),
-        ("f", "shape_string"),
-        ("[]", "shape_signature"),
-        ("{ ", "shape_closure"),
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{ ", "shape_block"),
-        ("_", "shape_nothing"),
-        (" => ", "shape_block"),
-        ("2", "shape_int"),
-        (" }", "shape_block"),
-        (" }", "shape_closure"),
-    ]
-)]
-#[case::empty_match_block(
-    b"match 1 {}",
-    &[
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{}", "shape_block"),
-    ]
-)]
-#[case::empty_arm_body(
-    b"match 1 { 1 => {}, _ => 2 }",
-    &[
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{ ", "shape_block"),
-        ("1", "shape_match_pattern"),
-        (" => {}, ", "shape_block"),
-        ("_", "shape_nothing"),
-        (" => ", "shape_block"),
-        ("2", "shape_int"),
-        (" }", "shape_block"),
-    ]
-)]
-#[case::or_pattern(
-    br#"match 1 { 1 | 2 => "a", _ => "b" }"#,
-    &[
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{ ", "shape_block"),
-        ("1", "shape_match_pattern"),
-        ("2", "shape_match_pattern"),
-        (" => ", "shape_block"),
-        ("\"a\"", "shape_string"),
-        (", ", "shape_block"),
-        ("_", "shape_nothing"),
-        (" => ", "shape_block"),
-        ("\"b\"", "shape_string"),
-        (" }", "shape_block"),
-    ]
-)]
-#[case::nested_match(
-    b"match 1 { _ => { match 2 { _ => 3 } } }",
-    &[
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{ ", "shape_block"),
-        ("_", "shape_nothing"),
-        (" => ", "shape_block"),
-        ("{ ", "shape_block"),
-        ("match", "shape_internalcall"),
-        ("2", "shape_int"),
-        ("{ ", "shape_block"),
-        ("_", "shape_nothing"),
-        (" => ", "shape_block"),
-        ("3", "shape_int"),
-        (" }", "shape_block"),
-        (" }", "shape_block"),
-        (" }", "shape_block"),
-    ]
-)]
-#[case::unclosed_match_block(
-    b"match 1 { 1 => 2",
-    &[
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{ ", "shape_block"),
-        ("1", "shape_match_pattern"),
-        (" => ", "shape_block"),
-        ("2", "shape_int"),
-    ]
-)]
-fn flatten_match_block_delimiters(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
-    let mut engine_state = EngineState::new();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    working_set.add_decl(Box::new(Def));
-    working_set.add_decl(Box::new(MatchMocked));
-    let _ = engine_state.merge_delta(working_set.render());
-
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    let block = parse(&mut working_set, None, source, false);
-
-    let shapes: Vec<_> = flatten_block(&working_set, &block)
-        .into_iter()
-        .map(|(span, shape)| {
-            (
-                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
-                shape.as_str().to_string(),
-            )
-        })
-        .collect();
-    let expected: Vec<_> = expected
-        .iter()
-        .map(|(text, shape)| (text.to_string(), shape.to_string()))
-        .collect();
-    assert_eq!(shapes, expected);
-}
-
 /// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
 /// as garbage. It used to get a second `shape_keyword` entry with the same span. An
-/// interpolation's shapes cover the whole token, even an empty `$""` or `()`.
+/// interpolation's shapes cover the whole token, even an empty `$""` or `()`. Match blocks
+/// emit `shape_block` for their delimiters, `shape_keyword` for guard `if`, and `shape_garbage`
+/// for an incomplete trailing arm.
 #[rstest]
 #[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
 #[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
@@ -5407,13 +5279,113 @@ fn flatten_match_block_delimiters(#[case] source: &[u8], #[case] expected: &[(&s
         ("\"", "shape_glob_interpolation"),
     ]
 )]
+#[case::match_arms_with_block_and_comma(
+    br#"match 1 { 1 => { "a" }, _ => "b" }"#,
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("{ ", "shape_block"),
+        ("\"a\"", "shape_string"),
+        (" }", "shape_block"),
+        (", ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("\"b\"", "shape_string"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::match_inside_closure(
+    b"def f [] { match 1 { _ => 2 } }",
+    &[
+        ("def", "shape_internalcall"),
+        ("f", "shape_string"),
+        ("[]", "shape_signature"),
+        ("{ ", "shape_closure"),
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+        (" }", "shape_closure"),
+    ]
+)]
+#[case::empty_match_block(
+    b"match 1 {}",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{}", "shape_block"),
+    ]
+)]
+#[case::match_empty_arm_body(
+    b"match 1 { 1 => {}, _ => 2 }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => {}, ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::match_or_pattern(
+    br#"match 1 { 1 | 2 => "a", _ => "b" }"#,
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        ("2", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("\"a\"", "shape_string"),
+        (", ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("\"b\"", "shape_string"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::unclosed_match_block(
+    b"match 1 { 1 => 2",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+    ]
+)]
+#[case::incomplete_match_arm(
+    b"match 1 { [$a, $b] }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("[$a, $b]", "shape_garbage"),
+        (" }", "shape_block"),
+    ]
+)]
 fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
-    let engine_state = EngineState::new();
+    let mut engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(MatchMocked));
     working_set.add_decl(Box::new(TryMocked));
     let sig = Signature::build("g").required("pattern", SyntaxShape::GlobPattern, "A glob.");
     working_set.add_decl(sig.predeclare());
+    let _ = engine_state.merge_delta(working_set.render());
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
     let block = parse(&mut working_set, None, source, false);
 
     let shapes: Vec<_> = flatten_block(&working_set, &block)

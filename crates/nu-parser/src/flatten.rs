@@ -463,10 +463,36 @@ fn flatten_expression_into(
                 push_segment(flattened_pattern);
 
                 if let Some(guard) = &arm.guard {
+                    // The guard's `if` is a keyword, like `else` and `catch`.
+                    if arm.pattern.span.end < guard.span.start {
+                        let between = Span::new(arm.pattern.span.end, guard.span.start);
+                        let contents = working_set.get_span_contents(between);
+                        let (tokens, _) = crate::lex(contents, between.start, b"\n\r,|", &[], true);
+                        if let Some(token) = tokens
+                            .iter()
+                            .find(|token| working_set.get_span_contents(token.span) == b"if")
+                        {
+                            push_segment(vec![(token.span, FlatShape::Keyword)]);
+                        }
+                    }
                     push_segment(flatten_expression(working_set, guard));
                 }
 
                 push_segment(flatten_expression(working_set, &arm.body));
+            }
+
+            // The parser leaves a half-typed last arm (`1 =>` before its body) out of `arms`.
+            let bytes = working_set.get_span_contents(outer_span);
+            let close = outer_span.end - usize::from(bytes.ends_with(b"}"));
+            let start = arms
+                .last()
+                .map_or(outer_span.start + 1, |arm| arm.body.span.end);
+            let rest = Span::new(start.min(close), close);
+            let rest_bytes = working_set.get_span_contents(rest);
+            let (dropped, _) = crate::lex(rest_bytes, rest.start, b"\n\r,|", &[], true);
+            if let (Some(first), Some(last)) = (dropped.first(), dropped.last()) {
+                let span = Span::new(first.span.start, last.span.end);
+                push_segment(vec![(span, FlatShape::Garbage)]);
             }
 
             if last_end < outer_span.end {
