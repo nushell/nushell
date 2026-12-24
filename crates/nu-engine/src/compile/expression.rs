@@ -234,10 +234,14 @@ pub(crate) fn compile_expression(
         }
         Expr::BinaryOp(lhs, op, rhs) => {
             if let Expr::Operator(operator) = op.expr {
-                // Don't drop input if the expression uses $in
-                if !expr.has_in_variable(working_set) {
+                // Don't drop input if the expression uses $in; when it doesn't,
+                // pass `None` down so child binary ops skip re-checking the subtree.
+                let in_reg = if in_reg.is_some() && expr.has_in_variable(working_set) {
+                    in_reg
+                } else {
                     drop_input(builder)?;
-                }
+                    None
+                };
                 compile_binary_op(
                     working_set,
                     builder,
@@ -797,5 +801,88 @@ fn literal_from_value_with_unit(value_with_unit: &ValueWithUnit) -> Result<Liter
             msg: format!("bad value returned by Unit::build_value(): {other:?}"),
             span: value_with_unit.unit.span,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::{Span, Type, engine::EngineState};
+
+    fn make_add_chain(
+        working_set: &mut StateWorkingSet,
+        n: usize,
+        end_with_in: bool,
+    ) -> Expression {
+        let span = Span::unknown();
+        let mut expr = Expression::new_unknown(Expr::Int(1), span, Type::Int);
+        for i in 1..n {
+            let rhs = if end_with_in && i + 1 == n {
+                Expression::new_unknown(Expr::Var(IN_VARIABLE_ID), span, Type::Any)
+            } else {
+                Expression::new_unknown(Expr::Int(1), span, Type::Int)
+            };
+            let op =
+                Expression::new_unknown(Expr::Operator(Operator::Math(Math::Add)), span, Type::Any);
+            expr = Expression::new(
+                working_set,
+                Expr::BinaryOp(Box::new(expr), Box::new(op), Box::new(rhs)),
+                span,
+                Type::Int,
+            );
+        }
+        expr
+    }
+
+    #[test]
+    fn binary_op_drops_unused_input_once_and_preserves_in() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let no_in = make_add_chain(&mut working_set, 5, false);
+        let mut builder = BlockBuilder::new(None);
+        let in_reg = RegId::new(0);
+        let out_reg = builder.next_register().unwrap();
+        compile_expression(
+            &working_set,
+            &mut builder,
+            &no_in,
+            RedirectModes::value(Span::unknown()),
+            Some(in_reg),
+            out_reg,
+        )
+        .unwrap();
+        let drops = builder
+            .instructions
+            .iter()
+            .filter(|inst| matches!(inst, Instruction::Drop { src } if *src == in_reg))
+            .count();
+        assert_eq!(drops, 1);
+
+        let with_in = make_add_chain(&mut working_set, 5, true);
+        let mut builder = BlockBuilder::new(None);
+        let out_reg = builder.next_register().unwrap();
+        compile_expression(
+            &working_set,
+            &mut builder,
+            &with_in,
+            RedirectModes::value(Span::unknown()),
+            Some(in_reg),
+            out_reg,
+        )
+        .unwrap();
+        let store_in_idx = builder
+            .instructions
+            .iter()
+            .position(|inst| {
+                matches!(
+                    inst,
+                    Instruction::StoreVariable { var_id, .. } if *var_id == IN_VARIABLE_ID
+                )
+            })
+            .expect("expected StoreVariable for $in");
+        let dropped_before_in = builder.instructions[..store_in_idx]
+            .iter()
+            .any(|inst| matches!(inst, Instruction::Drop { src } if *src == in_reg));
+        assert!(!dropped_before_in);
     }
 }
