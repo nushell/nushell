@@ -487,3 +487,15 @@ fn a_structured_value_goes_on_with_what_is_typed_of_it() {
         .at("t --c nightly-⌶")
         .excludes(&["nightly -", "nightly"]);
 }
+
+/// The flag a `[no-]` makes says what the flag it is written with says.
+#[test]
+fn a_negated_flag_says_what_it_negates() {
+    Shell::new()
+        .with_source("extern tool [\n    --[no-]track(-t) # Follow the branch\n]")
+        .at("tool --⌶")
+        .describes(&[
+            ("--no-track", "Opposite of --track: Follow the branch"),
+            ("--track", "Follow the branch"),
+        ]);
+}

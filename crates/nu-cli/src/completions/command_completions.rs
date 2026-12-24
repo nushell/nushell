@@ -152,13 +152,11 @@ fn visible_internals(
     let (mut found, mut renames) = (Vec::new(), Vec::new());
     let typed = context.prefix_str();
     let spelling = Spelling::of_typed(&typed);
-    // A command that is typed whole, with a word after it, is the one its subcommand is of, by
-    // its name or the one it is an alias of.
-    let command = (typed.split_once(' ')).and_then(|(name, _)| {
-        let command = working_set.get_decl(working_set.find_decl(name.as_bytes())?);
-        let target = renamed(command).map(|id| working_set.get_decl(id).name());
-        Some([name, target.unwrap_or(name)])
-    });
+    // A command that is typed whole, with a word after it, is the one its subcommand is of, where
+    // the call does not say already whose subcommands are asked for.
+    let command = (typed.split_once(' '))
+        .filter(|(name, _)| parents.is_empty() && working_set.find_decl(name.as_bytes()).is_some())
+        .map(|(name, _)| name);
     let spell = |s: &str| {
         if quoted {
             quote(s, spelling).into_owned()
@@ -176,9 +174,7 @@ fn visible_internals(
         let is_of = |command: &str| {
             (name_bytes.strip_prefix(command.as_bytes())).is_some_and(|rest| rest.starts_with(b" "))
         };
-        if !named.insert(name_bytes.to_vec())
-            || !command.is_none_or(|names| names.into_iter().any(is_of))
-        {
+        if !named.insert(name_bytes.to_vec()) || !command.is_none_or(is_of) {
             return;
         }
         let command = working_set.get_decl(declaration_id);

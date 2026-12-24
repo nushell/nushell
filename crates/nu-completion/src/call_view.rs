@@ -284,13 +284,9 @@ impl OptionView {
         }
     }
 
-    fn negated_switch(
-        flag: &FlagSpec,
-        neg_name: String,
-        once: bool,
-        group_title: Option<String>,
-        base_at: usize,
-    ) -> Self {
+    /// The switch that negates `self`, the option at `base_at`, and is spelled `neg_name`.
+    fn negated(&self, neg_name: String, base_at: usize) -> Self {
+        let flag = &self.flag;
         let part = SpellingPart::Text(nu_protocol::Spanned {
             item: neg_name.clone(),
             span: flag.span,
@@ -323,9 +319,10 @@ impl OptionView {
             leading: neg_name,
             short: None,
             flag: neg_flag,
-            description: None,
-            group_title,
-            once,
+            description: (self.description.as_ref())
+                .map(|said| format!("Opposite of {}: {said}", self.name)),
+            group_title: self.group_title.clone(),
+            once: self.once,
             overrides: false,
             cwd: false,
             negated_of: Some(base_at),
@@ -1026,14 +1023,8 @@ impl CallView {
                 {
                     cand.clear_short();
                 }
-                let once = cand.once;
                 self.options[existing] = cand;
-                match self.negated_idx(existing) {
-                    Some(neg) => {
-                        (self.options[neg].once, self.options[neg].group_title) = (once, None)
-                    }
-                    None => self.ensure_negated(flag, once, None, existing),
-                }
+                self.ensure_negated(existing);
             } else {
                 self.options[existing].once &= cand.once;
                 if let Some(neg) = self.negated_idx(existing) {
@@ -1058,30 +1049,24 @@ impl CallView {
             return other;
         }
 
-        let (at, once, title) = (self.options.len(), cand.once, cand.group_title.clone());
+        let at = self.options.len();
         self.options.push(cand);
-        self.ensure_negated(flag, once, title, at);
+        self.ensure_negated(at);
         at
     }
 
-    fn ensure_negated(
-        &mut self,
-        flag: &FlagSpec,
-        once: bool,
-        group_title: Option<String>,
-        base_at: usize,
-    ) {
-        let Some(neg_name) = flag.negated() else {
+    /// Has the option at `base_at` be followed by the one that negates it, where it has one.
+    fn ensure_negated(&mut self, base_at: usize) {
+        let base = &self.options[base_at];
+        let Some(neg_name) = base.flag.negated() else {
             return;
         };
-        if self.option_any(&neg_name).is_none() {
-            self.options.push(OptionView::negated_switch(
-                flag,
-                neg_name,
-                once,
-                group_title,
-                base_at,
-            ));
+        let named = self.option_any(&neg_name).is_some();
+        let negated = base.negated(neg_name, base_at);
+        match self.negated_idx(base_at) {
+            Some(at) => self.options[at] = negated,
+            None if named => {}
+            None => self.options.push(negated),
         }
     }
 
