@@ -681,14 +681,15 @@ fn follows(
         Follows::Enumerate => Some(Type::Table(
             [("index", Type::Int), ("item", row_of(input))].into(),
         )),
-        Follows::Merge if is_unknown(input) || given("prefix") || given("suffix") => None,
+        Follows::Merge | Follows::MergeDeep
+            if is_unknown(input) || given("prefix") || given("suffix") =>
+        {
+            None
+        }
         Follows::Merge if given("anti") => Some(input.clone()),
-        Follows::Merge => {
-            let given = of(args.first()?).own_columns();
-            let mut columns = input.own_columns();
-            columns.retain(|(name, _)| !given.iter().any(|(other, _)| other == name));
-            columns.extend(given);
-            reshaped(input, columns)
+        Follows::Merge | Follows::MergeDeep => {
+            let given = Some(of(args.first()?)).filter(|given| !is_unknown(given))?;
+            merged(input, &given, rule == Follows::MergeDeep)
         }
         Follows::Select | Follows::Reject => {
             with_columns(input, &columns()?, rule == Follows::Select)
@@ -707,6 +708,25 @@ fn reshaped(ty: &Type, columns: Vec<(String, Type)>) -> Option<Type> {
         Type::Record(_) => Some(Type::Record(columns.into())),
         _ => None,
     }
+}
+
+/// The columns of `ty` and of `given`, whose type a column in both has, but for a record that is
+/// merged in its turn where the merge is `deep`. What that makes of a list is not followed.
+fn merged(ty: &Type, given: &Type, deep: bool) -> Option<Type> {
+    let mut columns = ty.own_columns();
+    for (name, new) in given.own_columns() {
+        match columns.iter_mut().find(|(known, _)| *known == name) {
+            None => columns.push((name, new)),
+            Some((_, old)) => {
+                *old = match (&*old, &new) {
+                    (Type::Record(_), Type::Record(_)) if deep => merged(old, &new, deep)?,
+                    (_, Type::List(_) | Type::Table(_)) if deep => Type::Any,
+                    _ => new,
+                }
+            }
+        }
+    }
+    reshaped(ty, columns)
 }
 
 fn with_columns(ty: &Type, names: &[String], keep: bool) -> Option<Type> {
