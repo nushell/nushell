@@ -53,7 +53,7 @@ impl Command for Join {
 
     fn signature(&self) -> Signature {
         Signature::build("join")
-            .follows(Follows::Merge)
+            .follows(Follows::Join)
             .required(
                 "right-table",
                 SyntaxShape::table(),
