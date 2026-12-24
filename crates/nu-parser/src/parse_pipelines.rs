@@ -1,11 +1,17 @@
 use log::trace;
-use nu_protocol::{ParseError, Span, SyntaxShape, Type, ast::*, engine::StateWorkingSet};
+use nu_protocol::{
+    ParseError, Span, SyntaxShape, Type,
+    ast::*,
+    engine::{CommandType, StateWorkingSet},
+};
 use std::sync::Arc;
 
 use crate::{
     Token,
+    lex_once::lex_span,
     lite_parser::{LiteCommand, LitePipeline, LiteRedirection, LiteRedirectionTarget, lite_parse},
-    parse_expressions::is_env_variable_name,
+    parse_calls::parse_call,
+    parse_expressions::{is_env_variable_name, require_caret_for_external},
     parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
     parse_keywords::parse_def_predecl,
     parser::{
@@ -111,6 +117,67 @@ pub(crate) fn redirecting_builtin_error(
     }
 }
 
+/// Parse `return x | y` as `return (x | y)`.
+///
+/// `command` is the element that may be a `return`, and `last` is the last one of its pipeline.
+/// Gives `None` if it isn't a `return` with a value.
+fn parse_returned_pipeline(
+    working_set: &mut StateWorkingSet,
+    command: &LiteCommand,
+    last: &LiteCommand,
+    input_type: &Type,
+) -> Option<PipelineElement> {
+    let [head, value, ..] = *command.command_parts() else {
+        return None;
+    };
+    if command.has_attributes()
+        || working_set.get_span_contents(head) != b"return"
+        // `return --help | ...` works like the help of any other command.
+        || matches!(working_set.get_span_contents(value), b"--help" | b"-h")
+        // A custom command can have the same name.
+        || !working_set
+            .find_decl(b"return")
+            .is_some_and(|id| working_set.get_decl(id).command_type() == CommandType::Keyword)
+    {
+        return None;
+    }
+
+    trace!("parsing: returned pipeline");
+
+    let mut expr = parse_call(working_set, &[head], head, None);
+    let Expr::Call(call) = &mut expr.expr else {
+        return None;
+    };
+
+    // Re-parse the value as a subexpression, like the right-hand side of an assignment.
+    let end = last
+        .parts_including_redirection()
+        .last()
+        .map_or(value.end, |span| span.end);
+    let span = Span::new(value.start, end);
+    let (tokens, error) = lex_span(working_set, span, &[], &[], false);
+    working_set.parse_errors.extend(error);
+    let block = parse_block(working_set, &tokens, span, false, true, Some(input_type));
+    require_caret_for_external(
+        working_set,
+        &block,
+        "External command calls must be explicit after `return`",
+        "Alternatively, quote the string with single or double quotes to avoid it being interpreted as a command name.",
+    );
+    let ty = block.output_type();
+    let block_id = working_set.add_block(Arc::new(block));
+    let value = Expression::new(working_set, Expr::Subexpression(block_id), span, ty);
+
+    call.arguments.push(Argument::Positional(value));
+    expr.span = head.merge(span);
+
+    Some(PipelineElement {
+        pipe: command.pipe,
+        expr,
+        redirection: None,
+    })
+}
+
 pub fn parse_pipeline(
     working_set: &mut StateWorkingSet,
     pipeline: &LitePipeline,
@@ -119,7 +186,7 @@ pub fn parse_pipeline(
     match pipeline.commands.as_slice() {
         [] => unreachable!("at this point the pipeline must have at least one element"),
         [single] => parse_builtin_commands(working_set, single, input_type),
-        [first, rest @ ..] => {
+        _ => {
             // Loops are statements without output, so like `for` (rejected in
             // `parse_expression`), `while` and `loop` can't be part of a pipeline. The head is
             // the first part after any `NAME=value` environment shorthands, as there.
@@ -140,32 +207,36 @@ pub fn parse_pipeline(
             }
 
             let mut current_pipeline_type = input_type.cloned().unwrap_or(Type::Any);
+            let mut elements = Vec::with_capacity(pipeline.commands.len());
 
-            let mut elements = Vec::new();
-            elements.push({
-                let element = parse_pipeline_element(working_set, first, &current_pipeline_type);
+            for (index, command) in pipeline.commands.iter().enumerate() {
+                let following = &pipeline.commands[index + 1..];
+                let returned = match following {
+                    [] => None,
+                    [.., last] => {
+                        parse_returned_pipeline(working_set, command, last, &current_pipeline_type)
+                    }
+                };
+                let takes_following = returned.is_some();
+                let element = returned.unwrap_or_else(|| {
+                    parse_pipeline_element(working_set, command, &current_pipeline_type)
+                });
+
                 // the output becomes the input for the next pipeline element
-                current_pipeline_type = element.expr.ty.clone();
-
-                element
-            });
-
-            // Parse a normal multi command pipeline
-            let rest_elements = rest.iter().map(|element| {
-                let input_clone = current_pipeline_type.clone();
-                let element = parse_pipeline_element(working_set, element, &current_pipeline_type);
-                // the output becomes the input for the next pipeline element
-                current_pipeline_type = element.expr.ty.clone();
+                let input_type =
+                    std::mem::replace(&mut current_pipeline_type, element.expr.ty.clone());
 
                 // Handle $in for pipeline elements beyond the first one
-                if element.has_in_variable(working_set) {
-                    wrap_element_with_collect(working_set, element, Some(&input_clone))
+                elements.push(if index > 0 && element.has_in_variable(working_set) {
+                    wrap_element_with_collect(working_set, element, Some(&input_type))
                 } else {
                     element
-                }
-            });
+                });
 
-            elements.extend(rest_elements);
+                if takes_following {
+                    break;
+                }
+            }
 
             Pipeline { elements }
         }

@@ -1233,6 +1233,37 @@ pub fn parse_assignment_operator(working_set: &mut StateWorkingSet, span: Span) 
     Expression::new(working_set, Expr::Operator(operator), span, Type::Any)
 }
 
+/// Report an error if `block` starts with an external call without a caret.
+///
+/// This is for places where a bare word was once a string and is now a command, so that no
+/// command is run unintentionally.
+pub(crate) fn require_caret_for_external(
+    working_set: &mut StateWorkingSet,
+    block: &Block,
+    error: &str,
+    help: &str,
+) {
+    if let Some(Expr::ExternalCall(head, ..)) = block
+        .pipelines
+        .first()
+        .and_then(|pipeline| pipeline.elements.first())
+        .map(|element| &element.expr.expr)
+    {
+        let contents = working_set.get_span_contents(Span {
+            start: head.span.start - 1,
+            end: head.span.end,
+        });
+        if !contents.starts_with(b"^") {
+            working_set.parse_errors.push(ParseError::LabeledErrorWithHelp {
+                error: error.into(),
+                label: "add a caret (^) before the command name if you intended to run and capture its output".into(),
+                help: help.into(),
+                span: head.span,
+            });
+        }
+    }
+}
+
 pub fn parse_assignment_expression(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
@@ -1345,28 +1376,12 @@ pub fn parse_assignment_expression(
     let rhs_block = parse_block(working_set, &rhs_tokens, rhs_span, false, true, input_type);
     let rhs_ty = rhs_block.output_type();
 
-    // TEMP: double-check that if the RHS block starts with an external call, it must start with a
-    // caret. This is to mitigate the change in assignment parsing introduced in 0.97.0 which could
-    // result in unintentional execution of commands.
-    if let Some(Expr::ExternalCall(head, ..)) = rhs_block
-        .pipelines
-        .first()
-        .and_then(|pipeline| pipeline.elements.first())
-        .map(|element| &element.expr.expr)
-    {
-        let contents = working_set.get_span_contents(Span {
-            start: head.span.start - 1,
-            end: head.span.end,
-        });
-        if !contents.starts_with(b"^") {
-            working_set.parse_errors.push(ParseError::LabeledErrorWithHelp {
-                error: "External command calls must be explicit in assignments".into(),
-                label: "add a caret (^) before the command name if you intended to run and capture its output".into(),
-                help: "the parsing of assignments was changed in 0.97.0, and this would have previously been treated as a string. Alternatively, quote the string with single or double quotes to avoid it being interpreted as a command name. This restriction may be removed in a future release.".into(),
-                span: head.span,
-            });
-        }
-    }
+    require_caret_for_external(
+        working_set,
+        &rhs_block,
+        "External command calls must be explicit in assignments",
+        "the parsing of assignments was changed in 0.97.0, and this would have previously been treated as a string. Alternatively, quote the string with single or double quotes to avoid it being interpreted as a command name. This restriction may be removed in a future release.",
+    );
 
     let rhs_block_id = working_set.add_block(Arc::new(rhs_block));
     let mut rhs = Expression::new(
