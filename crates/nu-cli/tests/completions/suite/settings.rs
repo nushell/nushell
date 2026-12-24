@@ -52,7 +52,7 @@ fn what_is_set_in_the_session_holds() {
     shell
         .with_source("$env.config.completions.external.enable = false")
         .at("zz-⌶")
-        .offers_nothing();
+        .offers(&[]);
 }
 
 /// The modules of `completions.modules` are loaded for the line `debug complete` is given, in a

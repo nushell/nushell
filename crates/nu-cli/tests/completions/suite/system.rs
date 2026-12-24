@@ -48,7 +48,7 @@ fn a_keyword_goes_on_with_its_second_word(#[case] line: &str, #[case] commands: 
 fn the_value_of_an_option_is_not_a_file(
     #[values("sudo -C ⌶", "nice -n ⌶", "timeout -k ⌶", "env -S ⌶")] line: &str,
 ) {
-    shell().at(line).offers_nothing();
+    shell().at(line).offers(&[]);
 }
 
 /// A process is offered by its number, and is found by its name as well.
@@ -121,7 +121,7 @@ fn users_and_groups_are_offered_where_they_are_named() {
     ] {
         shell
             .at(line)
-            .first(&me.name)
+            .ranks(&[&me.name])
             .excludes(&["notes.txt", &dir("docs")]);
     }
     // Once the user is given, what follows is the program to run as them.

@@ -26,7 +26,7 @@ fn a_variable_is_offered_in_unfinished_blocks(#[case] line: &str) {
 #[case::after_a_comment("ls # all of it\nis-te⌶")]
 #[case::in_a_block("do {\n    ls\n    is-te⌶")]
 fn a_new_line_begins_a_command(#[case] line: &str) {
-    Shell::new().at(line).first("is-terminal");
+    Shell::new().at(line).ranks(&["is-terminal"]);
 }
 
 /// Braces still being written are what their first word makes them, a closure as `{ a` is, so
@@ -47,7 +47,9 @@ fn a_new_line_in_parentheses_goes_on_with_the_command() {
     shell.at("(ls\n    --al⌶").offers(&["--all"]);
     shell.at("(ls\n    | enum⌶").offers(&["enumerate"]);
     shell.at("(ls\n    is-te⌶").excludes(&["is-terminal"]);
-    shell.at("(do {\n    ls\n    is-te⌶").first("is-terminal");
+    shell
+        .at("(do {\n    ls\n    is-te⌶")
+        .ranks(&["is-terminal"]);
 }
 
 /// A comment is not code, and a `#` is not always a comment.
@@ -60,7 +62,7 @@ fn nothing_is_offered_in_a_comment() {
         "ls | each { # is-te⌶",
         "$\"(ls # is-te⌶",
     ] {
-        shell.at(line).offers_nothing();
+        shell.at(line).offers(&[]);
     }
     shell.at("ls '#' | enum⌶").offers(&["enumerate"]);
     shell.at("ls a#b | enum⌶").offers(&["enumerate"]);
@@ -148,7 +150,7 @@ fn a_command_begins_where_code_does(#[case] line: &str, #[case] begins: bool) {
 #[case::right_after_it("ls | insert kind {ge⌶")]
 #[case::what_is_assigned("let kind = { ge⌶")]
 fn an_open_brace_is_read_as_code(#[case] line: &str) {
-    Shell::new().at(line).first("get");
+    Shell::new().at(line).ranks(&["get"]);
 }
 
 /// The words a keyword goes on with are offered where they go, and once.
@@ -215,7 +217,7 @@ fn a_parenthesis_that_is_text_is_not_code(#[case] line: &str) {
 fn an_attribute_is_a_call_that_ends_with_its_line() {
     let shell = Shell::new();
     shell.at("@dep⌶").offers(&["deprecated"]);
-    shell.at("@ dep⌶").offers_nothing();
+    shell.at("@ dep⌶").offers(&[]);
     shell.at("ls\n@dep⌶").offers(&["deprecated"]);
     assert_eq!(
         shell.at("@dep⌶ --since 1.0.0").taking("deprecated"),
@@ -238,17 +240,15 @@ fn an_attribute_is_a_call_that_ends_with_its_line() {
             .at(&format!("@example 'x' {{ 1 }}\n{exported}"))
             .offers(&["export def", "export extern"]);
     }
-    shell
-        .at("@example 'x' { 1 }\nexport def ⌶")
-        .offers_nothing();
+    shell.at("@example 'x' { 1 }\nexport def ⌶").offers(&[]);
 
     // A line that is empty ends the attributes, and so does the definition.
     shell
         .at("@example 'x' { 1 }\n\nis-te⌶")
-        .first("is-terminal");
+        .ranks(&["is-terminal"]);
     shell
         .at("@example 'x' { 1 }\ndef f [] { }\nis-te⌶")
-        .first("is-terminal");
+        .ranks(&["is-terminal"]);
 
     // In parentheses a line goes on to the next, and so does the attribute.
     for line in ["(@example 'x' { 1 }\n⌶", "(@complete mut\nd⌶"] {
@@ -257,27 +257,19 @@ fn an_attribute_is_a_call_that_ends_with_its_line() {
     shell.at("(@example 'x' { 1 };⌶").offers(&items);
 }
 
-/// A sigil says which commands the word it is for can name. After a `%` it is a command that
-/// is built in, whether or not a space is between them, and none that is defined, however well
-/// its name is matched. A file is no command.
+/// The word at the cursor names a command where one is run, and is given to one elsewhere, by
+/// what is written before it.
 #[rstest]
-#[case::against_the_sigil("%l⌶")]
-#[case::after_a_space("% l⌶")]
-#[case::before_any_of_it_is_typed("% ⌶")]
-#[case::after_a_bar("ls | % l⌶")]
-#[case::in_a_word("% l⌶s")]
-fn a_built_in_command_is_named_after_a_percent(#[case] line: &str) {
-    Shell::new()
-        .with_files(&["list.txt"])
-        .with_source("def lister [] {}")
-        .at(line)
-        .includes(&["ls", "last", "lines"])
-        .excludes(&["lister", "list.txt"]);
-}
-
-/// What the parser cannot read is still read by its words: the word after a bar names a
-/// command, and a later word is what the blank before it is.
-#[rstest]
+// A sigil says which commands the word it is for can name. After a `%` it is one that is built
+// in, whether or not a space is between them, and none that is defined, however well its name is
+// matched. A file is no command.
+#[case::against_the_sigil("%l⌶", &["ls", "last", "lines"], &["lister", "list.txt"])]
+#[case::a_space_after_it("% l⌶", &["ls", "last", "lines"], &["lister", "list.txt"])]
+#[case::nothing_after_it("% ⌶", &["ls", "last", "lines"], &["lister", "list.txt"])]
+#[case::a_sigil_after_a_bar("ls | % l⌶", &["ls", "last", "lines"], &["lister", "list.txt"])]
+#[case::a_sigil_and_in_a_word("% l⌶s", &["ls", "last", "lines"], &["lister", "list.txt"])]
+// What the parser cannot read is still read by its words: the word after a bar names a command,
+// and a later word is what the blank before it is.
 #[case::after_a_bar("= | l⌶", &["ls", "lister"], &["list.txt"])]
 #[case::after_a_bar_and_nothing("= | ⌶", &["ls", "lister"], &["list.txt"])]
 #[case::on_the_next_line("=\n|\tl⌶", &["ls", "lister"], &["list.txt"])]
@@ -286,27 +278,24 @@ fn a_built_in_command_is_named_after_a_percent(#[case] line: &str) {
 #[case::after_two_bars_and_nothing("|| ⌶", &["list.txt"], &["ls", "lister"])]
 #[case::a_later_word("= l⌶", &["list.txt"], &["ls", "lister"])]
 #[case::a_later_word_and_nothing("= ⌶", &["list.txt"], &["ls", "lister"])]
-fn what_is_not_read_is_read_by_its_words(
+// A comment is blank between two words, and a line of parentheses that ends in one goes on with
+// the next; a `#` in a string begins none.
+#[case::after_a_comment("(ls  # all\nl⌶", &["list.txt"], &["ls", "lister"])]
+#[case::after_a_comment_and_nothing("(ls  # all\n⌶", &["list.txt"], &["ls", "lister"])]
+#[case::after_a_bar_and_a_comment("(ls | # all\n⌶", &["ls", "lister"], &["list.txt"])]
+#[case::a_hash_in_a_string("\"a #b\" | l⌶", &["ls", "lister"], &["list.txt"])]
+// The environment a command is run in is set before it, and the command is named after: with a
+// letter of it typed or none.
+#[case::after_a_variable("A=b ⌶", &["ls", "lister"], &["list.txt"])]
+#[case::after_an_empty_variable("A= ⌶", &["ls", "lister"], &["list.txt"])]
+#[case::after_several("A=b C='d e' ⌶", &["ls", "lister"], &["list.txt"])]
+#[case::after_a_variable_in_a_pipeline("ls | A=b ⌶", &["ls", "lister"], &["list.txt"])]
+#[case::a_letter_after_a_variable("A=b l⌶", &["ls", "lister"], &["list.txt"])]
+fn a_word_names_a_command_or_is_given_to_one(
     #[case] line: &str,
     #[case] offered: &[&str],
     #[case] kept_back: &[&str],
 ) {
-    Shell::new()
-        .with_files(&["list.txt"])
-        .with_source("def lister [] {}")
-        .at(line)
-        .includes(offered)
-        .excludes(kept_back);
-}
-
-/// A comment is blank between two words, and a line of parentheses that ends in one goes on
-/// with the next; a `#` in a string begins none.
-#[rstest]
-#[case::the_next_word("(ls  # all\nl⌶", &["list.txt"], &["ls", "lister"])]
-#[case::before_it_is_typed("(ls  # all\n⌶", &["list.txt"], &["ls", "lister"])]
-#[case::after_a_bar("(ls | # all\n⌶", &["ls", "lister"], &["list.txt"])]
-#[case::a_hash_in_a_string("\"a #b\" | l⌶", &["ls", "lister"], &["list.txt"])]
-fn a_comment_is_blank(#[case] line: &str, #[case] offered: &[&str], #[case] kept_back: &[&str]) {
     Shell::new()
         .with_files(&["list.txt"])
         .with_source("def lister [] {}")
@@ -344,23 +333,6 @@ fn an_argument_is_written_after_a_caret_and_a_space() {
         .with_files(&["list.txt"])
         .at("^ l⌶")
         .offers(&["list.txt"]);
-}
-
-/// The environment a command is run in is set before it, and the command is named after: with
-/// a letter of it typed or none.
-#[rstest]
-#[case::one_variable("A=b ⌶")]
-#[case::one_that_is_empty("A= ⌶")]
-#[case::several("A=b C='d e' ⌶")]
-#[case::in_a_pipeline("ls | A=b ⌶")]
-#[case::a_letter_of_the_command("A=b l⌶")]
-fn a_command_is_named_after_the_environment_it_is_given(#[case] line: &str) {
-    Shell::new()
-        .with_files(&["list.txt"])
-        .with_source("def lister [] {}")
-        .at(line)
-        .includes(&["ls", "lister"])
-        .excludes(&["list.txt"]);
 }
 
 /// A head that names a command is gone on from with the words of its subcommands, which are

@@ -116,7 +116,7 @@ fn a_file_defines_below_the_cursor_what_is_offered_at_it() {
     let file = "def main [] { late-⌶ }\ndef late-one [--loud] {}\ndef late-two [] {}";
     let shell = shell();
     shell.in_file(file).offers(&["late-one", "late-two"]);
-    shell.at(file).offers_nothing();
+    shell.at(file).offers(&[]);
     shell
         .in_file("late-one --⌶\ndef late-one [--loud] {}")
         .includes(&["--loud"]);

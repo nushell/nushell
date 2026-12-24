@@ -143,8 +143,9 @@ fn shell(spec: &str) -> Shell {
     Shell::new().by_prefix().with_source(spec)
 }
 
-/// A value that is made of parts is completed part by part, each from where it is read.
+/// What is offered for a word is what the grammar of its command reads there.
 #[rstest]
+// A value that is made of parts is completed part by part, each from where it is read.
 #[case::the_first_part(SSH, "ssh ali⌶", &["alice"])]
 #[case::the_part_after_it(SSH, "ssh alice@⌶", &["dev", "prod"])]
 #[case::in_a_list_of_them(SSH, "ssh -J bob@⌶", &["staging"])]
@@ -159,17 +160,8 @@ fn shell(spec: &str) -> Shell {
 #[case::operands_with_a_key(WORDS, "dd ⌶", &["bs=", "if=", "of=", "status="])]
 #[case::the_value_of_a_key(WORDS, "dd if=x status=⌶", &["none", "noxfer", "progress"])]
 #[case::one_of_several_tables(WORDS, "focus --session main ⌶", &["blk-main", "left", "right", "win-main"])]
-fn a_value_is_completed_part_by_part(
-    #[case] spec: &str,
-    #[case] line: &str,
-    #[case] offers: &[&str],
-) {
-    shell(spec).at(line).offers(offers);
-}
-
-/// What was given narrows what is offered: a flag, a part of the same value, a flag of the
-/// command above, or a word that is written later in the line.
-#[rstest]
+// What was given narrows what is offered: a flag, a part of the same value, a flag of the
+// command above, or a word that is written later in the line.
 #[case::by_a_flag(PS, "ps -u alice -p ⌶", &["42", "43"])]
 #[case::by_each_of_a_list(PS, "ps -u alice,bob -p ⌶", &["42", "43", "77"])]
 #[case::by_a_flag_for_another_column(IPTABLES, "iptables -t nat -A ⌶", &["PREROUTING"])]
@@ -182,7 +174,30 @@ fn a_value_is_completed_part_by_part(
 #[case::by_what_is_written_later(FFMPEG, "ffmpeg -i in.mkv -c:v ⌶ out.webm", &["libvpx-vp9"])]
 #[case::by_the_last_extension(FFMPEG, "ffmpeg -i in.mkv -c:a ⌶ my.song.mp3 | ignore", &["libmp3lame"])]
 #[case::by_a_column_of_lists(CLOUD, "cargo +nightly run --bin ⌶", &["app", "tool"])]
-fn what_was_given_narrows_what_is_offered(
+// The flags of a program are those of each way to call it, and those that what was given
+// brings with it.
+#[case::of_one_signature(SSH, "ssh -⌶", &["-J", "-i", "-o", "-p", "-v"])]
+#[case::of_the_signature_with_flags(PS, "ps -⌶", &["-e", "-f", "-p", "-u"])]
+#[case::of_the_other_signature(PS, "ps aux ⌶", &["1", "42", "43", "77"])]
+#[case::a_value_that_brings_flags(IPTABLES, "iptables -m ⌶", &["state"])]
+#[case::brought_by_a_value(IPTABLES, "iptables -p tcp --dp⌶", &["--dport"])]
+#[case::not_there_without_it(IPTABLES, "iptables --dp⌶", &[])]
+#[case::a_list_for_such_a_flag(
+    IPTABLES,
+    "iptables -m state --state NEW,⌶",
+    &["ESTABLISHED", "INVALID", "RELATED"]
+)]
+#[case::with_and_without_no(GIT, "git switch -c x --⌶", &["--no-track", "--track"])]
+#[case::after_a_flag_of_the_program(GIT, "git -C . switch d⌶", &["dev"])]
+// A command of a program is named as the `extern` says: by a name the user gave it, by
+// another name of its own, or by what it begins with.
+#[case::with_the_names_the_user_gave(GIT, "git ⌶", &["checkout", "co", "sw", "switch"])]
+#[case::by_a_name_the_user_gave(GIT, "git sw d⌶", &["dev"])]
+#[case::by_a_name_for_another_command(GIT, "git co ⌶", &["dev", "main", "v1.0"])]
+#[case::by_another_name_of_its_own(TMUX, "tmux neww -⌶", &["-F", "-d", "-t"])]
+#[case::by_what_it_begins_with(TMUX, "tmux new-w -⌶", &["-F", "-d", "-t"])]
+#[case::after_another_on_the_line(TMUX, "tmux neww -d ';' split-window -⌶", &["-h", "-t"])]
+fn what_a_grammar_reads_is_offered(
     #[case] spec: &str,
     #[case] line: &str,
     #[case] offers: &[&str],
@@ -198,47 +213,6 @@ fn a_table_is_read_with_a_later_argument(#[values("jq .⌶ ", "jq -r .⌶ ")] be
     shell
         .at(&format!("{before}'{}'", file.display()))
         .offers(&["name", "version"]);
-}
-
-/// The flags of a program are those of each way to call it, and those that what was given
-/// brings with it.
-#[rstest]
-#[case::of_one_signature(SSH, "ssh -⌶", &["-J", "-i", "-o", "-p", "-v"])]
-#[case::of_the_signature_with_flags(PS, "ps -⌶", &["-e", "-f", "-p", "-u"])]
-#[case::of_the_other_signature(PS, "ps aux ⌶", &["1", "42", "43", "77"])]
-#[case::a_value_that_brings_flags(IPTABLES, "iptables -m ⌶", &["state"])]
-#[case::brought_by_a_value(IPTABLES, "iptables -p tcp --dp⌶", &["--dport"])]
-#[case::not_there_without_it(IPTABLES, "iptables --dp⌶", &[])]
-#[case::a_list_for_such_a_flag(
-    IPTABLES,
-    "iptables -m state --state NEW,⌶",
-    &["ESTABLISHED", "INVALID", "RELATED"]
-)]
-#[case::with_and_without_no(GIT, "git switch -c x --⌶", &["--no-track", "--track"])]
-#[case::after_a_flag_of_the_program(GIT, "git -C . switch d⌶", &["dev"])]
-fn flags_follow_from_what_was_given(
-    #[case] spec: &str,
-    #[case] line: &str,
-    #[case] offers: &[&str],
-) {
-    shell(spec).at(line).offers(offers);
-}
-
-/// A command of a program is named as the `extern` says: by a name the user gave it, by
-/// another name of its own, or by what it begins with.
-#[rstest]
-#[case::with_the_names_the_user_gave(GIT, "git ⌶", &["checkout", "co", "sw", "switch"])]
-#[case::by_a_name_the_user_gave(GIT, "git sw d⌶", &["dev"])]
-#[case::by_a_name_for_another_command(GIT, "git co ⌶", &["dev", "main", "v1.0"])]
-#[case::by_another_name_of_its_own(TMUX, "tmux neww -⌶", &["-F", "-d", "-t"])]
-#[case::by_what_it_begins_with(TMUX, "tmux new-w -⌶", &["-F", "-d", "-t"])]
-#[case::after_another_on_the_line(TMUX, "tmux neww -d ';' split-window -⌶", &["-h", "-t"])]
-fn a_command_of_a_program_is_named_as_it_says(
-    #[case] spec: &str,
-    #[case] line: &str,
-    #[case] offers: &[&str],
-) {
-    shell(spec).at(line).offers(offers);
 }
 
 /// Another name of a command is shown with the command, which is what is written; and an alias

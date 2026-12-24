@@ -543,12 +543,6 @@ impl Asked {
         self
     }
 
-    /// Nothing is offered.
-    #[track_caller]
-    pub fn offers_nothing(&self) -> &Self {
-        self.offers(&[])
-    }
-
     /// Exactly these values are offered, in this order.
     #[track_caller]
     pub fn lists(&self, expected: &[&str]) -> &Self {
@@ -585,18 +579,6 @@ impl Asked {
         assert!(
             found.is_empty(),
             "`{}` offers {found:?}, which it should not",
-            self.shown()
-        );
-        self
-    }
-
-    /// The best offer is this value.
-    #[track_caller]
-    pub fn first(&self, expected: &str) -> &Self {
-        assert_eq!(
-            self.values().first().copied(),
-            Some(expected),
-            "the first offer for `{}`",
             self.shown()
         );
         self
