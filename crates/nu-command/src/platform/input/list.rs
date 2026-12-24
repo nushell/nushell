@@ -52,6 +52,7 @@ struct InputListConfig {
     table_header_separator: char, // Horizontal line character for header separator (default: '─')
     table_header_intersection: char, // Intersection character for header separator (default: '┼')
     case_sensitivity: CaseSensitivity, // Fuzzy match case sensitivity
+    no_sort: bool,                // Keep original input order for fuzzy matches
 }
 
 const DEFAULT_PROMPT_MARKER: &str = "> ";
@@ -350,6 +351,7 @@ impl Default for InputListConfig {
             table_header_separator: '─',
             table_header_intersection: '┼',
             case_sensitivity: CaseSensitivity::default(),
+            no_sort: false,
         }
     }
 }
@@ -583,6 +585,7 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
         let config = stack.get_config(engine_state);
         let style_computer = StyleComputer::from_config(engine_state, stack);
         let mut input_list_config = InputListConfig::from_nu_config(&config, &style_computer, head);
+        input_list_config.no_sort = no_sort;
         if no_footer {
             input_list_config.show_footer = false;
         }
@@ -694,7 +697,6 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
             input_list_config,
             table_layout,
             per_column,
-            no_sort,
             StreamState {
                 stream_reader: pending_stream,
                 item_generator: Some(item_generator),
@@ -1168,9 +1170,9 @@ impl<'a> SelectWidget<'a> {
         config: InputListConfig,
         table_layout: Option<TableLayout>,
         per_column: bool,
-        no_sort: bool,
         stream_state: StreamState<'a>,
     ) -> Self {
+        let no_sort = config.no_sort;
         let filtered_indices: Vec<usize> = (0..items.len()).collect();
         let matcher = Self::make_matcher();
         // Pre-compute the selected marker string (doesn't change at runtime)
@@ -4395,7 +4397,6 @@ mod test {
             InputListConfig::default(),
             None,
             false,
-            false,
             StreamState {
                 stream_reader: None,
                 item_generator: None,
@@ -4751,7 +4752,6 @@ mod test {
             items,
             InputListConfig::default(),
             Some(table_layout),
-            false,
             false,
             StreamState {
                 stream_reader: Some(StreamReader {
