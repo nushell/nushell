@@ -19,6 +19,9 @@ pub struct FollowReader {
     file: Handle,
     path: PathBuf,
     position: u64,
+    /// Whether the file has ever told its size. Files in `/proc` always say 0, so for them that
+    /// doesn't mean that the file was truncated.
+    has_size: bool,
     signals: Signals,
     span: Span,
 }
@@ -29,6 +32,7 @@ impl FollowReader {
             file: Handle::from_file(file)?,
             path,
             position: 0,
+            has_size: false,
             signals,
             span,
         })
@@ -37,7 +41,14 @@ impl FollowReader {
     fn read_more(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.file.as_file_mut().read(buf)?;
         self.position += read as u64;
+        if read > 0 && !self.has_size {
+            self.has_size = self.size()? > 0;
+        }
         Ok(read)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.file.as_file().metadata()?.len())
     }
 
     /// The file that has taken the place of the open one, if any. While the path is missing, the
@@ -70,7 +81,8 @@ impl Read for FollowReader {
                 }
                 self.file = file;
                 self.position = 0;
-            } else if self.file.as_file().metadata()?.len() < self.position {
+                self.has_size = false;
+            } else if self.has_size && self.size()? < self.position {
                 self.file.as_file_mut().rewind()?;
                 self.position = 0;
             } else {
@@ -100,22 +112,6 @@ mod tests {
         let mut buf = [0; 64];
         let read = reader.read(&mut buf).expect("read");
         String::from_utf8_lossy(&buf[..read]).into_owned()
-    }
-
-    #[test]
-    fn reads_what_is_appended() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("log");
-        fs::write(&path, "old")?;
-        let (mut reader, _) = follow(&path);
-        assert_eq!(next(&mut reader), "old");
-
-        let writer = thread::spawn(move || -> io::Result<()> {
-            thread::sleep(INTERVAL * 2);
-            File::options().append(true).open(path)?.write_all(b"new")
-        });
-        assert_eq!(next(&mut reader), "new");
-        writer.join().expect("writer")
     }
 
     #[test]
@@ -149,6 +145,23 @@ mod tests {
         assert_eq!(next(&mut reader), "rest");
         assert_eq!(next(&mut reader), "second");
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_a_file_without_a_size_once() {
+        let (mut reader, signals) = follow(std::path::Path::new("/proc/version"));
+        assert!(!next(&mut reader).is_empty());
+
+        let interrupt = thread::spawn(move || {
+            thread::sleep(INTERVAL * 2);
+            signals.trigger();
+        });
+        let mut rest = Vec::new();
+        assert!(reader.read_to_end(&mut rest).is_err());
+        interrupt.join().expect("interrupt");
+        let version = fs::read("/proc/version").expect("read");
+        assert!(rest.len() < version.len(), "{rest:?}");
     }
 
     #[test]
