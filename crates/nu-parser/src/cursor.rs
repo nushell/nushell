@@ -1332,17 +1332,21 @@ impl<'a> Analyzer<'a> {
                     .then(|| self.here(op_expr.span, Wants::Operator { lhs }));
             }
             // An item of the list that `in` looks through is compared as one value is.
-            if let (Expr::List(_), Some(op @ Operator::Comparison(Comparison::In | Comparison::NotIn))) =
-                (&rhs.expr, expr_operator(self.ws, op_expr))
+            let list = match &rhs.expr {
+                Expr::FullCellPath(path) if path.tail.is_empty() => &path.head.expr,
+                written => written,
+            };
+            if let (Expr::List(items), Some(op @ Operator::Comparison(Comparison::In | Comparison::NotIn))) =
+                (list, expr_operator(self.ws, op_expr))
                 && rhs.span.start < self.at
-                && (self.at < rhs.span.end || is_unclosed_bytes(self.bytes(rhs.span)))
+                && (self.at < rhs.span.end || self.bytes(rhs.span).last() != Some(&b']'))
             {
                 let wants = Wants::Operand { lhs, op };
-                return match &path[index + 1..] {
-                    [_] => Some(self.point(wants)),
-                    [_, (_, item)] => Some(self.here(item.span, wants)),
-                    _ => None,
-                };
+                let typed = items.iter().find(|item| item.expr().span.touches(self.at));
+                return Some(match typed {
+                    Some(item) => self.here(item.expr().span, wants),
+                    None => self.point(wants),
+                });
             }
             let non_atom_rhs = is_scope_expr(&rhs.expr) || matches!(
                     rhs.expr,
@@ -1815,7 +1819,8 @@ fn condition_of<'a>(path: &[(Role, &'a Expression)]) -> Option<(&'a Call, usize)
             .then(|| (call.as_ref(), call.positionals_before(arg)))
     })
 }
-fn has_keyword_subcommands(ws: &StateWorkingSet, word: &[u8]) -> bool {
+/// Whether the commands that `word` names go on with another word.
+pub fn has_subcommands(ws: &StateWorkingSet, word: &[u8]) -> bool {
     let mut found = false;
     ws.traverse_commands(|name, _| {
         found |= name.strip_prefix(word).is_some_and(|r| r.starts_with(b" "));
@@ -1885,12 +1890,12 @@ fn command_group_active(ws: &StateWorkingSet, span: Span, at: usize) -> Option<u
     let is_kw = ws
         .find_decl(word)
         .is_some_and(|id| ws.get_decl(id).command_type() == CommandType::Keyword);
-    if !(matches!(word, b"export" | b"overlay") || (is_kw && has_keyword_subcommands(ws, word))) {
+    if !(matches!(word, b"export" | b"overlay") || (is_kw && has_subcommands(ws, word))) {
         return None;
     }
     if let Some(sec) = second
         && at > sec.end
-        && !has_keyword_subcommands(ws, ws.get_span_contents(Span::new(first.start, sec.end)))
+        && !has_subcommands(ws, ws.get_span_contents(Span::new(first.start, sec.end)))
     {
         return None;
     }
@@ -1909,7 +1914,7 @@ fn is_command_group_call(ws: &StateWorkingSet, call: &Call, sig: &Signature) -> 
         && sig.rest_positional.is_none()
         && !sig.allows_unknown_args
         && (matches!(decl.name(), "export" | "overlay")
-            || has_keyword_subcommands(ws, decl.name().as_bytes()))
+            || has_subcommands(ws, decl.name().as_bytes()))
 }
 fn is_file_redirection(token: &[u8], allow_bare: bool) -> bool {
     if token == b"2>" {

@@ -3,8 +3,8 @@
 //! and Nushell's completion engine + `completion` CLI commands.
 
 use super::{
-    Candidates, Context, Detail, HelpAt, HelpFor, Order, Origin, SemanticSuggestion, Slot, Source,
-    System, ask, ask_as,
+    Candidates, Context, Detail, HelpAt, Order, Origin, SemanticSuggestion, Slot, Source, System,
+    ask, ask_as,
     cache::is_live,
     command_completions::{executable_files, is_executable_command, run_name},
     completer::CompletionEngine,
@@ -12,8 +12,9 @@ use super::{
     custom_completions::{UserCompletion, asked_input},
     data, delegation, host, quote,
     tables::{self, Refresh, Told},
-    to_reedline_span,
+    taking, to_reedline_span,
     trace::Role,
+    usage::Used,
 };
 use nu_completion::{
     Answer, Asked, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files, Freshness,
@@ -682,11 +683,18 @@ fn offer_suggestion(
     sec: &Section,
     offer: &Offer,
     provider: &Option<String>,
-    token_span: reedline::Span,
+    context: &Context,
     program: &str,
 ) -> (String, SemanticSuggestion) {
+    let token_span = to_reedline_span(context.span, context.offset);
+    let typed_end = context.buffer.len();
+    // What a module that was only read for this line declares is not there to be shown.
+    let declared = |name: &str| {
+        (context.working_set.find_decl(name.as_bytes()))
+            .filter(|id| id.get() < context.working_set.permanent_state.num_decls())
+    };
     let offer_span = reedline::Span::new(offer.replace.start, offer.replace.end);
-    let (value, display_override, span, match_text) = if offer.raw_custom {
+    let (mut value, display_override, span, match_text) = if offer.raw_custom {
         let span = if offer.replace.start <= token_span.start + 1 {
             token_span
         } else {
@@ -705,13 +713,21 @@ fn offer_suggestion(
     };
     let kind = Some(match offer.kind {
         Part::OptionName => SuggestionKind::Flag,
-        Part::Dispatch => SuggestionKind::Command(CommandType::External, None),
+        Part::Dispatch => SuggestionKind::Command(
+            CommandType::External,
+            declared(&format!("{program} {}", offer.value)),
+        ),
         _ => SuggestionKind::Value(Type::String),
     });
-    let append_whitespace = !matches!(offer.kind, Part::Capture(_)) && !value.ends_with('=');
-    let help_at = (!sec.delegated).then(|| {
+    let ends = !matches!(offer.kind, Part::Capture(_))
+        && taking::ends_an_argument(&offer.value, kind.as_ref());
+    // The quote that closes a word which goes on is written once it is over.
+    if !ends && value != offer.value && !offer.raw_custom && offer.replace.end >= typed_end {
+        value.truncate(value.trim_end_matches(['"', '\'', '`']).len());
+    }
+    let help_at = (declared(program).filter(|_| !sec.delegated)).map(|command| {
         Arc::new(HelpAt {
-            command: HelpFor::External(program.to_owned()),
+            command,
             slot: Slot::FlagName,
         })
     });
@@ -720,7 +736,7 @@ fn offer_suggestion(
         display_override,
         description: offer.description.clone(),
         span,
-        append_whitespace,
+        append_whitespace: ends,
         ..Suggestion::default()
     };
     let section = provider.clone().or_else(|| match offer.kind {
@@ -803,7 +819,7 @@ pub(crate) fn suggestions_from_answer(
                         continue;
                     }
                     let (match_text, item) =
-                        offer_suggestion(sec, offer, &provider, token_span, program);
+                        offer_suggestion(sec, offer, &provider, context, program);
                     let span = item.suggestion.span;
                     if !seen_keys.insert((item.suggestion.value.clone(), span.start, span.end)) {
                         continue;
@@ -855,6 +871,7 @@ pub(crate) fn suggestions_from_answer(
             } else {
                 Order::Ranked
             },
+            used: Some(Used::Argument),
             ..Candidates::default()
         };
         if (start, end) != (token_span.start, token_span.end) {
@@ -882,9 +899,11 @@ pub(crate) fn suggestions_from_answer(
             let end = (context.offset + word.end).min(context.span.end);
             context.token(Span::new(context.span.start.min(end), end))
         });
-        if let Some(delegated) =
-            delegation::complete(&line, byte_start, delegation::Sources::default())
-        {
+        let reader = script
+            .as_ref()
+            .map_or(Dialect::Shell, |(script, _)| script.reader());
+        let sources = delegation::Sources::default();
+        if let Some(delegated) = delegation::complete(&line, byte_start, reader, sources) {
             out.extend(in_script(delegated, script.as_ref(), |item| {
                 let (_, word) = script.as_ref()?;
                 let start = item.suggestion.span.start.checked_sub(word.start)?;

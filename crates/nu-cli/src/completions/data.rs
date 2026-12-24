@@ -303,7 +303,7 @@ impl Written {
             operator,
             LessThan | LessThanOrEqual | GreaterThan | GreaterThanOrEqual
         );
-        let equal = matches!(operator, Equal | NotEqual);
+        let equal = matches!(operator, Equal | NotEqual | In | NotIn);
         match value {
             Value::String { val, .. } if equal || text => Some(Self::Text(val.clone())),
             Value::Int { val, .. } if equal || ordered => Some(Self::Literal(val.to_string())),

@@ -2,6 +2,7 @@
 //! run, and what the shell makes of an answer that is empty, an error, or not what was asked.
 
 use super::shell::{Shell, marked};
+use nu_cli::SuggestionKind;
 use rstest::rstest;
 
 fn shell(spec: &str) -> Shell {
@@ -297,6 +298,18 @@ fn what_was_read_is_named_after_the_command() {
         "debug complete r#'tm --ok '# --cursor 8 | get declared.sections.0 | $'($in.verdict) ($in.count)'",
     );
     assert_eq!(why, "offered 2");
+}
+
+/// A command of a program is offered as the command it is declared as, which a menu reads the
+/// examples and the parameters of.
+#[test]
+fn a_command_of_a_program_is_offered_as_what_declares_it() {
+    let offers = shell("extern vcs []\nextern 'vcs commit' []").detailed("vcs ⌶");
+    let kinds: Vec<_> = offers.iter().map(|offer| &offer.detail.kind).collect();
+    assert!(
+        matches!(kinds[..], [Some(SuggestionKind::Command(_, Some(_)))]),
+        "{kinds:?}"
+    );
 }
 
 /// A constant record is a table of values and what each means: `{fast: "…"}` is short for

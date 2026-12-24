@@ -23,6 +23,9 @@ fn shell() -> Shell {
              def 'mygit checkout' [branch: string@branches] {}
              def prune [branch: string@branches] {}
              def ordinals [] { [first second third fourth] }
+             extern vcs []
+             extern 'vcs cherry' []
+             extern 'vcs commit' [--all(-a), --message(-m): string]
              def nth [ordinal: string@ordinals] {}",
         )
 }
@@ -51,6 +54,8 @@ fn after(shell: &Shell, ran: &Ran, line: &str) -> Asked {
     "prune ⌶",
     &["dev", "main"]
 )]
+#[case::a_command_of_a_program(&["vcs commit --message x"; 3], "vcs ⌶", &["commit", "cherry"])]
+#[case::a_flag(&["vcs commit --message x"; 3], "vcs commit --⌶", &["--message", "--all"])]
 #[case::the_order_of_the_completer(&[], "nth ⌶", &["first", "second", "third", "fourth"])]
 #[case::before_the_order_of_the_completer(
     &["nth fourth", "nth third", "nth fourth"],

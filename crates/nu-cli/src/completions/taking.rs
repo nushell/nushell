@@ -2,7 +2,7 @@
 //! at the cursor it replaces, whether a space follows it, and the closure a command that takes
 //! only a closure opens.
 
-use super::{Detail, HelpFor, SemanticSuggestion};
+use super::{Detail, SemanticSuggestion};
 use nu_protocol::{DeclId, SuggestionKind, SyntaxShape, Type, engine::EngineState};
 use reedline::Opening;
 use std::path::is_separator;
@@ -70,7 +70,10 @@ pub(crate) fn ends_an_argument(value: &str, kind: Option<&SuggestionKind>) -> bo
     !matches!(kind, Some(SuggestionKind::Directory))
         && !value.ends_with(|c: char| {
             is_separator(c)
-                || matches!(c, '@' | '#' | '=' | ':' | '.' | ',' | '(' | '[' | '{' | '$')
+                || matches!(
+                    c,
+                    '@' | '#' | '=' | ':' | '.' | ',' | '~' | '(' | '[' | '{' | '$'
+                )
         })
 }
 
@@ -142,9 +145,7 @@ pub(crate) fn closure_opening(
             }
         }
         Some(SuggestionKind::Flag) => {
-            let HelpFor::Decl(decl_id) = item.detail.help_at.as_ref()?.command else {
-                return None;
-            };
+            let decl_id = item.detail.help_at.as_ref()?.command;
             known(decl_id).then_some(())?;
             let sig = engine_state.get_decl(decl_id).signature();
             let name = item.suggestion.value.trim_start_matches('-');

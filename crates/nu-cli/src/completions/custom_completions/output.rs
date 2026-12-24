@@ -350,7 +350,7 @@ impl ReturnedDelegate {
         let fetched = if self.path == Some(true) {
             delegation::complete_path(ctx, from, sources)
         } else {
-            delegation::complete(ctx, from, sources)
+            delegation::complete(ctx, from, nu_completion::script::Dialect::Shell, sources)
         };
         if fetched.is_none() {
             report(format!(

@@ -481,11 +481,12 @@ impl Dialect {
             // `=` is literal inside a word (`status=none`); only a standalone operator (`==`)
             // quotes.
             Quoting::Bare => {
-                let special = |c: char| c.is_whitespace() || "'\"\\$`;|&<>()*?[]{}~".contains(c);
-                // A `#` begins a comment only where it begins a word: `nixpkgs#hello` is one.
-                let comment = value.starts_with('#');
+                let special = |c: char| c.is_whitespace() || "'\"\\$`;|&<>()*?[]{}".contains(c);
+                // A `#` begins a comment and a `~` names the home only where they begin a word:
+                // `nixpkgs#hello` and `main~2` are words as they are.
+                let first = value.starts_with(['#', '~']);
                 let operator = value.contains('=') && value.chars().all(|c| "=!~+*/".contains(c));
-                (!operator && !comment && !value.chars().any(special)).then(|| value.to_owned())
+                (!operator && !first && !value.chars().any(special)).then(|| value.to_owned())
             }
         }
     }
@@ -601,6 +602,8 @@ mod tests {
             (Nushell, "it's $x", None, r#""it's \$x""#, r#""it's \$x""#),
             (Nushell, "a`b", None, "'a`b'", r#""a`b""#),
             (Nushell, "nixpkgs#", Some("nixpkgs#"), "'nixpkgs#'", r#""nixpkgs#""#),
+            (Nushell, "main~", Some("main~"), "'main~'", r#""main~""#),
+            (Nushell, "~a", None, "'~a'", r#""~a""#),
             (Nushell, "#a", None, "'#a'", r##""#a""##),
             (Shell, "", None, "''", r#""""#),
             (Shell, "a b", Some(r"a\ b"), "'a b'", r#""a b""#),

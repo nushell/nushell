@@ -6,7 +6,7 @@
 //! preview: the examples of the command that use it.
 
 use super::{
-    HelpAt, HelpFor, Slot,
+    HelpAt, Slot,
     preview::{Canvas, add_block, after_first_line, wrap},
 };
 use crate::syntax_highlight::highlight_syntax;
@@ -195,12 +195,9 @@ pub(super) fn at(
     input: Option<&str>,
     alone: bool,
 ) -> Option<Examples> {
-    let HelpFor::Decl(id) = &at.command else {
-        return None;
-    };
-    let decl = engine_state.get_decl(*id);
+    let decl = engine_state.get_decl(at.command);
     let signature = decl.signature();
-    let mut examples = samples(engine_state, *id);
+    let mut examples = samples(engine_state, at.command);
 
     let flag = match &at.slot {
         Slot::FlagName if value.starts_with('-') => {
@@ -239,7 +236,7 @@ pub(super) fn at(
         (None, Some((index, name))) => {
             let uses = |sample: &Sample| {
                 if sample.about.is_empty() {
-                    positionals_given(engine_state, &sample.code, *id) > index
+                    positionals_given(engine_state, &sample.code, at.command) > index
                 } else {
                     sample.about.contains(&name)
                 }

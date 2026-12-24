@@ -36,7 +36,7 @@ pub(crate) const EVALUATION_STACK_SIZE: usize = 32 * 1024 * 1024;
 pub(crate) use arg_value_completion::ArgValueCompletion;
 pub(crate) use base::to_reedline_span;
 pub use base::{Detail, Origin, SemanticSuggestion};
-pub(crate) use base::{ENV_VAR_SOURCE, HelpAt, HelpFor, Kinds, Slot, kind_name};
+pub(crate) use base::{ENV_VAR_SOURCE, HelpAt, Kinds, Slot, kind_name};
 pub(crate) use base::{Source, ask, ask_as};
 pub(crate) use cache::CompletionCache;
 

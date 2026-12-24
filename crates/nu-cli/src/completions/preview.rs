@@ -846,7 +846,7 @@ pub(super) fn test_engine(source: &str) -> (EngineState, Stack, Value) {
 mod tests {
     use super::*;
     use crate::completions::{
-        HelpAt, HelpFor, Kinds, SemanticSuggestion, Slot, SpanClamp,
+        HelpAt, Kinds, SemanticSuggestion, Slot, SpanClamp,
         custom_completions::{Spacing, map_value_completions},
     };
     use nu_protocol::Type;
@@ -911,10 +911,7 @@ mod tests {
         let id = engine_state.find_decl(name.as_bytes(), &[]).expect("decl");
         let detail = Detail {
             kind: Some(SuggestionKind::Value(Type::String)),
-            help_at: Some(Arc::new(HelpAt {
-                command: HelpFor::Decl(id),
-                slot,
-            })),
+            help_at: Some(Arc::new(HelpAt { command: id, slot })),
             ..Default::default()
         };
         suggestion(value, detail)

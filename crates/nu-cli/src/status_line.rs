@@ -1329,6 +1329,8 @@ mod tests {
         let cases = [
             ("ls --hepl ", "✗ `ls` has no flag `--hepl`: `--help`?"),
             ("ls --hepl", ""),
+            ("if true {1} els {2} ", "✗ `els` is no keyword of `if`: `else`?"),
+            ("try {1} cacth {2} ", "✗ `cacth` is no keyword of `try`: `catch`?"),
             ("ls --he‸pl x", "✗ `ls` has no flag `--hepl`: `--help`?"),
             ("ls --hepl | str downca‸se --nope x", "✗ `ls` has no flag `--hepl`: `--help`?"),
             (r#"let x: int = "a" "#, "✗ Type mismatch: expected int, found string"),
@@ -1341,6 +1343,9 @@ mod tests {
             ("const c = ('a-b' | split column '-' col col) ",
                 "✗ Record field or table column used twice: col: field redefined here"),
             ("$X + 1", "✗ Variable not found"),
+            // A command whose name goes on takes what its first word alone does not.
+            ("'a' | into in", ""), ("'a' | str ", ""),
+            ("'a' | math su x", "✗ Command does not support string input"),
             // What auto-pairs put after the cursor doesn't finish the text before it.
             ("let x: int = (‸)", ""), ("(1 + ‸)", ""),
             ("(ls --hepl ‸)", "✗ `ls` has no flag `--hepl`: `--help`?"),

@@ -7,9 +7,12 @@ use crate::{
     syntax_layout::Layout,
     validation::is_incomplete,
 };
-use nu_parser::math_result_type;
+use nu_parser::{
+    cursor::{has_subcommands, words},
+    math_result_type,
+};
 use nu_protocol::{
-    BlockId, IN_VARIABLE_ID, ParseError, Span, Type, VarId,
+    BlockId, IN_VARIABLE_ID, ParseError, Span, SyntaxShape, Type, VarId,
     ast::{Argument, Expr, Expression, FullCellPath, Operator, PathMember, Traverse},
     casing::Casing,
     engine::{EngineState, Stack, StateWorkingSet},
@@ -136,11 +139,62 @@ impl Place<'_> {
             let span = error.span();
             awaits_input(error) && span.start <= self.cursor() && typed <= span.end
         };
-        let finished = errors.iter().filter(|error| !next_token(error));
+        let finished = (errors.iter()).filter(|error| !next_token(error) && !self.is_named(error));
         let error = self.spoken(finished, |error| error.span())?;
+        if let Some(fault) = self.keyword_slip(error.span()) {
+            return self.spoken([fault], |fault| fault.span);
+        }
         Some(Fault {
             span: error.span(),
             note: remedy(error, self.working_set).unwrap_or_else(|| error.headline_and_label()),
+        })
+    }
+
+    /// Whether `error` is about what is piped into a command whose name the cursor is still in:
+    /// `into` takes nothing, and `into int`, of which `into in` is typed, does.
+    fn is_named(&self, error: &ParseError) -> bool {
+        let ParseError::InputMismatch(_, head) = error else {
+            return false;
+        };
+        let Some(next) = (head.end <= self.cursor()).then(|| {
+            self.working_set
+                .get_span_contents(Span::new(head.end, self.cursor()))
+        }) else {
+            return false;
+        };
+        !next.trim_ascii_start().iter().any(u8::is_ascii_whitespace)
+            && has_subcommands(self.working_set, self.working_set.get_span_contents(*head))
+    }
+
+    /// A word misspelling a keyword of the command that failed to parse at `failed`: the parser
+    /// reads `els` as a part of the condition, and says so of what comes before it.
+    fn keyword_slip(&self, failed: Span) -> Option<Fault> {
+        let ws = self.working_set;
+        let mut calls = Vec::new();
+        self.parsed.block.flat_map(
+            ws,
+            &|expr| match &expr.expr {
+                Expr::Call(call) if expr.span.contains_span(failed) => vec![(expr.span, call)],
+                _ => vec![],
+            },
+            &mut calls,
+        );
+        let (span, call) = calls.into_iter().min_by_key(|(span, _)| span.len())?;
+        let signature = ws.get_decl_signature_shared(call.decl_id);
+        let keywords = (signature.optional_positional.iter())
+            .chain(&signature.required_positional)
+            .filter_map(|arg| match &arg.shape {
+                SyntaxShape::Keyword(keyword, _) => std::str::from_utf8(keyword).ok(),
+                _ => None,
+            });
+        let after = Span::new(call.head.end, span.end.max(call.head.end));
+        (words(ws.get_span_contents(after)).into_iter()).find_map(|(range, word)| {
+            let word = std::str::from_utf8(word).ok()?;
+            let meant = nearest(word, keywords.clone())?;
+            Some(Fault {
+                span: Span::new(after.start + range.start, after.start + range.end),
+                note: format!("`{word}` is no keyword of `{}`: `{meant}`?", signature.name),
+            })
         })
     }
 

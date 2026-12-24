@@ -410,37 +410,36 @@ pub(crate) fn commands(
     }
     if candidates.items.is_empty()
         && !quoted
-        && let Some(split) = run_on(context, scope.externals())
+        && let Some(split) = run_on(context)
     {
         candidates.push_as(context.prefix_str().into_owned(), split);
     }
     candidates
 }
 
-fn run_on(context: &Context, externals: bool) -> Option<SemanticSuggestion> {
+/// The command that the word typed begins with, and then its first argument, where the space
+/// between them was forgotten. A word that names something itself lacks no space, whether or not
+/// it can be run where it is.
+fn run_on(context: &Context) -> Option<SemanticSuggestion> {
     let typed = context.prefix_str();
-    let files = externals.then(|| executable_files(context));
-    let ends: Vec<usize> = typed.char_indices().skip(2).map(|(at, _)| at).collect();
-    let (at, decl_id) = ends.into_iter().rev().find_map(|at| {
-        let name = &typed[..at];
-        match context.working_set.find_decl(name.as_bytes()) {
-            Some(decl_id) => Some((at, Some(decl_id))),
-            None => files
-                .as_ref()
-                .is_some_and(|f| {
-                    f.iter()
-                        .any(|(file, _)| file == name || run_name(file) == name)
-                })
-                .then_some((at, None)),
-        }
-    })?;
-    let (name, rest) = typed.split_at(at);
-    let kind = match decl_id {
+    if typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let files = executable_files(context);
+    let named = |name: &str| match context.working_set.find_decl(name.as_bytes()) {
         Some(id) => {
-            SuggestionKind::Command(context.working_set.get_decl(id).command_type(), Some(id))
+            let command_type = context.working_set.get_decl(id).command_type();
+            Some(SuggestionKind::Command(command_type, Some(id)))
         }
-        None => SuggestionKind::Command(CommandType::External, None),
+        None => (files.iter())
+            .any(|(file, _)| file == name || run_name(file) == name)
+            .then_some(SuggestionKind::Command(CommandType::External, None)),
     };
-    let base = context.offer("", kind);
-    super::taking::space_between(&base, name, rest, &typed)
+    if named(&typed).is_some() {
+        return None;
+    }
+    let ends = typed.char_indices().skip(2).map(|(at, _)| at);
+    let (at, kind) = (ends.rev()).find_map(|at| Some((at, named(&typed[..at])?)))?;
+    let (name, rest) = typed.split_at(at);
+    super::taking::space_between(&context.offer("", kind), name, rest, &typed)
 }

@@ -316,14 +316,8 @@ impl Detail {
 /// a program is in [`Slot::FlagName`]: it is a flag where it looks like one.
 #[derive(Debug, PartialEq)]
 pub struct HelpAt {
-    pub command: HelpFor,
+    pub command: DeclId,
     pub slot: Slot<String>,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum HelpFor {
-    Decl(DeclId),
-    External(String),
 }
 
 pub use nu_protocol::ast::Slot;
@@ -766,6 +760,17 @@ mod tests {
             alias.style,
             Some(get_shape_color("shape_external", &config))
         );
+
+        let variable = offer(
+            "ENV_CONVERSIONS",
+            None,
+            Detail {
+                kind: Some(SuggestionKind::Value(Type::record())),
+                source: Some(ENV_VAR_SOURCE.into()),
+                ..Detail::default()
+            },
+        );
+        assert_eq!(variable.details, ["record"]);
 
         let blocked = offer(
             "--yaml",

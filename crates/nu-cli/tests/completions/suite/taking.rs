@@ -13,6 +13,8 @@ fn shell() -> Shell {
              def switch [...branches: string@branches] {}
              def words [] { [{value: 'kept', append_whitespace: false} 'plain ' 'user@' 'key='] }
              def say [word: string@words] {}
+             def refs [] { [main~ 'HEAD@{' 'HEAD~2'] }
+             extern show [ref: string@refs]
              extern rebase [branch: string@[main topic], from?: string@[v1 v2], --onto(-o): string@[v1 v2]]",
         )
 }
@@ -55,6 +57,10 @@ fn taking_an_offer_replaces_the_word_at_the_cursor(
 #[case::a_value_that_ends_in_a_space("say ⌶", "plain", "say plain ⌶")]
 #[case::a_value_before_its_host("say ⌶", "user@", "say user@⌶")]
 #[case::a_value_before_what_it_is_set_to("say ⌶", "key=", "say key=⌶")]
+#[case::a_value_that_counts_on("show m⌶", "main~", "show main~⌶")]
+#[case::a_quote_that_is_not_over("show HEAD@⌶", "'HEAD@{", "show 'HEAD@{⌶")]
+#[case::a_quote_that_was_opened("show 'm⌶", "'main~", "show 'main~⌶")]
+#[case::a_whole_reference("show HEAD~⌶", "HEAD~2", "show HEAD~2 ⌶")]
 fn a_space_follows_what_is_finished(#[case] line: &str, #[case] offer: &str, #[case] after: &str) {
     assert_eq!(shell().at(line).taking(offer), after);
 }

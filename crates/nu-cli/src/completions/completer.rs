@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{
     completions::{
-        ArgValueCompletion, CommandScope, CompletionOptions, HelpAt, HelpFor, Kinds,
-        SemanticSuggestion, Slot, Source, System, ask, ask_as,
+        ArgValueCompletion, CommandScope, CompletionOptions, HelpAt, Kinds, SemanticSuggestion,
+        Slot, Source, System, ask, ask_as,
         base::to_reedline_span,
         cache::{CacheEnv, CacheView, CompletionCache},
         command_completions::{self, executable_files, run_name},
@@ -23,7 +23,7 @@ use crate::{
 use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use nu_completion::RequestKind;
+use nu_completion::{RequestKind, script::Dialect};
 use nu_parser::{
     cursor::{self as syntax, CursorSite, Frame, SpecPart, Wants},
     flow::{self as piped, Flow, Nest},
@@ -560,7 +560,7 @@ fn enclosing_argument(site: &CompletionSite) -> Option<Arc<HelpAt>> {
                     && e.span.touches(site.cursor))
         })?;
         Some(Arc::new(HelpAt {
-            command: HelpFor::Decl(call.decl_id),
+            command: call.decl_id,
             slot: Slot::Positional(call.positionals_before(argument)),
         }))
     })
@@ -1339,7 +1339,10 @@ impl<'engine> CompletionEngine<'engine> {
         from: usize,
     ) -> Vec<SemanticSuggestion> {
         let mut ws = StateWorkingSet::for_editing(self.engine_state);
-        let force_prog = !line.starts_with(['^', '%'])
+        let in_nushell = (self.delegation.as_deref())
+            .is_some_and(|delegation| delegation.reader == Dialect::Nushell);
+        let force_prog = !in_nushell
+            && !line.starts_with(['^', '%'])
             && (self.is_remote()
                 || line
                     .split_once(char::is_whitespace)
@@ -1883,11 +1886,13 @@ impl<'engine> CompletionEngine<'engine> {
             // A line that was handed back to itself has found them already.
             merge_new(&mut found, subcommands, context);
         }
-        let help = HelpAt {
-            command: HelpFor::External(clean_prog),
-            slot: Slot::FlagName,
-        };
-        attach_help_at(&mut found, Arc::new(help), true);
+        if let Some(command) = ws.find_decl(clean_prog.as_bytes()) {
+            let help = HelpAt {
+                command,
+                slot: Slot::FlagName,
+            };
+            attach_help_at(&mut found, Arc::new(help), true);
+        }
         found
     }
 
@@ -2034,7 +2039,7 @@ impl<'engine> CompletionEngine<'engine> {
         leave_out_what_is_written(&mut found, site, call, &sig, ws, offset);
         link_subcommands(&mut found, subcommands, decl.name(), context);
         let help = HelpAt {
-            command: HelpFor::Decl(call.decl_id),
+            command: call.decl_id,
             slot: slot.map_flag(|flag| flag.name().to_owned()),
         };
         attach_help_at(&mut found, Arc::new(help), false);

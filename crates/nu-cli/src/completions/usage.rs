@@ -2,8 +2,8 @@
 //! the history, to rank candidates the way zoxide ranks directories.
 //!
 //! The index reads the most recent [`SCANNED`] history lines. Every command head (and a two-word
-//! head such as `str trim`, when that is a command the engine knows), every argument word and
-//! every directory the user was in is kept with the time it was used, and a candidate's
+//! head such as `str trim`, when that is a command the engine knows), every argument word, every
+//! flag and every directory the user was in is kept with the time it was used, and a candidate's
 //! *frecency* is the sum of the [`weight`] of each of its uses: a use in the last hour counts
 //! four times, one in the last day twice, one in the last week half and an older one a quarter.
 //!
@@ -255,17 +255,24 @@ impl UsageIndex {
                 .or_default()
                 .push(used(head_id));
 
-            let mut arguments = words.filter(|w| !w.starts_with(['-', '$', '(', '{', '[']));
-            if let Some(second) = arguments.next() {
-                self.count_word(second, used(head_id), cwd);
-                let two_words = format!("{head} {second}");
-                if is_command(&two_words) {
-                    head_id = self.head_names.id(&two_words);
-                    self.heads.entry(two_words).or_default().push(used(head_id));
+            let mut is_second = true;
+            for word in words.filter(|w| !w.starts_with(['$', '(', '{', '['])) {
+                if word.starts_with('-') {
+                    let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
+                    self.words
+                        .entry(flag.to_owned())
+                        .or_default()
+                        .push(used(head_id));
+                    continue;
                 }
-            }
-            for word in arguments {
                 self.count_word(word, used(head_id), cwd);
+                if std::mem::take(&mut is_second) {
+                    let two_words = format!("{head} {word}");
+                    if is_command(&two_words) {
+                        head_id = self.head_names.id(&two_words);
+                        self.heads.entry(two_words).or_default().push(used(head_id));
+                    }
+                }
             }
         }
     }
@@ -478,7 +485,7 @@ mod tests {
                 "{name}"
             );
         }
-        for (name, want) in [("build", 2.0), ("src", 1.0), ("--release", 0.0)] {
+        for (name, want) in [("build", 2.0), ("src", 1.0), ("--release", 1.0)] {
             assert_eq!(
                 index.frecency(Used::Argument, name, &ANYWHERE),
                 want,
