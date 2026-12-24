@@ -1333,11 +1333,12 @@ fn plain_try_does_not_hold_back_exit_in_a_stream() -> Result {
 }
 
 /// At the prompt, Ctrl-C reaches only the external, which then fails with its signal.
+/// SIGTERM stands in for it here, because the macOS CI runs with SIGINT ignored.
 #[cfg(unix)]
 #[test]
 fn plain_try_does_not_hold_back_ctrl_c_on_an_external_in_a_stream() -> Result {
     let code = "
-        try { 1..3 | each {|x| if $x == 2 { ^sh -c 'kill -INT $$' } else { $x } } } | where true
+        try { 1..3 | each {|x| if $x == 2 { ^sh -c 'kill -TERM $$' } else { $x } } } | where true
     ";
     test()
         .inherit_path()
