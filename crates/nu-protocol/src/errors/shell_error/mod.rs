@@ -1606,13 +1606,9 @@ impl ShellError {
     /// `exit`, `break` and `continue` always go through a `try`. Ctrl-C has to stop the commands
     /// that read the stream too, so it isn't swallowed either.
     pub(crate) fn ends_try_stream(&self) -> bool {
-        !matches!(
-            self,
-            Self::Exit { .. }
-                | Self::Break { .. }
-                | Self::Continue { .. }
-                | Self::Interrupted { .. }
-        )
+        !(self.is_exit()
+            || self.is_interrupt()
+            || matches!(self, Self::Break { .. } | Self::Continue { .. }))
     }
 
     pub fn exit_code(&self) -> Option<i32> {

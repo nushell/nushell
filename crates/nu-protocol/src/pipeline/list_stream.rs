@@ -141,17 +141,10 @@ impl ListStream {
     ///
     /// The values before the error are kept. `exit` and Ctrl-C aren't held back.
     pub fn end_at_error(self) -> Self {
-        self.modify(|mut iter| {
-            let mut ended = false;
-            std::iter::from_fn(move || {
-                if ended {
-                    return None;
-                }
-                let value = iter.next();
-                ended =
-                    matches!(&value, Some(Value::Error { error, .. }) if error.ends_try_stream());
-                value.filter(|_| !ended)
-            })
+        self.modify(|iter| {
+            iter.take_while(
+                |value| !matches!(value, Value::Error { error, .. } if error.ends_try_stream()),
+            )
         })
     }
 

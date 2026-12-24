@@ -1332,6 +1332,19 @@ fn plain_try_does_not_hold_back_exit_in_a_stream() -> Result {
     Ok(())
 }
 
+/// At the prompt, Ctrl-C reaches only the external, which then fails with its signal.
+#[cfg(unix)]
+#[test]
+fn plain_try_does_not_hold_back_ctrl_c_on_an_external_in_a_stream() -> Result {
+    let code = "
+        try { 1..3 | each {|x| if $x == 2 { ^sh -c 'kill -INT $$' } else { $x } } } | where true
+    ";
+    test()
+        .inherit_path()
+        .run(code)
+        .expect_error_code_eq("nu::shell::terminated_by_signal")
+}
+
 #[rstest]
 #[case::list_stream("def f [] { try { return (STREAM) } catch {|err| $err.msg } }; f")]
 #[case::byte_stream("def f [] { try { return (STREAM | to text) } catch {|err| $err.msg } }; f")]
