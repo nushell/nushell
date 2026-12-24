@@ -509,7 +509,14 @@ impl Instruction {
             | Instruction::UnwindJump { .. }
             | Instruction::BeginFinally
             | Instruction::ReturnEarly { .. }
-            | Instruction::Return { .. } => engine_state.signals().check(span),
+            | Instruction::Return { .. } => {
+                engine_state.signals().check(span)?;
+                // Another thread can have reset the interrupt.
+                if crate::termination_requested() {
+                    return Err(ShellError::Interrupted { span: *span });
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
