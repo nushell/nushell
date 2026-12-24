@@ -748,7 +748,11 @@ mod tests {
                     let columns = (signature.columns.iter())
                         .filter(|column| [None, switch].contains(&column.flag.as_deref()))
                         .map(|column| (column.name.clone(), column.ty.clone()));
-                    Type::Table(columns.collect::<Vec<_>>().into())
+                    let of = match given {
+                        Value::Record { .. } => Type::Record,
+                        _ => Type::Table,
+                    };
+                    of(columns.collect::<Vec<_>>().into())
                 };
                 // The parser lets nothing read a column that `input_output_types` leaves out.
                 let rows = given.as_list().unwrap_or(std::slice::from_ref(&given));
