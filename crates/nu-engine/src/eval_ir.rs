@@ -496,6 +496,13 @@ enum Unwound {
 /// that block was going to resume, so e.g. `return` inside `finally` wins over the error that
 /// led there.
 fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: Span) -> Unwound {
+    // A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the
+    // interrupt that came with it must not reach the `finally` blocks.
+    if let Some(code) = nu_protocol::take_termination() {
+        ctx.engine_state.signals().reset();
+        unwind = Unwind::Error(ShellError::Exit { code, abort: false }.into_spanned(span));
+    }
+
     loop {
         if let Unwind::Jump { index, handlers: 0 } = unwind {
             return Unwound::Branch(index);
@@ -556,7 +563,7 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => {}
                 }
             }
-            TryHandler::Finally(handler) => {
+            TryHandler::Finally(handler, _) => {
                 // `finally` must not start until the value being returned has been fully
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
@@ -1510,12 +1517,13 @@ fn eval_instruction<D: DebugContext>(
             Ok(Continue)
         }
         Instruction::FinallyInto { index, dst } => {
-            ctx.stack
-                .error_handlers
-                .push(TryHandler::Finally(ErrorHandler {
+            ctx.stack.error_handlers.push(TryHandler::Finally(
+                ErrorHandler {
                     handler_index: *index,
                     error_register: Some(*dst),
-                }));
+                },
+                nu_protocol::WaitingFinally::new(),
+            ));
             Ok(Continue)
         }
         Instruction::PopErrorHandler => {
@@ -1531,7 +1539,7 @@ fn eval_instruction<D: DebugContext>(
             // Fall-through entry into a `finally` block: swap the handler for a running marker
             // with nothing to resume afterwards. Unwinding entries do this swap themselves.
             match ctx.stack.error_handlers.pop(ctx.error_handler_base) {
-                Some(TryHandler::Finally(_)) => {
+                Some(TryHandler::Finally(..)) => {
                     ctx.stack.error_handlers.push(TryHandler::RunningFinally);
                     ctx.finally_resumes.push(None);
                     Ok(Continue)
