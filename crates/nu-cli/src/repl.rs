@@ -32,7 +32,6 @@ use nu_protocol::{
     engine::{EngineState, JobOutput, Stack},
     report_shell_error, report_shell_warning,
 };
-use nu_system::TerminalModes;
 use nu_utils::time::Instant;
 use nu_utils::{
     filesystem::{PermissionResult, have_permission},
@@ -1461,8 +1460,6 @@ fn do_run_cmd(
         );
     }
 
-    let terminal_modes = TerminalModes::save();
-
     // Enable `$ans` capture for this user line only (not config/env/banner evals).
     engine_state.capture_repl_last_result = true;
     let eval_result = evaluate_source(
@@ -1477,7 +1474,10 @@ fn do_run_cmd(
 
     match eval_result {
         Err(ShellError::Exit { code, .. }) => {
-            return cleanup_exit(line_editor, engine_state, code);
+            // With running jobs, the first `exit` only warns and comes back to the prompt.
+            let line_editor = cleanup_exit(line_editor, engine_state, code);
+            nu_system::restore_terminal_modes();
+            return line_editor;
         }
         Err(err) => {
             report_shell_error(Some(stack), engine_state, &err);
@@ -1489,7 +1489,7 @@ fn do_run_cmd(
     // Make sure no external command still owns the foreground process group (for example,
     // an upstream stage left running after a downstream error) before reedline enters raw mode.
     engine_state.wait_for_foreground();
-    terminal_modes.restore();
+    nu_system::restore_terminal_modes();
 
     // if there was a warning before, and we got to this point, it means
     // the possible call to cleanup_exit did not occur.

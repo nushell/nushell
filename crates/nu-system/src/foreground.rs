@@ -149,7 +149,12 @@ pub fn prepare_background_command(command: &mut Command) {
 }
 
 #[cfg(unix)]
-use nix::{sys::signal, sys::wait, unistd::Pid};
+use nix::{
+    sys::signal,
+    sys::termios::{SetArg, Termios, tcgetattr, tcsetattr},
+    sys::wait,
+    unistd::Pid,
+};
 
 /// A simple wrapper for [`std::process::Child`]
 ///
@@ -281,7 +286,11 @@ fn unix_wait(child_pid: Pid) -> std::io::Result<ForegroundWaitStatus> {
                 }));
             }
             Ok(wait::WaitStatus::Stopped(_, _)) => {
-                return Ok(Frozen(UnfreezeHandle { child_pid }));
+                return Ok(Frozen(UnfreezeHandle {
+                    child_pid,
+                    // SAFETY: the file descriptor is only used for this call.
+                    terminal_modes: tcgetattr(unsafe { stdin_fd() }).ok(),
+                }));
             }
             Ok(_) => {
                 // keep waiting
@@ -305,6 +314,9 @@ impl From<std::process::ExitStatus> for ForegroundWaitStatus {
 pub struct UnfreezeHandle {
     #[cfg(unix)]
     child_pid: Pid,
+    /// The modes the process had set when it was frozen, since the prompt changes them.
+    #[cfg(unix)]
+    terminal_modes: Option<Termios>,
 }
 
 impl UnfreezeHandle {
@@ -314,6 +326,13 @@ impl UnfreezeHandle {
         pipeline_state: Option<Arc<ForegroundState>>,
     ) -> io::Result<ForegroundWaitStatus> {
         // bring child's process group back into foreground and continue it
+
+        if pipeline_state.is_some()
+            && let Some(modes) = &self.terminal_modes
+        {
+            // SAFETY: the file descriptor is only used for this call.
+            let _ = tcsetattr(unsafe { stdin_fd() }, SetArg::TCSADRAIN, modes);
+        }
 
         // we only keep the guard for its drop impl
         let _guard = pipeline_state.map(|pipeline_state| {

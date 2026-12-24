@@ -1,58 +1,38 @@
-#[cfg(unix)]
-use {
-    crate::stdin_fd,
-    nix::sys::termios::{
-        InputFlags, LocalFlags, OutputFlags, SetArg, Termios, tcgetattr, tcsetattr,
-    },
-};
-
-/// The modes of the terminal before a command runs, to undo changes the prompt can't work with.
+/// Undo changes to the terminal that the prompt can't work with.
 ///
 /// A program that crashes, or that forgets to clean up, can leave the terminal without line breaks
-/// or echo, for example. On other systems than Unix, or if stdin isn't a terminal, this does
-/// nothing.
-pub struct TerminalModes {
+/// or echo, for example. This sets how input and output are processed to what `stty sane` gives.
+/// Other settings, such as the keys or flow control (`stty -ixon`), stay as they are, since they
+/// can be changed on purpose.
+///
+/// On other systems than Unix, or if stdin isn't a terminal, this does nothing.
+pub fn restore_terminal_modes() {
     #[cfg(unix)]
-    before: Option<Termios>,
-}
+    {
+        use nix::sys::termios::{
+            InputFlags, LocalFlags, OutputFlags, SetArg, tcgetattr, tcsetattr,
+        };
 
-impl TerminalModes {
-    pub fn save() -> Self {
-        Self {
-            #[cfg(unix)]
-            // SAFETY: the file descriptor is only used for this call.
-            before: tcgetattr(unsafe { stdin_fd() }).ok(),
-        }
-    }
-
-    /// Restore how input and output are processed. Other settings, such as the keys or flow
-    /// control (`stty -ixon`), stay as the command left them, since they can be changed on purpose.
-    pub fn restore(self) {
-        #[cfg(unix)]
-        {
-            const INPUT: InputFlags = InputFlags::ICRNL
-                .union(InputFlags::INLCR)
-                .union(InputFlags::IGNCR);
-            const OUTPUT: OutputFlags = OutputFlags::OPOST.union(OutputFlags::ONLCR);
-            const LOCAL: LocalFlags = LocalFlags::ECHO
-                .union(LocalFlags::ECHONL)
-                .union(LocalFlags::ICANON)
-                .union(LocalFlags::IEXTEN)
-                .union(LocalFlags::ISIG);
-
-            // SAFETY: the file descriptor is only used for these calls.
-            let stdin = unsafe { stdin_fd() };
-            let (Some(before), Ok(now)) = (self.before, tcgetattr(&stdin)) else {
-                return;
-            };
-            let mut modes = now.clone();
-            modes.input_flags = (now.input_flags - INPUT) | (before.input_flags & INPUT);
-            modes.output_flags = (now.output_flags - OUTPUT) | (before.output_flags & OUTPUT);
-            modes.local_flags = (now.local_flags - LOCAL) | (before.local_flags & LOCAL);
-            if modes != now {
-                // Wait for the output that was written with the old modes.
-                let _ = tcsetattr(&stdin, SetArg::TCSADRAIN, &modes);
-            }
+        // SAFETY: the file descriptor is only used for these calls.
+        let stdin = unsafe { crate::stdin_fd() };
+        let Ok(now) = tcgetattr(&stdin) else {
+            return;
+        };
+        let mut modes = now.clone();
+        modes
+            .input_flags
+            .remove(InputFlags::INLCR | InputFlags::IGNCR);
+        modes.input_flags.insert(InputFlags::ICRNL);
+        modes
+            .output_flags
+            .insert(OutputFlags::OPOST | OutputFlags::ONLCR);
+        modes.local_flags.remove(LocalFlags::ECHONL);
+        modes
+            .local_flags
+            .insert(LocalFlags::ECHO | LocalFlags::ICANON | LocalFlags::IEXTEN | LocalFlags::ISIG);
+        if modes != now {
+            // Wait for the output that was written with the old modes.
+            let _ = tcsetattr(&stdin, SetArg::TCSADRAIN, &modes);
         }
     }
 }

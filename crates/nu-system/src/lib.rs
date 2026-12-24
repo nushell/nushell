@@ -45,7 +45,7 @@ pub use self::foreground::{
     settle_before_fork,
 };
 
-pub use self::terminal_modes::TerminalModes;
+pub use self::terminal_modes::restore_terminal_modes;
 pub use self::util::*;
 
 #[cfg(any(

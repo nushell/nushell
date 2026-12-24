@@ -152,6 +152,32 @@ fn prompt_restores_the_terminal_after_a_command() -> Result {
     Ok(())
 }
 
+/// The prompt changes the terminal while a job is frozen, but the job goes on with its own modes.
+#[test]
+#[deps(NU)]
+fn unfrozen_job_gets_its_terminal_modes_back() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(
+                b"^sh -c 'stty -echo -icanon; kill -TSTP $$; echo resumed; stty -a'\r",
+            )?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"job unfreeze; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let (_, modes) = output.split_once("resumed").expect("the job should go on");
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert!(modes.contains(&"-echo"), "{output}");
+    assert!(modes.contains(&"-icanon"), "{output}");
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn ctrl_c_interrupts_both_external_commands() -> Result {
