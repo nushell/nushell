@@ -3,7 +3,7 @@
 
 use super::{
     laws,
-    shell::{Shell, program},
+    shell::{CURSOR, Shell, program},
 };
 use proptest::{collection::vec, sample::select};
 use rstest::rstest;
@@ -239,4 +239,40 @@ fn a_script_in_one_word_is_completed_as_a_command_line(#[case] line: &str) {
         )
         .at(line)
         .offers(&["one", "two"]);
+}
+
+/// What a script is given is written for the shell that runs it, and that for the quotes the
+/// script is in, which are changed where they cannot hold it.
+#[rstest]
+#[case::in_place("single 'pick pl⌶", "single 'pick plain")]
+#[case::a_space("single 'pick my⌶", r"single 'pick my\ notes")]
+#[case::a_space_in_double("single \"pick my⌶", r#"single "pick my\\ notes"#)]
+#[case::a_quote_in_single("single 'pick a⌶", r#"single "pick a\\'b\\`touch\\ x\\`""#)]
+#[case::a_quote_in_raw("single r#'pick a⌶", r#"single "pick a\\'b\\`touch\\ x\\`""#)]
+#[case::a_quote_in_double("single \"pick a⌶", r#"single "pick a\\'b\\`touch\\ x\\`"#)]
+#[case::quoted_in_the_script("single 'pick \"a⌶", r#"single "pick \"a'b\\`touch x\\`\"""#)]
+#[case::left_open_in_the_script("single 'pick \"pl⌶", r#"single 'pick "plain""#)]
+#[case::a_plain_function("single 'listed my⌶", r"single 'listed my\ notes")]
+#[case::an_envelope("single 'enveloped my⌶", r"single 'enveloped my\ notes")]
+#[case::a_file("single 'cat my⌶", r"single 'cat my\ file")]
+#[case::a_script_in_a_script("single \"single 'pick my⌶", r#"single "single 'pick my\\ notes'"#)]
+fn what_a_script_is_given_is_written_for_its_shell(#[case] line: &str, #[case] taken: &str) {
+    let asked = Shell::new()
+        .by_prefix()
+        .with_files(&["my file"])
+        .with_source(
+            "def refs [] { [[name]; [r#'a'b`touch x`'#] ['my notes'] [plain]] }
+             def said [] { ['my notes'] }
+             def told [] { {completions: ['my notes']} }
+             extern pick [ref: string@refs.name]
+             extern listed [ref: string@said]
+             extern enveloped [ref: string@told]
+             extern cat [file: path]
+             extern single [script: string@(script sh)]",
+        )
+        .at(line);
+    let lines: Vec<&str> = (asked.offers.iter())
+        .map(|offer| offer.taken.trim_end_matches([' ', CURSOR]))
+        .collect();
+    assert_eq!(lines, [taken]);
 }

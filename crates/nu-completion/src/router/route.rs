@@ -649,6 +649,7 @@ pub(crate) fn resolve_route<'a, R>(
                 span: alias.span.clone(),
                 inner: None,
                 quoting: alias.quoting,
+                script: None,
             });
             let expanded: Vec<Atom<'_>> = atoms[..at]
                 .iter()

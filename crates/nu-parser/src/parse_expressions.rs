@@ -10,11 +10,11 @@ use crate::{
         extract_spread_record, garbage, garbage_pipeline,
     },
     parse_keywords::{
-        is_unaliasable_parser_keyword, parse_alias, parse_attribute_block, parse_const, parse_def,
-        parse_export_env, parse_export_in_block, parse_extern, parse_for, parse_hide,
-        parse_keyword, parse_let, parse_module, parse_mut, parse_overlay_hide, parse_overlay_new,
-        parse_overlay_use, parse_run, parse_run_expr, parse_source, parse_type_alias, parse_use,
-        parse_where, parse_where_expr,
+        parse_alias, parse_attribute_block, parse_const, parse_def, parse_export_env,
+        parse_export_in_block, parse_extern, parse_for, parse_hide, parse_keyword, parse_let,
+        parse_module, parse_mut, parse_overlay_hide, parse_overlay_new, parse_overlay_use,
+        parse_run, parse_run_expr, parse_source, parse_type_alias, parse_use, parse_where,
+        parse_where_expr,
     },
     parse_literals::{has_range_operator, is_unmatched_paren},
     parse_patterns::{
@@ -2035,44 +2035,6 @@ pub fn parse_builtin_commands(
     input_type: Option<&Type>,
 ) -> Pipeline {
     trace!("parsing: builtin commands");
-    if !is_math_expression_like(working_set, lite_command.parts[0])
-        && !is_unaliasable_parser_keyword(working_set, &lite_command.parts)
-    {
-        trace!("parsing: not math expression or unaliasable parser keyword");
-        let name = working_set.get_span_contents(lite_command.parts[0]);
-        if let Some(decl_id) = working_set.find_decl(name) {
-            let cmd = working_set.get_decl(decl_id);
-            if cmd.is_alias() {
-                // Parse keywords that can be aliased. Note that we check for "unaliasable" keywords
-                // because alias can have any name, therefore, we can't check for "aliasable" keywords.
-                let call_expr = parse_call(
-                    working_set,
-                    &lite_command.parts,
-                    lite_command.parts[0],
-                    None,
-                );
-
-                if let Expression {
-                    expr: Expr::Call(call),
-                    ..
-                } = call_expr
-                    && !call
-                        .parser_info
-                        .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
-                {
-                    // Apply parse keyword side effects
-                    let cmd = working_set.get_decl(call.decl_id);
-                    match cmd.name() {
-                        "overlay hide" => return parse_overlay_hide(working_set, call),
-                        "overlay new" => return parse_overlay_new(working_set, call),
-                        "overlay use" => return parse_overlay_use(working_set, call),
-                        _ => { /* this alias is not a parser keyword */ }
-                    }
-                }
-            }
-        }
-    }
-
     trace!("parsing: checking for keywords");
     let name = lite_command
         .command_parts()
@@ -2140,8 +2102,8 @@ pub fn parse_builtin_commands(
             let element =
                 parse_pipeline_element(working_set, lite_command, input_type.unwrap_or(&Type::Any));
 
-            // There is still a chance to make `parse_pipeline_element` parse into
-            // some keyword that should apply side effects first, Example:
+            // An alias has no keyword's name, so a call of one is parsed here, and may be of a
+            // keyword that should apply its side effects. Example:
             //
             // module a { export alias b = overlay use first.nu };
             // use a

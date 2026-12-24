@@ -19,7 +19,7 @@ use crate::{
         Kind, Scan, argv_of_words_command, chars_viable, is_leader, is_leaders, spelling_of,
         starts_option,
     },
-    script::{Quoting, encode_for_quoting, quote_word},
+    script::Quoting,
     values::{Call, Parsed},
 };
 use nu_protocol::{RoutePart, RuleKind, TableRef};
@@ -271,6 +271,7 @@ impl Answering<'_> {
             Some((kind @ (Kind::Operand { slot } | Kind::Attached { slot }), sub)) => {
                 if matches!(kind, Kind::Attached { .. })
                     && atoms[hole].quoting == Quoting::Bare
+                    && atoms[hole].script.is_none()
                     && let (inner_range, Some(qmeta)) = unquoted_attached_range(value, sub.clone())
                 {
                     self.answer_quoted_attached(cx, slot, sub, inner_range, qmeta, at, sections);
@@ -425,6 +426,7 @@ impl Answering<'_> {
             span: outer_span,
             inner: local_inner,
             quoting: q,
+            script: None,
         };
         local_words[cx.hole] = Some(local_text.as_ref());
         let local_cx = Call {
@@ -967,31 +969,8 @@ pub(crate) fn push_grouped_offer(
     kind: Part,
     group_title: Option<String>,
 ) {
-    let prefer_double = atom.quoting == Quoting::Double;
-    let whole_word = atom
-        .text
-        .is_some_and(|t| decoded.start == 0 && decoded.end == t.len());
-    let aligned = atom
-        .inner
-        .as_ref()
-        .is_some_and(|inner| atom.text.is_some_and(|t| inner.len() == t.len()));
-    let (replace, insert) = match encode_for_quoting(candidate, atom.quoting) {
-        Some(encoded) if aligned => (sub_range(atom, decoded.clone()), encoded),
-        Some(encoded) if whole_word && atom.quoting == Quoting::Bare => {
-            (atom.span.clone(), encoded)
-        }
-        _ if whole_word => (atom.span.clone(), quote_word(candidate, prefer_double)),
-        _ => {
-            let Some(text) = atom.text else { return };
-            let (Some(before), Some(after)) = (text.get(..decoded.start), text.get(decoded.end..))
-            else {
-                return;
-            };
-            (
-                atom.span.clone(),
-                quote_word(&format!("{before}{candidate}{after}"), prefer_double),
-            )
-        }
+    let Some((replace, insert)) = atom.edit(decoded, candidate) else {
+        return;
     };
     let mut offer = Offer::new(candidate.to_owned(), insert, replace, description, kind);
     offer.group_title = group_title;

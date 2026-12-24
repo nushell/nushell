@@ -1412,6 +1412,17 @@ fn a_strict_call_is_checked_against_the_externs_in_sight() {
                type later = (--x)"#,
             &[],
         ),
+        // An alias is another name of its extern, whatever is declared to begin with that name.
+        (
+            r#"extern --strict git [--x]; alias g = git; def f [] { g --x; g --b }
+               extern "g foo" []"#,
+            unknown,
+        ),
+        (
+            r#"extern --strict t []; extern --strict "t sub" [--x, --y]; alias "t s" = t sub --x
+               t s --y; t s --b"#,
+            unknown,
+        ),
         (&handed("sudo t --x"), &[]),
         (&handed("sudo t --b"), unknown),
         (&handed("sudo late --y"), &[]),

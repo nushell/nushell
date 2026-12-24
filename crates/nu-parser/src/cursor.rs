@@ -2157,8 +2157,8 @@ pub fn native_words<'a>(
 ) -> Vec<Atom<'a>> {
     call_words(working_set, command_words(working_set, call), call, base)
 }
-/// The words that name the command of `call`, each where it is written. A name that declares no
-/// extern, an alias of one, stands for the words of the extern's: they are written at its start,
+/// The words that name the command of `call`, each where it is written. A name that is not that
+/// command's own, an alias of it, stands for the words of its name: they are written at its start,
 /// and the last of them is all of it.
 pub(crate) fn command_words<'a>(
     working_set: &'a StateWorkingSet,
@@ -2166,14 +2166,13 @@ pub(crate) fn command_words<'a>(
 ) -> Vec<Spanned<&'a str>> {
     let start = call.head.start;
     let written = std::str::from_utf8(working_set.get_span_contents(call.head)).unwrap_or_default();
+    let named = Vec::from_iter(written.split_whitespace()).join(" ");
+    let is_own_name = working_set.find_decl(named.as_bytes()) == Some(call.decl_id);
     let declared = working_set
         .find_decl_name(call.decl_id)
         .and_then(|b| std::str::from_utf8(b).ok())
         .or_else(|| Some(working_set.get_decl(call.decl_id).name()).filter(|&n| n != "main"));
-    let head = written.split_whitespace().next().unwrap_or_default();
-    let stands_for =
-        declared.filter(|&name| name != written && !working_set.has_extern_family(head.as_bytes()));
-    let Some(name) = stands_for else {
+    let Some(name) = declared.filter(|&name| !is_own_name && name != named) else {
         let mut end = 0;
         return (written.split_whitespace())
             .map(|word| {
@@ -2208,6 +2207,7 @@ pub(crate) fn call_words<'a>(
             span: place(call.head),
             inner: None,
             quoting: Quoting::Bare,
+            script: None,
         });
     }
     let mut last_flag_span: Option<Span> = None;
@@ -2229,6 +2229,7 @@ pub(crate) fn call_words<'a>(
                         span: on_line.clone().unwrap_or_default(),
                         inner: on_line.filter(|_| text.is_some()),
                         quoting: Quoting::Bare,
+                        script: None,
                     });
                 }
                 if let Some(v) = val
@@ -2277,6 +2278,7 @@ fn decode_quoted_token<'a>(
             b'`' => Quoting::Bare,
             _ => Quoting::Single,
         },
+        script: None,
     })
 }
 fn expr_to_atom<'a>(
@@ -2309,6 +2311,7 @@ fn expr_to_atom<'a>(
             span,
             inner: None,
             quoting: Quoting::Bare,
+            script: None,
         };
     };
     let decoded = match &expr.expr {
@@ -2330,6 +2333,7 @@ fn expr_to_atom<'a>(
         inner: on_line,
         span,
         quoting: Quoting::Bare,
+        script: None,
     }
 }
 fn locate_hole_in<'a>(

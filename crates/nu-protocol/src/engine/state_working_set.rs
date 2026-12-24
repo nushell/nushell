@@ -1739,11 +1739,6 @@ impl<'a> StateWorkingSet<'a> {
         out
     }
 
-    /// Whether command family `head` has any extern, visible or still to be declared.
-    pub fn has_extern_family(&self, head: &[u8]) -> bool {
-        !self.extern_family(head).is_empty()
-    }
-
     pub fn find_commands_by_predicate(
         &self,
         mut predicate: impl FnMut(&[u8]) -> bool,
