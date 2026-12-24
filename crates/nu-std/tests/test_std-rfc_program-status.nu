@@ -27,12 +27,16 @@ def format_working_with_progress_and_message [] {
 }
 
 @test
-def format_blocked_kinds_and_app [] {
+def format_blocked_kinds_progress_and_app [] {
     let msg = "Apply 3: add, 1 change?"
     let encoded = $msg | encode base64
     assert equal (
         program-status format blocked $msg --kind permission --app terraform
     ) $"(ansi osc)7501;state=blocked:kind=permission:app=terraform:msg=($encoded)(ansi st)"
+
+    assert equal (
+        program-status format blocked --kind question --progress 50
+    ) $"(ansi osc)7501;state=blocked:kind=question:progress=50(ansi st)"
 
     for kind in [permission question auth] {
         assert equal (
@@ -44,6 +48,15 @@ def format_blocked_kinds_and_app [] {
 @test
 def format_omits_empty_message [] {
     assert equal (program-status format done "") $"(ansi osc)7501;state=done(ansi st)"
+    assert equal (program-status format done "\n\t") $"(ansi osc)7501;state=done(ansi st)"
+}
+
+@test
+def format_sanitizes_control_characters [] {
+    let encoded = "rsync failed: No such file" | encode base64
+    assert equal (
+        program-status format error "rsync failed:\nNo such file"
+    ) $"(ansi osc)7501;state=error:msg=($encoded)(ansi st)"
 }
 
 @test
@@ -65,16 +78,19 @@ def rejects_invalid_inputs [] {
     assert error { program-status format blocked --kind invalid }
     assert error { program-status format done --kind permission }
     assert error { program-status format working --app "bad:app" }
+    assert error { program-status format working --app "my/tool" }
+    assert error { program-status format working --app ('a' | fill -c a -w 33) }
     assert error { program-status format working --app "has space" }
     assert error { program-status format working --app "" }
+    assert error { program-status format working ('x' | fill -c x -w 2049) }
 }
 
 @test
-def state_commands_validate_and_skip_redirected_stdout [] {
+def state_commands_validate_and_skip_non_tty_stdout [] {
     let out = (program-status working "Syncing photos" --progress 50)
     assert equal $out null
     program-status idle "Ready"
-    program-status blocked question "Continue?"
+    program-status blocked question "Continue?" --progress 50
     program-status done "Photos synced"
     program-status error "rsync failed"
     program-status clear
