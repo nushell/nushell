@@ -400,6 +400,14 @@ fn def_wrapped_explicit_string_rest_keeps_literal(
     "def foo [arg: external_arg] { $arg | describe }; foo ('')/*",
     "string"
 )]
+#[case::empty_subexpression_external_arg_list(
+    "def foo [arg: list<external_arg>] { $arg.0 | describe }; foo [('')/*]",
+    "string"
+)]
+#[case::empty_subexpression_external_arg_default(
+    "def foo [arg: external_arg = ('')/*] { $arg | describe }; foo",
+    "string"
+)]
 fn def_wrapped_untyped_rest_describes_arguments(
     #[case] code: &str,
     #[case] expected: &str,

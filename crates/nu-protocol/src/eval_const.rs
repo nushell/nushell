@@ -726,14 +726,21 @@ pub fn eval_constant(
         }
         Expr::GlobInterpolation(exprs, quoted) => {
             let config = working_set.get_config();
-            let str = exprs
+            let parts = exprs
                 .iter()
                 .map(|expr| {
                     eval_constant(working_set, expr).map(|v| v.to_expanded_string(", ", config))
                 })
-                .collect::<Result<String, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?;
+            let str = parts.concat();
 
-            Ok(Value::glob(str, *quoted, expr_span))
+            // An external argument such as `($d)/*` stays a string when `$d` is empty, as in the IR
+            // compiler. Otherwise it would expand from the root directory.
+            if expr.ty == crate::Type::Any && parts.first().is_some_and(String::is_empty) {
+                Ok(Value::string(str, expr_span))
+            } else {
+                Ok(Value::glob(str, *quoted, expr_span))
+            }
         }
         Expr::GlobPattern(pattern, quoted) => {
             // GlobPattern is similar to Filepath

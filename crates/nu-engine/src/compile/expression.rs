@@ -1,10 +1,11 @@
 use super::{
     BlockBuilder, CompileError, RedirectModes, compile_binary_op, compile_block,
-    compile_block_with_input_at, compile_call, compile_external_call, compile_load_env,
+    compile_block_with_input_at, compile_call, compile_external_call, compile_external_glob,
+    compile_load_env,
 };
 
 use nu_protocol::{
-    ENV_VARIABLE_ID, IN_VARIABLE_ID, IntoSpanned, RegId, Value, VarId,
+    ENV_VARIABLE_ID, IN_VARIABLE_ID, IntoSpanned, RegId, Type, Value, VarId,
     ast::{
         Block, CellPath, Expr, Expression, ListItem, Math, Operator, RecordItem, Traverse,
         ValueWithUnit,
@@ -594,6 +595,22 @@ pub(crate) fn compile_expression(
         Expr::Overlay(_) => Err(unexpected("Overlay")),
         Expr::Signature(_) => ignore(builder), // no effect
         Expr::StringInterpolation(exprs) | Expr::GlobInterpolation(exprs, _) => {
+            // The parser gives the glob of an external argument such as `($d)/*` the type `any`
+            if matches!(expr.expr, Expr::GlobInterpolation(..))
+                && expr.ty == Type::Any
+                && let [first, rest @ ..] = exprs.as_slice()
+            {
+                drop_input(builder)?;
+                return compile_external_glob(
+                    working_set,
+                    builder,
+                    first,
+                    rest,
+                    expr.span,
+                    out_reg,
+                );
+            }
+
             let mut exprs_iter = exprs.iter().peekable();
 
             if exprs_iter
