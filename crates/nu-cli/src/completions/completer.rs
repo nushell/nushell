@@ -1778,9 +1778,7 @@ impl<'engine> CompletionEngine<'engine> {
                     Some(SuggestionKind::Command(CommandType::External, None)) => run_name(v),
                     _ => v,
                 };
-                v != prog
-                    && !v.contains(' ')
-                    && super::rank::slips(prog, name) <= super::rank::slips_allowed(prog)
+                v != prog && !v.contains(' ') && super::rank::misspells(prog, name).is_some()
             })?;
         meant.suggestion.append_whitespace = false;
         meant.detail.source = Some(Cow::Borrowed("the command meant"));

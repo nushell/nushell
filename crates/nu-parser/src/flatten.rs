@@ -971,6 +971,8 @@ fn is_plain_arg_shape(shape: &FlatShape) -> bool {
 fn flat_shape_of_role(role: Role, span: Span) -> FlatShape {
     match role {
         Role::Command => FlatShape::External(Box::new(span)),
+        // Nothing here says whether it is there.
+        Role::CommandElsewhere => FlatShape::ExternalResolved,
         Role::Subcommand => FlatShape::Subcommand,
         Role::Flag => FlatShape::Flag,
         Role::Keyword => FlatShape::Keyword,

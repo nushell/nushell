@@ -18,7 +18,7 @@ use super::{
 use nu_completion::{
     Answer, Asked, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files, Freshness,
     Kept, Offer, Part, Provided, Router, Section, Site, Stop, SyntaxOnlyCatalog, Table, TypeDef,
-    Verdict, World,
+    Verdict, World, script::InScript,
 };
 use nu_engine::eval_ir_call;
 pub(crate) use nu_parser::WorkingSetCatalog as HighlightCatalog;
@@ -789,9 +789,9 @@ pub(crate) fn suggestions_from_answer(
 
     for sec in &answer.sections {
         match &sec.verdict {
-            Verdict::Deferred(Deferred::CommandLine { byte_start, .. }) => {
-                push_unique(&mut deferred_cmds, *byte_start);
-            }
+            Verdict::Deferred(Deferred::CommandLine {
+                byte_start, script, ..
+            }) => push_unique(&mut deferred_cmds, (*byte_start, script)),
             Verdict::Deferred(Deferred::Paths(files)) => push_unique(&mut deferred_paths, files),
             Verdict::Deferred(Deferred::Custom {
                 provider,
@@ -886,11 +886,15 @@ pub(crate) fn suggestions_from_answer(
     if needs_env_assign {
         out.extend(ask([Source::System(System::EnvAssignments)], context));
     }
-    for byte_start in deferred_cmds {
+    for (byte_start, script) in deferred_cmds {
         if let Some(delegated) =
             delegation::complete(context, byte_start, delegation::Sources::default())
         {
-            out.extend(delegated);
+            out.extend(in_script(delegated, script.as_ref(), |item| {
+                let (_, word) = script.as_ref()?;
+                let start = item.suggestion.span.start.checked_sub(word.start)?;
+                Some(start..item.suggestion.span.end.min(word.end) - word.start)
+            }));
         }
     }
     for (provider, answer, origin, otherwise) in deferred_custom {
@@ -920,17 +924,29 @@ pub(crate) fn suggestions_from_answer(
 /// The files that `files` names of a call, for the part of the line it says they replace and
 /// in the directory it says the call runs in.
 fn files_of(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
-    let listed = list_files(files, context);
-    let Some((script, part)) = &files.script else {
-        return listed;
+    in_script(list_files(files, context), files.script.as_ref(), |_| {
+        files.script.as_ref().map(|(_, part)| part.clone())
+    })
+}
+
+/// `items` as a script says them, where they are for the word of one: each is written over the
+/// `part` of what the word says, in the quotes of the script and of the line.
+fn in_script(
+    items: Vec<SemanticSuggestion>,
+    script: Option<&(InScript, Range<usize>)>,
+    part: impl Fn(&SemanticSuggestion) -> Option<Range<usize>>,
+) -> Vec<SemanticSuggestion> {
+    let Some((script, _)) = script else {
+        return items;
     };
-    (listed.into_iter())
+    (items.into_iter())
         .filter_map(|mut item| {
-            let path = item.suggestion.display_value().to_owned();
-            let (replace, value) = script.edit(part, &path)?;
+            let shown = item.suggestion.display_value().to_owned();
+            let said = quote::unquote(&item.suggestion.value);
+            let (replace, value) = script.edit(&part(&item)?, &said)?;
             item.suggestion.span = reedline::Span::new(replace.start, replace.end);
             item.suggestion.value = value;
-            Some(item.shown_as(path))
+            Some(item.shown_as(shown))
         })
         .collect()
 }

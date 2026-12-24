@@ -1,11 +1,9 @@
-//! Static POSIX simple-command splitter, attached-quote slicer, and quote-preserving edit encoder
-//! for `script` domains and attached option values (`--opt="val with 🦀"`).
+//! What a POSIX shell reads of a script, the slicer of attached quotes and the encoder of edits
+//! that keep the quotes they are in, for `script` domains and attached option values
+//! (`--opt="val with 🦀"`).
 
 use crate::router::range_within;
 use std::{borrow::Cow, ops::Range};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Fragment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quoting {
@@ -165,88 +163,260 @@ pub(crate) fn decoded_offset_in_script_word(
     word.said.floor_char_boundary(len.min(word.said.len()))
 }
 
-/// Split a static POSIX simple command into words; rejects expansions, pipes, redirects, and
-/// subshells with `Err(Fragment)`.
-pub fn split_simple_command(text: &str) -> Result<Vec<Word<'static>>, Fragment> {
-    let (mut words, mut chars) = (Vec::new(), text.char_indices().peekable());
-    let (mut cur, mut quoting) = (
-        None::<(String, usize, usize, Quoting, bool, bool)>,
-        Quoting::Bare,
-    );
-    let flush =
-        |words: &mut Vec<Word<'static>>,
-         (said, start, end, q, mixed, escaped): (String, usize, usize, Quoting, bool, bool),
-         unclosed: bool| {
-            let inner = (!mixed && !escaped).then(|| match q {
-                Quoting::Bare => start..end,
-                Quoting::Single | Quoting::Double if unclosed => (start + 1)..end,
-                Quoting::Single | Quoting::Double => (start + 1)..end.saturating_sub(1),
-            });
-            words.push(Word {
-                said: said.into(),
-                written: start..end,
-                quoting: q,
-                inner,
-            });
-        };
+/// What a shell reads a script as, one after another, each where it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Token {
+    Word(Word<'static>),
+    /// A word that holds an expansion, so that only the shell knows what it says.
+    Expanded(Range<usize>),
+    /// What stands between two commands: `|`, `&&`, `;`, a newline, a bracket around some.
+    Control(Range<usize>),
+    /// What sends a stream to the word after it, or takes one from it: `2>`, `<<<`.
+    Redirect(Range<usize>),
+}
 
-    while let Some((at, c)) = chars.next() {
-        let next = at + c.len_utf8();
-        if quoting == Quoting::Bare && matches!(c, ' ' | '\t') {
-            if let Some(item) = cur.take() {
-                flush(&mut words, item, false);
-            }
-            continue;
-        }
-        let entry = cur.get_or_insert_with(|| (String::new(), at, next, quoting, false, false));
-        entry.2 = next;
-        match (quoting, c) {
-            (Quoting::Single, '\'') | (Quoting::Double, '"') => quoting = Quoting::Bare,
-            (Quoting::Single, _) => entry.0.push(c),
-            (Quoting::Double, '$' | '`') => return Err(Fragment),
-            (Quoting::Double, '\\') => match chars.peek() {
-                Some(&(_, esc)) if is_dq_esc(esc) => {
-                    chars.next();
-                    entry.0.push(esc);
-                    (entry.5, entry.2) = (true, next + esc.len_utf8());
-                }
-                _ => entry.0.push('\\'),
-            },
-            (Quoting::Double, _) => entry.0.push(c),
-            (Quoting::Bare, '\'' | '"') => {
-                let target = if c == '\'' {
-                    Quoting::Single
-                } else {
-                    Quoting::Double
-                };
-                if entry.0.is_empty() {
-                    entry.3 = target
-                } else {
-                    entry.4 = true
-                }
-                quoting = target;
-            }
-            (Quoting::Bare, '\\') => match chars.next() {
-                Some((_, esc)) => {
-                    entry.0.push(esc);
-                    (entry.5, entry.2) = (true, next + esc.len_utf8());
-                }
-                None => return Err(Fragment),
-            },
-            (Quoting::Bare, '$' | '`' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '\n') => {
-                return Err(Fragment);
-            }
-            (Quoting::Bare, '#') if entry.0.is_empty() => return Err(Fragment),
-            (Quoting::Bare, _) => {
-                entry.4 |= entry.3 != Quoting::Bare;
-                entry.0.push(c);
-            }
+impl Token {
+    pub fn written(&self) -> &Range<usize> {
+        match self {
+            Self::Word(word) => &word.written,
+            Self::Expanded(at) | Self::Control(at) | Self::Redirect(at) => at,
         }
     }
-    if let Some(item) = cur {
-        flush(&mut words, item, quoting != Quoting::Bare);
+}
+
+/// The tokens of `script`, which may end anywhere: a quote or a substitution that is left open
+/// goes on to the end.
+pub fn tokens(script: &str) -> Vec<Token> {
+    let lexer = Lexer {
+        script,
+        at: 0,
+        depth: 0,
+        heredoc: false,
+    };
+    lexer.collect()
+}
+
+/// How deep substitutions nest before the outer ones are taken for left open.
+const NESTED: usize = 16;
+
+struct Lexer<'s> {
+    script: &'s str,
+    at: usize,
+    depth: usize,
+    /// Whether a `<<` was read, so that what follows the line is text.
+    heredoc: bool,
+}
+
+impl Iterator for Lexer<'_> {
+    type Item = Token;
+
+    fn next(&mut self) -> Option<Token> {
+        const CONTROLS: &[&str] = &[
+            "||", "|&", "|", "&&", "&", ";;", ";", "\n", "(", ")", "$(", "`",
+        ];
+        const REDIRECTS: &[&str] = &["<<<", "<<-", "<<", "<&", "<>", "<", ">>", ">&", ">|", ">"];
+        let begins = |rest: &str, tokens: &[&'static str]| {
+            tokens.iter().copied().find(|token| rest.starts_with(token))
+        };
+        let from = loop {
+            let rest = self.script.get(self.at..)?;
+            self.at += match rest.chars().next()? {
+                ' ' | '\t' | '\r' => 1,
+                '\\' if rest.starts_with("\\\n") => 2,
+                '#' => rest.find('\n').unwrap_or(rest.len()),
+                _ => break self.at,
+            };
+        };
+        let rest = &self.script[from..];
+        // `2>` is of the second stream, and `&>` of both.
+        let streams = match rest.strip_prefix('&') {
+            Some(after) if after.starts_with('>') => 1,
+            _ => rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len(),
+        };
+        if let Some(sent) = begins(&rest[streams..], REDIRECTS) {
+            self.heredoc |= matches!(sent, "<<" | "<<-");
+            self.at = from + streams + sent.len();
+            return Some(Token::Redirect(from..self.at));
+        }
+        if self.substitution_end(from).is_none()
+            && let Some(control) = begins(rest, CONTROLS)
+        {
+            self.at = from + control.len();
+            let ends = self.heredoc && control == "\n";
+            let token = Token::Control(from..self.at);
+            self.at = if ends { self.script.len() } else { self.at };
+            return Some(token);
+        }
+        Some(self.word())
     }
-    Ok(words)
+}
+
+impl Lexer<'_> {
+    /// Where the `$(…)` or `` `…` `` that begins at `from` ends, if one does and is closed.
+    fn substitution_end(&self, from: usize) -> Option<usize> {
+        let rest = &self.script[from..];
+        if let Some(inner) = rest.strip_prefix('`') {
+            return inner.find('`').map(|end| from + 1 + end + 1);
+        }
+        let inner = from + rest.strip_prefix("$(").map(|_| "$(".len())?;
+        let mut open = 0usize;
+        let within = Lexer {
+            at: inner,
+            depth: self.depth + 1,
+            heredoc: false,
+            ..*self
+        };
+        for token in within.take_while(|_| self.depth < NESTED) {
+            let Token::Control(at) = token else { continue };
+            match &self.script[at.clone()] {
+                "(" => open += 1,
+                ")" if open == 0 => return Some(at.end),
+                ")" => open -= 1,
+                // One within that is left open leaves this open too.
+                "$(" | "`" => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The word that begins here, up to what ends it.
+    fn word(&mut self) -> Token {
+        let from = self.at;
+        let (mut said, mut quoting, mut open) = (String::new(), Quoting::Bare, Quoting::Bare);
+        // Whether it is written otherwise than in one pair of quotes, or bare, as it says itself.
+        let (mut mixed, mut expanded) = (false, false);
+        while let Some(c) = self.script[self.at..].chars().next() {
+            let next = self.at + c.len_utf8();
+            let after = self.script[next..].chars().next();
+            match (open, c) {
+                (Quoting::Single, '\'') | (Quoting::Double, '"') => open = Quoting::Bare,
+                (Quoting::Single, _) => said.push(c),
+                (_, '$' | '`') if let Some(end) = self.substitution_end(self.at) => {
+                    expanded = true;
+                    self.at = end;
+                    continue;
+                }
+                // The commands of a substitution left open are read as those of the script.
+                (_, '`') => break,
+                (_, '$') if after == Some('(') => break,
+                (_, '$') => {
+                    let names = |c: char| c.is_alphanumeric() || "_{?$!#@*-".contains(c);
+                    expanded |= after.is_some_and(names);
+                    said.push(c);
+                }
+                (Quoting::Double, '\\') if after.is_none_or(|esc| !is_dq_esc(esc)) => said.push(c),
+                (_, '\\') => {
+                    mixed = true;
+                    said.extend(after);
+                    self.at = next + after.map_or(0, char::len_utf8);
+                    continue;
+                }
+                (Quoting::Double, _) => said.push(c),
+                (Quoting::Bare, '\'' | '"') => {
+                    open = match c {
+                        '"' => Quoting::Double,
+                        _ => Quoting::Single,
+                    };
+                    match self.at == from {
+                        true => quoting = open,
+                        false => mixed = true,
+                    }
+                }
+                (Quoting::Bare, _) if c.is_whitespace() || "|&;<>()".contains(c) => break,
+                (Quoting::Bare, _) => {
+                    mixed |= quoting != Quoting::Bare;
+                    said.push(c);
+                }
+            }
+            self.at = next;
+        }
+        let written = from..self.at;
+        if expanded {
+            return Token::Expanded(written);
+        }
+        let quote = usize::from(quoting != Quoting::Bare);
+        let closed = if open == Quoting::Bare { quote } else { 0 };
+        Token::Word(Word {
+            said: said.into(),
+            inner: (!mixed).then(|| from + quote..(self.at - closed).max(from + quote)),
+            written,
+            quoting,
+        })
+    }
+}
+
+/// A command of a script, by the places of its tokens among those of the script.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Simple {
+    /// The program and the words that it is given.
+    pub argv: Vec<usize>,
+    /// The words of the shell's own around it: `if`, `do`.
+    pub keywords: Vec<usize>,
+    /// The words that name what its streams are sent to.
+    pub files: Vec<usize>,
+}
+
+/// The commands of `script`, which reads as `tokens`.
+pub fn commands(script: &str, tokens: &[Token]) -> Vec<Simple> {
+    /// Words that a command goes on after.
+    const LEADING: &[&str] = &[
+        "!", "do", "elif", "else", "if", "then", "time", "until", "while", "{",
+    ];
+    /// Words that begin or end what is no command.
+    const ALONE: &[&str] = &[
+        "case", "done", "esac", "fi", "for", "function", "select", "}",
+    ];
+    let assigns = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        })
+    };
+    let (mut read, mut simple) = (Vec::new(), Simple::default());
+    // Whether the words to come are of no program, as those after a `)` or `for` are.
+    let mut alone = false;
+    let mut numbered = tokens.iter().enumerate().peekable();
+    while let Some((at, token)) = numbered.next() {
+        let word = &script[token.written().clone()];
+        match token {
+            Token::Control(_) => {
+                // `name (` defines a function.
+                if word == "(" {
+                    simple.argv.clear();
+                }
+                read.push(std::mem::take(&mut simple));
+                alone = word == ")";
+            }
+            Token::Redirect(_) => simple.files.extend(
+                numbered
+                    .next_if(|(_, next)| matches!(next, Token::Word(_) | Token::Expanded(_)))
+                    .map(|(file, _)| file),
+            ),
+            _ if alone => {}
+            _ if !simple.argv.is_empty() => simple.argv.push(at),
+            _ if ALONE.contains(&word) => {
+                simple.keywords.push(at);
+                alone = true;
+            }
+            _ if LEADING.contains(&word) => simple.keywords.push(at),
+            _ if assigns(word) => {}
+            _ => simple.argv.push(at),
+        }
+    }
+    read.push(simple);
+    read
+}
+
+/// Whether a shell runs `name` itself, wherever it is.
+pub fn is_shell_builtin(name: &str) -> bool {
+    const BUILTINS: &[&str] = &[
+        ".", ":", "[", "[[", "alias", "bg", "break", "builtin", "cd", "command", "continue",
+        "declare", "echo", "eval", "exec", "exit", "export", "false", "fg", "getopts", "hash",
+        "help", "history", "jobs", "kill", "let", "local", "popd", "printf", "pushd", "pwd",
+        "read", "readonly", "return", "set", "shift", "shopt", "source", "test", "times", "trap",
+        "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
+    ];
+    BUILTINS.binary_search(&name).is_ok()
 }
 
 impl Dialect {
@@ -276,9 +446,11 @@ impl Dialect {
             // `=` is literal inside a word (`status=none`); only a standalone operator (`==`)
             // quotes.
             Quoting::Bare => {
-                let special = |c: char| c.is_whitespace() || "'\"\\$`;|&<>()#*?[]{}~".contains(c);
+                let special = |c: char| c.is_whitespace() || "'\"\\$`;|&<>()*?[]{}~".contains(c);
+                // A `#` begins a comment only where it begins a word: `nixpkgs#hello` is one.
+                let comment = value.starts_with('#');
                 let operator = value.contains('=') && value.chars().all(|c| "=!~+*/".contains(c));
-                (!operator && !value.chars().any(special)).then(|| value.to_owned())
+                (!operator && !comment && !value.chars().any(special)).then(|| value.to_owned())
             }
         }
     }
@@ -368,8 +540,19 @@ pub(crate) fn unquoted_attached_range(
 mod tests {
     use super::{
         Dialect::{self, Nushell, Shell},
-        InScript, Quoting, Word, decoded_offset_in_script_word, split_simple_command,
+        InScript, Quoting, Token, Word, commands, decoded_offset_in_script_word, is_shell_builtin,
+        tokens,
     };
+
+    /// The words of `script`, which has nothing else in it.
+    fn words(script: &str) -> Vec<Word<'static>> {
+        (tokens(script).into_iter())
+            .map(|token| match token {
+                Token::Word(word) => word,
+                other => panic!("`{script}` has {other:?}"),
+            })
+            .collect()
+    }
 
     #[test]
     fn a_word_is_written_for_who_reads_it() {
@@ -382,6 +565,8 @@ mod tests {
             (Nushell, "a b", None, "'a b'", r#""a b""#),
             (Nushell, "it's $x", None, r#""it's \$x""#, r#""it's \$x""#),
             (Nushell, "a`b", None, "'a`b'", r#""a`b""#),
+            (Nushell, "nixpkgs#", Some("nixpkgs#"), "'nixpkgs#'", r#""nixpkgs#""#),
+            (Nushell, "#a", None, "'#a'", r##""#a""##),
             (Shell, "", None, "''", r#""""#),
             (Shell, "a b", Some(r"a\ b"), "'a b'", r#""a b""#),
             (Shell, "it's `x`", Some(r"it\'s\ \`x\`"), r#""it's \`x\`""#, r#""it's \`x\`""#),
@@ -409,9 +594,7 @@ mod tests {
                 [Quoting::Bare, Quoting::Single, Quoting::Double].map(|q| (script, value, q))
             })
         {
-            let word = split_simple_command(script)
-                .expect("simple command")
-                .remove(1);
+            let word = words(script).remove(1);
             // The script as it says itself, in a word whose text is all there is of the line.
             let line = Word {
                 said: script.into(),
@@ -425,7 +608,7 @@ mod tests {
                 b'"' => super::unescape_double_quoted(&written[1..written.len() - 1]).into_owned(),
                 _ => written.clone(),
             };
-            let read = split_simple_command(&said).expect("no expansion in it");
+            let read = words(&said);
             let read: Vec<&str> = read.iter().map(|word| &*word.said).collect();
             assert_eq!(
                 read,
@@ -438,7 +621,7 @@ mod tests {
     #[test]
     fn an_escaped_word_of_a_script_says_what_it_is_read_as() {
         let cmd = r#"cmd "a\"héllo:80""#;
-        let words = split_simple_command(cmd).expect("simple command");
+        let words = words(cmd);
         assert_eq!((&*words[1].said, &words[1].inner), ("a\"héllo:80", &None));
         assert_eq!(
             decoded_offset_in_script_word(cmd, &words[1], cmd.len() - 1),
@@ -455,12 +638,78 @@ mod tests {
             (r#"cmd "\$x""#, 6, 0),
             (r"cmd a\ b", 7, 2),
         ] {
-            let words = split_simple_command(cmd).expect("simple command");
+            let words = words(cmd);
             assert_eq!(
                 decoded_offset_in_script_word(cmd, &words[1], cursor),
                 typed,
                 "{cmd} at {cursor}"
             );
         }
+    }
+
+    /// What a shell runs of a script, the commands between `/` with their words between spaces,
+    /// `?` for one that an expansion is in.
+    #[test]
+    fn a_script_is_read_down_to_the_commands_in_it() {
+        #[rustfmt::skip]
+        let cases = [
+            ("git status -s | wc -l", "git status -s/wc -l"),
+            ("a && b || c; d & e\nf", "a/b/c/d/e/f"),
+            ("a 'x | y' \"p; q\" z\\ w", "a x | y p; q z w"),
+            ("make 2>err >>log <in all", "make all"),
+            ("a &>both b >&2", "a b"),
+            ("cat <<EOF\nnot a command\nEOF", "cat"),
+            ("FOO=1 BAR=$x env -i", "env -i"),
+            ("if test -f a; then b; else c; fi", "test -f a/b/c"),
+            ("for x in 1 2; do echo $x; done", "echo ?"),
+            ("cd \"$HOME\" # and | more\nls", "cd ?/ls"),
+            ("a $(b | c) d", "a ? d"),
+            ("a $(b | c", "a/b/c"),
+            ("a \"in $(b `c", "a in /b/c"),
+            ("(cd x; ls) 2>log", "cd x/ls"),
+            ("diff <(sort a) <(sort b)", "diff/sort a/sort b"),
+            ("greet() { echo hi; }; greet you", "echo hi/greet you"),
+            ("a 'left open", "a left open"),
+            ("cost 5$ a#b", "cost 5$ a#b"),
+        ];
+        for (script, expected) in cases {
+            let tokens = tokens(script);
+            let said = |at: &usize| match &tokens[*at] {
+                Token::Word(word) => word.said.to_string(),
+                _ => "?".to_owned(),
+            };
+            let read: Vec<String> = (commands(script, &tokens).iter())
+                .filter(|command| !command.argv.is_empty())
+                .map(|command| {
+                    (command.argv.iter().map(said))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            assert_eq!(read.join("/"), expected, "{script}");
+        }
+    }
+
+    /// However a script ends, its tokens are in order and cover all but space and comments.
+    #[test]
+    fn a_script_may_end_anywhere() {
+        let script = "A=\"$(b 'c' `d`)\" e\\ f 2>&1 <<<\"é$g\" | h; ${i} $((1 + 2)) &";
+        for end in (0..=script.len()).filter(|&end| script.is_char_boundary(end)) {
+            let mut from = 0;
+            for token in tokens(&script[..end]) {
+                let at = token.written();
+                assert!(from <= at.start && at.start < at.end, "{token:?} at {end}");
+                assert!(script[from..at.start].trim().is_empty(), "before {token:?}");
+                from = at.end;
+            }
+        }
+        let nested = "$(".repeat(5_000);
+        assert_eq!(tokens(&nested).len(), 5_000);
+    }
+
+    #[test]
+    fn a_shell_knows_its_builtins() {
+        assert!([".", "[[", "echo", "cd", "wait"].map(is_shell_builtin) == [true; 5]);
+        assert!(!is_shell_builtin("git"));
     }
 }

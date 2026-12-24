@@ -7,8 +7,10 @@
 mod answer;
 mod describe;
 mod route;
+mod said;
 mod site;
 
+pub(crate) use said::{Script, Use};
 pub use site::{At, Bound, Given, Said, Site};
 
 pub(crate) use crate::script::{unescape_double_quoted, unquoted_attached_range};
@@ -20,9 +22,7 @@ use crate::{
     call_view::{FormPart, list_words, shape_and_completion},
     earley::Reader,
     scan::{Event, Kind},
-    script::{
-        Dialect, InScript, Quoting, Word, decoded_offset_in_script_word, split_simple_command,
-    },
+    script::{Dialect, InScript, Quoting, Word},
     table::Table,
     values::BoundVal,
 };
@@ -389,6 +389,13 @@ impl<'a> Atom<'a> {
         }
     }
 
+    /// Where the line writes `part` of what this says, if it writes this as it says it.
+    pub(crate) fn lift(&self, part: Range<usize>) -> Option<Range<usize>> {
+        let (text, inner) = (self.text?, self.inner.as_ref()?);
+        let part = range_within(text, &part);
+        (inner.len() == text.len()).then(|| inner.start + part.start..inner.start + part.end)
+    }
+
     /// The word of a script that this is of, with where `part` of this is in it.
     pub(crate) fn script_part(&self, part: &Range<usize>) -> Option<(&'a InScript, Range<usize>)> {
         self.script
@@ -607,6 +614,9 @@ pub enum Deferred {
     CommandLine {
         from_atom: usize,
         byte_start: usize,
+        /// The word of a script that is asked for, where the command line is one of a script,
+        /// and where the line writes it.
+        script: Option<(InScript, Range<usize>)>,
     },
 }
 
@@ -736,10 +746,6 @@ pub enum ActiveSlot {
         expected: Vec<String>,
         description: Option<String>,
     },
-    Unexpected {
-        word: String,
-        option: bool,
-    },
     Subcommand {
         choices: Vec<String>,
     },
@@ -759,6 +765,20 @@ pub struct ReadingHelp {
 pub struct CallHelp {
     pub route: Vec<String>,
     pub readings: Vec<ReadingHelp>,
+    /// The first word that no reading has a place for.
+    pub stray: Option<Stray>,
+}
+
+/// A word that the declarations have no place for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stray {
+    pub word: String,
+    /// Where the line has it.
+    pub written: Range<usize>,
+    /// Whether it is written as an option.
+    pub option: bool,
+    /// The words that are known to go there, one of which may be meant.
+    pub known: Vec<String>,
 }
 
 /// The declarations alone as a [`Catalog`] that knows nothing a shell would have to run: what
@@ -932,6 +952,7 @@ impl Answering<'_> {
                 sec.verdict = Verdict::Deferred(Deferred::CommandLine {
                     from_atom: b.start,
                     byte_start,
+                    script: None,
                 });
             }
             return sections.push(sec);
@@ -959,6 +980,7 @@ impl Answering<'_> {
             let defer = Deferred::CommandLine {
                 from_atom: b.start,
                 byte_start: b.atoms[b.start].span.start,
+                script: None,
             };
             sections.push(Section::new(
                 b.key.clone(),
@@ -998,86 +1020,41 @@ impl Answering<'_> {
         depth: usize,
         sections: &mut Vec<Section>,
     ) {
-        let (mut text, mut segs) = (String::new(), Vec::new());
-        for (idx, atom) in atoms.iter().enumerate().skip(start) {
-            if idx > start {
-                text.push(' ');
+        let mut script = Script::of(&atoms[start..]);
+        let mut push =
+            |verdict| sections.push(Section::new(key.clone(), Part::Positional, None, verdict));
+        let Some(under) = script.under(hole - start, typed_in_hole) else {
+            return push(Verdict::Opaque("no-word-of-a-command".into()));
+        };
+        let Some((holding, within)) = script.written(under.token) else {
+            return push(Verdict::Opaque("word-of-many".into()));
+        };
+        let in_script = |word: &Atom<'_>| {
+            let part = 0..word.text.map_or(0, str::len);
+            (within.clone(), part)
+        };
+        let (argv, at) = match script.used(under.token) {
+            Some(Use::Of { argv, at }) => (argv, at),
+            Some(Use::File) if *target_world == World::Local => {
+                let word = script.call(&[under.token]).remove(0);
+                return push(Verdict::Deferred(Deferred::Paths(Files {
+                    dirs: false,
+                    replace: word.span.clone(),
+                    cwd: None,
+                    script: Some(in_script(&word)),
+                })));
             }
-            let Some(s) = atom.text else {
-                return sections.push(Section::opaque(key, Part::Positional, "dynamic-script"));
-            };
-            let from = text.len();
-            text.push_str(s);
-            segs.push((from..text.len(), idx));
+            Some(Use::File) => return push(Verdict::Opaque("remote-path".into())),
+            None => return push(Verdict::Opaque("no-word-of-a-command".into())),
+        };
+        let mut call = script.call(&argv);
+        let word = &mut call[at];
+        word.script = Some((&within, 0));
+        // The word is written anew, and all that says it with it, where it isn't as it says.
+        if word.inner.is_none() {
+            word.span = holding.span.clone();
         }
-        let Some((hole_seg, _)) = segs.iter().find(|(_, i)| *i == hole) else {
-            return;
-        };
-        let cursor = hole_seg.start
-            + text[hole_seg.clone()].floor_char_boundary(typed_in_hole.min(hole_seg.len()));
-        let Ok(mut swords) = split_simple_command(&text) else {
-            return sections.push(Section::opaque(
-                key,
-                Part::Positional,
-                "unproved-shell-fragment",
-            ));
-        };
-        let shole = swords
-            .iter()
-            .position(|w| w.written.start <= cursor && cursor <= w.written.end)
-            .unwrap_or_else(|| {
-                let (pos, empty) = (
-                    swords.iter().take_while(|w| w.written.end < cursor).count(),
-                    cursor..cursor,
-                );
-                swords.insert(
-                    pos,
-                    Word {
-                        said: "".into(),
-                        written: empty.clone(),
-                        quoting: Quoting::Bare,
-                        inner: Some(empty),
-                    },
-                );
-                pos
-            });
-        let holding = |r: &Range<usize>| {
-            segs.iter()
-                .find(|(s, _)| s.start <= r.start && r.end <= s.end)
-        };
-        let lift = |r: Range<usize>| {
-            let (seg, idx) = holding(&r)?;
-            Some(sub_range(
-                &atoms[*idx],
-                (r.start - seg.start)..(r.end - seg.start),
-            ))
-        };
-        let word = &swords[shole];
-        let Some((seg, idx)) = holding(&word.written) else {
-            return sections.push(Section::opaque(key, Part::Positional, "word-of-many"));
-        };
-        let within = |r: &Range<usize>| r.start - seg.start..r.end - seg.start;
-        let Some(script) = atoms[*idx].in_script(Word {
-            written: within(&word.written),
-            inner: word.inner.as_ref().map(within),
-            ..word.clone()
-        }) else {
-            return;
-        };
-        let inner_atoms: Vec<Atom<'_>> = swords
-            .iter()
-            .enumerate()
-            .map(|(at, w)| Atom {
-                text: Some(&w.said),
-                spread: false,
-                script: (at == shole).then_some((&script, 0)),
-                quoting: w.quoting,
-                span: lift(w.written.clone()).unwrap_or(atoms[hole].span.clone()),
-                inner: w.inner.clone().and_then(lift),
-            })
-            .collect();
-        let inner_words: Vec<Option<&str>> = inner_atoms.iter().map(|a| a.text).collect();
-        let inner_typed = decoded_offset_in_script_word(&text, &swords[shole], cursor);
+        let words: Vec<Option<&str>> = call.iter().map(|atom| atom.text).collect();
         let before = sections.len();
         Answering {
             reader: self.reader,
@@ -1087,40 +1064,38 @@ impl Answering<'_> {
             CommandBody::simple(
                 key,
                 Part::Positional,
-                &inner_atoms,
-                &inner_words,
+                &call,
+                &words,
                 0,
-                shole,
-                inner_typed,
+                at,
+                under.typed,
                 fits,
                 depth,
             ),
             sections,
         );
-        if let Some(sec) = sections.get_mut(before)
-            && matches!(sec.verdict, Verdict::Deferred(Deferred::CommandLine { .. }))
-        {
-            sec.replace = Some(atoms[hole].span.clone());
-            sec.verdict = Verdict::Deferred(Deferred::CommandLine {
-                from_atom: start,
-                byte_start: atoms[start].span.start,
-            });
+        // A command line of the script is one of the atom that says it.
+        for section in &mut sections[before..] {
+            let Verdict::Deferred(Deferred::CommandLine {
+                from_atom, script, ..
+            }) = &mut section.verdict
+            else {
+                continue;
+            };
+            *from_atom = start;
+            match call[at].inner.clone() {
+                Some(written) if call[0].inner.is_some() => {
+                    script.get_or_insert_with(|| (within.clone(), written));
+                }
+                _ => section.verdict = Verdict::Opaque("not-as-written".into()),
+            }
         }
     }
 }
 
-pub(crate) fn sub_range(atom: &Atom<'_>, decoded: Range<usize>) -> Range<usize> {
-    if let (Some(text), Some(inner)) = (
-        atom.text,
-        atom.inner
-            .as_ref()
-            .filter(|inner| atom.text.is_some_and(|t| inner.len() == t.len())),
-    ) {
-        let decoded = range_within(text, &decoded);
-        inner.start + decoded.start..inner.start + decoded.end
-    } else {
-        atom.span.clone()
-    }
+/// Where the line writes `part` of what `atom` says, or all of it where it can't be told.
+pub(crate) fn sub_range(atom: &Atom<'_>, part: Range<usize>) -> Range<usize> {
+    atom.lift(part).unwrap_or_else(|| atom.span.clone())
 }
 
 /// `range` of `word`, moved back to the boundaries of the characters it cuts.

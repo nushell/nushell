@@ -234,9 +234,10 @@ impl Checker<'_> {
             let hole = atoms.len();
             let words: Vec<Option<&str>> = line.iter().map(|a| a.text).collect();
             let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
-            match route(self.reader, &line, &words, &spreads, 0, hole, false) {
+            match route(self.reader, &line, &words, &spreads, 0, hole) {
                 Routed::Call(route)
-                    if !route.unexpanded && route.readings.iter().any(|r| r.view.strict) =>
+                    if route.unexpanded.is_none()
+                        && route.readings.iter().any(|r| r.view.strict) =>
                 {
                     // The words left for the program are read as they are written, and aren't
                     // reported: a flag (`--help`, `-$x`) as any undeclared option, a switch
@@ -298,7 +299,13 @@ impl Checker<'_> {
             let mut found = Vec::new();
             self.options(call, view, scan, within, help, &mut written, &mut found);
             let events: Vec<&Event> = scan.events.iter().filter(|e| within(e.atom)).collect();
-            self.positionals(call, view, &events, route.subcommands, &mut found);
+            self.positionals(
+                call,
+                view,
+                &events,
+                !route.subcommands.is_empty(),
+                &mut found,
+            );
             if !help {
                 obligations(call, view, &events, &written, name, &mut found);
             }

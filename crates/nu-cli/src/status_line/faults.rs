@@ -95,25 +95,27 @@ impl Place<'_> {
         })
     }
 
-    /// A word before the cursor that the declaration of the external has no place for.
+    /// A word that the declaration of the external has no place for, and that misspells one it
+    /// has. Any other may be right: the program knows more than is declared of it, and what is
+    /// declared to be all there is the parser checks.
     fn stray_word(&self) -> Option<Fault> {
         let help = self.extern_help.as_ref()?;
-        let nu_completion::ActiveSlot::Unexpected { word, option } = &help.readings.first()?.active
-        else {
-            return None;
+        let stray = help
+            .stray
+            .as_ref()
+            .filter(|stray| !stray.written.is_empty())?;
+        let word = match stray.option {
+            true => stray.word.split('=').next()?,
+            false => &stray.word,
         };
-        let before = self.before_cursor();
-        let last = before.rfind(char::is_whitespace).unwrap_or(0);
-        let start = before[..last].rfind(word.as_str()).unwrap_or(last);
+        let meant = nearest(word, stray.known.iter().map(String::as_str))?;
+        let kind = if stray.option { "option" } else { "subcommand" };
         let route = help.route.join(" ");
-        Some(Fault {
-            span: self.global(start, start + word.len()),
-            note: if *option {
-                format!("`{word}` is no option of `{route}`")
-            } else {
-                format!("`{word}` is one more word than `{route}` takes")
-            },
-        })
+        let fault = Fault {
+            span: self.global(stray.written.start, stray.written.end),
+            note: format!("`{word}` is no {kind} of `{route}`: `{meant}`?"),
+        };
+        self.spoken([fault], |fault| fault.span)
     }
 
     /// The faults of the row conditions of the line: an operator of another language, a column

@@ -45,7 +45,6 @@ impl Answering<'_> {
             hole,
             cwd,
             depth,
-            true,
             &mut |atoms, words, route, hole, depth| {
                 let typed = typed_prefix(words[hole].unwrap_or(""), typed_in_hole);
                 let option_like = typed == "-"

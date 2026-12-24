@@ -60,6 +60,10 @@ const INDENT: &str = "  ";
 /// them.
 const MAX_CHOICES: usize = 3;
 
+/// The longest form of a word that the status line spells out; a longer one leaves no room for
+/// what the word is.
+const MAX_FORM: usize = 24;
+
 type Segments = Vec<(Style, String)>;
 
 /// The [`reedline::StatusLine`] of the REPL, built for each prompt.
@@ -592,7 +596,10 @@ impl NuStatusLine {
                 active: next,
                 description,
             } => {
-                let segments = if !form.is_empty() {
+                let long = form.iter().map(|written| written.text.len()).sum::<usize>() > MAX_FORM;
+                let segments = if long {
+                    self.typed_slot(&format!("<{slot_name}>"), Some(shape))
+                } else if !form.is_empty() {
                     // How the word is written, the parts that may come next standing out.
                     let mut segments = self.plain(&format!("{slot_name}: "));
                     segments.extend(form.iter().map(|written| {
@@ -1598,10 +1605,13 @@ mod tests {
         );
         #[rustfmt::skip]
         let faults = [
-            ("git annotate HEAD file extra ", "✗ `extra` is one more word than `git annotate` takes"),
-            ("git annotate --hepl ", "✗ `--hepl` is no option of `git annotate`"),
-            ("single one two ", "✗ `two` is one more word than `single` takes"),
-            ("single one two", ""),
+            // spellchecker:off
+            ("arch --versoin ", "✗ `--versoin` is no option of `arch`: `--version`?"),
+            ("arch --versoin", ""), ("arch --versoin x", "✗ `--versoin` is no option of `arch`: `--version`?"),
+            ("git anotate HEAD ", "✗ `anotate` is no subcommand of `git`: `annotate`?"),
+            // spellchecker:on
+            // What isn't declared may be there all the same.
+            ("git annotate HEAD file extra ", ""), ("git annotate --other ", ""), ("git frob x ", ""),
         ];
         check(
             &mut status_line_in(base_engine(), source, only("errors")),
