@@ -140,9 +140,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     // in the signatures of all commands, which takes several milliseconds the first time.
     let signature_spans = match &spans[signature_pos..] {
         [signature @ .., body]
-            if !is_extern
-                && !signature.is_empty()
-                && working_set.get_span_contents(*body).starts_with(b"{") =>
+            if !is_extern && working_set.get_span_contents(*body).starts_with(b"{") =>
         {
             signature
         }
