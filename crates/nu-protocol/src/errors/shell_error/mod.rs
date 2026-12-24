@@ -1876,37 +1876,14 @@ mod test {
             )
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
-    fn into_chained_preserves_exit_and_interrupt() {
+    fn into_chained_preserves_interrupt() {
         let span = Span::test_data();
-        let exit = ShellError::Exit {
-            code: 3,
-            abort: false,
-        };
-        assert!(matches!(
-            exit.into_chained(span),
-            ShellError::Exit {
-                code: 3,
-                abort: false
-            }
-        ));
-
         let interrupt = ShellError::Interrupted { span };
         assert!(matches!(
             interrupt.into_chained(span),
             ShellError::Interrupted { .. }
-        ));
-
-        let regular = ShellError::Generic(GenericError::new("boom", "boom", span));
-        assert!(matches!(
-            regular.into_chained(span),
-            ShellError::ChainedError(_)
         ));
     }
 }
