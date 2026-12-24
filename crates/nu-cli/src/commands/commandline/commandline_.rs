@@ -45,11 +45,6 @@ impl Command for Commandline {
                 example: r#"commandline edit "ls -l"; commandline"#,
                 result: Some(Value::test_string("ls -l")),
             },
-            Example {
-                description: "Measure the length of the current buffer.",
-                example: r#"commandline edit "ls -l"; commandline | str length"#,
-                result: Some(Value::test_int(5)),
-            },
         ]
     }
 }

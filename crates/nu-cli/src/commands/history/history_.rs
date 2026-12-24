@@ -57,7 +57,7 @@ impl Command for History {
         vec![
             Example {
                 example: "history | length",
-                description: "Count the commands in this session's history.",
+                description: "Count the commands in the history.",
                 result: None,
             },
             Example {
@@ -67,7 +67,7 @@ impl Command for History {
             },
             Example {
                 example: "history --long | last 5",
-                description: "Show dates, durations, and exit codes for the five most recent commands.",
+                description: "With a SQLite history, also show the session, host and ids of the five most recent commands.",
                 result: None,
             },
             Example {
