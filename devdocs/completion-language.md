@@ -719,6 +719,7 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 | `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). |
 | `@(argv-of CMD)` | the words as the arguments of the extern `CMD`, which may be another module's: it is looked for when completing, and its module is loaded with the one that names it (`delta` hands words to `git log`); `--split ","` splits one word into them, as `gcc "-Wl,<args>": string@(argv-of ld --split ",")` reads `-Wl,--gc-sections` |
 | `@(script sh)` | the word, or the words of a rest, as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
+| `@(script nu)` | the same as Nushell code, with its pipelines and commands: `nu -c 'ls \| sort-by ` completes the columns of `ls` |
 | `@remote`, `@(remote dest)` | a command line run on the host that the hole `dest` names (see below) |
 
 `@(remote dest)` is how `std/completions`' `ssh` completes `ssh host git ch`. When the extern has a
@@ -966,7 +967,7 @@ SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col(
           | hosts | users | groups | signals | processes | env | cwd
           | command | remote
           | (command --until [..] --placeholder WORD --repeat)
-          | (argv-of CMD --split S) | (script SH) | (remote HOLE)
+          | (argv-of CMD --split S) | (script SH | nu) | (remote HOLE)
 ```
 
 A `type` of parameters that holds `name?:`, `...name:` or `--` is spread into an extern and is no
