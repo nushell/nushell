@@ -1159,3 +1159,29 @@ fn liststream_error_with_backtrace_single_stream() -> Result {
     assert_eq!(err.into_inner()?.into_labeled()?.msg, "a custom err");
     Ok(())
 }
+
+#[test]
+fn exit_is_not_wrapped_with_backtrace() -> Result {
+    for code in [
+        "exit 3",
+        "do { exit 3 }",
+        "[0] | each { exit 3 }",
+        "def f [] { exit 3 }; try { f } catch { 'caught' }",
+        "try { do { exit 3 } } catch { 'caught' }",
+        "try { exit 3 } finally { }",
+    ] {
+        let err = test()
+            .env("NU_BACKTRACE", 1)
+            .run(code)
+            .expect_shell_error()?;
+        assert_matches!(
+            err,
+            ShellError::Exit {
+                code: 3,
+                abort: false
+            },
+            "{code}"
+        );
+    }
+    Ok(())
+}
