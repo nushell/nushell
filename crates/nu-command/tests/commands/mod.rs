@@ -60,6 +60,7 @@ mod histogram;
 mod idx;
 mod if_;
 mod ignore;
+mod ignored_pipeline_input;
 mod insert;
 mod inspect;
 mod interleave;
