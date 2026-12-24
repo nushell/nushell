@@ -1185,3 +1185,40 @@ fn exit_is_not_wrapped_with_backtrace() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn call_arguments_are_evaluated_sequentially(playground: Playground) -> Result {
+    let log = playground.path().join("order.log");
+
+    // A lazy stream argument must finish before the next argument evaluates (#17478).
+    let code = r#"
+        def f [a b] { [$a $b] }
+        f (1..3 | each {|x| $"($x)\n" | save --append order.log; $x }) (do { "second\n" | save --append order.log; 99 })
+    "#;
+    let _: Value = test().cwd(playground.path()).run(code)?;
+    assert_eq!(std::fs::read_to_string(&log)?, "1\n2\n3\nsecond\n");
+
+    // Named flag arguments are also evaluated strictly left-to-right.
+    std::fs::write(&log, "")?;
+    let code = r#"
+        def f [--first: any --second: any] { [$first $second] }
+        f --first=(1..2 | each {|x| $"($x)\n" | save --append order.log; $x }) --second=(do { "second\n" | save --append order.log; 99 })
+    "#;
+    let _: Value = test().cwd(playground.path()).run(code)?;
+    assert_eq!(std::fs::read_to_string(&log)?, "1\n2\nsecond\n");
+
+    // A failing earlier subexpression stops before evaluating later arguments.
+    std::fs::write(&log, "")?;
+    let code = r#"
+        def f [a b] { [$a $b] }
+        f (1..2 | each {|x| if $x == 2 { error make {msg: boom} } else { $x } }) (do { "second\n" | save --append order.log; 99 })
+    "#;
+    let err = test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_shell_error()?;
+    assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+    assert_eq!(std::fs::read_to_string(&log)?, "");
+
+    Ok(())
+}
