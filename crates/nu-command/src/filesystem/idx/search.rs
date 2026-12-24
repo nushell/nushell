@@ -84,7 +84,7 @@ impl Command for IdxSearch {
             },
             Example {
                 description: "Use fuzzy line matching instead of plain text matching.",
-                example: "idx search --fuzzy helo",
+                example: "idx search --fuzzy hllo",
                 result: None,
             },
             Example {
