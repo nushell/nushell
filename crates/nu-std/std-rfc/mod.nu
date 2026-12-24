@@ -7,6 +7,7 @@ export use std-rfc/iter
 export use std-rfc/random
 export use std-rfc/xml
 export use std-rfc/pb
+export use std-rfc/program-status
 
 # kv module depends on sqlite feature, which may not be available in some builds
 const kv_module = if ("sqlite" in (version).features) { "std-rfc/kv" } else { null }
