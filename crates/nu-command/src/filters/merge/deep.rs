@@ -28,7 +28,7 @@ The way lists and tables are merged is controlled by the `--strategy` flag:
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("merge deep")
-            .follows(Follows::Merge)
+            .follows(Follows::MergeDeep)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

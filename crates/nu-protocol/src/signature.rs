@@ -497,6 +497,8 @@ pub enum Follows {
     /// The columns of the input and those of the first argument (`merge`, `join`), unless
     /// `--prefix` or `--suffix` renames the argument's, or `--anti` leaves them out.
     Merge,
+    /// As [`Merge`](Self::Merge), and a record in both is merged in its turn (`merge deep`).
+    MergeDeep,
 }
 
 /// A column of the table or record a command gives, see [`Signature::columns`].
