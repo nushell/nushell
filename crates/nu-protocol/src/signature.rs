@@ -494,9 +494,12 @@ pub enum Follows {
     Fill,
     /// The rows as `item`, each beside its `index` (`enumerate`).
     Enumerate,
+    /// The columns of the input and those of the first argument (`merge`, `join`), unless
+    /// `--prefix` or `--suffix` renames the argument's, or `--anti` leaves them out.
+    Merge,
 }
 
-/// A column of the table a command gives, see [`Signature::columns`].
+/// A column of the table or record a command gives, see [`Signature::columns`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputColumn {
     pub name: String,
@@ -538,8 +541,8 @@ pub struct Signature {
     /// parameter.
     #[serde(default)]
     pub hands_rows: bool,
-    /// The columns of the output table, for a command whose switches decide which there are.
-    /// `input_output_types` holds for every call, so it says `table` there.
+    /// The columns of the output table or record, for a command whose switches or build decide
+    /// which there are. `input_output_types` holds for every call, so it says `table` there.
     #[serde(default)]
     pub columns: Vec<OutputColumn>,
 }
@@ -630,13 +633,14 @@ impl Signature {
         self
     }
 
-    /// Declare columns of the output table: those that are always there, or with `flag` those
-    /// that switch adds.
-    pub fn columns<const N: usize>(
+    /// Declare columns of the output table or record: those that are always there, or with `flag`
+    /// those that switch adds.
+    pub fn columns<'a>(
         mut self,
         flag: Option<&str>,
-        columns: [(&str, Type); N],
+        columns: impl IntoIterator<Item = (&'a str, Type)>,
     ) -> Signature {
+        let columns = columns.into_iter();
         self.columns.extend(columns.map(|(name, ty)| OutputColumn {
             name: name.into(),
             ty,
