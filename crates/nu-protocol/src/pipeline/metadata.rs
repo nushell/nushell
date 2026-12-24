@@ -71,9 +71,18 @@ struct EntryKey {
 struct PathMetadataCacheInner {
     cwd: PathBuf,
     check_type_column: bool,
+    /// Whether the cached display names can be resolved relative to `cwd`.
+    ///
+    /// Short-name listings of other directories (`ls -s subdir`, `ls -Ds`) still
+    /// carry accurate per-entry metadata, but their bare basenames do not name
+    /// the entries under `cwd`; for those, the listing's full entry paths are kept
+    /// alongside the metadata so viewers can still style and link each row.
+    paths_resolvable_from_cwd: bool,
     hash_state: (RandomState, RandomState),
     full: AtomicBool,
     entries: Mutex<HashMap<EntryKey, PackedPathMeta, FxBuildHasher>>,
+    /// Full entry paths for names that do not resolve relative to `cwd`.
+    unresolved_paths: Mutex<HashMap<EntryKey, Arc<PathBuf>, FxBuildHasher>>,
 }
 
 impl PathMetadataCacheInner {
@@ -101,18 +110,44 @@ impl PathMetadataCache {
     /// Set `check_type_column` to `true` for standard `ls` output and `false`
     /// when `"type"` carries MIME types (`ls -m`).
     pub fn new(cwd: PathBuf, check_type_column: bool) -> Self {
+        Self::new_with_path_resolution(cwd, check_type_column, true)
+    }
+
+    /// Creates an active cache whose display names are not resolvable relative to `cwd`.
+    ///
+    /// Used by short-name listings of other directories, where the cached metadata
+    /// describes the listed entries but their displayed basenames do not point to
+    /// entries inside `cwd`.
+    pub fn new_with_unresolved_names(cwd: PathBuf, check_type_column: bool) -> Self {
+        Self::new_with_path_resolution(cwd, check_type_column, false)
+    }
+
+    fn new_with_path_resolution(
+        cwd: PathBuf,
+        check_type_column: bool,
+        paths_resolvable_from_cwd: bool,
+    ) -> Self {
         Self(Some(Arc::new(PathMetadataCacheInner {
             cwd,
             check_type_column,
+            paths_resolvable_from_cwd,
             hash_state: (RandomState::new(), RandomState::new()),
             full: AtomicBool::new(false),
             entries: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
+            unresolved_paths: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
         })))
     }
 
     /// Working directory this cache was populated relative to, if active.
     pub fn cwd(&self) -> Option<&Path> {
         self.0.as_ref().map(|inner| inner.cwd.as_path())
+    }
+
+    /// Whether cached display names resolve relative to `cwd`.
+    pub fn paths_resolvable_from_cwd(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|inner| inner.paths_resolvable_from_cwd)
     }
 
     /// Whether consumers should validate the record's `"type"` column against the cached type.
@@ -165,6 +200,24 @@ impl PathMetadataCache {
 
     /// Inserts metadata for `display_name` if the cache is active and below capacity.
     pub fn insert(&self, display_name: &str, meta: PackedPathMeta) {
+        self.insert_with_path_inner(display_name, meta, None);
+    }
+
+    /// Inserts metadata together with the entry's full filesystem path.
+    ///
+    /// The path is retained only for caches whose display names do not resolve
+    /// relative to `cwd`, allowing viewers to style and link short-name listings
+    /// of other directories without guessing from the bare basename.
+    pub fn insert_with_path(&self, display_name: &str, meta: PackedPathMeta, full_path: &Path) {
+        self.insert_with_path_inner(display_name, meta, Some(full_path));
+    }
+
+    fn insert_with_path_inner(
+        &self,
+        display_name: &str,
+        meta: PackedPathMeta,
+        full_path: Option<&Path>,
+    ) {
         let Some(inner) = &self.0 else {
             return;
         };
@@ -181,6 +234,17 @@ impl PathMetadataCache {
         if map.len() >= MAX_CACHED_ENTRIES {
             inner.full.store(true, Ordering::Relaxed);
         }
+        drop(map);
+
+        if !inner.paths_resolvable_from_cwd
+            && let Some(full_path) = full_path
+        {
+            inner
+                .unresolved_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, Arc::new(full_path.to_path_buf()));
+        }
     }
 
     /// Looks up cached metadata for `display_name`.
@@ -189,6 +253,21 @@ impl PathMetadataCache {
         let key = inner.key_for(display_name);
         let map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.get(&key).copied()
+    }
+
+    /// Looks up the full entry path stored for an unresolved display name.
+    pub fn get_full_path(&self, display_name: &str) -> Option<Arc<PathBuf>> {
+        let inner = self.0.as_ref()?;
+        if inner.paths_resolvable_from_cwd {
+            return None;
+        }
+        let key = inner.key_for(display_name);
+        inner
+            .unresolved_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
     }
 }
 
@@ -417,6 +496,33 @@ mod tests {
             Some("char device")
         );
         assert_eq!(sample_meta(PathFileType::Other).expected_type_str(), None);
+    }
+
+    #[test]
+    fn path_metadata_cache_unresolved_names_still_store_metadata() {
+        let cache = PathMetadataCache::new_with_unresolved_names(PathBuf::from("/tmp/work"), true);
+        assert!(cache.is_active());
+        assert!(cache.cwd().is_some());
+        assert!(!cache.paths_resolvable_from_cwd());
+
+        let dir_meta = sample_meta(PathFileType::Dir);
+        cache.insert_with_path("subdir", dir_meta, Path::new("/tmp/other/subdir"));
+        assert_eq!(cache.get("subdir"), Some(dir_meta));
+        assert_eq!(
+            cache
+                .get_full_path("subdir")
+                .as_deref()
+                .map(PathBuf::as_path),
+            Some(Path::new("/tmp/other/subdir"))
+        );
+
+        let resolved = PathMetadataCache::new(PathBuf::from("/tmp/work"), true);
+        assert!(resolved.paths_resolvable_from_cwd());
+        resolved.insert_with_path("a.txt", dir_meta, Path::new("/tmp/work/a.txt"));
+        assert!(resolved.get_full_path("a.txt").is_none());
+        let inactive = PathMetadataCache::default();
+        assert!(!inactive.paths_resolvable_from_cwd());
+        assert!(inactive.get_full_path("a.txt").is_none());
     }
 
     #[test]

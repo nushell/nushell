@@ -150,44 +150,46 @@ fn fi_zero_preserves_default_color_over_string_color_config(playground: Playgrou
 }
 
 #[test]
-fn ls_short_names_subdir_and_ds_emit_no_broken_links_or_miscoloring(
+fn ls_short_names_subdir_and_ds_use_entry_full_paths_for_colors_and_links(
     playground: Playground,
 ) -> Result {
     playground.dir("subdir/only_in_subdir")?;
     playground.empty_file("subdir/only_file.rs")?;
+    // Add conflicting entries in `cwd` with the same basenames. Coloring must use the
+    // metadata of the entries actually listed under `subdir`, not their `cwd` lookalikes.
+    playground.empty_file("only_in_subdir")?;
+    playground.dir("only_file.rs")?;
 
     let cwd = playground.path();
 
-    // `ls -s subdir` lists basenames that do NOT exist in `cwd`; cache must not be attached,
-    // so no broken clickable links are emitted and `only_in_subdir` is not miscolored as a
-    // directory in `cwd`.
-    let short_sub = run_table_ansi(cwd, true, "ls -s subdir | table --width 120")?;
-    let short_sub_uncached = run_table_ansi(
-        cwd,
-        true,
-        "ls -s subdir | metadata set --path-columns [name] | table --width 120",
-    )?;
-    assert_eq!(short_sub, short_sub_uncached);
+    // `ls -s subdir` lists basenames that do not resolve under `cwd`: colors and
+    // links come from the cached per-entry metadata and full paths.
+    let short_sub_colors = run_table_ansi(cwd, false, "ls -s subdir | table --width 120")?;
     assert!(
-        !short_sub.contains("\x1b]8;;"),
-        "`ls -s subdir` must not emit broken clickable links: {short_sub:?}"
+        short_sub_colors.contains("\x1b[38;5;81monly_in_subdir"),
+        "`ls -s subdir` must color the listed directory as a directory: {short_sub_colors:?}"
     );
     assert!(
-        !short_sub.contains("\x1b[38;5;81monly_in_subdir"),
-        "`ls -s subdir` must not color missing cwd entry as dir: {short_sub:?}"
+        !short_sub_colors.contains("\x1b[38;5;81monly_file.rs"),
+        "`ls -s subdir` must not color the listed file using the cwd directory: {short_sub_colors:?}"
+    );
+
+    let short_sub_links = run_table_ansi(cwd, true, "ls -s subdir | table --width 120")?;
+    assert!(
+        short_sub_links.contains("/subdir/only_in_subdir"),
+        "`ls -s subdir` links must point at the entry under subdir: {short_sub_links:?}"
     );
 
     // `ls -Ds` lists cwd's own basename (which does not exist as a child of cwd).
-    let ds_out = run_table_ansi(cwd, true, "ls -Ds | table --width 120")?;
-    let ds_uncached = run_table_ansi(
-        cwd,
-        true,
-        "ls -Ds | metadata set --path-columns [name] | table --width 120",
-    )?;
-    assert_eq!(ds_out, ds_uncached);
+    let ds_colors = run_table_ansi(cwd, false, "ls -Ds | table --width 120")?;
     assert!(
-        !ds_out.contains("\x1b]8;;"),
-        "`ls -Ds` must not emit broken clickable links: {ds_out:?}"
+        ds_colors.contains("\x1b[38;5;81m"),
+        "`ls -Ds` must still color the listed directory: {ds_colors:?}"
+    );
+    let ds_links = run_table_ansi(cwd, true, "ls -Ds | table --width 120")?;
+    assert!(
+        ds_links.contains("\x1b]8;;file://"),
+        "`ls -Ds` must link to the listed directory: {ds_links:?}"
     );
 
     Ok(())
