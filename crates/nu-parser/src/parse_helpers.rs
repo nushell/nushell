@@ -169,9 +169,9 @@ pub fn trim_quotes_str(s: &str) -> &str {
 /// frames are much larger than release frames) and thread stack sizes (from
 /// 8 MiB main threads down to 2 MiB worker threads).
 ///
-/// 512 KiB leaves generous headroom for unwinding and the non-guarded helper
+/// 256 KiB leaves headroom for unwinding and the non-guarded helper
 /// frames between recursive parser entry points in unoptimized builds.
-const PARSE_STACK_RED_ZONE: usize = 512 * 1024;
+const PARSE_STACK_RED_ZONE: usize = 256 * 1024;
 
 /// Fallback nesting depth limit used only on targets where
 /// [`stacker::remaining_stack`] returns `None`.
