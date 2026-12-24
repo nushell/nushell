@@ -731,7 +731,7 @@ fn opening_paren_closes(bytes: &[u8]) -> bool {
             continue;
         }
         if byte == b')' && stack.is_empty() {
-            return true;
+            return i + 1 < bytes.len();
         }
         i += 1;
     }

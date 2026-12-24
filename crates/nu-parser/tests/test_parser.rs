@@ -6638,6 +6638,7 @@ fn nested_unclosed_parens_do_not_backtrack_exponentially() {
         "(".repeat(depth),
         format!("ls {}", "(".repeat(depth)),
         format!("$\"{}", "(".repeat(depth)),
+        format!("{} #{}", "(".repeat(depth), ")".repeat(depth)),
     ];
 
     for source in cases {
