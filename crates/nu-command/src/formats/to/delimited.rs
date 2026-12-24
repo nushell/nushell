@@ -4,7 +4,7 @@ use nu_protocol::{
     ByteStream, ByteStreamType, Config, PipelineData, ShellError, Signals, Span, Spanned, Value,
     shell_error::generic::GenericError, shell_error::io::IoError,
 };
-use std::{borrow::Cow, iter, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, iter, sync::Arc};
 
 fn make_csv_error(error: csv::Error, format_name: &str, head: Span) -> ShellError {
     if let csv::ErrorKind::Io(error) = error.kind() {
@@ -193,13 +193,22 @@ fn write_csv_row(
     head: Span,
     escape: Option<u8>,
 ) -> Result<(), ShellError> {
-    let fields = columns
-        .iter()
-        .map(|column| match record.get(column) {
-            Some(v) => to_string_tagged_value(v, config, format_name),
-            None => Ok(Cow::Borrowed("")),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut index_map: Option<HashMap<&str, &Value>> = None;
+    let mut fields = Vec::with_capacity(columns.len());
+    for (i, column) in columns.iter().enumerate() {
+        let value = match record.get_index(i) {
+            Some((col, v)) if col == column => Some(v),
+            _ => {
+                let map = index_map
+                    .get_or_insert_with(|| record.iter().map(|(k, v)| (k.as_str(), v)).collect());
+                map.get(column.as_str()).copied()
+            }
+        };
+        fields.push(match value {
+            Some(v) => to_string_tagged_value(v, config, format_name)?,
+            None => Cow::Borrowed(""),
+        });
+    }
     for field in &fields {
         wtr.write_field(escape_delimited_field(field, escape).as_bytes())
             .map_err(|err| make_csv_error(err, format_name, head))?;
@@ -526,5 +535,30 @@ mod tests {
             ShellErrorBridge::try_from(err),
             Ok(ShellErrorBridge(ShellError::CantConvert { .. }))
         ));
+    }
+
+    #[test]
+    fn write_csv_row_handles_reordered_and_missing_columns() {
+        let mut record = nu_protocol::Record::new();
+        record.push("c", Value::test_int(3));
+        record.push("a", Value::test_int(1));
+        record.push("extra", Value::test_int(99));
+
+        let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let mut buf = Vec::new();
+        {
+            let mut wtr = WriterBuilder::new().from_writer(&mut buf);
+            write_csv_row(
+                &mut wtr,
+                &record,
+                &columns,
+                &Config::default(),
+                "csv",
+                Span::test_data(),
+                None,
+            )
+            .expect("write_csv_row should succeed");
+        }
+        assert_eq!(String::from_utf8(buf).expect("valid utf8"), "1,,3\n");
     }
 }
