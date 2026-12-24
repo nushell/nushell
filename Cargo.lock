@@ -4798,6 +4798,7 @@ dependencies = [
  "nu-plugin-engine",
  "nu-protocol",
  "nu-std",
+ "nu-system",
  "nu-test-support",
  "nu-utils",
  "nucleo-matcher",

@@ -9,6 +9,7 @@
 
 mod exit_status;
 mod foreground;
+mod terminal_modes;
 mod util;
 
 #[cfg(target_os = "freebsd")]
@@ -44,6 +45,7 @@ pub use self::foreground::{
     settle_before_fork,
 };
 
+pub use self::terminal_modes::TerminalModes;
 pub use self::util::*;
 
 #[cfg(any(
