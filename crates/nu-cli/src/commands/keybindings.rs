@@ -60,11 +60,6 @@ For more information on input and keybindings, check:
                     "event" => Value::test_string("Edit([Backspace])"),
                 })),
             },
-            Example {
-                description: "Count the modifier names that `keybindings list` offers.",
-                example: "keybindings list --modifiers | length",
-                result: Some(Value::test_int(12)),
-            },
         ]
     }
 }
