@@ -32,7 +32,7 @@ Output of the nodeset results depends on the flags used:
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .required("query", SyntaxShape::String, "Xpath query.")
+            .required("query", SyntaxShape::Any, "XPath query or record of named XPath queries.")
             .named(
                 "namespaces",
                 SyntaxShape::record(),
@@ -41,7 +41,7 @@ Output of the nodeset results depends on the flags used:
             )
             .switch(
                 "output-string-value",
-                "Include `string_value` in the nodeset output. On by default.",
+                "Include `string_value` in the nodeset output. Enabled by default when no other output flags are used.",
                 None,
             )
             .switch(
@@ -102,21 +102,48 @@ Output of the nodeset results depends on the flags used:
         call: &EvaluatedCall,
         input: &Value,
     ) -> Result<Value, LabeledError> {
-        let query: Option<Spanned<String>> = call.opt(0)?;
+        let query: Option<Spanned<Value>> = call.opt(0)?;
         let namespaces: Option<Record> = call.get_flag::<Record>("namespaces")?;
 
-        execute_xpath_query(call, input, query, namespaces)
+        match query {
+            Some(Spanned {
+                item: Value::String { .. },
+                ..
+            }) => execute_xpath_query(call, input, query, namespaces),
+            Some(Spanned {
+                item: Value::Record { val, .. },
+                ..
+            }) => {
+                validate_xpath_queries(&val)?;
+                execute_multiple_xpath_queries(call, input, &val, namespaces)
+            }
+            Some(Spanned { item, span }) => Err(LabeledError::new("problem with input data")
+                .with_label(
+                    format!("expected a string or record, found {}", item.get_type()),
+                    span,
+                )),
+            None => execute_xpath_query(call, input, query, namespaces),
+        }
     }
 }
 
 pub fn execute_xpath_query(
     call: &EvaluatedCall,
     input: &Value,
-    query: Option<Spanned<String>>,
+    query: Option<Spanned<Value>>,
     namespaces: Option<Record>,
 ) -> Result<Value, LabeledError> {
     let (query_string, span) = match &query {
-        Some(v) => (&v.item, v.span),
+        Some(Spanned {
+            item: Value::String { val, .. },
+            span,
+        }) => (val.as_str(), *span),
+        Some(Spanned { item, span }) => {
+            return Err(LabeledError::new("problem with input data").with_label(
+                format!("expected a string, found {}", item.get_type()),
+                *span,
+            ));
+        }
         None => {
             return Err(
                 LabeledError::new("problem with input data").with_label("query missing", call.head)
@@ -127,25 +154,111 @@ pub fn execute_xpath_query(
     let node_output_options = NodeOutputOptions::from_call(call);
 
     let xpath = build_xpath(query_string, span)?;
-    let input_string = input.coerce_str()?;
-    let package = parser::parse(&input_string);
+    let (package, context) = prepare_xml_context(call, input, namespaces)?;
+    let document = package.as_document();
 
-    if let Err(err) = package {
-        return Err(
-            LabeledError::new("Invalid XML document").with_label(err.to_string(), input.span())
+    match xpath.evaluate(&context, document.root()) {
+        Ok(result) => Ok(convert_xpath_result(result, &node_output_options, call)),
+        Err(err) => Err(LabeledError::new("xpath query error").with_label(err.to_string(), span)),
+    }
+}
+
+fn convert_xpath_result(
+    result: sxd_xpath::Value<'_>,
+    node_output_options: &NodeOutputOptions,
+    call: &EvaluatedCall,
+) -> Value {
+    match result {
+        sxd_xpath::Value::Boolean(b) => Value::bool(b, call.head),
+        sxd_xpath::Value::Number(n) => Value::float(n, call.head),
+        sxd_xpath::Value::String(s) => Value::string(s, call.head),
+        sxd_xpath::Value::Nodeset(ns) => {
+            let records: Vec<Value> = ns
+                .document_order()
+                .into_iter()
+                .map(|n| node_to_record(n, node_output_options, call.head))
+                .collect();
+
+            Value::list(records, call.head)
+        }
+    }
+}
+
+fn execute_multiple_xpath_queries(
+    call: &EvaluatedCall,
+    input: &Value,
+    queries: &Record,
+    namespaces: Option<Record>,
+) -> Result<Value, LabeledError> {
+    if queries.is_empty() {
+        return Ok(Value::record(Record::new(), call.head));
+    }
+
+    let node_output_options = NodeOutputOptions::from_call(call);
+    let (package, context) = prepare_xml_context(call, input, namespaces)?;
+    let document = package.as_document();
+
+    let mut results = Record::new();
+
+    for (name, query) in queries.iter() {
+        let Value::String {
+            val: query_string, ..
+        } = query
+        else {
+            unreachable!("query types are validated before execution");
+        };
+
+        let xpath = build_xpath(query_string, query.span())?;
+
+        let result = xpath.evaluate(&context, document.root()).map_err(|err| {
+            LabeledError::new("xpath query error").with_label(err.to_string(), call.head)
+        })?;
+
+        results.insert(
+            name.clone(),
+            convert_xpath_result(result, &node_output_options, call),
         );
     }
 
-    let package = package.expect("invalid xml document");
+    Ok(Value::record(results, call.head))
+}
 
-    let document = package.as_document();
+fn validate_xpath_queries(queries: &Record) -> Result<(), LabeledError> {
+    for (name, query) in queries.iter() {
+        match query {
+            Value::String { .. } => {}
+            _ => {
+                return Err(LabeledError::new("problem with input data").with_label(
+                    format!(
+                        "expected a string for query '{}', found {}",
+                        name,
+                        query.get_type()
+                    ),
+                    query.span(),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn prepare_xml_context(
+    call: &EvaluatedCall,
+    input: &Value,
+    namespaces: Option<Record>,
+) -> Result<(sxd_document::Package, Context<'static>), LabeledError> {
+    let input_string = input.coerce_str()?;
+    let package = parser::parse(&input_string).map_err(|err| {
+        LabeledError::new("Invalid XML document").with_label(err.to_string(), input.span())
+    })?;
+
     let mut context = Context::new();
-
     let mut namespaces = namespaces.unwrap_or_default();
 
     if namespaces.get("xml").is_none() {
-        // XML namespace is always present, so we add it explicitly
-        // it's used in attributes like `xml:lang`, `xml:base`, etc.
+        // XML namespace is always present, so we add it explicitly.
+        // It's used in attributes like `xml:lang`, `xml:base`, etc.
         namespaces.insert(
             "xml",
             Value::string("http://www.w3.org/XML/1998/namespace", call.head),
@@ -154,32 +267,12 @@ pub fn execute_xpath_query(
 
     // NB: `xmlns:whatever=` or `xmlns=` may look like an attribute, but XPath doesn't treat it as such.
     // Those are namespaces, and they are available through a separate axis (`namespace::`)
-    // Thus we don't need to register a namespace for `xmlns` prefix
-
-    for (prefix, uri) in namespaces.into_iter() {
+    // Thus we don't need to register a namespace for `xmlns` prefix.
+    for (prefix, uri) in namespaces {
         context.set_namespace(prefix.as_str(), uri.into_string()?.as_str());
     }
 
-    // leaving this here for augmentation at some point
-    // build_variables(&arguments, &mut context);
-    // build_namespaces(&arguments, &mut context);
-    let res = xpath.evaluate(&context, document.root());
-
-    match res {
-        Ok(sxd_xpath::Value::Boolean(b)) => Ok(Value::bool(b, call.head)),
-        Ok(sxd_xpath::Value::Number(n)) => Ok(Value::float(n, call.head)),
-        Ok(sxd_xpath::Value::String(s)) => Ok(Value::string(s, call.head)),
-        Ok(sxd_xpath::Value::Nodeset(ns)) => {
-            let mut records: Vec<Value> = vec![];
-            for n in ns.document_order() {
-                records.push(node_to_record(n, &node_output_options, call.head));
-            }
-            Ok(Value::list(records, call.head))
-        }
-        Err(err) => {
-            Err(LabeledError::new("xpath query error").with_label(err.to_string(), call.head))
-        }
-    }
+    Ok((package, context))
 }
 
 fn node_to_record(
@@ -299,8 +392,8 @@ mod tests {
             Span::test_data(),
         );
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "count(//a/*[position() = 2])".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("count(//a/*[position() = 2])", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -322,8 +415,8 @@ mod tests {
             Span::test_data(),
         );
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "count(//*[contains(., true)])".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("count(//*[contains(., true)])", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -351,8 +444,8 @@ mod tests {
             "qp" => Value::string("http://example.com/ns", Span::test_data()),
         };
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "//qp:b/text()".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("//qp:b/text()", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -380,8 +473,8 @@ mod tests {
 
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt/>"#);
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "count(/elt)".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("count(/elt)", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -400,8 +493,8 @@ mod tests {
 
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt/>"#);
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "false()".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("false()", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -420,8 +513,8 @@ mod tests {
 
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt/>"#);
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "local-name(/elt)".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("local-name(/elt)", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -440,8 +533,8 @@ mod tests {
 
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt>hello</elt>"#);
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/elt".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("/elt", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -470,8 +563,8 @@ mod tests {
 
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt>hello</elt>"#);
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/elt".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("/elt", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -504,8 +597,8 @@ mod tests {
         };
 
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt>hello</elt>"#);
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/elt".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("/elt", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -541,8 +634,8 @@ mod tests {
         let text = Value::test_string(
             r#"<?xml version="1.0" encoding="UTF-8"?><elt xmlns="http://www.w3.org/2000/svg">hello</elt>"#,
         );
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/svg:elt".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("/svg:elt", Span::test_data()),
             span: Span::test_data(),
         };
 
@@ -575,8 +668,8 @@ mod tests {
             r#"<?xml version="1.0" encoding="UTF-8"?><elt xml:lang="en">hello</elt>"#,
         );
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "string(/elt/@xml:lang)".to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string("string(/elt/@xml:lang)", Span::test_data()),
             span: Span::test_data(),
         };
 
