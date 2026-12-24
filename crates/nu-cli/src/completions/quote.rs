@@ -4,10 +4,10 @@
 //! module item) goes through [`quote`], which returns text that the parser reads back as exactly
 //! the input. The rules come from what `nu-parser` does with a word:
 //!
-//! * The lexer (`lex.rs`) ends a word at ASCII whitespace, `|` and `;`, starts a comment at `#`,
-//!   and nests `(`, `[` and `{`. A quote starts a string anywhere in a word. A whole word that is
-//!   `=` or one of the other assignment operators, a redirection (`o>`, `e>|`, ...) or `&&`
-//!   becomes an operator token.
+//! * The lexer (`lex.rs`) ends a word at ASCII whitespace, `|` and `;`, starts a comment at a `#`
+//!   that begins a word and a raw string at `r#` anywhere in one, and nests `(`, `[` and `{`. A
+//!   quote starts a string anywhere in a word. A whole word that is `=` or one of the other
+//!   assignment operators, a redirection (`o>`, `e>|`, ...) or `&&` becomes an operator token.
 //! * `parse_value` reads a word that starts with `$`, `(`, `{` or `r#` as an expression, and a
 //!   word in an `any` slot as a number, a filesize, a duration, a date, a range, `true`, `false`
 //!   or `null` before it falls back to a string. A leading `-` is a flag, `^` an external call,
@@ -238,7 +238,8 @@ pub fn would_misread(text: &str, member: bool, home: bool) -> bool {
     };
     if RESERVED.contains(&text)
         || text.contains("&&")
-        || matches!(first, '-' | '$' | '^' | '%' | '@')
+        || text.contains("r#")
+        || matches!(first, '-' | '$' | '^' | '%' | '@' | '#')
         || (first == '~' && !home)
         || is_dots(text)
     {
@@ -249,7 +250,7 @@ pub fn would_misread(text: &str, member: bool, home: bool) -> bool {
             || c.is_control()
             || matches!(
                 c,
-                '\'' | '"' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | ';' | '#'
+                '\'' | '"' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | ';'
             )
     }) {
         return true;
@@ -332,7 +333,8 @@ mod tests {
             ("plain.txt", "plain.txt"), (".hidden", ".hidden"), ("../src/lib.rs", "../src/lib.rs"),
             ("a-1.2.3.tar.gz", "a-1.2.3.tar.gz"), ("1.txt", "1.txt"),
             ("2024-report.pdf", "2024-report.pdf"), ("2024-01-15.log", "2024-01-15.log"),
-            ("a\\b", "a\\b"), ("ünï😀", "ünï😀"), ("a b", "`a b`"), ("a#b", "`a#b`"),
+            ("a\\b", "a\\b"), ("ünï😀", "ünï😀"), ("a b", "`a b`"), ("a#b", "a#b"),
+            ("#a", "`#a`"), ("r#a", "`r#a`"), ("for#a", "`for#a`"),
             ("a(b)", "`a(b)`"), ("a;b", "`a;b`"), ("a|b", "`a|b`"), ("it's", "`it's`"),
             ("a\"b", "`a\"b`"), ("a`b'c", "\"a`b'c\""), ("a`b", "'a`b'"), ("", "''"),
             ("123", "`123`"), ("1.5", "`1.5`"), ("1e3", "`1e3`"), ("0x1f", "`0x1f`"),
@@ -441,6 +443,7 @@ mod tests {
             "ünï",
             "a!",
             "a@b",
+            "a#b",
             "a^b",
             "a~b",
             "../x",
@@ -456,7 +459,7 @@ mod tests {
             );
         }
         for word in [
-            "=", "+=", "&&", "o>", "e>|", "a b", "a|b", "a;b", "a#b", "a(b", "a'b", "-",
+            "=", "+=", "&&", "o>", "e>|", "a b", "a|b", "a;b", "#a", "r#a", "a(b", "a'b", "-",
         ] {
             assert!(would_misread(word, false, false), "{word:?}");
         }

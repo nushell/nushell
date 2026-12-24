@@ -609,7 +609,7 @@ fn custom_completions_wraps_builtin_commandline_complete_path() {
     match_suggestions(
         &vec![
             "`te st.txt`",
-            "`te#st.txt`",
+            "te#st.txt",
             "`te'st.txt`",
             "`te(st).txt`",
             "'ten more'",
@@ -3328,7 +3328,7 @@ fn fuzzy_command_correction_keeps_file_completion(
         ("`semicolon_;.txt`", "semicolon_;.txt", vec![]),
         ("'square-bracket_[.txt'", "square-bracket_[.txt", vec![]),
         ("`te st.txt`", "te st.txt", vec![]),
-        ("`te#st.txt`", "te#st.txt", vec![]),
+        ("te#st.txt", "te#st.txt", vec![]),
         ("`te'st.txt`", "te'st.txt", vec![]),
         ("`te(st).txt`", "te(st).txt", vec![]),
         ("`test dir/`", "test dir/", vec![])
@@ -3348,7 +3348,7 @@ fn fuzzy_command_correction_keeps_file_completion(
     "open .t",
     vec![
         ("`te st.txt`", "te st.txt", vec![5, 6]),
-        ("`te#st.txt`", "te#st.txt", vec![5, 6]),
+        ("te#st.txt", "te#st.txt", vec![5, 6]),
         ("`te'st.txt`", "te'st.txt", vec![5, 6]),
         ("\'[a] bc.txt\'", "[a] bc.txt", vec![6, 7]),
         ("`te(st).txt`", "te(st).txt", vec![6, 7]),
