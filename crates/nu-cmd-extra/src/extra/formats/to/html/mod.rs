@@ -261,7 +261,9 @@ fn to_html(
             Some(headers) => html_table(vec_of_values, headers, raw, config),
             None => {
                 let value = &vec_of_values[0];
-                html_value(value.clone(), raw, config)
+                let mut out = String::new();
+                push_html_value(&mut out, value, raw, config);
+                out
             }
         },
         _ => match headers {
@@ -310,7 +312,7 @@ fn html_list(list: Vec<Value>, raw: bool, config: &Config) -> String {
     output_string.push_str("<ol>");
     for value in list {
         output_string.push_str("<li>");
-        output_string.push_str(&html_value(value, raw, config));
+        push_html_value(&mut output_string, &value, raw, config);
         output_string.push_str("</li>");
     }
     output_string.push_str("</ol>");
@@ -320,9 +322,7 @@ fn html_list(list: Vec<Value>, raw: bool, config: &Config) -> String {
 fn html_table(table: Vec<Value>, headers: Vec<String>, raw: bool, config: &Config) -> String {
     let mut output_string = String::new();
 
-    output_string.push_str("<table>");
-
-    output_string.push_str("<thead><tr>");
+    output_string.push_str("<table><thead><tr>");
     for header in &headers {
         output_string.push_str("<th>");
         output_string.push_str(&v_htmlescape::escape_fmt(header).to_string());
@@ -331,16 +331,23 @@ fn html_table(table: Vec<Value>, headers: Vec<String>, raw: bool, config: &Confi
     output_string.push_str("</tr></thead><tbody>");
 
     for row in table {
-        let span = row.span();
         if let Value::Record { val: row, .. } = row {
             output_string.push_str("<tr>");
-            for header in &headers {
-                let data = row
-                    .get(header)
-                    .cloned()
-                    .unwrap_or_else(|| Value::nothing(span));
+            let mut index_map: Option<HashMap<&str, &Value>> = None;
+            for (i, header) in headers.iter().enumerate() {
+                let data = match row.get_index(i) {
+                    Some((col, v)) if col == header => Some(v),
+                    _ => {
+                        let map = index_map.get_or_insert_with(|| {
+                            row.iter().map(|(k, v)| (k.as_str(), v)).collect()
+                        });
+                        map.get(header.as_str()).copied()
+                    }
+                };
                 output_string.push_str("<td>");
-                output_string.push_str(&html_value(data, raw, config));
+                if let Some(val) = data {
+                    push_html_value(&mut output_string, val, raw, config);
+                }
                 output_string.push_str("</td>");
             }
             output_string.push_str("</tr>");
@@ -351,33 +358,34 @@ fn html_table(table: Vec<Value>, headers: Vec<String>, raw: bool, config: &Confi
     output_string
 }
 
-fn html_value(value: Value, raw: bool, config: &Config) -> String {
-    let mut output_string = String::new();
+fn push_html_value(out: &mut String, value: &Value, raw: bool, config: &Config) {
     match value {
         Value::Binary { val, .. } => {
-            let output = nu_pretty_hex::pretty_hex(&val);
-            output_string.push_str("<pre>");
-            output_string.push_str(&output);
-            output_string.push_str("</pre>");
+            out.push_str("<pre>");
+            out.push_str(&nu_pretty_hex::pretty_hex(val));
+            out.push_str("</pre>");
         }
         other => {
+            let text = other.to_abbreviated_string(config);
             if raw {
-                output_string.push_str(
-                    &other
-                        .to_abbreviated_string(config)
-                        .to_string()
-                        .replace('\n', "<br>"),
-                )
+                push_with_br(out, &text);
             } else {
-                output_string.push_str(
-                    &v_htmlescape::escape_fmt(&other.to_abbreviated_string(config))
-                        .to_string()
-                        .replace('\n', "<br>"),
-                )
+                let escaped = v_htmlescape::escape_fmt(&text).to_string();
+                push_with_br(out, &escaped);
             }
         }
     }
-    output_string
+}
+
+fn push_with_br(out: &mut String, text: &str) {
+    let mut first = true;
+    for part in text.split('\n') {
+        if !first {
+            out.push_str("<br>");
+        }
+        out.push_str(part);
+        first = false;
+    }
 }
 
 fn setup_html_color_regexes(
@@ -722,5 +730,32 @@ mod tests {
                 assert_eq!(span.end, 13);
             }
         }
+    }
+
+    #[test]
+    fn html_table_handles_reordered_and_missing_columns() {
+        let mut r1 = nu_protocol::Record::new();
+        r1.push("a", Value::test_int(1));
+        r1.push("b", Value::test_string("x\ny"));
+        let mut r2 = nu_protocol::Record::new();
+        r2.push("b", Value::test_string("<b>"));
+        let mut r3 = nu_protocol::Record::new();
+        r3.push("c", Value::test_int(3));
+        r3.push("a", Value::test_int(2));
+
+        let html = html_table(
+            vec![
+                Value::test_record(r1),
+                Value::test_record(r2),
+                Value::test_record(r3),
+            ],
+            vec!["a".into(), "b".into(), "c".into()],
+            false,
+            &Config::default(),
+        );
+        assert_eq!(
+            html,
+            "<table><thead><tr><th>a</th><th>b</th><th>c</th></tr></thead><tbody><tr><td>1</td><td>x<br>y</td><td></td></tr><tr><td></td><td>&lt;b&gt;</td><td></td></tr><tr><td>2</td><td></td><td>3</td></tr></tbody></table>"
+        );
     }
 }
