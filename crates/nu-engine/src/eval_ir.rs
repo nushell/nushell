@@ -1181,18 +1181,51 @@ fn eval_instruction<D: DebugContext>(
                 Value::Nothing { .. } => Record::new(),
                 _ => return Err(ShellError::CannotSpreadAsRecord { span: items_span }),
             };
-            // Not using .extend() here because it doesn't handle duplicates
-            for (key, val) in items {
-                if let Some(first_value) = record.insert(&key, val) {
+            // Not using .extend() alone because it doesn't handle duplicates.
+            // Above 32 keys, check uniqueness with a borrowed HashSet to avoid O(N*M) scans.
+            if record.len() + items.len() > 32 {
+                let mut seen: std::collections::HashSet<&str> =
+                    std::collections::HashSet::with_capacity(record.len() + items.len());
+                for col in record.columns() {
+                    seen.insert(col.as_str());
+                }
+                let duplicate = items
+                    .iter()
+                    .find(|(key, _)| !seen.insert(key.as_str()))
+                    .map(|(key, _)| key.clone());
+                if let Some(key) = duplicate {
                     let first_use = ctx
                         .record_item_of_key(*src_dst, &record, &key)
-                        .map_or_else(|| first_value.span(), |item| item.span);
+                        .map(|item| item.span)
+                        .or_else(|| record.get(&key).map(Value::span))
+                        .or_else(|| {
+                            items
+                                .iter()
+                                .find(|(k, _)| *k == &key)
+                                .map(|(_, v)| v.span())
+                        })
+                        .unwrap_or(*span);
                     return Err(ShellError::ColumnDefinedTwice {
                         col_name: key,
                         second_use: *span,
                         first_use,
                         help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
                     });
+                }
+                record.extend(items);
+            } else {
+                for (key, val) in items {
+                    if let Some(first_value) = record.insert(&key, val) {
+                        let first_use = ctx
+                            .record_item_of_key(*src_dst, &record, &key)
+                            .map_or_else(|| first_value.span(), |item| item.span);
+                        return Err(ShellError::ColumnDefinedTwice {
+                            col_name: key,
+                            second_use: *span,
+                            first_use,
+                            help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
+                        });
+                    }
                 }
             }
             ctx.push_record_item(*src_dst, record.len(), *span, true);
@@ -2958,5 +2991,122 @@ mod tests {
 
         assert!(matches!(result, Err(ShellError::Interrupted { .. })));
         assert_eq!(stack.arguments.get_base(), 1);
+    }
+
+    fn make_record(prefix: &str, count: usize, span: Span) -> Record {
+        let mut record = Record::with_capacity(count);
+        for i in 0..count {
+            record.push(format!("{prefix}_{i}"), Value::int(i as i64, span));
+        }
+        record
+    }
+
+    fn eval_spread(base: Record, items: Record, span: Span) -> Result<Value, ShellError> {
+        use nu_protocol::debugger::WithoutDebug;
+        use nu_protocol::ir::IrBlock;
+
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        let block = Block::new();
+        let ir = IrBlock {
+            instructions: vec![
+                Instruction::RecordSpread {
+                    src_dst: RegId::new(0),
+                    items: RegId::new(1),
+                },
+                Instruction::RecordSpread {
+                    src_dst: RegId::new(0),
+                    items: RegId::new(2),
+                },
+                Instruction::Return { src: RegId::new(0) },
+            ],
+            spans: vec![span; 3],
+            data: Arc::from([]),
+            comments: vec![],
+            scope_regions: vec![],
+            register_count: 3,
+            file_count: 0,
+        };
+        let mut registers = [
+            PipelineExecutionData::from(Value::record(Record::new(), span).into_pipeline_data()),
+            PipelineExecutionData::from(Value::record(base, span).into_pipeline_data()),
+            PipelineExecutionData::from(Value::record(items, span).into_pipeline_data()),
+        ];
+        let mut record_items = Vec::new();
+        let mut files = Vec::new();
+        let result = eval_ir_block_impl::<WithoutDebug>(
+            &mut EvalContext {
+                engine_state: &engine_state,
+                stack: &mut stack,
+                data: &ir.data,
+                block_span: &block.span,
+                args_base: 0,
+                error_handler_base: 0,
+                finally_resumes: vec![],
+                redirect_out: None,
+                redirect_err: None,
+                matches: vec![],
+                registers: &mut registers[..],
+                files: &mut files[..],
+                record_items: &mut record_items,
+            },
+            &ir,
+            Value::record(Record::new(), span).into_pipeline_data(),
+        )?;
+        result.body.into_value(span)
+    }
+
+    #[test]
+    fn large_record_spread_preserves_order_and_rejects_duplicates() {
+        let span = Span::new(1, 5);
+        let base = make_record("a", 25, span);
+        let extra = make_record("b", 25, span);
+        let merged = eval_spread(base.clone(), extra, span)
+            .expect("disjoint spread should succeed")
+            .into_record()
+            .expect("record");
+        assert_eq!(merged.len(), 50);
+        assert_eq!(merged.columns().next().map(String::as_str), Some("a_0"));
+        assert_eq!(
+            merged.columns().next_back().map(String::as_str),
+            Some("b_24")
+        );
+
+        // Duplicate across `base` and `extra`
+        let mut dup = make_record("b", 25, span);
+        dup.push("a_5", Value::int(999, Span::new(10, 12)));
+        let err = eval_spread(base, dup, Span::new(20, 25)).expect_err("duplicate key should fail");
+        match err {
+            ShellError::ColumnDefinedTwice {
+                col_name,
+                first_use,
+                second_use,
+                ..
+            } => {
+                assert_eq!(col_name, "a_5");
+                assert_eq!(first_use, Span::new(20, 25));
+                assert_eq!(second_use, Span::new(20, 25));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        // Duplicate inside `items` itself keeps the first item's span
+        let first_dup_span = Span::new(3, 4);
+        let mut self_dup = make_record("x", 35, span);
+        self_dup.push("dup", Value::int(1, first_dup_span));
+        self_dup.push("dup", Value::int(2, Span::new(9, 10)));
+        let err = eval_spread(Record::new(), self_dup, Span::new(30, 35))
+            .expect_err("duplicate key within items should fail");
+        match err {
+            ShellError::ColumnDefinedTwice {
+                col_name,
+                first_use,
+                ..
+            } => {
+                assert_eq!(col_name, "dup");
+                assert_eq!(first_use, first_dup_span);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }
