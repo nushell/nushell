@@ -1,5 +1,7 @@
 use log::trace;
-use nu_protocol::{ParseError, Span, SyntaxShape, Type, ast::*, engine::StateWorkingSet};
+use nu_protocol::{
+    ParseError, ParseWarning, Span, SyntaxShape, Type, ast::*, engine::StateWorkingSet,
+};
 use std::sync::Arc;
 
 use crate::{
@@ -161,6 +163,7 @@ pub fn parse_pipeline(
                 if element.has_in_variable(working_set) {
                     wrap_element_with_collect(working_set, element, Some(&input_clone))
                 } else {
+                    warn_if_input_is_ignored(working_set, &element.expr, &input_clone);
                     element
                 }
             });
@@ -169,6 +172,98 @@ pub fn parse_pipeline(
 
             Pipeline { elements }
         }
+    }
+}
+
+/// Warn if `expr`, which comes after a pipe and doesn't use `$in`, drops its input.
+fn warn_if_input_is_ignored(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+    input_type: &Type,
+) {
+    // Nothing is lost.
+    if *input_type == Type::Nothing {
+        return;
+    }
+
+    let (label, help) = match &expr.expr {
+        // The command's signature says that it takes no input. If the type of the input is known,
+        // that's already an error (see `check_pipeline_type`).
+        Expr::Call(call) => {
+            // A dynamic percent dispatch (`%$cmd`) has only a placeholder declaration until the
+            // IR compiler turns it into a `run-internal` call, which gets the input.
+            if call
+                .parser_info
+                .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
+            {
+                return;
+            }
+            let decl = working_set.get_decl(call.decl_id);
+            let types = decl.signature().input_output_types;
+            if types.is_empty()
+                || types.iter().any(|(input, _)| *input != Type::Nothing)
+                || working_set
+                    .decl_output_type(call.decl_id, Some(input_type))
+                    .is_none()
+            {
+                return;
+            }
+            (
+                format!("`{}` doesn't take input from a pipe", decl.name()),
+                "Pass the values as arguments, or run the commands one after the other with `;`."
+                    .to_string(),
+            )
+        }
+        Expr::UnaryNot(_) => (
+            "`not` doesn't use the input from the pipe".to_string(),
+            "To negate the result of a command, use `not $in` after it, for example \
+             `... | str contains foo | not $in`."
+                .to_string(),
+        ),
+        expr if ignores_input(expr) => (
+            "this doesn't use the input from the pipe".to_string(),
+            "Use `$in` for the input, or `ignore` to discard it.".to_string(),
+        ),
+        _ => return,
+    };
+
+    working_set.warning(ParseWarning::IgnoredPipelineInput {
+        span: expr.span,
+        label,
+        help,
+    });
+}
+
+/// Whether this kind of expression never gets the input of its pipeline element. `null` is left
+/// out, because `... | null` is a known way to discard the input.
+fn ignores_input(expr: &Expr) -> bool {
+    match expr {
+        // The first command in a subexpression gets the input.
+        Expr::FullCellPath(path) => ignores_input(&path.head.expr),
+        Expr::Bool(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Binary(_)
+        | Expr::Range(_)
+        | Expr::Var(_)
+        | Expr::BinaryOp(..)
+        | Expr::UnaryNot(_)
+        | Expr::UnaryMinus(_)
+        | Expr::Closure(_)
+        | Expr::List(_)
+        | Expr::Table(_)
+        | Expr::Record(_)
+        | Expr::ValueWithUnit(_)
+        | Expr::DateTime(_)
+        | Expr::Filepath(..)
+        | Expr::Directory(..)
+        | Expr::GlobPattern(..)
+        | Expr::String(_)
+        | Expr::RawString(_)
+        | Expr::CellPath(_)
+        | Expr::StringInterpolation(_)
+        | Expr::GlobInterpolation(..) => true,
+        _ => false,
     }
 }
 

@@ -1580,6 +1580,8 @@ impl ShellError {
             | Self::CoreDumped { signal, span, .. } => (-signal, span),
             // Reports as the closure's error, so it carries that error's exit code too.
             Self::EvalBlockWithInput(ref err) => return err.error.external_exit_code(),
+            // The first source is the error that was chained, any others are related to it.
+            Self::ChainedError(ref err) => return err.sources.first()?.external_exit_code(),
             _ => return None,
         };
         Some(Spanned { item, span })
@@ -1598,6 +1600,17 @@ impl ShellError {
     /// Whether this is `exit` asking to end the script, rather than something that went wrong.
     pub fn is_exit(&self) -> bool {
         matches!(self, Self::Exit { .. })
+    }
+
+    /// Whether a `try` that hands its output on as a stream swallows this error when it comes up
+    /// later, while the stream is read.
+    ///
+    /// `exit`, `break` and `continue` always go through a `try`. Ctrl-C has to stop the commands
+    /// that read the stream too, so it isn't swallowed either.
+    pub(crate) fn ends_try_stream(&self) -> bool {
+        !(self.is_exit()
+            || self.is_interrupt()
+            || matches!(self, Self::Break { .. } | Self::Continue { .. }))
     }
 
     pub fn exit_code(&self) -> Option<i32> {
