@@ -399,3 +399,26 @@ fn preserves_metadata(#[case] input: &str, #[case] command: &str) -> Result {
 
     test().run(&code).expect_value_eq("text/plain")
 }
+
+#[test]
+fn clears_kdl_metadata_so_grouped_tables_serialize_to_kdl() -> Result {
+    test()
+        .run(
+            "
+            let grouped = ('a 1; b x=2' | from kdl | group-by name --to-table | to kdl)
+            let expected = ('a 1; b x=2' | from kdl | to nuon | from nuon | group-by name --to-table | to kdl)
+            $grouped == $expected
+            ",
+        )
+        .expect_value_eq(true)?;
+
+    test()
+        .run(
+            "
+            let grouped = ('a 1; b x=2' | from kdl | group-by name | transpose k v | to kdl)
+            let expected = ('a 1; b x=2' | from kdl | to nuon | from nuon | group-by name | transpose k v | to kdl)
+            $grouped == $expected
+            ",
+        )
+        .expect_value_eq(true)
+}

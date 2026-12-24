@@ -322,7 +322,11 @@ pub fn group_by(
         (KeyMode::Display(&config), None)
     };
 
-    let metadata = input.take_metadata().and_then(|md| md.for_collect());
+    let mut metadata = input.take_metadata().and_then(|md| md.for_collect());
+    // Groups aren't KDL node rows, so `to kdl` mustn't write them as such.
+    if let Some(md) = &mut metadata {
+        crate::formats::kdl::KdlMetadata::clear(md);
+    }
     let values = input.into_iter().collect_values()?;
     if values.is_empty() {
         let val = if to_table {
