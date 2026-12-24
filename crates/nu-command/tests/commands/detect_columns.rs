@@ -187,7 +187,7 @@ fn detect_columns_ignore_box_chars_flag(
 
 // Regression test for the panic reported when a data row contained a
 // multibyte character (... ellipsis) and a header offset landed inside it.
-// The command should complete successfully and provide the expected field.
+// The ellipsis is one display column wide, so the later columns must not drift.
 #[test]
 fn detect_columns_no_panic_with_multibyte_data() -> Result {
     let input = indoc! {"
@@ -196,33 +196,11 @@ fn detect_columns_no_panic_with_multibyte_data() -> Result {
     "};
 
     test()
-        .run_with_data(
-            "$in | detect columns --ignore-box-chars | get Version | first",
-            input,
-        )
-        .expect_value_eq("1.0.0-canar…")
-}
-
-// An ellipsis with no combining marks is one display column wide (but three bytes
-// long). Column boundaries derived from the header must not drift after it.
-#[rstest]
-#[case::match_column("Match", "Tag: rust")]
-#[case::source("Source", "winget")]
-fn detect_columns_columns_stay_aligned_after_narrow_unicode(
-    #[case] column: &str,
-    #[case] expected: &str,
-) -> Result {
-    let input = indoc! {"
-        Name                   Id                                 Version      Match     Source
-        katharsis              arghena.katharsis                  1.0.0-canar… Tag: rust winget
-    "};
-
-    test()
-        .run_with_data(
-            format!("$in | detect columns --ignore-box-chars | get {column} | first"),
-            input,
-        )
-        .expect_value_eq(expected)
+        .run_with_data("$in | detect columns --ignore-box-chars", input)
+        .expect_value_eq(test_table![
+            ["Name", "Id", "Version", "Match", "Source"];
+            ["katharsis", "arghena.katharsis", "1.0.0-canar…", "Tag: rust", "winget"]
+        ])
 }
 
 // Control characters such as tab have no terminal width; counting them as one
