@@ -1,4 +1,4 @@
-use std::ops::Not;
+use std::collections::HashMap;
 
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
@@ -184,12 +184,30 @@ fn move_record_columns(
     location: &Location,
     span: Span,
 ) -> Result<Value, ShellError> {
+    // Hashing every column costs more than a few scans, so only build the map when many
+    // columns move. Later columns win, matching `Record::index_of`.
+    let index_by_name: Option<HashMap<&str, usize>> = (columns.len() > 32).then(|| {
+        record
+            .columns()
+            .enumerate()
+            .map(|(i, col)| (col.as_str(), i))
+            .collect()
+    });
+    let index_of = |name: &str| match &index_by_name {
+        Some(map) => map.get(name).copied(),
+        None => record.index_of(name),
+    };
     let mut column_idx: Vec<usize> = Vec::with_capacity(columns.len());
+    let mut is_moved = vec![false; record.len()];
 
     // Find indices of columns to be moved
     for column in columns.iter() {
-        if let Some(idx) = record.index_of(column.coerce_string()?) {
-            column_idx.push(idx);
+        if let Some(idx) = index_of(&column.coerce_string()?) {
+            // A column listed twice would otherwise be pushed into the output twice.
+            if !is_moved[idx] {
+                is_moved[idx] = true;
+                column_idx.push(idx);
+            }
         } else {
             return Err(ShellError::Generic(GenericError::new(
                 "Cannot move columns",
@@ -204,18 +222,18 @@ fn move_record_columns(
     match &location {
         Location::Before(pivot) | Location::After(pivot) => {
             // Check if pivot exists
-            if !record.contains(&pivot.item) {
+            let Some(pivot_idx) = index_of(&pivot.item) else {
                 return Err(ShellError::Generic(GenericError::new(
                     "Cannot move columns",
                     "column does not exist",
                     pivot.span,
                 )));
-            }
+            };
 
             for (i, (inp_col, inp_val)) in record.iter().enumerate() {
-                if inp_col == &pivot.item {
+                if i == pivot_idx {
                     // Check if this pivot is also a column we are supposed to move
-                    if column_idx.contains(&i) {
+                    if is_moved[i] {
                         return Err(ShellError::IncompatibleParameters {
                             left_message: "Column cannot be moved".to_string(),
                             left_span: inp_val.span(),
@@ -233,7 +251,7 @@ fn move_record_columns(
                     if let Location::Before(..) = location {
                         out.push(inp_col.clone(), inp_val.clone());
                     }
-                } else if !column_idx.contains(&i) {
+                } else if !is_moved[i] {
                     out.push(inp_col.clone(), inp_val.clone());
                 }
             }
@@ -241,10 +259,10 @@ fn move_record_columns(
         Location::First => {
             insert_moved(record, span, &column_idx, &mut out)?;
 
-            out.extend(where_unmoved(record, &column_idx));
+            out.extend(where_unmoved(record, &is_moved));
         }
         Location::Last => {
-            out.extend(where_unmoved(record, &column_idx));
+            out.extend(where_unmoved(record, &is_moved));
 
             insert_moved(record, span, &column_idx, &mut out)?;
         }
@@ -255,12 +273,12 @@ fn move_record_columns(
 
 fn where_unmoved<'a>(
     record: &'a Record,
-    column_idx: &'a [usize],
+    is_moved: &'a [bool],
 ) -> impl Iterator<Item = (String, Value)> + use<'a> {
     record
         .iter()
         .enumerate()
-        .filter(|(i, _)| column_idx.contains(i).not())
+        .filter(|(i, _)| !is_moved[*i])
         .map(|(_, (c, v))| (c.clone(), v.clone()))
 }
 
@@ -303,6 +321,38 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Move)
+    }
+
+    #[test]
+    fn move_first_with_duplicate_columns() {
+        let test_span = Span::test_data();
+        let test_record = get_test_record(vec!["a", "b"], vec![1, 2]);
+        let columns = ["a", "a"].map(Value::test_string);
+
+        // corresponds to: {a: 1, b: 2} | move a a --first
+        let result = move_record_columns(&test_record, &columns, &Location::First, test_span);
+
+        assert!(result.is_ok());
+        let result_record = result.unwrap().into_record().unwrap();
+        let result_columns = result_record.into_columns().collect::<Vec<String>>();
+
+        assert_eq!(result_columns, ["a", "b"]);
+    }
+
+    #[test]
+    fn move_first_with_repeated_record_key_takes_last() {
+        let test_span = Span::test_data();
+        let test_record = get_test_record(vec!["a", "b", "a"], vec![1, 2, 3]);
+        let columns = ["a"].map(Value::test_string);
+
+        let result = move_record_columns(&test_record, &columns, &Location::First, test_span);
+
+        let result_record = result.expect("move").into_record().expect("record");
+        let values: Vec<i64> = result_record
+            .values()
+            .map(|v| v.as_int().expect("int"))
+            .collect();
+        assert_eq!(values, [3, 1, 2]);
     }
 
     #[test]

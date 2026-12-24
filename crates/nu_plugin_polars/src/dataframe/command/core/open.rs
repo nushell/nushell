@@ -20,7 +20,7 @@ use std::{fs::File, io::BufReader, num::NonZeroUsize, path::PathBuf, sync::Arc};
 use polars::{
     lazy::frame::LazyJsonLineReader,
     prelude::{
-        CsvEncoding, IpcReader, JsonFormat, JsonReader, LazyCsvReader, LazyFileListReader,
+        CsvEncoding, Expr, IpcReader, JsonFormat, JsonReader, LazyCsvReader, LazyFileListReader,
         LazyFrame, ParquetReader, PlSmallStr, ScanArgsParquet, SerReader, UnifiedScanArgs,
     },
 };
@@ -83,13 +83,13 @@ impl PluginCommand for OpenDataFrame {
             .named(
                 "columns",
                 SyntaxShape::List(Box::new(SyntaxShape::String)),
-                "Columns to be selected from csv file. CSV and Parquet file.",
+                "Columns to select from CSV, Parquet, or Arrow files.",
                 None,
             )
             .named(
                 "schema",
                 SyntaxShape::Any,
-                r#"Polars Schema in format [{name: str}]. CSV, JSON, and JSONL files."#,
+                "Polars Schema in format [{name: str}]. CSV, JSON, and JSONL files.",
                 Some('s')
             )
             .switch(
@@ -106,7 +106,7 @@ impl PluginCommand for OpenDataFrame {
             .named(
                 "hive-schema",
                 SyntaxShape::Any,
-                r#"Hive schema in format [{name: str}]. Parquet and Arrow files."#,
+                "Hive schema in format [{name: str}]. Parquet and Arrow files.",
                 None,
             )
             .switch(
@@ -180,8 +180,7 @@ fn command(
 
     let hive_options = build_hive_options(plugin, call)?;
 
-    let uri = spanned_file.item.clone();
-    let data_source = DataSource::FilePath(uri.into());
+    let data_source = DataSource::FilePath(resource.as_path_buf());
 
     let metadata = PipelineMetadata::default().with_data_source(data_source);
 
@@ -231,20 +230,20 @@ fn from_parquet(
     hive_options: HiveOptions,
 ) -> Result<Value, ShellError> {
     if !is_eager {
+        let columns: Option<Vec<String>> = call.get_flag("columns")?;
         let args = ScanArgsParquet {
             cloud_options: resource.cloud_options,
             hive_options,
             ..Default::default()
         };
-        let df: NuLazyFrame = LazyFrame::scan_parquet(resource.path, args)
-            .map_err(|e| {
-                ShellError::Generic(GenericError::new(
-                    "Parquet reader error",
-                    format!("{e:?}"),
-                    call.head,
-                ))
-            })?
-            .into();
+        let lazy = LazyFrame::scan_parquet(resource.path, args).map_err(|e| {
+            ShellError::Generic(GenericError::new(
+                "Parquet reader error",
+                format!("{e:?}"),
+                call.head,
+            ))
+        })?;
+        let df: NuLazyFrame = select_columns(lazy, columns).into();
 
         df.cache_and_to_value(plugin, engine, call.head)
     } else {
@@ -330,6 +329,7 @@ fn from_arrow(
     is_eager: bool,
     hive_options: HiveOptions,
 ) -> Result<Value, ShellError> {
+    let columns: Option<Vec<String>> = call.get_flag("columns")?;
     if !is_eager {
         let args = UnifiedScanArgs {
             cache: true,
@@ -341,20 +341,18 @@ fn from_arrow(
             ..Default::default()
         };
 
-        let df: NuLazyFrame = LazyFrame::scan_ipc(resource.path, IpcScanOptions::default(), args)
-            .map_err(|e| {
+        let lazy =
+            LazyFrame::scan_ipc(resource.path, IpcScanOptions::default(), args).map_err(|e| {
                 ShellError::Generic(GenericError::new(
                     "IPC reader error",
                     format!("{e:?}"),
                     call.head,
                 ))
-            })?
-            .into();
+            })?;
+        let df: NuLazyFrame = select_columns(lazy, columns).into();
 
         df.cache_and_to_value(plugin, engine, call.head)
     } else {
-        let columns: Option<Vec<String>> = call.get_flag("columns")?;
-
         let file_span = resource.span;
         let path: PathBuf = resource.as_path_buf();
         let r = File::open(&path).map_err(|e| {
@@ -510,6 +508,26 @@ fn from_ndjson(
     }
 }
 
+/// Resolve a CSV delimiter into a single byte, falling back to `default`
+/// when the flag is absent. Rejects empty and non-single-byte delimiters instead of
+/// silently truncating to the first character.
+pub(crate) fn delimiter_byte(
+    delimiter: Option<Spanned<String>>,
+    default: u8,
+) -> Result<u8, ShellError> {
+    match delimiter {
+        Some(d) => match d.item.as_bytes() {
+            [byte] => Ok(*byte),
+            _ => Err(ShellError::Generic(GenericError::new(
+                "Incorrect delimiter",
+                "Delimiter has to be one ASCII character",
+                d.span,
+            ))),
+        },
+        None => Ok(default),
+    }
+}
+
 fn from_csv(
     plugin: &PolarsPlugin,
     engine: &nu_plugin::EngineInterface,
@@ -519,6 +537,12 @@ fn from_csv(
     is_eager: bool,
 ) -> Result<Value, ShellError> {
     let delimiter: Option<Spanned<String>> = call.get_flag("delimiter")?;
+    let default_separator = if matches!(file_type, PolarsFileType::Tsv) {
+        b'\t'
+    } else {
+        b','
+    };
+    let separator = delimiter_byte(delimiter, default_separator)?;
     let no_header: bool = call.has_flag("no-header")?;
     let infer_schema: usize = call
         .get_flag("infer-schema")?
@@ -529,32 +553,9 @@ fn from_csv(
     let truncate_ragged_lines: bool = call.has_flag("truncate-ragged-lines")?;
 
     if !is_eager {
-        let csv_reader =
-            LazyCsvReader::new(resource.path).with_cloud_options(resource.cloud_options);
-
-        let csv_reader = match delimiter {
-            None => match file_type {
-                PolarsFileType::Tsv => csv_reader.with_separator(b'\t'),
-                _ => csv_reader,
-            },
-            Some(d) => {
-                if d.item.len() != 1 {
-                    return Err(ShellError::Generic(GenericError::new(
-                        "Incorrect delimiter",
-                        "Delimiter has to be one character",
-                        d.span,
-                    )));
-                } else {
-                    let delimiter = match d.item.chars().next() {
-                        Some(d) => d as u8,
-                        None => unreachable!(),
-                    };
-                    csv_reader.with_separator(delimiter)
-                }
-            }
-        };
-
-        let csv_reader = csv_reader
+        let csv_reader = LazyCsvReader::new(resource.path)
+            .with_cloud_options(resource.cloud_options)
+            .with_separator(separator)
             .with_has_header(!no_header)
             .with_infer_schema_length(Some(infer_schema))
             .with_schema(maybe_schema.map(Into::into))
@@ -566,16 +567,14 @@ fn from_csv(
         };
 
         let start_time = Instant::now();
-        let df: NuLazyFrame = csv_reader
-            .finish()
-            .map_err(|e| {
-                ShellError::Generic(GenericError::new(
-                    "CSV reader error",
-                    format!("{e:?}"),
-                    call.head,
-                ))
-            })?
-            .into();
+        let lazy = csv_reader.finish().map_err(|e| {
+            ShellError::Generic(GenericError::new(
+                "CSV reader error",
+                format!("{e:?}"),
+                call.head,
+            ))
+        })?;
+        let df: NuLazyFrame = select_columns(lazy, columns).into();
 
         perf!("Lazy CSV dataframe open", start_time, engine.use_color());
 
@@ -595,12 +594,7 @@ fn from_csv(
             )
             .map_parse_options(|options| {
                 options
-                    .with_separator(
-                        delimiter
-                            .as_ref()
-                            .and_then(|d| d.item.chars().next().map(|c| c as u8))
-                            .unwrap_or(b','),
-                    )
+                    .with_separator(separator)
                     .with_encoding(CsvEncoding::LossyUtf8)
                     .with_truncate_ragged_lines(truncate_ragged_lines)
             })
@@ -659,10 +653,157 @@ fn build_hive_options(
     })
 }
 
+/// Apply the `--columns` projection to a lazy scan so that only the requested
+/// columns are returned in the specified order.
+fn select_columns(lazy: LazyFrame, columns: Option<Vec<String>>) -> LazyFrame {
+    match columns {
+        // `Expr::Column` names the column literally; `col()` would interpret
+        // `^...$` as a regex and `*` as a wildcard selector.
+        Some(columns) => lazy.select(
+            columns
+                .into_iter()
+                .map(|name| Expr::Column(PlSmallStr::from(name)))
+                .collect::<Vec<_>>(),
+        ),
+        None => lazy,
+    }
+}
+
 fn get_schema(plugin: &PolarsPlugin, call: &EvaluatedCall) -> Result<Option<NuSchema>, ShellError> {
     let schema: Option<NuSchema> = call
         .get_flag("schema")?
         .map(|schema| NuSchema::try_from_value(plugin, &schema))
         .transpose()?;
     Ok(schema)
+}
+
+#[cfg(test)]
+mod test {
+    use std::path::Path;
+
+    use nu_plugin_test_support::PluginTest;
+    use nu_protocol::{Span, Value};
+    use tempfile::TempDir;
+
+    use crate::{PolarsPlugin, command::core::save::test::tmp_dir_sandbox};
+
+    fn plugin_test(dir: &TempDir) -> Result<PluginTest, Box<dyn std::error::Error>> {
+        let mut plugin_test = PluginTest::new("polars", PolarsPlugin::new_test_mode()?.into())?;
+        plugin_test.engine_state_mut().add_env_var(
+            "PWD".to_string(),
+            Value::string(dir.path().to_string_lossy().into_owned(), Span::test_data()),
+        );
+        Ok(plugin_test)
+    }
+
+    fn columns_after_open(
+        plugin_test: &mut PluginTest,
+        file: &Path,
+        columns: &str,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let cmd = format!(
+            "polars open '{}' --columns {} | polars collect | polars columns",
+            file.display(),
+            columns
+        );
+        Ok(plugin_test.eval(&cmd)?.into_value(Span::test_data())?)
+    }
+
+    #[test]
+    fn test_open_csv_columns_lazy_literal_names() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("data.csv");
+        std::fs::write(&file, "a,^a$\n1,2\n3,4\n")?;
+
+        let mut test = plugin_test(&dir)?;
+        // A column named `^a$` must be selected literally, not as a regex.
+        assert_eq!(
+            columns_after_open(&mut test, &file, "['^a$']")?,
+            Value::list(vec![Value::test_string("^a$")], Span::test_data())
+        );
+        // Reordered names keep the order supplied by the caller.
+        let reordered = columns_after_open(&mut test, &file, "[^a$ a]")?;
+        assert_eq!(
+            reordered,
+            Value::list(
+                vec![Value::test_string("^a$"), Value::test_string("a")],
+                Span::test_data()
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_open_csv_columns_lazy_empty_list() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("data.csv");
+        std::fs::write(&file, "a,b\n1,2\n3,4\n")?;
+
+        let mut test = plugin_test(&dir)?;
+        assert_eq!(
+            columns_after_open(&mut test, &file, "[]")?,
+            Value::list(vec![], Span::test_data())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_open_parquet_and_arrow_columns_lazy() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut test = plugin_test(&dir)?;
+        for ext in ["parquet", "arrow"] {
+            let file = dir.path().join(format!("data.{ext}"));
+            test.eval(&format!(
+                "[[a b c]; [1 2 3]] | polars into-df | polars save '{}'",
+                file.display()
+            ))?;
+            assert_eq!(
+                columns_after_open(&mut test, &file, "[c a]")?,
+                Value::list(
+                    vec![Value::test_string("c"), Value::test_string("a")],
+                    Span::test_data()
+                ),
+                "{ext}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_and_tsv_separators_invalid() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, mut plugin) = tmp_dir_sandbox()?;
+        std::fs::write(dir.path().join("in.csv"), "a;b\n1;2\n")?;
+
+        for mode in ["--eager", ""] {
+            for delimiter in ["ab", "", "é"] {
+                let result = plugin.eval(&format!(
+                    "polars open in.csv {mode} --delimiter '{delimiter}'"
+                ));
+                assert!(
+                    result.is_err_and(|e| format!("{e:?}").contains("Incorrect delimiter")),
+                    "expected rejection of {delimiter:?} with {mode}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_and_tsv_separators_columns() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, mut plugin) = tmp_dir_sandbox()?;
+        std::fs::write(dir.path().join("in.csv"), "a;b\n1;2\n")?;
+        std::fs::write(dir.path().join("in.tsv"), "a\tb\n1\t2\n")?;
+        for mode in ["--eager", ""] {
+            for args in ["in.csv --delimiter ';'", "in.tsv"] {
+                let names = plugin
+                    .eval(&format!("polars open {args} {mode} | polars columns"))?
+                    .into_value(Span::test_data())?;
+                assert_eq!(
+                    names.as_list()?,
+                    &[Value::test_string("a"), Value::test_string("b")]
+                );
+            }
+        }
+        Ok(())
+    }
 }

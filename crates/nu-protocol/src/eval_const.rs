@@ -273,8 +273,11 @@ fn eval_const_call(
     if let PipelineData::Value(value, ..) = &mut input {
         value.inject_signals(working_set.permanent());
     }
+    let signature = decl.signature();
+    // As the IR evaluator does, a range goes to a command that takes a list of numbers as one.
+    let input = input.prepare_range_input(&signature, working_set.permanent());
     let mut stack = Stack::new();
-    let ir_call = build_const_ir_call(working_set, call, &decl.signature(), &mut stack)?;
+    let ir_call = build_const_ir_call(working_set, call, &signature, &mut stack)?;
     let result = decl.run_const(working_set, &mut stack, &ir_call, input);
     ir_call.leave(&mut stack);
     // A command stopped by an interrupt returns what it had so far, or an
@@ -542,7 +545,9 @@ pub fn eval_constant(
             for item in list {
                 match item {
                     ListItem::Item(expr) => output.push(eval_constant(working_set, expr)?),
-                    ListItem::Spread(_, expr) => match eval_constant(working_set, expr)? {
+                    ListItem::Spread(_, expr) => match eval_constant(working_set, expr)?
+                        .expand_bounded_range(expr_span)?
+                    {
                         Value::List { vals, .. } => output.extend(vals),
                         Value::Nothing { .. } => (),
                         _ => return Err(ShellError::CannotSpreadAsList { span: expr_span }),
@@ -684,10 +689,14 @@ pub fn eval_constant(
                 Value::nothing(expr_span)
             };
 
-            Ok(Value::range(
+            let mut range = Value::range(
                 Range::new(from, next, to, range.operator.inclusion, expr_span)?,
                 expr_span,
-            ))
+            );
+            // As the IR evaluator does for a range literal, so counting through a constant range
+            // later, or comparing it, stops on Ctrl-C.
+            range.inject_signals(working_set.permanent());
+            Ok(range)
         }
         Expr::UnaryNot(expr) => {
             // `as_bool` gives the same error as the VM's `not` for a value that isn't a bool. The

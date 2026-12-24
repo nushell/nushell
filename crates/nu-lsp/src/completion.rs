@@ -1,4 +1,4 @@
-use crate::{LanguageServer, span_to_range, uri_to_path};
+use crate::{LanguageServer, span_to_range, uri_to_file_path_or_virtual};
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionParams,
     CompletionResponse, CompletionTextEdit, Documentation, InsertTextFormat, MarkupContent,
@@ -38,7 +38,7 @@ impl LanguageServer {
         let results = if need_fallback {
             completer.fetch_completions_at(&file_text[..location], location)
         } else {
-            let file_path = uri_to_path(path_uri);
+            let file_path = uri_to_file_path_or_virtual(path_uri);
             let filename = file_path.to_str()?;
             completer.fetch_completions_within_file(filename, location, &file_text)
         };

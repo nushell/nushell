@@ -305,10 +305,12 @@ impl Command for FromKdl {
 
         let document = parse_kdl_document(&kdl_string.0, spec, span)?;
 
-        let value = match format {
+        let mut value = match format {
             KdlFormat::Nodes => nodes_document_to_value(&document, span, ignore_types)?,
             KdlFormat::Jik => jik_document_to_value(&document, span, ignore_types)?,
         };
+        // Ranges in the text stop on Ctrl-C, as ranges written in code do.
+        value.inject_signals_recursive(engine_state.signals());
 
         KdlMetadata { format, spec }.write_to(&mut metadata, span);
 
@@ -355,7 +357,7 @@ mod test {
     #[test]
     fn duplicate_properties_use_at_suffix() {
         let span = Span::test_data();
-        let kdl_document = KdlDocument::parse("node attr=1 attr=2")
+        let kdl_document = KdlDocument::parse("node attr=1 attr=2 attr=3")
             .expect("failed to parse duplicate property document");
 
         let output =
@@ -370,9 +372,10 @@ mod test {
             .expect("missing props record")
             .clone();
 
-        assert_eq!(props.len(), 2);
+        assert_eq!(props.len(), 3);
         assert_eq!(props.get("attr"), Some(&Value::int(1, span)));
         assert_eq!(props.get("attr@2"), Some(&Value::int(2, span)));
+        assert_eq!(props.get("attr@3"), Some(&Value::int(3, span)));
     }
 
     #[test]
@@ -418,6 +421,17 @@ mod test {
         let record = value.as_record().expect("record");
         assert_eq!(record.get("a"), Some(&Value::int(1, span)));
         assert_eq!(record.get("b"), Some(&Value::bool(true, span)));
+    }
+
+    #[test]
+    fn jik_rejects_duplicate_keys() {
+        for input in ["- a=1 a=2", "- {\n  a 1\n  a 2\n}", "- a=1 {\n  a 2\n}"] {
+            let doc = parse_kdl_document(input, KdlSpec::V2, Span::test_data()).expect("parse");
+            assert!(
+                jik_document_to_value(&doc, Span::test_data(), false).is_err(),
+                "expected duplicate key error for: {input}"
+            );
+        }
     }
 
     #[test]

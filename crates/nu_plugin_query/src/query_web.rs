@@ -457,13 +457,13 @@ pub fn css(selector: &str, inspect: bool) -> ScraperSelector {
 mod tests {
     use super::*;
 
-    const SIMPLE_LIST: &str = r#"
+    const SIMPLE_LIST: &str = "
          <ul>
              <li>Coffee</li>
              <li>Tea</li>
              <li>Milk</li>
          </ul>
-     "#;
+     ";
 
     const NESTED_TEXT: &str = r#"<p>Hello there, <span style="color: red;">World</span></p>"#;
     const MULTIPLE_ATTRIBUTES: &str = r#"
@@ -471,26 +471,26 @@ mod tests {
         <a href="https://example.com" target="_self">Example</a>
     "#;
 
-    const TABLE_NO_HEADERS: &str = r#"
+    const TABLE_NO_HEADERS: &str = "
         <table>
             <tr><td>row1-a</td><td>row1-b</td></tr>
             <tr><td>row2-a</td><td>row2-b</td></tr>
         </table>
-    "#;
+    ";
 
-    const TABLE_NO_HEADERS_ONE_ROW: &str = r#"
+    const TABLE_NO_HEADERS_ONE_ROW: &str = "
         <table>
             <tr><td>row1-a</td><td>row1-b</td></tr>
         </table>
-    "#;
+    ";
 
-    const TABLE_WITH_HEADERS: &str = r#"
+    const TABLE_WITH_HEADERS: &str = "
         <table>
             <tr><th>name</th><th>type</th></tr>
             <tr><td>row1-a</td><td>dir</td></tr>
             <tr><td>row2-a</td><td>file</td></tr>
         </table>
-    "#;
+    ";
 
     fn null_spanned<T: ToOwned + ?Sized>(input: &T) -> Spanned<T::Owned> {
         Spanned {
@@ -690,7 +690,7 @@ mod tests {
 
     #[test]
     fn test_nested_table_does_not_add_rows_or_cells_to_outer_table() {
-        let html = r#"
+        let html = "
             <table>
                 <thead><tr><th>A</th><th>B</th><th>C</th></tr></thead>
                 <tbody>
@@ -705,7 +705,7 @@ mod tests {
                 </tbody>
                 <tfoot><tr><td>4</td><td>5</td><td>6</td></tr></tfoot>
             </table>
-        "#;
+        ";
         let span = Span::test_data();
         let columns = Value::list(
             ["A", "B", "C"]
@@ -749,14 +749,14 @@ mod tests {
 
     #[test]
     fn test_nested_table_matches_its_own_headers() {
-        let html = r#"
+        let html = "
             <table><tr><td>
                 <table>
                     <tr><th>Item</th></tr>
                     <tr><td>Inner text</td></tr>
                 </table>
             </td></tr></table>
-        "#;
+        ";
         let span = Span::test_data();
         let columns = Value::list(vec![Value::string("Item", span)], span);
 

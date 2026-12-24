@@ -63,6 +63,36 @@ mod tests {
     }
 
     #[test]
+    fn redirection_words_in_lists_round_trip() {
+        let engine_state = EngineState::new();
+        for word in [
+            "o>", "out>>", "o>|", "e>", "err>>", "e>|", "out+err>", "e+o>>", "o+e>|", "2>", "2>&1",
+        ] {
+            let list = Value::test_list(vec![
+                Value::test_string("before"),
+                Value::test_string(word),
+                Value::test_string("after"),
+            ]);
+            let bare = format!("[before {word} after]");
+            assert_eq!(from_nuon(&bare, None).unwrap(), list, "{bare}");
+            let text = to_nuon(&engine_state, &list, ToNuonConfig::default()).unwrap();
+            assert_eq!(from_nuon(&text, None).unwrap(), list, "{text}");
+        }
+    }
+
+    #[test]
+    fn redirection_words_in_table_headers_and_cells() {
+        nuon_end_to_end(
+            "[[name, out>, target]; [cmd, e>>, log]]",
+            Some(Value::test_list(vec![Value::test_record(record!(
+                "name" => Value::test_string("cmd"),
+                "out>" => Value::test_string("e>>"),
+                "target" => Value::test_string("log"),
+            ))])),
+        );
+    }
+
+    #[test]
     fn table() {
         nuon_end_to_end(
             "[[my, columns]; [abc, xyz], [def, ijk]]",
@@ -161,6 +191,7 @@ mod tests {
     #[test]
     fn filesize() {
         nuon_end_to_end("1024b", Some(Value::test_filesize(1024)));
+        nuon_end_to_end("-1000b", Some(Value::test_filesize(-1000)));
         assert_eq!(from_nuon("1kib", None).unwrap(), Value::test_filesize(1024));
     }
 
@@ -924,5 +955,62 @@ version = "1.0.0"
 
         assert_eq!(result, "[\n  [a,     b];\n  […,     1],\n  [abcde, 2]\n]");
         assert_eq!(val, from_nuon(&result, None).unwrap());
+    }
+
+    #[test]
+    fn empty_containers_have_no_blank_line() {
+        // An empty list or record is `[]` or `{}`, so indentation leaves no blank line inside it.
+        let val = Value::test_record(record! {
+            "a" => Value::test_record(record! {}),
+            "b" => Value::test_list(vec![Value::test_list(vec![])]),
+        });
+        let config = ToNuonConfig::default().style(ToStyle::Spaces(2));
+        let result = to_nuon(&EngineState::new(), &val, config).unwrap();
+        assert_eq!(result, "{\n  a: {},\n  b: [\n    []\n  ]\n}");
+        assert_eq!(val, from_nuon(&result, None).unwrap());
+    }
+
+    #[test]
+    fn raw_and_zero_indent_reject_no_commas() {
+        let engine_state = EngineState::new();
+        let list = Value::test_list(vec![
+            Value::test_int(1),
+            Value::test_int(2),
+            Value::test_int(3),
+        ]);
+        let table = Value::test_list(vec![Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "b" => Value::test_int(2),
+        })]);
+
+        for style in [ToStyle::Raw, ToStyle::Spaces(0), ToStyle::Tabs(0)] {
+            let err = to_nuon(
+                &engine_state,
+                &list,
+                ToNuonConfig::default()
+                    .style(style.clone())
+                    .use_commas(false),
+            )
+            .expect_err("raw or zero-width indent without commas must be rejected");
+            assert!(matches!(
+                err,
+                nu_protocol::ShellError::IncompatibleParameters { .. }
+            ));
+
+            // With commas enabled, zero-width indent remains equivalent to raw per the NUON spec.
+            assert_eq!(
+                to_nuon(
+                    &engine_state,
+                    &list,
+                    ToNuonConfig::default().style(style.clone())
+                )
+                .unwrap(),
+                "[1,2,3]"
+            );
+            assert_eq!(
+                to_nuon(&engine_state, &table, ToNuonConfig::default().style(style)).unwrap(),
+                "[[a,b];[1,2]]"
+            );
+        }
     }
 }

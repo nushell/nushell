@@ -8,6 +8,30 @@ use nu_protocol::{
 };
 use std::{borrow::Cow, iter, sync::Arc};
 
+/// Convert a float already rounded by `op` (floor, ceiling) to an int. NaN, infinity and values
+/// outside the `i64` range are errors instead of saturating.
+pub fn rounded_float_to_int(rounded: f64, op: &str, head: Span, span: Span) -> Value {
+    // `i64::MAX as f64` rounds up to 2^63, which is not representable as an i64.
+    // NaN and the infinities fall outside the range too.
+    if (i64::MIN as f64..i64::MAX as f64).contains(&rounded) {
+        return Value::int(rounded as i64, span);
+    }
+    let msg = if rounded.is_finite() {
+        "number out of range for an integer".into()
+    } else {
+        format!("cannot take the {op} of a non-finite number")
+    };
+    Value::error(
+        ShellError::UnsupportedInput {
+            msg,
+            input: "value originates from here".into(),
+            msg_span: head,
+            input_span: span,
+        },
+        head,
+    )
+}
+
 pub fn run_with_function(
     call: &Call,
     input: PipelineData,
@@ -375,14 +399,12 @@ pub fn expand_range_input(
     input: PipelineData,
     call_span: Span,
 ) -> Result<PipelineData, ShellError> {
-    let span = input.span().unwrap_or(call_span);
-    match input.try_expand_range() {
-        Ok(val) => Ok(val),
-        Err(_) => Err(ShellError::IncorrectValue {
-            msg: "Range must be bounded".to_string(),
-            val_span: span,
-            call_span,
-        }),
+    match input {
+        PipelineData::Value(value @ Value::Range { .. }, _) => Ok(PipelineData::value(
+            value.expand_bounded_range(call_span)?,
+            None,
+        )),
+        _ => Ok(input),
     }
 }
 

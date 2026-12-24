@@ -45,7 +45,7 @@ fn convert_node(node: &KdlNode, span: Span, ignore_types: bool) -> Result<Value,
 
         if let Some(name) = entry.name() {
             let key = unique_prop_key(name.value(), &mut used_keys);
-            props.insert(key, value);
+            props.push(key, value);
         } else {
             args.push(value);
         }
@@ -65,7 +65,7 @@ fn convert_node(node: &KdlNode, span: Span, ignore_types: bool) -> Result<Value,
     };
 
     if !ignore_types && let Some(ty) = node.ty() {
-        row.insert("type", Value::string(ty.value(), span));
+        row.push("type", Value::string(ty.value(), span));
     }
 
     Ok(row.into_value(span))

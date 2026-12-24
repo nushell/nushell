@@ -381,7 +381,7 @@ fn load_env_makes_path_a_list() -> Result {
 fn load_env_converts_only_what_it_loads() -> Result {
     let code = r#"
         $env.ENV_CONVERSIONS = { OTHER: { from_string: { split row "," } } }
-        $env.OTHER = "a,b"
+        load-env --no-convert { OTHER: "a,b" }
         load-env { TESTENVVAR: "x,y" }
         $env.OTHER
     "#;

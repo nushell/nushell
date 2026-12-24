@@ -125,7 +125,7 @@ impl Command for FromJson {
                 .unwrap_or(&string_input)
                 .is_empty()
             {
-                return Ok(Value::nothing(span).into_pipeline_data());
+                return Ok(Value::nothing(span).into_pipeline_data_with_metadata(metadata));
             }
 
             Ok(

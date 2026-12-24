@@ -150,8 +150,9 @@ pub fn convert_env_vars(
 
 /// Converts `value`, about to be stored as `$env.<name>`, with the `from_string` closure that
 /// `$env.ENV_CONVERSIONS` has for `name`, as nushell converts the environment it starts with.
-/// Like [`convert_env_vars`], a conversion applies to the variable whatever its case. A value that
-/// isn't a string, or has no `from_string` closure, is returned as it is.
+/// Like [`convert_env_vars`], a conversion applies when its name is the variable's on this platform
+/// ([`env_var_eq`]). A value that isn't a string, or has no `from_string` closure, is returned as
+/// it is.
 pub fn convert_env_var(
     engine_state: &EngineState,
     stack: &Stack,
@@ -161,14 +162,7 @@ pub fn convert_env_var(
     if !matches!(value, Value::String { .. }) {
         return Ok(value);
     }
-    let key = stack
-        .get_env_var(engine_state, var::ENV_CONVERSIONS)
-        .and_then(|conversions| conversions.as_record().ok())
-        .and_then(|conversions| conversions.columns().find(|key| env_var_eq(key, name)));
-    let Some(key) = key else {
-        return Ok(value);
-    };
-    match get_converted_value(engine_state, stack, key, &value, "from_string") {
+    match get_converted_value(engine_state, stack, name, &value, "from_string") {
         Ok(converted) => Ok(converted),
         Err(ConversionError::CellPathError) => Ok(value),
         Err(ConversionError::ShellError(err)) => Err(err),
@@ -322,7 +316,7 @@ pub fn path_str(
         }),
     }?;
 
-    // Hardcoded pathname needed for case-sensitive ENV_CONVERSIONS lookup to ensure consistent PATH/Path conversion on Windows.
+    // The name that error messages show. A conversion for PATH is found in any case.
     let pathname = if cfg!(windows) { "Path" } else { "PATH" };
 
     env_to_string(pathname, pathval, engine_state, stack)
@@ -403,6 +397,9 @@ pub fn find_in_dirs_env(
     Ok(check_dir(lib_dirs).or_else(|| check_dir(lib_dirs_fallback)))
 }
 
+/// Runs the `direction` closure (`from_string` or `to_string`) that `$env.ENV_CONVERSIONS` has for
+/// the variable `name`. The entry with the exact name wins; without one, an entry counts when its
+/// name is the variable's on this platform ([`env_var_eq`]), as `Path` is for `PATH`.
 fn get_converted_value(
     engine_state: &EngineState,
     stack: &Stack,
@@ -410,11 +407,17 @@ fn get_converted_value(
     orig_val: &Value,
     direction: &str,
 ) -> Result<Value, ConversionError> {
-    let conversion = stack
+    let conversions = stack
         .get_env_var(engine_state, var::ENV_CONVERSIONS)
         .ok_or(ConversionError::CellPathError)?
-        .as_record()?
+        .as_record()?;
+    let conversion = conversions
         .get(name)
+        .or_else(|| {
+            conversions
+                .iter()
+                .find_map(|(key, conversion)| env_var_eq(key, name).then_some(conversion))
+        })
         .ok_or(ConversionError::CellPathError)?
         .as_record()?
         .get(direction)
@@ -429,51 +432,33 @@ fn get_converted_value(
     )
 }
 
+const PATH_NAME: &str = if cfg!(windows) { "Path" } else { "PATH" };
+
+/// Check PATH without modifying the environment.
+pub fn invalid_path_error(value: &Value) -> Option<ShellError> {
+    match value {
+        Value::String { .. } => None,
+        Value::List { vals, .. } if vals.iter().all(|v| matches!(v, Value::String { .. })) => None,
+        _ => Some(ShellError::Generic(GenericError::new(
+            format!("Incorrect {PATH_NAME} environment variable value"),
+            format!("{PATH_NAME} must be a list of strings"),
+            value.span(),
+        ))),
+    }
+}
+
 /// Makes a string PATH a list of its directories, as nushell does with the environment it starts
 /// with. Returns an error when PATH is neither a string nor a list of strings.
 pub fn ensure_path(engine_state: &EngineState, stack: &mut Stack) -> Option<ShellError> {
-    let mut error = None;
-    let preserve_case_name = if cfg!(windows) { "Path" } else { "PATH" };
-
-    // If PATH/Path is still a string, force-convert it to a list
-    if let Some(value) = stack.get_env_var(engine_state, "Path") {
+    let value = stack.get_env_var(engine_state, PATH_NAME)?;
+    if let Value::String { val, .. } = value {
         let span = value.span();
-        match value {
-            Value::String { val, .. } => {
-                // Force-split path into a list
-                let paths = std::env::split_paths(val)
-                    .map(|p| Value::string(p.to_string_lossy().to_string(), span))
-                    .collect();
-
-                stack.add_env_var(preserve_case_name.to_string(), Value::list(paths, span));
-            }
-            Value::List { vals, .. } => {
-                // Must be a list of strings
-                if !vals.iter().all(|v| matches!(v, Value::String { .. })) {
-                    error = error.or_else(|| {
-                        Some(ShellError::Generic(GenericError::new(
-                            format!("Incorrect {preserve_case_name} environment variable value"),
-                            format!("{preserve_case_name} must be a list of strings"),
-                            span,
-                        )))
-                    });
-                }
-            }
-
-            val => {
-                // All other values are errors
-                let span = val.span();
-
-                error = error.or_else(|| {
-                    Some(ShellError::Generic(GenericError::new(
-                        format!("Incorrect {preserve_case_name} environment variable value"),
-                        format!("{preserve_case_name} must be a list of strings"),
-                        span,
-                    )))
-                });
-            }
-        }
+        let paths = std::env::split_paths(val)
+            .map(|p| Value::string(p.to_string_lossy().to_string(), span))
+            .collect();
+        stack.add_env_var(PATH_NAME.to_string(), Value::list(paths, span));
+        None
+    } else {
+        invalid_path_error(value)
     }
-
-    error
 }

@@ -233,20 +233,16 @@ pub(crate) fn entry_from_nu_value(
     non_roundtrip: &NonRoundtrip,
     call_span: Span,
 ) -> Result<KdlEntry, ShellError> {
-    // Wrapped unknown type: { value, type }
+    // Wrapped unknown type: { value, type } (nodes format only)
     if let Value::Record { val, .. } = value
         && val.len() == 2
-        && val.get("value").is_some()
-        && val.get("type").is_some()
+        && let (Some(inner), Some(ty_val)) = (val.get("value"), val.get("type"))
     {
-        let inner = val.get("value").expect("checked");
-        let ty = val.get("type").expect("checked").as_str().map_err(|_| {
-            ShellError::UnsupportedInput {
-                msg: "wrapped KDL value 'type' field must be a string".into(),
-                input: "value originates from here".into(),
-                msg_span: call_span,
-                input_span: value.span(),
-            }
+        let ty = ty_val.as_str().map_err(|_| ShellError::UnsupportedInput {
+            msg: "wrapped KDL value 'type' field must be a string".into(),
+            input: "value originates from here".into(),
+            msg_span: call_span,
+            input_span: value.span(),
         })?;
         let (kdl_value, _) = nu_literal_to_kdl(inner, non_roundtrip, call_span)?;
         let mut entry = match prop_name {
@@ -353,13 +349,5 @@ pub(crate) fn is_kdl_literal(value: &Value) -> bool {
             | Value::Glob { .. }
             | Value::Range { .. }
             | Value::CellPath { .. }
-    ) || is_wrapped_typed_value(value)
-}
-
-pub(crate) fn is_wrapped_typed_value(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Record { val, .. }
-            if val.len() == 2 && val.get("value").is_some() && val.get("type").is_some()
     )
 }

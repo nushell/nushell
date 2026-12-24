@@ -29,7 +29,6 @@ use nu_protocol::{
     },
 };
 use serde_json::Value as JsonValue;
-use std::convert::TryInto;
 use std::{
     collections::HashMap,
     io::{self, Cursor, Read},
@@ -37,6 +36,7 @@ use std::{
     str::FromStr,
     sync::mpsc::{self, RecvTimeoutError},
     sync::{Arc, RwLock},
+    thread::JoinHandle,
     time::Duration,
 };
 use ureq::{
@@ -141,38 +141,14 @@ pub fn http_client_pool(
             return Ok(Arc::clone(client));
         }
     }
-    let mut config_builder = ureq::config::Config::builder()
-        .user_agent("nushell")
-        .save_redirect_history(true)
-        .http_status_as_error(false)
-        .max_redirects_will_error(false);
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Ok(proxy) = ureq::Proxy::new(&http_proxy)
-    {
-        config_builder = config_builder.proxy(Some(proxy));
-    };
-
-    // Apply TLS configuration with certificate verification enabled by default.
-    // This matches the behavior of http_client() to ensure pooled connections
-    // are secure. Users must explicitly use `http pool --insecure` to disable.
-    config_builder = config_builder.tls_config(tls_config(false)?);
-
-    // Like the DefaultConnector, we chain a SocksConnector, then a ConnextProxyConnector, then
-    // some tcp connector and finally some tls connector.
-    let connector = ().chain(SocksConnector::default()).chain(ConnectProxyConnector::default());
-
-    let on_connect = engine_state.signal_handlers.as_ref().map(make_on_connect);
-    let connector = connector.chain(InterruptibleTcpConnector::new(on_connect));
-
-    #[cfg(feature = "rustls-tls")]
-    let connector = connector.chain(RustlsConnector::default());
-    #[cfg(feature = "native-tls")]
-    let connector = connector.chain(NativeTlsConnector::default());
-
-    let resolver = DnsLookupResolver;
-    let agent = ureq::Agent::with_parts(config_builder.build(), connector, resolver);
-
-    let arc_agent = Arc::new(agent);
+    // Certificate checks stay on; `http pool --insecure` turns them off.
+    let arc_agent = Arc::new(http_client(
+        false,
+        RedirectMode::Follow,
+        None,
+        engine_state,
+        stack,
+    )?);
     let mut guard = GLOBAL_CLIENT.write().expect("the lock should be valid");
     *guard = Some(Arc::clone(&arc_agent));
     Ok(arc_agent)
@@ -214,8 +190,10 @@ pub fn http_client(
         config_builder = config_builder.max_redirects(0);
     }
 
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)
+    // A Unix socket connection never goes through a proxy.
+    if unix_socket_path.is_none()
+        && let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
+        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)?
             .and_then(|builder| builder.build().ok())
     {
         config_builder = config_builder.proxy(Some(proxy));
@@ -262,7 +240,10 @@ pub fn http_parse_url(
     let mut requested_url = raw_url.coerce_into_string()?;
     if requested_url.starts_with(':') {
         requested_url = format!("http://localhost{requested_url}");
-    } else if !requested_url.contains("://") {
+    } else if !requested_url
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains(['/', '?', '#']))
+    {
         requested_url = format!("http://{requested_url}");
     }
 
@@ -493,6 +474,29 @@ pub enum HttpBody {
     ByteStream(ByteStream),
 }
 
+impl HttpBody {
+    /// Resolve an HTTP request body from an explicit argument (`data` positional or `--data` flag)
+    /// or pipeline input, collecting a piped [`PipelineData::ListStream`] into a list [`Value`].
+    pub fn from_input(
+        explicit: Option<Value>,
+        input: PipelineData,
+    ) -> Result<(Option<Self>, Option<PipelineMetadata>), ShellError> {
+        if let Some(v) = explicit {
+            return Ok((Some(Self::Value(v)), None));
+        }
+        match input {
+            PipelineData::Value(v, metadata) => Ok((Some(Self::Value(v)), metadata)),
+            PipelineData::ListStream(stream, metadata) => {
+                Ok((Some(Self::Value(stream.into_value()?)), metadata))
+            }
+            PipelineData::ByteStream(byte_stream, metadata) => {
+                Ok((Some(Self::ByteStream(byte_stream)), metadata))
+            }
+            PipelineData::Empty => Ok((None, None)),
+        }
+    }
+}
+
 pub fn send_request_no_body(
     request: RequestBuilder<WithoutBody>,
     request_span: Span,
@@ -688,6 +692,47 @@ fn send_form_request(
     }
 }
 
+/// Serializes a record into a `multipart/form-data` boundary and raw request body.
+fn build_multipart_body(
+    record: Record,
+    span: Span,
+) -> Result<(String, Vec<u8>), ShellErrorOrRequestError> {
+    let mut builder = MultipartWriter::new();
+
+    let err = |e: std::io::Error| {
+        ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
+    };
+
+    for (col, val) in record {
+        // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
+        let escaped_col = col
+            .replace('"', "%22")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        if let Value::Binary { val, .. } = val {
+            let headers = [
+                "Content-Type: application/octet-stream".to_string(),
+                "Content-Transfer-Encoding: binary".to_string(),
+                format!(
+                    "Content-Disposition: form-data; name=\"{escaped_col}\"; filename=\"{escaped_col}\""
+                ),
+                format!("Content-Length: {}", val.len()),
+            ];
+            builder
+                .add(&mut Cursor::new(val), &headers.join("\r\n"))
+                .map_err(err)?;
+        } else {
+            let headers = format!(r#"Content-Disposition: form-data; name="{escaped_col}""#);
+            builder
+                .add(val.coerce_into_string()?.as_bytes(), &headers)
+                .map_err(err)?;
+        }
+    }
+    builder.finish().map_err(err)?;
+
+    Ok((builder.boundary, builder.data))
+}
+
 fn send_multipart_request(
     request_url: Spanned<&str>,
     body: Value,
@@ -697,35 +742,7 @@ fn send_multipart_request(
 ) -> Result<Response, ShellErrorOrRequestError> {
     let request_fn = match body {
         Value::Record { val, .. } => {
-            let mut builder = MultipartWriter::new();
-
-            let err = |e: std::io::Error| {
-                ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
-            };
-
-            for (col, val) in val.into_owned() {
-                if let Value::Binary { val, .. } = val {
-                    let headers = [
-                        "Content-Type: application/octet-stream".to_string(),
-                        "Content-Transfer-Encoding: binary".to_string(),
-                        format!(
-                            "Content-Disposition: form-data; name=\"{col}\"; filename=\"{col}\""
-                        ),
-                        format!("Content-Length: {}", val.len()),
-                    ];
-                    builder
-                        .add(&mut Cursor::new(val), &headers.join("\r\n"))
-                        .map_err(err)?;
-                } else {
-                    let headers = format!(r#"Content-Disposition: form-data; name="{col}""#);
-                    builder
-                        .add(val.coerce_into_string()?.as_bytes(), &headers)
-                        .map_err(err)?;
-                }
-            }
-            builder.finish().map_err(err)?;
-
-            let (boundary, data) = (builder.boundary, builder.data);
+            let (boundary, data) = build_multipart_body(val.into_owned(), span)?;
             let content_type = format!("multipart/form-data; boundary={boundary}");
 
             move || req.header("Content-Type", &content_type).send(&data)
@@ -776,10 +793,12 @@ fn send_cancellable_request(
     span: Span,
     signals: &Signals,
 ) -> Result<Response, ShellErrorOrRequestError> {
+    signals.check(&span)?;
+
     let (tx, rx) = mpsc::channel::<Result<Response, Error>>();
 
     // Make the blocking request on a background thread...
-    std::thread::Builder::new()
+    let requester = std::thread::Builder::new()
         .name("HTTP requester".to_string())
         .spawn(move || {
             let ret = request_fn();
@@ -802,7 +821,9 @@ fn send_cancellable_request(
                 });
             }
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => panic!("http response channel disconnected"),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(requester_disconnected(requester, span).into());
+            }
         }
     }
 }
@@ -821,7 +842,7 @@ fn send_cancellable_request_bytes(
 
     // Make the blocking request on a background thread...
     // This could use scoped threads.
-    std::thread::Builder::new()
+    let requester = std::thread::Builder::new()
         .name("HTTP requester".to_string())
         .spawn(move || {
             let ret = byte_stream
@@ -855,9 +876,34 @@ fn send_cancellable_request_bytes(
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(result) => return result,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => panic!("http response channel disconnected"),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(requester_disconnected(requester, span).into());
+            }
         }
     }
+}
+
+/// Builds the error for an HTTP requester thread that hung up without sending a response.
+///
+/// The requester always sends its result before exiting, so a closed channel means it
+/// panicked, e.g. inside the HTTP library. Report that as an error rather than panicking
+/// the calling thread, which may be a `par-each` worker (#13535).
+fn requester_disconnected(requester: JoinHandle<()>, span: Span) -> ShellError {
+    let msg = match requester.join() {
+        Ok(()) => "the HTTP requester thread exited without a response".to_string(),
+        Err(payload) => {
+            let reason = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic payload".into());
+            format!("the HTTP requester thread panicked: {reason}")
+        }
+    };
+    ShellError::Generic(
+        GenericError::new("HTTP request failed", msg, span)
+            .with_help("This is a bug in Nushell, please report it."),
+    )
 }
 
 pub fn request_set_timeout<B>(
@@ -887,12 +933,12 @@ pub fn request_add_custom_headers<B>(
     mut request: RequestBuilder<B>,
 ) -> Result<RequestBuilder<B>, ShellError> {
     if let Some(headers) = headers {
-        let mut custom_headers: HashMap<String, Value> = HashMap::new();
+        let mut custom_headers: Vec<(String, Value)> = Vec::new();
 
         match &headers {
             Value::Record { val, .. } => {
                 for (k, v) in &**val {
-                    custom_headers.insert(k.to_string(), v.clone());
+                    custom_headers.push((k.to_string(), v.clone()));
                 }
             }
 
@@ -902,7 +948,7 @@ pub fn request_add_custom_headers<B>(
                     match &table[0] {
                         Value::Record { val, .. } => {
                             for (k, v) in &**val {
-                                custom_headers.insert(k.to_string(), v.clone());
+                                custom_headers.push((k.to_string(), v.clone()));
                             }
                         }
 
@@ -917,10 +963,16 @@ pub fn request_add_custom_headers<B>(
                     }
                 } else {
                     // primitive values ([key1 val1 key2 val2])
-                    for row in table.chunks(2) {
-                        if row.len() == 2 {
-                            custom_headers.insert(row[0].coerce_string()?, row[1].clone());
-                        }
+                    let (pairs, rest) = table.as_chunks();
+                    for [key, val] in pairs {
+                        custom_headers.push((key.coerce_string()?, val.clone()));
+                    }
+                    if !rest.is_empty() {
+                        return Err(ShellError::Generic(GenericError::new(
+                            "Header list requires paired values",
+                            "odd number of values; e.g. [foo, 10]",
+                            headers.span(),
+                        )));
                     }
                 }
             }
@@ -936,9 +988,18 @@ pub fn request_add_custom_headers<B>(
         };
 
         for (k, v) in custom_headers {
-            if let Ok(s) = v.coerce_into_string() {
-                request = request.header(&k, &s);
+            if v.is_nothing() {
+                continue;
             }
+            let s = v.coerce_into_string()?;
+            // ureq refuses a request with two Host or Content-Length headers,
+            // so for those the last value given replaces the earlier one.
+            if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
+                && let Some(headers) = request.headers_mut()
+            {
+                headers.remove(k.as_str());
+            }
+            request = request.header(&k, &s);
         }
     }
 
@@ -1586,6 +1647,7 @@ fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -
         "HTTP_PROXY",
         "https_proxy",
         "HTTPS_PROXY",
+        "all_proxy",
         "ALL_PROXY",
     ]
     .iter()
@@ -1595,33 +1657,53 @@ fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -
     .ok()
 }
 
+fn validate_proxy_userinfo(http_proxy: &str) -> Result<(), ShellError> {
+    let Ok(uri) = http_proxy.parse::<http::Uri>() else {
+        return Ok(());
+    };
+    let Some(authority) = uri.authority() else {
+        return Ok(());
+    };
+    if ProxyProtocol::try_from(uri.scheme_str().unwrap_or("http")).is_err() {
+        return Ok(());
+    }
+    if let Some((userinfo, _)) = authority.as_str().rsplit_once('@')
+        && percent_encoding::percent_decode_str(userinfo)
+            .decode_utf8()
+            .is_err()
+    {
+        return Err(ShellError::Generic(GenericError::new_internal(
+            "Invalid proxy credentials",
+            "Proxy credentials are not valid UTF-8 after percent-decoding",
+        )));
+    }
+    Ok(())
+}
+
 fn proxy_builder_from_env(
     http_proxy: String,
     engine_state: &EngineState,
     stack: &mut Stack,
-) -> Option<ProxyBuilder> {
-    let uri = http_proxy.parse::<http::Uri>().ok()?;
-    let authority = uri.authority()?;
-    let scheme = uri.scheme_str().unwrap_or("http");
-    let proto: ProxyProtocol = scheme.try_into().ok()?;
+) -> Result<Option<ProxyBuilder>, ShellError> {
+    validate_proxy_userinfo(&http_proxy)?;
+    // `Proxy::new` decodes the userinfo and splits it at the first `:`.
+    let Some(proxy) = Proxy::new(&http_proxy).ok() else {
+        return Ok(None);
+    };
+    let mut builder = Proxy::builder(proxy.protocol())
+        .host(proxy.host())
+        .port(proxy.port());
 
-    let mut builder = Proxy::builder(proto).host(authority.host());
-
-    if let Some(port) = uri.port() {
-        builder = builder.port(port.as_u16());
-    }
-
-    let (username, password) = retrieve_credential_from_authority(authority);
-    if let Some(username) = username {
+    if let Some(username) = proxy.username() {
         builder = builder.username(username);
-        if let Some(password) = password {
+        if let Some(password) = proxy.password() {
             builder = builder.password(password);
         }
     }
 
     if let Some(val) = stack
         .get_env_var(engine_state, "no_proxy")
-        .or(stack.get_env_var(engine_state, "NO_PROXY"))
+        .or_else(|| stack.get_env_var(engine_state, "NO_PROXY"))
         && let Ok(no_proxy) = val.as_str()
     {
         for proxy in no_proxy.split(',') {
@@ -1629,49 +1711,160 @@ fn proxy_builder_from_env(
         }
     }
 
-    Some(builder)
-}
-
-fn retrieve_credential_from_authority(
-    authority: &http::uri::Authority,
-) -> (Option<&str>, Option<&str>) {
-    let s = authority.as_str();
-    let user_info = s.rfind('@').map(|i| &s[..i]);
-    let username = user_info.map(|a| a.rfind(':').map(|i| &a[..i]).unwrap_or(a));
-    let password = user_info.and_then(|a| a.rfind(':').map(|i| &a[i + 1..]));
-    (username, password)
+    Ok(Some(builder))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
     use nu_protocol::DeclId;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
-    fn test_retrieving_credentials_from_authority() {
-        // user and password
-        let uri = "http://user:pass@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("pass")));
+    fn pre_interrupted_request_is_not_sent() {
+        let span = Span::test_data();
+        let signals = Signals::new(Arc::new(AtomicBool::new(true)));
+        let (tx, rx) = mpsc::channel();
+        let request_fn = Box::new(move || {
+            let _ = tx.send(());
+            Err(Error::StatusCode(500))
+        });
 
-        // user and empty password
-        let uri = "http://user:@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("")));
+        let result = send_cancellable_request(
+            "http://localhost".into_spanned(span),
+            request_fn,
+            span,
+            &signals,
+        );
 
-        // user only, no password
-        let uri = "http://user@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), None));
+        assert!(matches!(
+            result,
+            Err(ShellErrorOrRequestError::ShellError(
+                ShellError::Interrupted { .. }
+            ))
+        ));
+        assert!(rx.recv().is_err(), "request closure must not be invoked");
+    }
 
-        // no user, no password
-        let uri = "http://host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (None, None));
+    #[test]
+    fn requester_panic_is_reported_as_error() {
+        let span = Span::test_data();
+        let url = Spanned {
+            item: "http://example.invalid",
+            span,
+        };
+        let result = send_cancellable_request(
+            url,
+            Box::new(|| panic!("simulated transport panic")),
+            span,
+            &Signals::EMPTY,
+        );
+
+        let Err(ShellErrorOrRequestError::ShellError(ShellError::Generic(err))) = result else {
+            panic!("expected a ShellError::Generic, got {result:?}");
+        };
+        assert_eq!(err.error, "HTTP request failed");
+        assert!(err.msg.contains("simulated transport panic"), "{}", err.msg);
+    }
+
+    #[test]
+    fn pool_client_respects_no_proxy() {
+        #[cfg(feature = "rustls-tls")]
+        crate::network::tls::CRYPTO_PROVIDER.default();
+        let engine_state = EngineState::new();
+        let localhost: http::Uri = "http://localhost/".parse().unwrap();
+        let internal: http::Uri = "http://internal.example/".parse().unwrap();
+
+        for var_name in ["no_proxy", "NO_PROXY"] {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "http_proxy".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var(var_name.into(), Value::test_string("localhost"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            assert!(
+                agent
+                    .config()
+                    .proxy()
+                    .is_some_and(|p| p.is_no_proxy(&localhost))
+            );
+        }
+
+        // On case-sensitive platforms (#19817), `no_proxy` and `NO_PROXY` can coexist and
+        // `no_proxy` takes precedence, matching `retrieve_http_proxy_from_env`.
+        #[cfg(not(windows))]
+        {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "HTTP_PROXY".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var("no_proxy".into(), Value::test_string("localhost"));
+            stack.add_env_var("NO_PROXY".into(), Value::test_string("internal.example"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            let proxy = agent.config().proxy().expect("proxy should be configured");
+            assert!(proxy.is_no_proxy(&localhost));
+            assert!(!proxy.is_no_proxy(&internal));
+        }
+        #[cfg(windows)]
+        let _ = internal;
+    }
+
+    #[test]
+    fn proxy_credentials_are_decoded() {
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        let proxy = proxy_builder_from_env(
+            "http://dom%5Cuser:p%40:ss@proxy.example:8080".into(),
+            &engine_state,
+            &mut stack,
+        )
+        .expect("credentials should decode")
+        .and_then(|builder| builder.build().ok())
+        .expect("proxy should build");
+        assert_eq!(
+            (proxy.username(), proxy.password()),
+            (Some("dom\\user"), Some("p@:ss"))
+        );
+    }
+
+    #[test]
+    fn proxy_invalid_utf8_credentials_are_rejected() {
+        #[cfg(feature = "rustls-tls")]
+        crate::network::tls::CRYPTO_PROVIDER.default();
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        stack.add_env_var(
+            "http_proxy".into(),
+            Value::test_string("http://user:p%FF@proxy.example:8080"),
+        );
+
+        let err = http_client(false, RedirectMode::Follow, None, &engine_state, &mut stack)
+            .expect_err("non-UTF-8 proxy credentials should fail instead of bypassing proxy");
+        let rendered = format!("{err:?}");
+        assert!(rendered.contains("Invalid proxy credentials"), "{rendered}");
+        assert!(!rendered.contains("p%FF"), "error must not echo password");
+
+        // Unix socket requests never use a proxy, so malformed proxy credentials must not block them.
+        http_client(
+            false,
+            RedirectMode::Follow,
+            Some(PathBuf::from("/tmp/nu-test.sock")),
+            &engine_state,
+            &mut stack,
+        )
+        .expect("unix socket client should ignore proxy env");
+
+        // Unsupported schemes and blank values continue to be ignored so blanking `$env.http_proxy` works.
+        for ignored in ["", "ftp://user:p%FF@proxy.example:8080"] {
+            assert!(matches!(
+                proxy_builder_from_env(ignored.into(), &engine_state, &mut stack),
+                Ok(None)
+            ));
+        }
     }
 
     #[test]
@@ -1730,6 +1923,23 @@ mod test {
         let expanded = expand_unix_socket_path(with_tilde, &cwd).unwrap();
         assert!(expanded.is_absolute());
         assert!(!expanded.to_string_lossy().contains('~'));
+    }
+
+    #[test]
+    fn test_http_parse_url_scheme_not_in_query() {
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
+        let span = Span::test_data();
+        for (raw, expected) in [
+            ("example.com", "http://example.com"),
+            ("localhost:8080", "http://localhost:8080"),
+            (
+                "example.com/?next=https://other.com",
+                "http://example.com/?next=https://other.com",
+            ),
+        ] {
+            let parsed = http_parse_url(&call, span, Value::test_string(raw)).unwrap();
+            assert_eq!(parsed.item, expected);
+        }
     }
 
     #[test]
@@ -1836,5 +2046,82 @@ mod test {
                 .and_then(|headers| headers.get("host"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_request_add_custom_headers_keeps_duplicate_keys() {
+        let request = ureq::Agent::config_builder()
+            .build()
+            .new_agent()
+            .get("http://example.com");
+        let headers = Value::test_list(vec![
+            Value::test_string("x-a"),
+            Value::test_string("1"),
+            Value::test_string("x-a"),
+            Value::test_string("2"),
+            Value::test_string("Host"),
+            Value::test_string("a.example"),
+            Value::test_string("host"),
+            Value::test_string("b.example"),
+        ]);
+        let request = request_add_custom_headers(Some(headers), request).unwrap();
+        let headers_map = request.headers_ref().unwrap();
+        let values: Vec<_> = headers_map
+            .get_all("x-a")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        let hosts: Vec<_> = headers_map
+            .get_all("host")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+
+        assert_eq!(values, vec!["1", "2"]);
+        assert_eq!(hosts, vec!["b.example"]);
+    }
+
+    #[test]
+    fn test_request_add_custom_headers_rejects_odd_list() {
+        let request = ureq::Agent::config_builder()
+            .build()
+            .new_agent()
+            .get("http://example.com");
+        let headers = Value::test_list(vec![
+            Value::test_string("x-one"),
+            Value::test_string("1"),
+            Value::test_string("x-two"),
+        ]);
+
+        assert!(request_add_custom_headers(Some(headers), request).is_err());
+    }
+
+    #[test]
+    fn test_multipart_body_escapes_header_injection_in_field_names() {
+        let mut rec = Record::new();
+        rec.push("a%22b", Value::test_string("hello"));
+        rec.push("field\"\r\nX-Injected: text", Value::test_string("hello"));
+        rec.push(
+            "file\"\r\nX-Injected: bin",
+            Value::test_binary(vec![1, 2, 3]),
+        );
+
+        let (_boundary, data) =
+            build_multipart_body(rec, Span::test_data()).expect("multipart body should serialize");
+        let body = String::from_utf8_lossy(&data);
+
+        assert!(
+            !body.contains("\r\nX-Injected:"),
+            "unexpected injected header in multipart body:\n{body}"
+        );
+        assert!(
+            body.contains(
+                "Content-Disposition: form-data; name=\"field%22%0D%0AX-Injected: text\""
+            )
+        );
+        assert!(body.contains(
+            "Content-Disposition: form-data; name=\"file%22%0D%0AX-Injected: bin\"; filename=\"file%22%0D%0AX-Injected: bin\""
+        ));
+        assert!(body.contains(r#"Content-Disposition: form-data; name="a%22b""#));
     }
 }

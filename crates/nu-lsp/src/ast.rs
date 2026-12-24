@@ -98,7 +98,7 @@ fn pattern_bindings(
         }
         Pattern::Optional { pattern, .. } => pattern_bindings(working_set, pattern, out),
         Pattern::Value(_)
-        | Pattern::Interval { .. }
+        | Pattern::Range(_)
         | Pattern::IgnoreValue
         | Pattern::IgnoreRest
         | Pattern::Garbage => {}

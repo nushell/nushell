@@ -78,11 +78,13 @@ pub(crate) fn path_to_uri(path: impl AsRef<Path>) -> Uri {
     .expect("Failed to convert Url to lsp_types::Uri.")
 }
 
-pub(crate) fn uri_to_path(uri: &Uri) -> PathBuf {
-    url::Url::from_str(uri.as_str())
-        .expect("Failed to convert Uri to Url")
-        .to_file_path()
-        .expect("Failed to convert Url to path")
+pub(crate) fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
+    url::Url::from_str(uri.as_str()).ok()?.to_file_path().ok()
+}
+
+/// Returns a local file path or a virtual document name normalized like the parser's file names.
+pub(crate) fn uri_to_file_path_or_virtual(uri: &Uri) -> PathBuf {
+    uri_to_path(uri).unwrap_or_else(|| nu_path::expand_to_real_path(uri.as_str()))
 }
 
 pub(crate) fn span_to_range(span: &Span, file: &FullTextDocument, offset: usize) -> Range {
@@ -272,7 +274,13 @@ impl LanguageServer {
                                 self.workspace_symbol(params)
                             })
                         }
+                        // JSON-RPC expects an answer to every request, even one it doesn't know.
                         _ => {
+                            self.send_error_message(
+                                request.id,
+                                lsp_server::ErrorCode::MethodNotFound as i32,
+                                format!("unsupported request: {}", request.method),
+                            )?;
                             continue;
                         }
                     };
@@ -346,18 +354,18 @@ impl LanguageServer {
     /// * `StateDelta` cache merged
     pub(crate) fn new_engine_state(&self, uri: Option<&Uri>) -> EngineState {
         let mut engine_state = self.initial_engine_state.clone();
-        match uri {
-            Some(uri) => {
-                let path = uri_to_path(uri);
+        match uri.and_then(uri_to_path) {
+            Some(path) => {
                 if let Some(path) = path.parent() {
                     engine_state
                         .add_env_var("PWD".into(), Value::test_string(path.to_string_lossy()))
                 };
             }
             None => {
-                let cwd =
-                    std::env::current_dir().expect("Could not get current working directory.");
-                engine_state.add_env_var("PWD".into(), Value::test_string(cwd.to_string_lossy()));
+                if let Ok(cwd) = std::env::current_dir() {
+                    engine_state
+                        .add_env_var("PWD".into(), Value::test_string(cwd.to_string_lossy()));
+                }
             }
         }
         // merge the cached `StateDelta` if text not changed
@@ -412,10 +420,10 @@ impl LanguageServer {
         uri: &Uri,
         need_extra_info: bool,
     ) -> Option<(Arc<Block>, Span, StateWorkingSet<'a>)> {
-        let mut working_set = StateWorkingSet::new(engine_state);
+        let mut working_set = StateWorkingSet::for_editing(engine_state);
         let docs = self.docs.lock().ok()?;
         let file = docs.get_document(uri)?;
-        let file_path = uri_to_path(uri);
+        let file_path = uri_to_file_path_or_virtual(uri);
         let file_path_str = file_path.to_str()?;
         let contents = file.get_content(None).as_bytes();
         // For `const foo = path self .`
@@ -620,6 +628,34 @@ mod tests {
         assert!(recv.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
     }
 
+    #[test]
+    fn unknown_request_gets_method_not_found() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        client_connection
+            .sender
+            .send(Message::Request(lsp_server::Request {
+                id: 2.into(),
+                method: "nushell/notARealRequest".to_string(),
+                params: serde_json::Value::Null,
+            }))
+            .unwrap();
+        let response = client_connection
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        let Message::Response(Response {
+            id,
+            response_result: Err(error),
+        }) = response
+        else {
+            panic!("expected an error response, got: {response:?}");
+        };
+        assert_eq!(id, 2.into());
+        assert_eq!(error.code, lsp_server::ErrorCode::MethodNotFound as i32);
+    }
+
     pub(crate) fn open_unchecked(
         client_connection: &Connection,
         uri: Uri,
@@ -633,7 +669,7 @@ mod tests {
         new_text: Option<String>,
     ) -> Result<lsp_server::Notification, String> {
         let text = new_text
-            .or_else(|| std::fs::read_to_string(uri_to_path(&uri)).ok())
+            .or_else(|| uri_to_path(&uri).and_then(|path| std::fs::read_to_string(path).ok()))
             .ok_or("Failed to read file.")?;
 
         client_connection

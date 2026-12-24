@@ -111,7 +111,7 @@ def show-pretty-test [indent: int = 4] {
     let test = $in
 
     [
-        (1..$indent | each {" "} | str join)
+        (0..<$indent | each {" "} | str join)
         (match $test.result {
             "pass" => { ansi green },
             "skip" => { ansi yellow },
@@ -325,7 +325,7 @@ export def run-tests [
     }
 
     if not ($module | is-empty) {
-        try { ls ($path | path join $module_search_pattern) | null } catch {
+        try { ls ($path | path join $module_search_pattern | into glob) | null } catch {
             throw-error {
                 msg: "module_not_found"
                 label: $"no such module in ($path)"

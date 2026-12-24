@@ -975,6 +975,12 @@ fn search_pattern(data: impl Iterator<Item = String>, pat: &str, rev: bool) -> V
     matches
 }
 
+// Convert a char index into `buf_cmd2` (as held by `cursor_pos`) into the byte
+// index required by `String::insert`/`String::remove`.
+fn byte_index(s: &str, char_index: usize) -> usize {
+    s.char_indices().nth(char_index).map_or(s.len(), |(i, _)| i)
+}
+
 fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
     match &key.code {
         KeyCode::Esc => {
@@ -994,7 +1000,8 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
         KeyCode::Backspace => {
             if buf.cursor_pos > 0 {
                 buf.cursor_pos -= 1;
-                buf.buf_cmd2.remove(buf.cursor_pos);
+                let idx = byte_index(&buf.buf_cmd2, buf.cursor_pos);
+                buf.buf_cmd2.remove(idx);
                 buf.cmd_history_allow = false;
             } else if buf.buf_cmd2.is_empty() {
                 buf.is_cmd_input = false;
@@ -1002,8 +1009,9 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
             true
         }
         KeyCode::Delete => {
-            if buf.cursor_pos < buf.buf_cmd2.len() {
-                buf.buf_cmd2.remove(buf.cursor_pos);
+            if buf.cursor_pos < buf.buf_cmd2.chars().count() {
+                let idx = byte_index(&buf.buf_cmd2, buf.cursor_pos);
+                buf.buf_cmd2.remove(idx);
                 buf.cmd_history_allow = false;
             }
             true
@@ -1015,13 +1023,14 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
             true
         }
         KeyCode::Right => {
-            if buf.cursor_pos < buf.buf_cmd2.len() {
+            if buf.cursor_pos < buf.buf_cmd2.chars().count() {
                 buf.cursor_pos += 1;
             }
             true
         }
         KeyCode::Char(c) => {
-            buf.buf_cmd2.insert(buf.cursor_pos, *c);
+            let idx = byte_index(&buf.buf_cmd2, buf.cursor_pos);
+            buf.buf_cmd2.insert(idx, *c);
             buf.cursor_pos += 1;
             buf.cmd_history_allow = false;
             true
@@ -1035,7 +1044,7 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
                 );
                 buf.buf_cmd2
                     .clone_from(&buf.cmd_history[buf.cmd_history_pos]);
-                buf.cursor_pos = buf.buf_cmd2.len();
+                buf.cursor_pos = buf.buf_cmd2.chars().count();
             }
 
             true
@@ -1046,7 +1055,7 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
                 buf.cmd_history_pos = buf.cmd_history_pos.saturating_sub(1);
                 buf.buf_cmd2
                     .clone_from(&buf.cmd_history[buf.cmd_history_pos]);
-                buf.cursor_pos = buf.buf_cmd2.len();
+                buf.cursor_pos = buf.buf_cmd2.chars().count();
             }
 
             true
@@ -1130,5 +1139,56 @@ impl CmdResult {
             view_change,
             cmd_name,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommandBuf, cmd_input_key_event};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn press(buf: &mut CommandBuf, code: KeyCode) {
+        cmd_input_key_event(buf, &KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn cmd_input_edits_multibyte_text() {
+        let mut buf = CommandBuf {
+            is_cmd_input: true,
+            ..Default::default()
+        };
+        press(&mut buf, KeyCode::Char('é'));
+        press(&mut buf, KeyCode::Char('x'));
+        assert_eq!(buf.buf_cmd2, "éx");
+        press(&mut buf, KeyCode::Left);
+        press(&mut buf, KeyCode::Char('界'));
+        assert_eq!(buf.buf_cmd2, "é界x");
+        press(&mut buf, KeyCode::Left);
+        press(&mut buf, KeyCode::Delete);
+        assert_eq!(buf.buf_cmd2, "éx");
+        press(&mut buf, KeyCode::Right);
+        press(&mut buf, KeyCode::Right);
+        assert_eq!(buf.cursor_pos, 2);
+        press(&mut buf, KeyCode::Delete);
+        assert_eq!(buf.buf_cmd2, "éx");
+    }
+
+    #[test]
+    fn cmd_input_edits_multibyte_history() {
+        let mut buf = CommandBuf {
+            is_cmd_input: true,
+            cmd_history: vec!["界".to_string(), "é".to_string()],
+            cmd_history_pos: 2,
+            ..Default::default()
+        };
+        press(&mut buf, KeyCode::Up);
+        press(&mut buf, KeyCode::Backspace);
+        assert!(buf.buf_cmd2.is_empty());
+        press(&mut buf, KeyCode::Up);
+        assert_eq!(buf.buf_cmd2, "界");
+        assert_eq!(buf.cursor_pos, 1);
+        press(&mut buf, KeyCode::Down);
+        assert_eq!(buf.buf_cmd2, "é");
+        assert_eq!(buf.cursor_pos, 1);
     }
 }
