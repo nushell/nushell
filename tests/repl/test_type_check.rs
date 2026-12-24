@@ -640,7 +640,7 @@ fn output_type_checks_only_declarations_matching_the_input() -> Result {
 #[test]
 #[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
 fn output_type_accepts_custom_value_as_table() -> Result {
-    let code = r#"def db []: nothing -> table { stor open }; db | describe"#;
+    let code = "def db []: nothing -> table { stor open }; db | describe";
 
     test().run(code).expect_value_eq("SQLiteDatabase")
 }
