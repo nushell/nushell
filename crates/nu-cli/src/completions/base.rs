@@ -206,23 +206,9 @@ pub(crate) fn ask<'a>(
     ask_as(Role::Primary, sources, ctx).0
 }
 
-pub(crate) fn ask_fallback<'a>(
-    sources: impl IntoIterator<Item = Source<'a>>,
-    ctx: &Context,
-) -> Vec<SemanticSuggestion> {
-    ask_as(Role::Fallback, sources, ctx).0
-}
-
-/// As [`ask`], and whether the word is left open: every source declined, or said that what
-/// comes after it may answer as well.
-pub(crate) fn ask_open<'a>(
-    sources: impl IntoIterator<Item = Source<'a>>,
-    ctx: &Context,
-) -> (Vec<SemanticSuggestion>, bool) {
-    ask_as(Role::Primary, sources, ctx)
-}
-
-fn ask_as<'a>(
+/// As [`ask`], the first of them asked as `first`, and whether the word is left open: every
+/// source declined, or said that what comes after it may answer as well.
+pub(crate) fn ask_as<'a>(
     first: Role,
     sources: impl IntoIterator<Item = Source<'a>>,
     ctx: &Context,

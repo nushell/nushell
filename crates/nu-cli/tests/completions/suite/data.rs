@@ -130,7 +130,7 @@ fn a_column_of_many_values_offers_a_menu_of_them() {
         .lists(&["w60"]);
     shell
         .at(&format!("[[a]; {}] | where a == ⌶", rows("")))
-        .offers_nothing();
+        .offers(&[]);
     let wrapped = shell.at("(1..5000 | wrap n) | where n == ⌶");
     assert!(wrapped.offers.len() <= SHOWN, "{:?}", wrapped.values());
 }
@@ -158,7 +158,7 @@ fn a_command_on_the_line_is_never_run(
     let shell = shell();
     shell.write("fixture.toml", "[package]\nname = 'fixture'\n");
     assert_eq!(evaluation(&shell, line), "refused");
-    shell.at(&format!("{line}⌶")).offers_nothing();
+    shell.at(&format!("{line}⌶")).offers(&[]);
     assert!(shell.here().join("beta.md").exists());
     assert!(!shell.here().join("out.txt").exists());
 }

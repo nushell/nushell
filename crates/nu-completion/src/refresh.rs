@@ -171,12 +171,6 @@ impl<V> fmt::Debug for Ticket<V> {
     }
 }
 
-impl<V> Ticket<V> {
-    pub fn key(&self) -> &SourceKey {
-        &self.key
-    }
-}
-
 impl<V: Weigh> Ticket<V> {
     /// End the run with what it gave, if it gave anything and was not stopped.
     pub fn finish(mut self, given: Option<Given<V>>) {

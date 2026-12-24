@@ -37,7 +37,7 @@ pub(crate) use arg_value_completion::ArgValueCompletion;
 pub(crate) use base::to_reedline_span;
 pub use base::{Detail, Origin, SemanticSuggestion};
 pub(crate) use base::{ENV_VAR_SOURCE, HelpAt, HelpFor, Kinds, Slot, kind_name};
-pub(crate) use base::{Source, ask, ask_fallback, ask_open};
+pub(crate) use base::{Source, ask, ask_as};
 pub(crate) use cache::CompletionCache;
 
 /// Have completion fetch again what it kept: the rows of every source and the answers of
@@ -55,8 +55,8 @@ pub(crate) use completion_options::{Candidates, Order};
 pub use completion_options::{CompletionOptions, MatchAlgorithm};
 pub use custom_completions::DeclaredInputs;
 pub(crate) use custom_completions::{
-    LegacyInputs, Returned, SpanClamp, bind_declared_inputs, catch_completion_panic,
-    map_menu_completions, panic_to_shell_error, report,
+    LegacyInputs, Returned, Spacing, SpanClamp, bind_declared_inputs, catch_completion_panic,
+    map_value_completions, panic_to_shell_error, report,
 };
 pub use custom_completions::{completion_source_is_active, flush_completion_warnings};
 pub(crate) use data::evaluate_text;

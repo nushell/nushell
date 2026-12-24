@@ -206,7 +206,7 @@ fn rows_of_a_file_just_written_are_offered(#[values(Asks::Script, Asks::Prompt)]
 #[test]
 fn a_source_that_failed_is_run_again_before_long() {
     let shell = shell("@refresh once", "open nothing.txt | lines");
-    shell.at("tool ⌶").offers_nothing();
+    shell.at("tool ⌶").offers(&[]);
     assert_eq!(kept(&shell), "fresh 2s");
 }
 
@@ -215,7 +215,7 @@ fn a_source_that_failed_is_run_again_before_long() {
 #[test]
 fn a_source_that_failed_is_run_again_when_the_file_it_wanted_is_there() {
     let shell = shell("", "open list.txt | lines");
-    shell.at("tool ⌶").offers_nothing();
+    shell.at("tool ⌶").offers(&[]);
     assert_eq!(kept(&shell), "fresh 2s list.txt");
     shell.write("list.txt", "v1");
     shell.at("tool ⌶").offers(&["v1"]);

@@ -848,7 +848,7 @@ mod tests {
     use super::*;
     use crate::completions::{
         HelpAt, HelpFor, Kinds, SemanticSuggestion, Slot, SpanClamp,
-        custom_completions::map_value_completions,
+        custom_completions::{Spacing, map_value_completions},
     };
     use nu_protocol::Type;
     use nu_utils::time::Instant;
@@ -862,10 +862,15 @@ mod tests {
     /// The suggestions a completer that returned `rows` makes.
     fn rows(rows: Value) -> Vec<Suggestion> {
         let rows = rows.into_list().expect("a list").into_iter();
-        map_value_completions(rows, reedline::Span::new(0, 0), SpanClamp::within(""))
-            .into_iter()
-            .map(shown)
-            .collect()
+        map_value_completions(
+            rows,
+            reedline::Span::new(0, 0),
+            SpanClamp::within(""),
+            Spacing::Inferred,
+        )
+        .into_iter()
+        .map(shown)
+        .collect()
     }
 
     fn suggestion(value: &str, detail: Detail) -> Suggestion {

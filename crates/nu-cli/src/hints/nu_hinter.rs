@@ -412,10 +412,8 @@ fn inspect_candidate(engine_state: &EngineState, line: &str, cwd: &Path) -> Verd
                     || pos.into_iter().any(|a| is_custom(a.completion.as_ref()))
                     || sig.named.iter().any(|f| is_custom(f.completion.as_ref()));
                 let arguments = Span::new(call.head.end, call.span().end.max(call.head.end));
-                has_custom
-                    .then(|| arguments.start - offset..arguments.end - offset)
-                    .into_iter()
-                    .collect()
+                let on_line = arguments.within_text(offset).filter(|_| has_custom);
+                on_line.into_iter().collect()
             }
             _ => Vec::new(),
         },

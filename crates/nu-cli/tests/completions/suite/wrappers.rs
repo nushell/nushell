@@ -126,57 +126,34 @@ fn a_lone_dash_is_an_option_of_env() {
     shell.at("env -⌶").includes(&["-"]);
 }
 
-/// The completer of the user is asked about the line the wrapper runs, and about the wrapper
-/// itself where its own options are typed.
+/// The completer of the user is asked about the line the wrapper runs. It is not asked about the
+/// options of a wrapper, which are declared with it, nor behind any wrapper about a command the
+/// shell knows.
 #[rstest]
-#[case::the_program("sudo grep ch⌶", "grep ch", "ch")]
-#[case::after_options("sudo -Eu root grep ch⌶", "grep ch", "ch")]
-#[case::after_settings("env A=1 B=2 grep ch⌶", "grep ch", "ch")]
-#[case::after_wrappers("sudo env FOO=1 timeout 5 grep ch⌶", "grep ch", "ch")]
-#[case::after_exec("exec grep ch⌶", "grep ch", "ch")]
-#[case::a_new_word("sudo -u root grep checkout ⌶", "grep checkout ", "")]
-fn the_completer_is_asked_about_the_line_a_wrapper_runs(
+#[case::the_program("sudo grep ch⌶", "asked:[grep ch]", "ch")]
+#[case::after_options("sudo -Eu root grep ch⌶", "asked:[grep ch]", "ch")]
+#[case::after_settings("env A=1 B=2 grep ch⌶", "asked:[grep ch]", "ch")]
+#[case::after_wrappers("sudo env FOO=1 timeout 5 grep ch⌶", "asked:[grep ch]", "ch")]
+#[case::after_exec("exec grep ch⌶", "asked:[grep ch]", "ch")]
+#[case::a_new_word("sudo -u root grep checkout ⌶", "asked:[grep checkout ]", "")]
+#[case::an_option_of_a_wrapper("sudo --back⌶", "--background", "--back")]
+#[case::known_after_sudo("sudo mytool --ver⌶", "--verbose", "--ver")]
+#[case::known_after_doas("doas -u root mytool --ver⌶", "--verbose", "--ver")]
+#[case::known_after_env("env A=1 B=2 mytool --ver⌶", "--verbose", "--ver")]
+#[case::known_after_wrappers("timeout 5 sudo mytool --ver⌶", "--verbose", "--ver")]
+#[case::known_after_nice("nice -n 5 mytool --ver⌶", "--verbose", "--ver")]
+#[case::known_after_nohup("nohup mytool --ver⌶", "--verbose", "--ver")]
+#[case::known_after_xargs("xargs -n 1 mytool --ver⌶", "--verbose", "--ver")]
+fn what_the_completer_is_asked_behind_a_wrapper(
     #[case] line: &str,
-    #[case] asked_about: &str,
+    #[case] listed: &str,
     #[case] typed: &str,
 ) {
     shell()
         .with_completer("{|words| [$'asked:[($words | str join ' ')]']}")
         .at(line)
-        .lists(&[&format!("asked:[{asked_about}]")])
+        .lists(&[listed])
         .replaces(typed);
-}
-
-/// The options of a wrapper are its own, declared with it: the completer of the user is not
-/// asked about them.
-#[test]
-fn the_options_of_a_wrapper_are_its_own() {
-    shell()
-        .with_completer("{|words| [$'asked:[($words | str join ' ')]']}")
-        .at("sudo --back⌶")
-        .offers(&["--background"])
-        .replaces("--back");
-}
-
-/// A command the shell knows is completed by the shell behind any wrapper, and the completer
-/// of the user is not asked.
-#[rstest]
-fn a_known_command_is_not_handed_to_the_completer(
-    #[values(
-        "sudo",
-        "doas -u root",
-        "env A=1 B=2",
-        "timeout 5 sudo",
-        "nice -n 5",
-        "nohup",
-        "xargs -n 1"
-    )]
-    wrapper: &str,
-) {
-    shell()
-        .with_completer("{|words| [$'asked:[($words | str join ' ')]']}")
-        .at(&format!("{wrapper} mytool --ver"))
-        .lists(&["--verbose"]);
 }
 
 /// An `extern` hands its arguments to the command line of another with `argv-of`: the flags

@@ -242,7 +242,7 @@ fn the_shell_says_why_there_is_nothing(#[case] line: &str, #[case] said: Option<
     match (said, asked.message.as_deref()) {
         (None, message) => assert_eq!(message, None, "{asked:?}"),
         (Some(said), message) => {
-            asked.offers_nothing();
+            asked.offers(&[]);
             assert!(message.is_some_and(|m| m.contains(said)), "{message:?}");
         }
     }

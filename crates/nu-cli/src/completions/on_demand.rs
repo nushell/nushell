@@ -124,36 +124,19 @@ enum Binding {
 }
 
 impl Module {
-    /// The line that loads it.
-    fn loading(&self, binding: Binding) -> String {
+    /// A working set over `engine_state` with the line that loads the module parsed, and the
+    /// errors that gave.
+    fn parse<'a>(&self, engine_state: &'a EngineState, binding: Binding) -> StateWorkingSet<'a> {
         let path = self.path.display();
-        match binding {
+        let loading = match binding {
             Binding::Own => format!("use r#'{path}'# *"),
             Binding::UnderModule => format!("use r#'{path}'#"),
-        }
-    }
-
-    /// The delta of loading it over `engine_state`, or the working set with the errors that
-    /// loading it gave.
-    fn parse(&self, engine_state: &EngineState, binding: Binding) -> Result<StateDelta, ()> {
+        };
         let mut working_set = StateWorkingSet::new(engine_state);
-        parse_loading(&mut working_set, self, binding);
-        if working_set.parse_errors.is_empty() {
-            Ok(working_set.render())
-        } else {
-            Err(())
-        }
+        let name = Some("completion module");
+        parse(&mut working_set, name, loading.as_bytes(), false);
+        working_set
     }
-}
-
-fn parse_loading(working_set: &mut StateWorkingSet, module: &Module, binding: Binding) {
-    let loading = module.loading(binding);
-    parse(
-        working_set,
-        Some("completion module"),
-        loading.as_bytes(),
-        false,
-    );
 }
 
 /// What was loaded over one engine state: the delta of each module, parsed over the ones
@@ -441,14 +424,11 @@ impl OnDemand {
             let Some(mut prompt) = self.prompt_over(base) else {
                 break;
             };
-            match parsed {
-                Ok(delta) => {
-                    prompt.loaded.push((module, delta));
-                    landed = true;
-                }
-                Err(()) => {
-                    prompt.broken.insert(module);
-                }
+            if parsed.parse_errors.is_empty() {
+                prompt.loaded.push((module, parsed.render()));
+                landed = true;
+            } else {
+                prompt.broken.insert(module);
             }
         }
         landed
@@ -474,8 +454,7 @@ impl OnDemand {
         }
         let mut failed = lock(&self.failed);
         for (module, binding) in Prompt::default().wanted(&index, &failed, engine_state, line) {
-            let mut working_set = StateWorkingSet::new(engine_state);
-            parse_loading(&mut working_set, &module, binding);
+            let working_set = module.parse(engine_state, binding);
             if let Some(err) = working_set.parse_errors.first() {
                 report_parse_error(None, &working_set, err);
                 failed.insert(module);

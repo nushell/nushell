@@ -4,7 +4,7 @@
 
 use super::{
     Candidates, Context, Detail, HelpAt, HelpFor, Order, Origin, SemanticSuggestion, Slot, Source,
-    System, ask, ask_open,
+    System, ask, ask_as,
     cache::is_live,
     command_completions::is_executable_command,
     completer::CompletionEngine,
@@ -13,6 +13,7 @@ use super::{
     data, delegation, host,
     tables::{self, Refresh, Told},
     to_reedline_span,
+    trace::Role,
 };
 use nu_completion::{
     Answer, Asked, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files, Freshness,
@@ -58,18 +59,6 @@ fn read_atoms<T>(
     })
 }
 
-/// Syntax-only signature help for a declared extern call at `atoms[hole]` (never runs providers).
-pub(crate) fn describe_atoms(
-    ws: &StateWorkingSet,
-    atoms: &[Atom<'_>],
-    hole: usize,
-    typed_in_hole: usize,
-) -> Option<CallHelp> {
-    read_atoms(ws, atoms, |router| {
-        router.describe_at(atoms, hole, typed_in_hole)
-    })
-}
-
 /// The place of `atoms[hole]` in a declared extern call, and what the words before it give.
 pub(crate) fn site_of_atoms(
     ws: &StateWorkingSet,
@@ -111,23 +100,8 @@ pub(crate) fn extern_help_of(
     base: usize,
 ) -> Option<CallHelp> {
     let (atoms, hole, typed) = call_atoms(wants, ws, cursor, base, true)?;
-    describe_atoms(ws, &atoms, hole, typed).filter(|h| !h.readings.is_empty())
-}
-
-fn parse_call_atoms<'a>(
-    ws: &'a StateWorkingSet<'a>,
-    block: &'a nu_protocol::ast::Block,
-    line: &'a str,
-    base: usize,
-    cursor_pos: usize,
-) -> Option<(Vec<Atom<'a>>, usize, usize)> {
-    let site = cursor::analyze(
-        ws,
-        block,
-        Span::new(base, base + line.len()),
-        base + cursor_pos,
-    );
-    call_atoms(&site.wants, ws, base + cursor_pos, base, false)
+    read_atoms(ws, &atoms, |router| router.describe_at(&atoms, hole, typed))
+        .filter(|help| !help.readings.is_empty())
 }
 
 /// The declarations of the parse a line is read in, and the values its commands give: what a
@@ -647,7 +621,9 @@ pub(crate) fn answer_line(
     ws.skip_module_load = true;
     let base = ws.next_span_start();
     let block = nu_parser::parse(&mut ws, None, line.as_bytes(), false);
-    let (atoms, hole, typed_in_hole) = parse_call_atoms(&ws, &block, line, base, cursor_pos)?;
+    let (written, cursor) = (Span::new(base, base + line.len()), base + cursor_pos);
+    let site = cursor::analyze(&ws, &block, written, cursor);
+    let (atoms, hole, typed_in_hole) = call_atoms(&site.wants, &ws, cursor, base, false)?;
     let request = engine.request(&ws, &line[..cursor_pos], base);
     let context = request.context();
     let answer = || answer_atoms_in_world(&context, &World::Local, &atoms, hole, typed_in_hole);
@@ -905,7 +881,7 @@ pub(crate) fn suggestions_from_answer(
     for (provider, answer, origin, otherwise) in deferred_custom {
         if let Some(user) = UserCompletion::parameter(context.working_set, provider) {
             let user = user.answered(Value::clone(answer), origin);
-            let (mut found, open) = ask_open([Source::Custom(user)], context);
+            let (mut found, open) = ask_as(Role::Primary, [Source::Custom(user)], context);
             if found.iter().any(|item| item.delegated) {
                 return Some(found);
             }

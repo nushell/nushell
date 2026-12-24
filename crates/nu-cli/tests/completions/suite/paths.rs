@@ -194,7 +194,7 @@ fn a_path_is_completed_in_its_last_directory() {
 /// command spelled like it, and nothing at all where there is none.
 #[test]
 fn only_a_directory_is_offered_where_one_is_taken() {
-    Shell::new().at("cd cr⌶").offers_nothing();
+    Shell::new().at("cd cr⌶").offers(&[]);
     let shell = Shell::new().with_files(&["crates/", "cr.txt"]);
     shell.at("cd cr⌶").offers(&[&dir("crates")]);
 }

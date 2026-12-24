@@ -1,10 +1,7 @@
 mod input;
 mod output;
 
-#[cfg(test)]
-pub(crate) use output::map_value_completions;
-pub(crate) use output::report;
-pub(crate) use output::{Returned, SpanClamp, map_menu_completions};
+pub(crate) use output::{Returned, Spacing, SpanClamp, map_value_completions, report};
 
 use crate::completions::{
     Candidates, Context, Origin, SemanticSuggestion,
@@ -16,8 +13,8 @@ use crate::completions::{
 };
 pub use input::DeclaredInputs;
 pub(crate) use input::{
-    asked_input, command_tokens, command_words, completer_input, given_from, legacy_context,
-    legacy_pos,
+    asked_input, command_tokens, command_words, completer_input, given_from, input_record,
+    legacy_context, legacy_pos,
 };
 use nu_engine::compile;
 use nu_protocol::{

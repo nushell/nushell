@@ -126,7 +126,7 @@ fn a_host_that_cannot_be_reached_offers_nothing(
     #[values("ssh down fo⌶", "ssh down cat lo⌶")] line: &str, // spellchecker:disable-line
 ) {
     let (shell, _) = ssh();
-    shell.at(line).offers_nothing();
+    shell.at(line).offers(&[]);
 }
 
 /// A completer that hands back what a parameter is given names the parameter, and reads no

@@ -33,6 +33,7 @@ use nu_protocol::{
     eval_const::eval_constant,
     record,
 };
+use std::ops::Range;
 
 /// Token kind and span.
 struct Token {
@@ -122,23 +123,19 @@ fn context_tokens(context: &Context, level: &Level) -> Vec<Token> {
             continue;
         }
 
-        let is_on_line = token_span.start >= context.offset
-            && element_span.is_some_and(|element| {
-                token_span.start >= element.start && token_span.end <= element.end
-            });
+        let on_line = (token_span.within_text(context.offset))
+            .filter(|_| element_span.is_some_and(|element| element.contains_span(*token_span)));
 
         let is_first = tokens.is_empty();
         let is_flag_shape = matches!(shape, FlatShape::Flag);
 
-        if is_on_line {
-            let start = token_span.start.saturating_sub(context.offset);
+        if let Some(Range { start, end }) = on_line {
             if start >= cursor {
                 continue;
             }
-            let end = (token_span.end.saturating_sub(context.offset)).min(cursor);
             tokens.push(Token::on_line(
                 context.buffer,
-                (start, end),
+                (start, end.min(cursor)),
                 is_first,
                 is_flag_shape,
             ));
@@ -444,9 +441,26 @@ impl Place<'_> {
             }
         }
         place.insert("command", self.command);
-        place.insert("input", nu_parser::flow::input_record(self.piped, span));
+        place.insert("input", input_record(self.piped, span));
         Value::record(place, span)
     }
+}
+
+/// What a completer is told of what is `piped` into the command: its type, and the name and the
+/// type of each column it has.
+pub(crate) fn input_record(piped: Option<&Type>, span: Span) -> Value {
+    let piped = piped.unwrap_or(&Type::Nothing);
+    let said = |ty: &Type| Value::string(ty.to_string(), span);
+    let mut input = record! { "type" => said(piped) };
+    let columns = piped.own_columns().into_iter().map(|(name, ty)| {
+        let column = record! { "name" => Value::string(name, span), "type" => said(&ty) };
+        Value::record(column, span)
+    });
+    let columns: Vec<_> = columns.collect();
+    if !columns.is_empty() {
+        input.push("columns", Value::list(columns, span));
+    }
+    Value::record(input, span)
 }
 
 /// What a command that an `extern` reads its values from is told of the place it is `asked`, as

@@ -45,7 +45,7 @@ impl Layout {
         let mut refined = Vec::new();
         block.flat_map(working_set, &refine, &mut refined);
         refined.sort_unstable();
-        let snap = |at: usize| line.ceil_char_boundary(at.saturating_sub(offset).min(line.len()));
+        let snap = |at: usize| line.ceil_char_boundary(at.min(line.len()));
 
         let mut builder = Builder::new(line);
         for (raw, shape) in &flattened.shapes {
@@ -63,8 +63,8 @@ impl Layout {
                     (*raw, Paint::Key(key))
                 }
             };
-            if span.start >= offset {
-                builder.lay(snap(span.start)..snap(span.end), paint);
+            if let Some(on_line) = span.within_text(offset) {
+                builder.lay(snap(on_line.start)..snap(on_line.end), paint);
             }
         }
         builder.gap(line.len());

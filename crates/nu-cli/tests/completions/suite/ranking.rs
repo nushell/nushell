@@ -111,7 +111,7 @@ fn what_was_run_does_not_outrank_what_is_typed(
     #[values("cargo bench⌶", "cargo b⌶")] line: &str
 ) {
     let ran = Ran::lines(std::iter::repeat_n("cargo rebench", 5000));
-    after(&shell(), &ran, line).first("bench");
+    after(&shell(), &ran, line).ranks(&["bench"]);
 }
 
 /// The directories `cd` is offered are those that were worked in, the latest and most often
@@ -431,7 +431,7 @@ fn the_commands_of_a_command_are_offered_after_its_name() {
          extern 'tool checkout' []",
     );
     shell.at("co f⌶").offers(&["co fetch-all", "co fix"]);
-    shell.at("str rep⌶").first("str replace");
+    shell.at("str rep⌶").ranks(&["str replace"]);
     let kinds = shell.eval(
         "debug complete 'tool ch' | get shown | each {|offer| $'($offer.value):($offer.kind)' }
          | sort | str join ','",

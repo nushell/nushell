@@ -8,10 +8,9 @@ use super::{
     Context, DeclaredInputs,
     base::span_record,
     completer::{CompletionSite, SiteKind},
-    custom_completions::completer_input,
+    custom_completions::{completer_input, input_record},
     to_reedline_span,
 };
-use nu_parser::flow::input_record;
 use nu_protocol::{
     CommandWideCompleter, Completion, Record, ShellError, Span, Value,
     ast::{Expr, Slot},

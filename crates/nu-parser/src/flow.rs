@@ -1,4 +1,5 @@
-//! Static typing of pipeline data flow and speculative execution purity (`purity_ok`).
+//! Static typing of pipeline data flow, and whether reading a line would run something
+//! ([`runs_something`]).
 //!
 //! Output types derive from [`Signature`] facts (`columns`, `follows`, `hands_rows`,
 //! `input_output_types`), custom command bodies up to [`BODIES`] deep, and branch agreement across
@@ -12,8 +13,7 @@ use nu_protocol::{
         PipelineElement, PipelineRedirection, RecordItem, Traverse,
     },
     casing::Casing,
-    engine::{Command, CommandType, StateWorkingSet},
-    record,
+    engine::{CommandType, StateWorkingSet},
 };
 use std::{cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
 
@@ -63,23 +63,6 @@ pub fn sampled_type(value: &Value) -> Type {
         },
         value => value.get_type(),
     }
-}
-
-/// Build the `place.input` metadata record (`{type, columns?}`) passed to custom completers.
-pub fn input_record(piped: Option<&Type>, span: Span) -> Value {
-    let ty = piped.unwrap_or(&Type::Nothing);
-    let mut input = record! { "type" => Value::string(ty.to_string(), span) };
-    let cols = ty.own_columns();
-    if !cols.is_empty() {
-        let rows = cols.iter().map(|(n, t)| {
-            Value::record(
-                record! { "name" => Value::string(n, span), "type" => Value::string(t.to_string(), span) },
-                span,
-            )
-        });
-        input.insert("columns", Value::list(rows.collect(), span));
-    }
-    Value::record(input, span)
 }
 
 /// Whether `ty` carries no actionable structural or scalar type information.
@@ -798,16 +781,4 @@ fn find_issue<T: Traverse>(
     node.find_map(ws, &|e| {
         f(e).map_or(ControlFlow::Continue(()), |r| ControlFlow::Break(Some(r)))
     })
-}
-
-/// Whether `command` (or an aliased target command) carries a boolean `@marker` attribute.
-pub fn has_marker(command: &dyn Command, marker: &str) -> bool {
-    command
-        .attributes()
-        .iter()
-        .any(|(name, val)| name == marker && val.as_bool().unwrap_or(false))
-        || command
-            .as_alias()
-            .and_then(|alias| alias.command.as_deref())
-            .is_some_and(|wrapped| has_marker(wrapped, marker))
 }

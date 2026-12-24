@@ -1,5 +1,5 @@
 use crate::completions::{
-    Candidates, Context, SemanticSuggestion, Source, to_reedline_span, usage::Used,
+    Candidates, Context, SemanticSuggestion, Source, SpanClamp, to_reedline_span, usage::Used,
 };
 use nu_parser::parse_module_file_or_dir;
 use nu_protocol::{
@@ -69,29 +69,22 @@ impl<'a> ArgValueCompletion<'a> {
                     used: Some(Used::Argument),
                     ..Candidates::default()
                 };
+                let clamp = SpanClamp::within(context.buffer);
                 for suggestion_item in items {
-                    // The span is untrusted user/plugin input: clamp it to the buffer and
-                    // floor it to a character boundary, or fall back to the argument's span.
-                    let result_span = suggestion_item
-                        .span
-                        .filter(|span| span.start >= context.offset && span.end >= span.start)
-                        .map(|span| {
-                            let len = context.buffer.len();
-                            let start = context
-                                .buffer
-                                .floor_char_boundary((span.start - context.offset).min(len));
-                            let end = context
-                                .buffer
-                                .floor_char_boundary((span.end - context.offset).min(len));
-                            nu_protocol::Span::new(
-                                context.offset + start,
-                                context.offset + end.max(start),
-                            )
-                        })
-                        .unwrap_or(context.span);
+                    // The span is what a user or a plugin says: it is clamped to the buffer, and
+                    // one that is not on the line, or ends before it starts, is the argument's.
+                    let said = (suggestion_item.span)
+                        .and_then(|span| span.within_text(context.offset))
+                        .filter(|said| said.start <= said.end);
+                    let replaced = match said {
+                        Some(said) => {
+                            reedline::Span::new(clamp.apply(said.start), clamp.apply(said.end))
+                        }
+                        None => to_reedline_span(context.span, context.offset),
+                    };
                     candidates.push(SemanticSuggestion::from_dynamic_suggestion(
                         suggestion_item,
-                        to_reedline_span(result_span, context.offset),
+                        replaced,
                         None,
                     ));
                 }

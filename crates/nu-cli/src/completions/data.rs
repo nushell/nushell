@@ -177,9 +177,10 @@ pub(crate) fn bounded(data: PipelineData) -> Result<Given, ShellError> {
 /// What `data` gives within the bounds, what they leave out of the rows it offers, and how many
 /// cells of the budget it holds: [`ROWS`] rows of a stream, which is not read to its end (it may
 /// have none), and then [`CELLS`], [`ROWS`], [`COLUMNS`] and [`TEXT`] of the value. The rows it
-/// offers are bounded first, as rows: those of a list, or the `completions` of an answer written
-/// as a completer gives it, which keeps them whatever else of it is left out. A row of a stream
-/// that is an error is the error of all of it.
+/// offers are bounded as rows: those of a list, or the `completions` of an answer written as a
+/// completer gives it. What such an answer says beside them, its `options` among it, has a tenth
+/// of the cells to itself, so that neither leaves out the other. A row of a stream that is an
+/// error is the error of all of it.
 fn within_bounds(data: PipelineData) -> Result<(Value, LeftOut, usize), ShellError> {
     let span = Span::unknown();
     let (value, unread) = match data {
@@ -204,8 +205,10 @@ fn within_bounds(data: PipelineData) -> Result<(Value, LeftOut, usize), ShellErr
         } if completions_of(&val).is_some() => {
             let mut answer = val.into_owned();
             let rows = answer.remove("completions").unwrap_or_default();
+            let mut beside = CELLS / 10;
+            let mut answer = clip_fields(answer, &mut beside);
+            budget -= CELLS / 10 - beside;
             let (rows, more) = rows_within(rows, &mut budget);
-            let mut answer = clip_fields(answer, &mut budget);
             answer.push("completions", rows);
             (Value::record(answer, internal_span), more)
         }
@@ -614,6 +617,18 @@ mod tests {
         let given = bounded(PipelineData::value(Value::test_record(fields), None)).expect("rows");
         assert!(rows(offered(&given.value)).is_empty());
         assert_eq!(given.left_out, LeftOut::Nothing);
+
+        // Neither the rows of an answer nor what it says beside them leaves out the other.
+        let wide = Value::test_list(vec![many; CELLS / ROWS + 1]);
+        let answer = record! { "completions" => wide.clone(), "options" => wide };
+        let given = bounded(PipelineData::value(Value::test_record(answer), None)).expect("rows");
+        let answer = given.value.as_record().expect("an answer");
+        for field in ["completions", "options"] {
+            assert!(
+                answer.get(field).is_some_and(|kept| rows_of(kept) > 0),
+                "{field}"
+            );
+        }
 
         let table = (0..100)
             .map(|_| Value::list((0..100).map(|i| Value::int(i, span)).collect(), span))

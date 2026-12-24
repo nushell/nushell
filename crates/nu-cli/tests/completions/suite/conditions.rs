@@ -37,7 +37,7 @@ fn each_word_of_a_condition_is_offered_in_its_turn(#[case] rest: &str, #[case] w
 #[case::how_long_before_now("modified > (date now) - ⌶", "1hr")]
 #[case::an_age("modified older-than ⌶", "1hr")]
 fn a_value_is_offered_with_its_unit(#[case] rest: &str, #[case] best: &str) {
-    condition(rest).first(best);
+    condition(rest).ranks(&[best]);
 }
 
 /// The operators offered after a column are those its type takes.
@@ -53,6 +53,6 @@ fn a_column_is_followed_by_the_operators_of_its_type(#[case] rest: &str, #[case]
 #[test]
 fn an_operator_is_completed_from_what_is_typed_of_it() {
     let asked = condition("name =⌶");
-    asked.first("==");
+    asked.ranks(&["=="]);
     assert!(asked.offers.len() > 1, "{:?}", asked.values());
 }

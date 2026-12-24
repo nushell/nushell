@@ -17,7 +17,8 @@ fn shell() -> Shell {
         .with_source(
             "def branches [] { [main feature] }
              def tool [--force, target: string@branches] {}
-             def free [target: string] {}",
+             def free [target: string] {}
+             alias latest = do { tool feature }",
         )
 }
 
@@ -52,6 +53,7 @@ fn ran_in(dir: &str, lines: impl IntoIterator<Item = impl AsRef<str>>) -> Ran {
 #[case::no_longer_given(&["tool gone"], "tool ", "")]
 #[case::after_a_flag(&["tool --force feature", "tool --force gone"], "tool ", "--force feature")]
 #[case::of_anything(&["free anything"], "free ", "anything")]
+#[case::that_an_alias_brings(&["latest"], "lat", "est")]
 fn an_argument_is_hinted_while_its_completer_gives_it(
     #[case] ran: &[&str],
     #[case] line: &str,
