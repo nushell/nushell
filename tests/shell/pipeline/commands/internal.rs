@@ -1067,6 +1067,16 @@ fn error_with_backtrace() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::custom_command("def f [] { fail 5; 1 }; try { f } catch {|e| $e.exit_code }")]
+#[case::nested("def f [] { fail 5; 1 }; def g [] { f; 1 }; try { g } catch {|e| $e.exit_code }")]
+#[case::each("try { [0] | each { fail 5; 1 } } catch {|e| $e.exit_code }")]
+#[nu_test_support::test]
+#[deps(TESTBIN_FAIL)]
+fn external_exit_code_with_backtrace(#[case] code: &str) -> Result {
+    test().env("NU_BACKTRACE", 1).run(code).expect_value_eq(5)
+}
+
 #[test]
 fn liststream_error_with_backtrace_custom() -> Result {
     let code = "
