@@ -9,6 +9,7 @@ use crate::completions::{
     to_reedline_span,
     usage::Used,
 };
+use nu_completion::script::{Dialect, Quoting};
 use nu_engine::env_to_string;
 use nu_path::dots::expand_ndots;
 use nu_path::{expand_to_real_path, home_dir};
@@ -325,7 +326,7 @@ fn remote_word(path: &str, inside: Option<Quote>) -> Option<String> {
         return Some(quote(&remote, Spelling::default()).into_owned());
     };
 
-    let escaped = posix_escape(path)?;
+    let escaped = Dialect::Shell.encode(path, Quoting::Bare)?;
     match quote_kind {
         // Verbatim strings that cannot hold their own delimiter.
         Quote::Single if escaped.contains('\'') => None,
@@ -637,26 +638,9 @@ fn unescape_remote(typed: &str, inside: Quote) -> String {
     }
 }
 
-/// `text` as one word for a POSIX shell without quotes: every character it treats specially
-/// escaped by a backslash. `None` for a newline, which a backslash does not escape.
-fn posix_escape(text: &str) -> Option<String> {
-    let safe = |c: char| c.is_alphanumeric() || "_./~@%+=:,-".contains(c);
-    let mut escaped = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c == '\n' {
-            return None;
-        }
-        if !safe(c) {
-            escaped.push('\\');
-        }
-        escaped.push(c);
-    }
-    Some(escaped)
-}
-
 #[cfg(test)]
 mod remote_quote_tests {
-    use super::{Quote, posix_escape, posix_quote, remote_word, unescape_remote};
+    use super::{Quote, posix_quote, remote_word, unescape_remote};
 
     #[test]
     fn remote_words_are_quoted_for_the_shell_that_reads_them() {
@@ -673,8 +657,6 @@ mod remote_quote_tests {
 
     #[test]
     fn a_word_inside_a_string_is_valid_for_the_string_and_the_shell() {
-        assert_eq!(posix_escape("my notes").as_deref(), Some("my\\ notes"));
-        assert_eq!(posix_escape("a\nb"), None);
         // What was inserted reads back as the name.
         assert_eq!(unescape_remote("my\\ no", Quote::Single), "my no");
         assert_eq!(unescape_remote("my\\\\ no", Quote::Double), "my no");

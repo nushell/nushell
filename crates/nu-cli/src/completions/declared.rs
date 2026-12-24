@@ -34,6 +34,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, HashSet},
+    ops::Range,
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
@@ -679,6 +680,14 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
+/// The part of the line in which what `offer` completes is typed. The offer replaces more than
+/// that where the quotes around it cannot hold it.
+fn typed_range(sec: &Section, offer: &Offer) -> Range<usize> {
+    (sec.replace.clone())
+        .filter(|typed| offer.replace.start < typed.start)
+        .unwrap_or_else(|| offer.replace.clone())
+}
+
 fn offer_suggestion(
     sec: &Section,
     offer: &Offer,
@@ -695,7 +704,8 @@ fn offer_suggestion(
         };
         (offer.value.clone(), None, span, offer.value.clone())
     } else {
-        let match_text = if offer_span == token_span && offer.value != offer.insert {
+        let whole = offer_span == token_span && typed_range(sec, offer) == offer.replace;
+        let match_text = if whole && offer.value != offer.insert {
             offer.insert.clone()
         } else {
             offer.value.clone()
@@ -813,7 +823,12 @@ pub(crate) fn suggestions_from_answer(
                     if keep_raw {
                         pre_filtered.push(item);
                     } else {
-                        let group = grouped_ranked.entry((span.start, span.end)).or_default();
+                        let typed = if offer.raw_custom {
+                            span.start..span.end
+                        } else {
+                            typed_range(sec, offer)
+                        };
+                        let group = grouped_ranked.entry((typed.start, typed.end)).or_default();
                         group.0 |= sec.ordered;
                         group.1.push((match_text, item));
                     }
@@ -905,6 +920,22 @@ pub(crate) fn suggestions_from_answer(
 /// The files that `files` names of a call, for the part of the line it says they replace and
 /// in the directory it says the call runs in.
 fn files_of(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
+    let listed = list_files(files, context);
+    let Some((script, part)) = &files.script else {
+        return listed;
+    };
+    (listed.into_iter())
+        .filter_map(|mut item| {
+            let path = item.suggestion.display_value().to_owned();
+            let (replace, value) = script.edit(part, &path)?;
+            item.suggestion.span = reedline::Span::new(replace.start, replace.end);
+            item.suggestion.value = value;
+            Some(item.shown_as(path))
+        })
+        .collect()
+}
+
+fn list_files(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
     let start = context.offset + files.replace.start;
     let target_span = Span::new(start, (context.offset + files.replace.end).max(start));
     let target = if target_span != context.span {

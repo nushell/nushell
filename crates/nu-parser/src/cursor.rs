@@ -2207,6 +2207,7 @@ pub(crate) fn call_words<'a>(
             span: place(call.head),
             inner: None,
             quoting: Quoting::Bare,
+            script: None,
         });
     }
     let mut last_flag_span: Option<Span> = None;
@@ -2228,6 +2229,7 @@ pub(crate) fn call_words<'a>(
                         span: on_line.clone().unwrap_or_default(),
                         inner: on_line.filter(|_| text.is_some()),
                         quoting: Quoting::Bare,
+                        script: None,
                     });
                 }
                 if let Some(v) = val
@@ -2276,6 +2278,7 @@ fn decode_quoted_token<'a>(
             b'`' => Quoting::Bare,
             _ => Quoting::Single,
         },
+        script: None,
     })
 }
 fn expr_to_atom<'a>(
@@ -2308,6 +2311,7 @@ fn expr_to_atom<'a>(
             span,
             inner: None,
             quoting: Quoting::Bare,
+            script: None,
         };
     };
     let decoded = match &expr.expr {
@@ -2329,6 +2333,7 @@ fn expr_to_atom<'a>(
         inner: on_line,
         span,
         quoting: Quoting::Bare,
+        script: None,
     }
 }
 fn locate_hole_in<'a>(

@@ -20,7 +20,9 @@ use crate::{
     call_view::{FormPart, list_words, shape_and_completion},
     earley::Reader,
     scan::{Event, Kind},
-    script::{Quoting, ScriptWord, decoded_offset_in_script_word, split_simple_command},
+    script::{
+        Dialect, InScript, Quoting, Word, decoded_offset_in_script_word, split_simple_command,
+    },
     table::Table,
     values::BoundVal,
 };
@@ -363,6 +365,8 @@ pub struct Atom<'a> {
     pub span: Range<usize>,
     pub inner: Option<Range<usize>>,
     pub quoting: Quoting,
+    /// The word of a script that this is of, and the byte of what that says at which this is.
+    pub script: Option<(&'a InScript, usize)>,
 }
 
 impl<'a> Atom<'a> {
@@ -373,7 +377,51 @@ impl<'a> Atom<'a> {
             inner: Some(span.clone()),
             span,
             quoting: Quoting::Bare,
+            script: None,
         }
+    }
+
+    /// The edit of the line after which this says `value` in place of `part`.
+    pub(crate) fn edit(&self, part: &Range<usize>, value: &str) -> Option<(Range<usize>, String)> {
+        match self.script_part(part) {
+            Some((script, part)) => script.edit(&part, value),
+            None => self.word()?.edit(Dialect::Nushell, part, value),
+        }
+    }
+
+    /// The word of a script that this is of, with where `part` of this is in it.
+    pub(crate) fn script_part(&self, part: &Range<usize>) -> Option<(&'a InScript, Range<usize>)> {
+        self.script
+            .map(|(script, from)| (script, from + part.start..from + part.end))
+    }
+
+    /// `word`, of the script that this says.
+    fn in_script(&self, word: Word<'static>) -> Option<InScript> {
+        let Some((script, from)) = self.script else {
+            let line = self.word()?;
+            return Some(InScript::new(
+                word,
+                Word {
+                    said: line.said.into_owned().into(),
+                    ..line
+                },
+            ));
+        };
+        let shift = |r: Range<usize>| from + r.start..from + r.end;
+        Some(script.within(Word {
+            written: shift(word.written),
+            inner: word.inner.map(shift),
+            ..word
+        }))
+    }
+
+    fn word(&self) -> Option<Word<'a>> {
+        Some(Word {
+            said: self.text?.into(),
+            written: self.span.clone(),
+            quoting: self.quoting,
+            inner: self.inner.clone(),
+        })
     }
 }
 
@@ -539,6 +587,8 @@ pub struct Files {
     pub replace: Range<usize>,
     /// The directory the call names to run in, which the files are those of.
     pub cwd: Option<String>,
+    /// The part of a word of a script that they are named in, where they are named in one.
+    pub script: Option<(InScript, Range<usize>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -982,8 +1032,8 @@ impl Answering<'_> {
                 );
                 swords.insert(
                     pos,
-                    ScriptWord {
-                        said: String::new(),
+                    Word {
+                        said: "".into(),
                         written: empty.clone(),
                         quoting: Quoting::Bare,
                         inner: Some(empty),
@@ -991,20 +1041,36 @@ impl Answering<'_> {
                 );
                 pos
             });
+        let holding = |r: &Range<usize>| {
+            segs.iter()
+                .find(|(s, _)| s.start <= r.start && r.end <= s.end)
+        };
         let lift = |r: Range<usize>| {
-            let (seg, idx) = segs
-                .iter()
-                .find(|(s, _)| s.start <= r.start && r.end <= s.end)?;
+            let (seg, idx) = holding(&r)?;
             Some(sub_range(
                 &atoms[*idx],
                 (r.start - seg.start)..(r.end - seg.start),
             ))
         };
+        let word = &swords[shole];
+        let Some((seg, idx)) = holding(&word.written) else {
+            return sections.push(Section::opaque(key, Part::Positional, "word-of-many"));
+        };
+        let within = |r: &Range<usize>| r.start - seg.start..r.end - seg.start;
+        let Some(script) = atoms[*idx].in_script(Word {
+            written: within(&word.written),
+            inner: word.inner.as_ref().map(within),
+            ..word.clone()
+        }) else {
+            return;
+        };
         let inner_atoms: Vec<Atom<'_>> = swords
             .iter()
-            .map(|w| Atom {
-                text: Some(w.said.as_str()),
+            .enumerate()
+            .map(|(at, w)| Atom {
+                text: Some(&w.said),
                 spread: false,
+                script: (at == shole).then_some((&script, 0)),
                 quoting: w.quoting,
                 span: lift(w.written.clone()).unwrap_or(atoms[hole].span.clone()),
                 inner: w.inner.clone().and_then(lift),
@@ -1132,7 +1198,7 @@ pub(crate) fn split_subword_argv<'a>(
     } = range_within(full, &range);
     let word = &full[r_start..r_end];
     let cursor = cursor_at.map(|at| word.floor_char_boundary(at.clamp(r_start, r_end) - r_start));
-    let mk_atom = |text: &'a str, span: Range<usize>, inner: Option<Range<usize>>| {
+    let mk_atom = |text: &'a str, at: usize, span: Range<usize>, inner: Option<Range<usize>>| {
         if preserve_quoting {
             Atom {
                 text: Some(text),
@@ -1140,6 +1206,7 @@ pub(crate) fn split_subword_argv<'a>(
                 span,
                 inner,
                 quoting: atom.quoting,
+                script: atom.script.map(|(script, from)| (script, from + at)),
             }
         } else {
             Atom::bare(text, span)
@@ -1152,7 +1219,7 @@ pub(crate) fn split_subword_argv<'a>(
     };
     let mut atoms: Vec<Atom<'a>> = command
         .split_whitespace()
-        .map(|w| mk_atom(w, head_span.clone(), None))
+        .map(|w| mk_atom(w, 0, head_span.clone(), None))
         .collect();
     if atoms.is_empty() {
         return None;
@@ -1169,7 +1236,12 @@ pub(crate) fn split_subword_argv<'a>(
             hole_info = Some((atoms.len(), cur - start));
         }
         let span = sub_range(atom, piece_range);
-        atoms.push(mk_atom(piece, span.clone(), aligned.then_some(span)));
+        atoms.push(mk_atom(
+            piece,
+            r_start + start,
+            span.clone(),
+            aligned.then_some(span),
+        ));
         if piece_end < word.len() {
             let sep_range = r_start + piece_end..r_start + piece_end + split.len();
             separators.push(sub_range(atom, sep_range));

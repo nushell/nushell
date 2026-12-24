@@ -941,6 +941,8 @@ impl Answering<'_> {
             dirs,
             replace: replace.clone(),
             cwd: cx.cwd().map(str::to_owned),
+            script: (cx.atoms[cx.hole].script_part(&q.range))
+                .map(|(script, part)| (script.clone(), part)),
         };
         let path_verdict = |dirs: bool| match self.world {
             World::Local => Verdict::Deferred(Deferred::Paths(files(dirs))),
@@ -973,7 +975,8 @@ impl Answering<'_> {
                         _ => None,
                     };
                 }
-                if !is_hole {
+                // What a script is given is written for its shell, whatever says it.
+                if !is_hole && cx.atoms[cx.hole].script.is_none() {
                     section.offers.iter_mut().for_each(|o| o.raw_custom = true);
                 }
             }
@@ -1270,10 +1273,14 @@ impl Answering<'_> {
             relation: name.clone(),
             status: provided.freshness.to_string(),
         });
-        // Where no column of it is read, an answer that says how it is offered is offered so.
+        // Where no column of it is read, an answer that says how it is offered is offered so. In
+        // a script it is a table like any other, as what it lists is written for the shell.
+        let in_script = cx.atoms[cx.hole].script.is_some();
         if column.is_none()
-            && let Some(answer) = provided.envelope
+            && let Some(answer) =
+                (provided.envelope.as_ref()).filter(|answer| !in_script || answer.is_nothing())
         {
+            let answer = Arc::clone(answer);
             section.verdict = Verdict::Deferred(Deferred::Custom {
                 provider: decl_id,
                 answer,
