@@ -232,9 +232,7 @@ impl Command for UCp {
             )));
         }
         let target = paths.pop().expect("Should not be reached?");
-        let target_path = PathBuf::from(&nu_utils::strip_ansi_string_unlikely(
-            target.item.to_string(),
-        ));
+        let target_path = PathBuf::from(target.item.as_ref());
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
         let target_path = nu_path::expand_path_with(target_path, &cwd, target.item.is_expand());
         // A trailing separator means "copy into this directory". Reject that before
@@ -271,8 +269,7 @@ impl Command for UCp {
             };
             Some(glob_options)
         };
-        for mut p in paths {
-            p.item = p.item.strip_ansi_string_unlikely();
+        for p in paths {
             let exp_files: Vec<Result<PathBuf, ShellError>> = nu_engine::glob_from(
                 &p,
                 &cwd,
