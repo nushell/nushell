@@ -157,6 +157,7 @@ mod source {
 
         pub fn read_at(&mut self, position: u64, buf: &mut [u8]) -> io::Result<usize> {
             if self.size()? <= position {
+                // An empty file is still open here.
                 self.reader = None;
                 return Ok(0);
             }
@@ -168,7 +169,8 @@ mod source {
             };
             reader.seek(SeekFrom::Start(position))?;
             let read = reader.read(buf)?;
-            if read == 0 {
+            // Close it right after the last byte, since it can take long until the next call.
+            if read == 0 || self.size()? <= position + read as u64 {
                 self.reader = None;
             }
             Ok(read)
