@@ -2025,7 +2025,22 @@ fn eval_call_frame<D: DebugContext>(
         // check types after acquiring block to avoid unnecessarily cloning Signature
         input = input.prepare_range_input(&block.signature, engine_state);
         check_input_types(&input, &block.signature, head)?;
-        let input_type = input.get_type();
+
+        // The output type the call may return, picked by the input before the body takes it.
+        let expected_output = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS
+            .get()
+            .then(|| {
+                let io_types = &block.signature.input_output_types;
+                let outputs = |matching: bool| {
+                    io_types
+                        .iter()
+                        .filter(|(in_ty, _)| !matching || input.is_assignable_to(in_ty))
+                        .map(|(_, out_ty)| out_ty.clone())
+                        .reduce(Type::union)
+                };
+                outputs(true).or_else(|| outputs(false))
+            })
+            .flatten();
 
         // Expand record spreads into named flags; drop null named values.
         let args_len =
@@ -2070,13 +2085,7 @@ fn eval_call_frame<D: DebugContext>(
 
         // A body whose type was erased, or a `return` that skipped the tail expression, can hand
         // back a value the declared output type rejects even though parsing accepted the body.
-        if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
-            result.and_then(|execution| {
-                check_output_types(execution, &block.signature, &input_type, head)
-            })
-        } else {
-            result
-        }
+        result.and_then(|execution| check_output_types(execution, expected_output.as_ref(), head))
     } else {
         let signature = engine_state.get_signature_cached(decl_id);
 
@@ -2392,70 +2401,40 @@ fn check_type(val: &Value, ty: &Type) -> Result<(), ShellError> {
     }
 }
 
-/// Type check what a custom command returns against the output types its signature declares,
-/// the way [`check_input_types`] checks the pipeline input it is given. This catches mismatches
-/// the parser cannot see, e.g. when the body's type was erased behind `any` or a `return`
-/// skipped the type-checked tail expression.
+/// Type check what a custom command returns against the output type chosen for its input. This
+/// catches mismatches the parser cannot see, e.g. when the body's type was erased behind `any` or a
+/// `return` skipped the type-checked tail expression.
 fn check_output_types(
     execution: PipelineExecutionData,
-    signature: &Signature,
-    input_type: &Type,
+    expected: Option<&Type>,
     head: Span,
 ) -> Result<PipelineExecutionData, ShellError> {
-    let io_types = &signature.input_output_types;
-    if io_types.is_empty() {
-        return Ok(execution);
-    }
-
-    // Output types of the declarations whose input type accepts the actual input. A command
-    // whose declarations only take `nothing` accepts any input (see `check_input_types`), so
-    // when none of them matches, any declared output type is accepted.
-    let expected = io_types
-        .iter()
-        .filter(|(in_ty, _)| input_type.is_assignable_to(in_ty))
-        .map(|(_, out_ty)| out_ty.clone())
-        .reduce(Type::union)
-        .or_else(|| {
-            io_types
-                .iter()
-                .map(|(_, out_ty)| out_ty.clone())
-                .reduce(Type::union)
-        });
     let Some(expected) = expected else {
         return Ok(execution);
     };
 
-    if execution.body.is_assignable_to(&expected) {
+    // A custom value may stand in for a list, table or record, as in `check_input_types`.
+    let stands_in = |ty: &Type| matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_));
+    let custom_ok = matches!(
+        &execution.body,
+        PipelineData::Value(Value::Custom { .. }, ..)
+    ) && match expected {
+        Type::OneOf(oneof) => oneof.iter().any(stands_in),
+        ty => stands_in(ty),
+    };
+    if custom_ok || execution.body.is_assignable_to(expected) {
         return Ok(execution);
     }
 
     // Report the mismatch the same way `check_assignment_type` does for `let` assignments.
-    let value = match &execution.body {
-        PipelineData::Value(value, ..) => Some(value),
-        _ => None,
-    };
-    if let Some(Value::Error { error, .. }) = value {
-        return Err(*error.clone());
+    match execution.body {
+        PipelineData::Value(val, metadata) => check_assignment_type(val, expected, head)
+            .map(|val| PipelineData::Value(val, metadata).into()),
+        body => Err(ShellError::TypeMismatch {
+            err_message: format!("expected {expected}, got {}", body.get_type()),
+            span: head,
+        }),
     }
-
-    let actual = execution.body.get_type().to_string();
-    let mut err = LabeledError::new("Type mismatch.");
-    err = err.with_code("nu::shell::type_mismatch");
-
-    // Some values, like `$env.CMD_DURATION_MS`, are generated internally and don't have
-    // spans that are relevant to users.
-    if let Some(span) = value
-        .map(Value::span)
-        .filter(|span| !(*span == Span::unknown() || *span == Span::test_data()))
-    {
-        err = err.with_label(format!("the value is a {actual}"), span);
-    }
-    err = err.with_label(format!("expected {expected}, got {actual}"), head);
-    if let Some(help) = value.and_then(|val| val.explain_type_mismatch(&expected)) {
-        err = err.with_help(help);
-    }
-
-    Err(ShellError::LabeledError(err.into()))
 }
 
 /// Type check and convert value for assignment.
