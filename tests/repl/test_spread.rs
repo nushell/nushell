@@ -81,7 +81,10 @@ fn spread_in_record() -> Result {
         .expect_value_eq(test_record! {})?;
     test()
         .run("{foo: bar ...{a: {x: 1}} b: 3}")
-        .expect_value_eq(test_value!({ foo: "bar", a: { x: 1 }, b: 3 }))
+        .expect_value_eq(test_value!({ foo: "bar", a: { x: 1 }, b: 3 }))?;
+    test()
+        .run("let a = 1..33 | each {|i| [$'a($i)' $i] } | into record; {...$a, ...{b: 0}} | columns | [$in.0 ($in | last) ($in | length)]")
+        .expect_value_eq(test_value!(["a1", "b", 34]))
 }
 
 /// `second` and `first` are the source text the "field redefined here" and "field first defined
@@ -122,6 +125,18 @@ fn spread_in_record() -> Result {
 )]
 #[case::dynamic_key("let k = 'a'; {$k: 1, $k: 2}", "$k: 2", "$k: 1", false)]
 #[case::table_header("let k = 'a'; [[$k $k]; [1 2]]", "2", "1", false)]
+#[case::large_spread_after_spread(
+    "let a = 1..33 | each {|i| [$'a($i)' $i] } | into record; {...$a, ...{a5: 1}}",
+    "...{a5: 1}",
+    "...$a",
+    true
+)]
+#[case::repeated_key_in_large_spread(
+    "let a = 1..33 | each {|i| [$'a($i)' $i] } | into record; let d = '1 2' | parse '{x} {x}' | first; {...$a, ...$d}",
+    "...$d",
+    "parse",
+    true
+)]
 fn duplicate_cols(
     #[case] code: &str,
     #[case] second: &str,

@@ -1067,6 +1067,16 @@ fn error_with_backtrace() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::custom_command("def f [] { fail 5; 1 }; try { f } catch {|e| $e.exit_code }")]
+#[case::nested("def f [] { fail 5; 1 }; def g [] { f; 1 }; try { g } catch {|e| $e.exit_code }")]
+#[case::each("try { [0] | each { fail 5; 1 } } catch {|e| $e.exit_code }")]
+#[nu_test_support::test]
+#[deps(TESTBIN_FAIL)]
+fn external_exit_code_with_backtrace(#[case] code: &str) -> Result {
+    test().env("NU_BACKTRACE", 1).run(code).expect_value_eq(5)
+}
+
 #[test]
 fn liststream_error_with_backtrace_custom() -> Result {
     let code = "
@@ -1147,5 +1157,31 @@ fn liststream_error_with_backtrace_single_stream() -> Result {
     let err = err.into_inner()?;
     assert_matches!(err, ShellError::ChainedError(..));
     assert_eq!(err.into_inner()?.into_labeled()?.msg, "a custom err");
+    Ok(())
+}
+
+#[test]
+fn exit_is_not_wrapped_with_backtrace() -> Result {
+    for code in [
+        "exit 3",
+        "do { exit 3 }",
+        "[0] | each { exit 3 }",
+        "def f [] { exit 3 }; try { f } catch { 'caught' }",
+        "try { do { exit 3 } } catch { 'caught' }",
+        "try { exit 3 } finally { }",
+    ] {
+        let err = test()
+            .env("NU_BACKTRACE", 1)
+            .run(code)
+            .expect_shell_error()?;
+        assert_matches!(
+            err,
+            ShellError::Exit {
+                code: 3,
+                abort: false
+            },
+            "{code}"
+        );
+    }
     Ok(())
 }
