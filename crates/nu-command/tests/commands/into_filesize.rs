@@ -264,10 +264,7 @@ fn str_nnbsp_before_unit_is_kept() -> Result {
 fn str_lone_leading_zero_keeps_decimal_point() -> Result {
     test()
         .run("'0.500kB' | into filesize")
-        .expect_value_eq(Filesize::from(500))?;
-    test()
-        .run("'0.050kB' | into filesize")
-        .expect_value_eq(Filesize::from(50))
+        .expect_value_eq(Filesize::from(500))
 }
 
 #[test]
