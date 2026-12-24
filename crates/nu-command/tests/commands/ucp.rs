@@ -573,11 +573,14 @@ fn copy_identical_file(#[ignore] playground: Playground, #[case] progress_flag: 
 #[ignore = "File name in progress bar not on uutils impl"]
 #[nu_test_support::test]
 #[deps(NU)]
-fn copy_ignores_ansi(#[ignore] playground: Playground, #[case] progress_flag: &str) -> Result {
+fn copy_takes_names_from_find(
+    #[ignore] playground: Playground,
+    #[case] progress_flag: &str,
+) -> Result {
     playground.empty_file("test.txt")?;
 
     let code = format!(
-        "ls | find test | get name | cp {progress_flag} $in.0 success.txt; ls | find success | get name | ansi strip | get 0"
+        "ls | find test | get name | cp {progress_flag} $in.0 success.txt; ls | find success | get name | get 0"
     );
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);

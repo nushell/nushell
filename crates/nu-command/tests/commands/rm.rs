@@ -330,7 +330,7 @@ fn removes_files_with_case_sensitive_glob_matches_by_default(playground: Playgro
 }
 
 #[test]
-fn remove_ignores_ansi(playground: Playground) -> Result {
+fn remove_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("test.txt")?;
 
     test()
