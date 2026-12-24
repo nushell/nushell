@@ -1294,3 +1294,86 @@ fn internal_error_through_finally_reaches_ignore_stderr(
         .run_multiple(["$env.LOG = []", code, "$env.LOG"])
         .expect_value_eq(expected)
 }
+
+/// `each` yields 1, then an error, which only comes up once the stream is read.
+const FAILING_STREAM: &str =
+    "1..3 | each {|x| if $x == 2 { error make {msg: 'boom'} } else { $x } }";
+
+// #16083
+#[rstest]
+#[case::next_command("try { STREAM } | where true", vec![1])]
+#[case::parentheses("(try { STREAM }) | where true", vec![1])]
+#[case::custom_command("def f [] { try { STREAM } }; f | where true", vec![1])]
+#[case::early_return("def f [] { try { return (STREAM) } }; f | where true", vec![1])]
+#[case::byte_stream("try { STREAM | to text } | lines | into int", vec![1])]
+#[case::error_comes_first("try { STREAM | skip 1 } | where true", Vec::<i64>::new())]
+#[case::nested("try { try { STREAM } | where true } catch { [9] }", vec![1])]
+#[case::nested_return("def f [] { try { try { return (STREAM) } } catch { [9] } }; f", vec![1])]
+fn plain_try_ends_a_stream_at_its_error(#[case] code: &str, #[case] expected: Vec<i64>) -> Result {
+    test()
+        .run(code.replace("STREAM", FAILING_STREAM))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn plain_try_still_streams() -> Result {
+    test()
+        .run("try { 1.. | each {|x| $x * 2 } } | first 3")
+        .expect_value_eq([2, 4, 6])
+}
+
+#[test]
+#[deps(NU)]
+fn plain_try_does_not_hold_back_exit_in_a_stream() -> Result {
+    let code = "try { 1..3 | each {|x| if $x == 2 { exit 4 } else { $x } } } | where true";
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.exit_code, 4);
+    Ok(())
+}
+
+/// At the prompt, Ctrl-C reaches only the external, which then fails with its signal.
+/// SIGTERM stands in for it here, because the macOS CI runs with SIGINT ignored.
+#[cfg(unix)]
+#[test]
+fn plain_try_does_not_hold_back_ctrl_c_on_an_external_in_a_stream() -> Result {
+    let code = "
+        try { 1..3 | each {|x| if $x == 2 { ^sh -c 'kill -TERM $$' } else { $x } } } | where true
+    ";
+    test()
+        .inherit_path()
+        .run(code)
+        .expect_error_code_eq("nu::shell::terminated_by_signal")
+}
+
+#[rstest]
+#[case::list_stream("def f [] { try { return (STREAM) } catch {|err| $err.msg } }; f")]
+#[case::byte_stream("def f [] { try { return (STREAM | to text) } catch {|err| $err.msg } }; f")]
+#[case::outer_catch(
+    "def f [] { try { try { return (STREAM) } finally { } } catch {|err| $err.msg } }; f"
+)]
+fn catch_gets_the_error_of_a_returned_stream(#[case] code: &str) -> Result {
+    let message: String = test().run(code.replace("STREAM", FAILING_STREAM))?;
+    assert_contains("boom", message);
+    Ok(())
+}
+
+#[test]
+fn return_in_try_with_catch_returns_the_values() -> Result {
+    test()
+        .run("def f [] { try { return (1..3 | each {|x| $x * 2 }) } catch { 9 }; 7 }; f")
+        .expect_value_eq([2, 4, 6])
+}
+
+#[rstest]
+#[case::plain_stream("def f [] { try { return (fail 3 | lines) }; 7 }; f | length", 0)]
+#[case::catch("def f [] { try { return (fail 3 | lines) } catch { 8 } }; f", 8)]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL)]
+fn failing_external_in_a_returned_pipeline_stays_in_the_try(
+    #[case] code: &str,
+    #[case] expected: i64,
+) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
