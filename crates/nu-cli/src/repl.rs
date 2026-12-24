@@ -1474,10 +1474,7 @@ fn do_run_cmd(
 
     match eval_result {
         Err(ShellError::Exit { code, .. }) => {
-            // With running jobs, the first `exit` only warns and comes back to the prompt.
-            let line_editor = cleanup_exit(line_editor, engine_state, code);
-            nu_system::restore_terminal_modes();
-            return line_editor;
+            return cleanup_exit(line_editor, engine_state, code);
         }
         Err(err) => {
             report_shell_error(Some(stack), engine_state, &err);
