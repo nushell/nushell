@@ -190,9 +190,22 @@ fn warn_if_input_is_ignored(
         // The command's signature says that it takes no input. If the type of the input is known,
         // that's already an error (see `check_pipeline_type`).
         Expr::Call(call) => {
+            // A dynamic percent dispatch (`%$cmd`) has only a placeholder declaration until the
+            // IR compiler turns it into a `run-internal` call, which gets the input.
+            if call
+                .parser_info
+                .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
+            {
+                return;
+            }
             let decl = working_set.get_decl(call.decl_id);
             let types = decl.signature().input_output_types;
-            if types.is_empty() || types.iter().any(|(input, _)| *input != Type::Nothing) {
+            if types.is_empty()
+                || types.iter().any(|(input, _)| *input != Type::Nothing)
+                || working_set
+                    .decl_output_type(call.decl_id, Some(input_type))
+                    .is_none()
+            {
                 return;
             }
             (

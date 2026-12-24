@@ -40,9 +40,20 @@ fn warns_if_input_is_dropped(#[case] code: &str) -> Result {
 #[case::first_element("3 + 4")]
 #[case::closure_body("[a] | each { 5 }")]
 #[case::let_("3 | let x")]
+#[case::percent_dispatch("let c = 'length'; [1 2] | %$c")]
 #[nu_test_support::test]
 #[deps(NU)]
 fn no_warning_if_input_is_used(#[case] code: &str) -> Result {
     assert_eq!(stderr_of(code)?, "");
+    Ok(())
+}
+
+/// If the type of the input is known, the command already gives an error.
+#[test]
+#[deps(NU)]
+fn no_warning_on_top_of_a_type_error() -> Result {
+    let stderr = stderr_of("[1 2] | ls")?;
+    assert_contains("nu::parser::input_type_mismatch", &stderr);
+    assert!(!stderr.contains(WARNING), "{stderr}");
     Ok(())
 }
