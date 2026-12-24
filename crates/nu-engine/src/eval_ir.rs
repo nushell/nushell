@@ -503,10 +503,8 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
 
         let Some(handler) = ctx.stack.error_handlers.pop(ctx.error_handler_base) else {
             return Unwound::Return(Box::new(match unwind {
-                // `exit` is control flow rather than an error, and callers (`catch`, `finally`,
-                // the REPL, `nu -c`) match the bare variant.
                 Unwind::Error(err) | Unwind::ErrorValue { error: err, .. }
-                    if need_backtrace(ctx.engine_state) && !err.item.is_exit() =>
+                    if need_backtrace(ctx.engine_state) =>
                 {
                     Err(ShellError::into_chained(err.item, err.span))
                 }
