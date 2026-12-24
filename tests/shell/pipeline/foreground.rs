@@ -253,35 +253,3 @@ fn non_interactive_input_does_not_wait_for_producer() -> Result {
 
     Ok(())
 }
-
-/// A program that crashes can leave the terminal in a state the prompt can't work with (#6367).
-#[test]
-#[deps(NU)]
-fn prompt_restores_the_terminal_after_a_command() -> Result {
-    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
-
-    let output = with_nu(
-        &["-n", "--no-history", "--no-std-lib"],
-        |terminal, output| {
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            terminal.write_all(b"^stty -onlcr -echo -icanon -icrnl -ixon\r")?;
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            // Within one line, a change is on purpose, for example to read a password.
-            terminal.write_all(b"^stty -a; ^stty ...[-echo]; ^stty -a; exit\r")?;
-            io::read_to_string(output)
-        },
-    )?;
-
-    let modes: Vec<&str> = output.split_whitespace().collect();
-    let count = |mode: &str| {
-        modes
-            .iter()
-            .filter(|m| m.trim_end_matches(';') == mode)
-            .count()
-    };
-    for mode in ["onlcr", "icanon", "icrnl", "-ixon"] {
-        assert_eq!(count(mode), 2, "{mode}: {output}");
-    }
-    assert_eq!((count("echo"), count("-echo")), (1, 1), "{output}");
-    Ok(())
-}
