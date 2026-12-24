@@ -59,8 +59,7 @@ fn keeps_tabs() -> Result {
 /// The values a closure returns were never searched.
 #[rstest]
 #[case::each("[foo] | find foo | each { 'food court' }")]
-#[case::each_single_value("'foo' | find foo | each { 'food court' }")]
-#[case::each_echo("'foo' | find foo | each { $in + 'd' }")]
+#[case::each_single_value("'foo' | find foo | each { str replace foo 'food court' }")]
 #[case::par_each("[foo] | find foo | par-each { 'food court' }")]
 #[case::par_each_single_value("'foo' | find foo | par-each { 'food court' }")]
 #[nu_test_support::test]
