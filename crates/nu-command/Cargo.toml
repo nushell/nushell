@@ -24,6 +24,7 @@ harness = false
 workspace = true
 
 [dependencies]
+ron = { workspace = true }
 ansiopt = { workspace = true, features = ["render"] }
 nu-ansi-term.workspace = true
 nu-cmd-base.workspace = true

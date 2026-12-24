@@ -5,6 +5,9 @@ use crate::completions::{
     OperatorCompletion, OverlayCompletion, VariableCompletion,
     base::{Fetched, SemanticSuggestion},
 };
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use lru::LruCache;
 use nu_parser::{parse, parse_shorter_head_reading};
 use nu_protocol::{
@@ -25,6 +28,7 @@ use reedline::{
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -1216,7 +1220,7 @@ impl<'engine> CompletionEngine<'engine> {
         let cursor = line.floor_char_boundary(position.min(line.len()));
         let sliced_line = &line[..cursor];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let offset = working_set.next_span_start();
         let block = parse(
             &mut working_set,
@@ -1250,7 +1254,7 @@ impl<'engine> CompletionEngine<'engine> {
         let safe_position = line.floor_char_boundary(position);
         let sliced_line = &line[..safe_position];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let offset = working_set.next_span_start();
         let block = parse(
             &mut working_set,
@@ -1307,7 +1311,7 @@ impl<'engine> CompletionEngine<'engine> {
         // Parse only up to the cursor.
         let sliced_line = &line[..safe_position];
 
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
         let span_offset = working_set.next_span_start();
 
         let block = parse(
@@ -1334,7 +1338,7 @@ impl<'engine> CompletionEngine<'engine> {
         position: usize,
         contents: &str,
     ) -> Vec<SemanticSuggestion> {
-        let mut working_set = StateWorkingSet::new(self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(self.engine_state);
 
         // `parse` must run first: it registers the file and its spans in `working_set`.
         let block = parse(&mut working_set, Some(filename), contents.as_bytes(), false);
@@ -1423,7 +1427,7 @@ impl<'engine> CompletionEngine<'engine> {
         }
 
         // Owns the spans the resolved site borrows.
-        let mut shorter_ws = StateWorkingSet::new(self.engine_state);
+        let mut shorter_ws = StateWorkingSet::for_editing(self.engine_state);
         let _ = shorter_ws.add_file("completer", contents.as_bytes());
         let shorter = parse_shorter_head_reading(&mut shorter_ws, site.span, None)?;
 
@@ -2549,6 +2553,8 @@ impl<'engine> CompletionEngine<'engine> {
 #[derive(Clone, Default)]
 pub(crate) struct TerminalTaken {
     signal: Option<TerminalTakenSignal>,
+    // Shared with the REPL and sourced menus, all running on the editor thread.
+    kitty_active: Arc<AtomicBool>,
     #[cfg(test)]
     marks: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
@@ -2558,8 +2564,7 @@ impl TerminalTaken {
     pub(crate) fn new(signal: TerminalTakenSignal) -> Self {
         Self {
             signal: Some(signal),
-            #[cfg(test)]
-            marks: None,
+            ..Self::default()
         }
     }
 
@@ -2568,11 +2573,39 @@ impl TerminalTaken {
         let marks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         (
             Self {
-                signal: None,
                 marks: Some(Arc::clone(&marks)),
+                ..Self::default()
             },
             marks,
         )
+    }
+
+    /// Scope the editor's keyboard flags to a read, pausing them for interactive pickers.
+    #[must_use]
+    pub(crate) fn kitty_scope(&self, enable: bool) -> impl Drop + '_ {
+        let previous = self.kitty_active.load(Ordering::Relaxed);
+        self.set_kitty(enable);
+        KittyGuard {
+            terminal: self,
+            previous,
+        }
+    }
+
+    fn set_kitty(&self, enable: bool) {
+        if self.kitty_active.load(Ordering::Relaxed) == enable {
+            return;
+        }
+        let result = if enable {
+            crossterm::execute!(
+                std::io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )
+        } else {
+            crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags)
+        };
+        if result.is_ok() {
+            self.kitty_active.store(enable, Ordering::Relaxed);
+        }
     }
 
     /// Notify reedline that the terminal was taken so it re-anchors the prompt on the next paint.
@@ -2584,6 +2617,17 @@ impl TerminalTaken {
         if let Some(marks) = &self.marks {
             marks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+struct KittyGuard<'a> {
+    terminal: &'a TerminalTaken,
+    previous: bool,
+}
+
+impl Drop for KittyGuard<'_> {
+    fn drop(&mut self) {
+        self.terminal.set_kitty(self.previous);
     }
 }
 
@@ -2766,6 +2810,7 @@ impl NuCompleter {
         if engine.interactive_completer_at(line, pos) {
             // Reedline asks the terminal where the prompt is at its next paint.
             self.terminal_taken.mark();
+            let _kitty = self.terminal_taken.kitty_scope(false);
             let (suggestions, _cacheable) = engine.suggestions_for(&query);
             // An empty answer is a cancelled picker. Kept, it would answer the next
             // Tab on this line instead of relaunching the picker; the menu abandons
@@ -3934,6 +3979,62 @@ mod completer_tests {
             ["zzz-two", "zzz-one"],
             "narrowed fallback must not re-sort"
         );
+    }
+
+    // Use a child so that the real terminal writes are captured without redirecting
+    // stdout for other tests or changing the developer's keyboard mode.
+    #[cfg(unix)]
+    #[test]
+    fn interactive_completer_suspends_kitty_flags() {
+        const CHILD: &str = "NU_TEST_KITTY_COMPLETER";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "completions::completer::completer_tests::interactive_completer_suspends_kitty_flags",
+                    "--no-capture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let push = "\x1b[>1u";
+            let pop = "\x1b[<1u";
+            let expected = format!("start{push}{pop}ok{push}{pop}okend");
+            assert!(stdout.contains(&expected), "{stdout:?}");
+            return;
+        }
+
+        let mut engine = crate::add_cli_context((*test_engine()).clone());
+        let mut stack = Stack::new();
+        apply_source(
+            &mut engine,
+            &mut stack,
+            b"
+            @interactive
+            def pick [token] { print --raw -n 'ok'; ['picked'] }
+            def demo [arg: string@pick] {}
+        ",
+        );
+        let terminal = TerminalTaken::default();
+        let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack))
+            .with_terminal_taken(terminal.clone());
+        // Test output goes through this lock too. Holding it keeps the harness, which prints from
+        // another thread, from writing between the escape sequences.
+        let _stdout = std::io::stdout().lock();
+        print!("start");
+        {
+            let _kitty = terminal.kitty_scope(true);
+            completer.complete_blocking("ls --", 5);
+            assert!(!completer.complete("demo p", 6).suggestions().is_empty());
+        }
+        completer.complete("demo q", 6);
+        print!("end");
     }
 
     #[test]

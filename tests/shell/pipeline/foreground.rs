@@ -15,6 +15,10 @@ use std::{
     time::Duration,
 };
 
+// The `sh` scripts below wait for Ctrl+C in a loop of short sleeps instead of a `read`. When the
+// signal arrives just before `read` blocks, the bash 3.2 that is `sh` on macOS runs the trap only
+// after `read` returns, which it never does.
+
 // Don't let another test spawn between openpty and FD_CLOEXEC.
 static PTY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -97,9 +101,14 @@ fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Resul
     let mut chunk = [0u8; 4096];
 
     while !stop(&buf) {
-        let n = output.read(&mut chunk)?;
+        let n = output
+            .read(&mut chunk)
+            .map_err(|err| io::Error::new(err.kind(), format!("{err}, read so far: {buf:?}")))?;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "EOF"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("EOF, read so far: {buf:?}"),
+            ));
         }
         buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
     }
@@ -116,8 +125,8 @@ fn has_line(text: &str, expected: &str) -> bool {
 fn ctrl_c_interrupts_both_external_commands() -> Result {
     // Forward readiness through the pipe so both INT traps are installed before Ctrl+C.
     let code = r#"
-        ^sh -c 'trap "echo producer >&2; exit 0" INT; echo ready; read -r line'
-        | ^sh -c 'trap "echo consumer; exit 0" INT; read -r line && echo "$line"; read -r line'
+        ^sh -c 'trap "echo producer >&2; exit 0" INT; echo ready; while :; do sleep 0.05; done'
+        | ^sh -c 'trap "echo consumer; exit 0" INT; read -r line && echo "$line"; while :; do sleep 0.05; done'
         print resumed
     "#;
     let mut lines = run_pipeline(code, b"\x03")?;
@@ -148,7 +157,7 @@ fn ctrl_c_interrupts_abandoned_producer_in_repl() -> Result {
         read_until(output, |buf| buf.contains(PROMPT_END))?;
 
         let cmd = concat!(
-            "^sh -c 'trap \"echo producer >&2; exit 0\" INT; echo ready >&2; read -r _'",
+            "^sh -c 'trap \"echo producer >&2; exit 0\" INT; echo ready >&2; while :; do sleep 0.05; done'",
             " | get foo\r",
         );
         terminal.write_all(cmd.as_bytes())?;
@@ -183,7 +192,7 @@ fn ctrl_c_interrupts_abandoned_producer_before_input() -> Result {
     for flag in ["", "--reedline"] {
         let code = format!(
             r#"
-                ^sh -c 'trap "echo producer >&2; exit 0" INT; echo ready >&2; read -r _'
+                ^sh -c 'trap "echo producer >&2; exit 0" INT; echo ready >&2; while :; do sleep 0.05; done'
                 | input {flag} (do {{ print waiting; 'ask: ' }})
                 | print
             "#
@@ -313,5 +322,16 @@ fn ctrl_c_at_verbose_rm_prompt_prints_what_was_done() -> Result {
         Ok(())
     })?;
 
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn sigterm_runs_finally_with_interactive_flag() -> Result {
+    let code = r#"^$nu.current-exe -n -i -c "try { kill --signal 15 $nu.pid; sleep 5sec } finally { print cleanup }"
+        | complete
+        | print $"($in.stdout | str trim) ($in.exit_code)""#;
+    let output = with_nu(&["-n", "-c", code], |_, output| io::read_to_string(output))?;
+    assert_eq!(output.trim_end(), "cleanup 143");
     Ok(())
 }

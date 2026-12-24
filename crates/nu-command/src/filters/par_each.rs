@@ -10,6 +10,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     time::Duration,
@@ -231,7 +232,11 @@ impl Command for ParEach {
         let mut closure_eval = ClosureEval::try_new(engine_state, stack, closure, head)?;
 
         let mut input = input.into_stream_or_original(engine_state);
-        let metadata = input.take_metadata();
+        let mut metadata = input.take_metadata();
+        // The closure makes new values, which nobody searched.
+        if let Some(metadata) = &mut metadata {
+            metadata.clear_search_highlight();
+        }
 
         // A helper function sorts the output if needed
         let apply_order = |mut vec: Vec<(usize, Value)>| {
@@ -381,16 +386,17 @@ fn stream_parallel_values(
     pool.spawn(move || {
         let map_signals = worker_signals.clone();
         let send_signals = worker_signals.clone();
+        let stop = AtomicBool::new(false);
 
         let _ = input
             .map_init(
                 move || closure_eval.clone(),
                 move |closure_eval, value| {
-                    if map_signals.interrupted() {
+                    if map_signals.interrupted() || stop.load(Ordering::Relaxed) {
                         return Err(());
                     }
 
-                    let value = run_closure_on_value(closure_eval, value);
+                    let value = run_closure_on_value(closure_eval, value, &stop);
 
                     if map_signals.interrupted() {
                         Err(())
@@ -447,13 +453,20 @@ impl Iterator for ReceiverIter {
     }
 }
 
-fn run_closure_on_value(closure_eval: &mut ClosureEval, value: Value) -> Value {
+/// Run the closure on one item. Sets `stop` if Ctrl+C ended an external in it: at the prompt only
+/// the externals get that signal, so without this the workers would go on to the next items.
+fn run_closure_on_value(closure_eval: &mut ClosureEval, value: Value, stop: &AtomicBool) -> Value {
     let span = value.span();
     let is_error = value.is_error();
 
     closure_eval
         .run_with_value(value)
         .and_then(|data| data.into_value(span))
+        .inspect_err(|err| {
+            if is_ctrl_c(err) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        })
         .unwrap_or_else(|err| Value::error(wrap_error_with_input(err, is_error, span), span))
 }
 
@@ -461,10 +474,27 @@ fn parallel_closure_map(
     closure_eval: ClosureEval,
     input: impl ParallelIterator<Item = (usize, Value)>,
 ) -> impl ParallelIterator<Item = (usize, Value)> {
-    input.map_init(
-        move || closure_eval.clone(),
-        |closure_eval, (index, value)| (index, run_closure_on_value(closure_eval, value)),
-    )
+    let stop = AtomicBool::new(false);
+    input
+        .map_init(
+            move || closure_eval.clone(),
+            move |closure_eval, (index, value)| {
+                (!stop.load(Ordering::Relaxed))
+                    .then(|| (index, run_closure_on_value(closure_eval, value, &stop)))
+            },
+        )
+        .while_some()
+}
+
+/// Whether `err` is a Ctrl+C: nushell's own interrupt, or an external ended by SIGINT. Unlike
+/// [`ShellError::is_interrupt`], other signals don't count, so one crashed external doesn't stop
+/// the remaining items.
+fn is_ctrl_c(err: &ShellError) -> bool {
+    #[cfg(unix)]
+    if let ShellError::TerminatedBySignal { signal, .. } = err {
+        return *signal == nix::libc::SIGINT;
+    }
+    matches!(err, ShellError::Interrupted { .. })
 }
 
 #[cfg(test)]

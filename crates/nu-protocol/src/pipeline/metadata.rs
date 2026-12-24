@@ -12,9 +12,21 @@ use std::{
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 
-use crate::{Record, Span, Value};
+use crate::{Record, Span, Value, record};
 
 pub const TABLE_WIDTH_PRIORITY_COLUMNS_METADATA_KEY: &str = "table_width_priority_columns";
+pub const SEARCH_HIGHLIGHT_METADATA_KEY: &str = "search_highlight";
+
+/// What `find` searched for. Commands that show the results highlight the matches, so that the
+/// data itself stays as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHighlight {
+    pub regex: String,
+    /// The columns to highlight matches in, or all of them if empty
+    pub columns: Vec<String>,
+    /// Whether to highlight only the last match in each string
+    pub last_match_only: bool,
+}
 
 /// Maximum number of path entries retained in a single [`PathMetadataCache`].
 ///
@@ -287,6 +299,57 @@ impl PipelineMetadata {
                 Value::list(columns, span),
             );
         }
+    }
+
+    /// Ask the command that shows the data to highlight matches.
+    pub fn set_search_highlight(&mut self, span: Span, highlight: &SearchHighlight) {
+        let columns = highlight
+            .columns
+            .iter()
+            .map(|column| Value::string(column, span))
+            .collect();
+        self.custom.insert(
+            SEARCH_HIGHLIGHT_METADATA_KEY,
+            Value::record(
+                record! {
+                    "regex" => Value::string(&highlight.regex, span),
+                    "columns" => Value::list(columns, span),
+                    "last_match_only" => Value::bool(highlight.last_match_only, span),
+                },
+                span,
+            ),
+        );
+    }
+
+    /// Forget what to highlight, because the data has been replaced with new values.
+    pub fn clear_search_highlight(&mut self) {
+        self.custom.remove(SEARCH_HIGHLIGHT_METADATA_KEY);
+    }
+
+    /// The matches to highlight, if any.
+    pub fn search_highlight(&self) -> Option<SearchHighlight> {
+        let highlight = self
+            .custom
+            .get(SEARCH_HIGHLIGHT_METADATA_KEY)?
+            .as_record()
+            .ok()?;
+        let columns = match highlight.get("columns") {
+            Some(columns) => columns
+                .as_list()
+                .ok()?
+                .iter()
+                .map(|column| column.as_str().map(str::to_owned))
+                .collect::<Result<_, _>>()
+                .ok()?,
+            None => vec![],
+        };
+        Some(SearchHighlight {
+            regex: highlight.get("regex")?.as_str().ok()?.to_owned(),
+            columns,
+            last_match_only: highlight
+                .get("last_match_only")
+                .is_some_and(|last| last.as_bool().unwrap_or(false)),
+        })
     }
 
     /// Builder-style variant of [`PipelineMetadata::set_table_width_priority_columns`].

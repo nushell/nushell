@@ -456,15 +456,6 @@ pub enum ParseError {
         #[label = "already exists {1} a prefix"] Span,
     ),
 
-    #[error("Module or overlay not found.")]
-    #[diagnostic(
-        code(nu::parser::module_or_overlay_not_found),
-        help(
-            "Requires either an existing overlay, a module, or an import pattern defining a module."
-        )
-    )]
-    ModuleOrOverlayNotFound(#[label = "not a module or an overlay"] Span),
-
     #[error("Cannot remove the last overlay.")]
     #[diagnostic(
         code(nu::parser::cant_remove_last_overlay),
@@ -983,7 +974,6 @@ impl ParseError {
             ParseError::ModuleDoubleMain(_, s) => *s,
             ParseError::ExportMainAliasNotAllowed(s) => *s,
             ParseError::CircularImport(_, s) => *s,
-            ParseError::ModuleOrOverlayNotFound(s) => *s,
             ParseError::ActiveOverlayNotFound(s) => *s,
             ParseError::OverlayPrefixMismatch(_, _, s) => *s,
             ParseError::CantRemoveLastOverlay(s) => *s,

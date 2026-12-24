@@ -4,7 +4,7 @@ use crate::overrides::CliOverrides;
 use crate::paths::{ConfigPath, NushellConfigDirs};
 #[cfg(unix)]
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// One-shot entry point for resolving all Nushell configuration paths.
 ///
@@ -71,26 +71,36 @@ pub fn resolve_paths(
     // set but unusable (relative / non-absolute). Do not warn when CLI
     // `--config-home` simply took priority over a valid XDG value.
     if matches!(config_home_source, ConfigHomeSource::PlatformDefault)
-        && let Some(xdg_raw) = env.var("XDG_CONFIG_HOME")
+        && let Some(xdg_raw) = env.var_os("XDG_CONFIG_HOME")
         && !xdg_raw.is_empty()
     {
         warnings.push(ConfigWarning::XdgConfigIgnored {
-            xdg: xdg_raw,
+            xdg: xdg_raw.to_string_lossy().into_owned(),
             resolved: config_home.clone(),
         });
     }
 
     // If XDG_CONFIG_HOME was used but the old dir still has files while
     // the new one is empty, warn about the migration.
+    // On XDG-honoring Unix, dirs::config_dir() already returns the XDG base,
+    // so it cannot serve as the old platform default; use the home/.config
+    // fallback that dirs uses instead.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    let old_config_dir = env.home_dir().map(|h| h.join(".config").join("nushell"));
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "ios")))))]
+    let old_config_dir = env.config_dir().map(|p| p.join("nushell"));
     if matches!(config_home_source, ConfigHomeSource::Xdg)
-        && let Some(old_config) = env.config_dir().map(|p| p.join("nushell"))
+        && let Some(old_config) = old_config_dir
     {
-        let new_config_empty = config_home
-            .read_dir()
-            .map_or(true, |mut dir| dir.next().is_none());
-        let old_config_empty = old_config
-            .read_dir()
-            .map_or(true, |mut dir| dir.next().is_none());
+        // `nu -c 'plugin add'` can write `plugin.msgpackz` without printing the warning.
+        let is_empty = |dir: &std::path::Path| {
+            dir.read_dir().map_or(true, |dir| {
+                dir.flatten()
+                    .all(|entry| entry.file_name() == "plugin.msgpackz")
+            })
+        };
+        let new_config_empty = is_empty(&config_home);
+        let old_config_empty = is_empty(&old_config);
         if !old_config_empty && new_config_empty {
             warnings.push(ConfigWarning::OldConfigDirHasFiles {
                 old: old_config,
@@ -153,11 +163,7 @@ fn resolve_config_home_with_source(
     }
 
     // 2. XDG_CONFIG_HOME env var.
-    if let Some(xdg) = env.var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-        && Path::new(&xdg).is_absolute()
-    {
-        let mut home = PathBuf::from(xdg);
+    if let Some(mut home) = resolve_xdg_base(env, "XDG_CONFIG_HOME", |_| None) {
         home.push("nushell");
         return Ok((home, ConfigHomeSource::Xdg));
     }
@@ -173,11 +179,14 @@ fn resolve_xdg_base<E: EnvAccess>(
     var_name: &str,
     fallback: impl FnOnce(&E) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if let Some(val) = env.var(var_name)
-        && !val.is_empty()
-        && Path::new(&val).is_absolute()
+    if let Some(val) = env.var_os(var_name).map(PathBuf::from)
+        && !val.as_os_str().is_empty()
+        && val.is_absolute()
+        // macOS (APFS) can't create non-UTF-8 file names, and on Windows Nushell
+        // can't find modules under one. Fall back to the platform default there.
+        && (cfg!(not(any(target_os = "macos", windows))) || val.to_str().is_some())
     {
-        return Some(PathBuf::from(val));
+        return Some(val);
     }
     fallback(env)
 }
@@ -289,6 +298,8 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess, packaged: Option<&str>) ->
 mod tests {
     use super::*;
     use crate::env_access::TestEnv;
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    use nu_test_support::playground::{Playground, PlaygroundFs};
     use std::collections::HashMap;
 
     /// Helper: an absolute path for use in tests, on any platform.
@@ -468,6 +479,58 @@ mod tests {
             warnings
                 .iter()
                 .any(|w| matches!(w, ConfigWarning::XdgConfigIgnored { .. }))
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn test_non_utf8_xdg_homes_are_honored() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let xdg_config = OsString::from_vec(b"/tmp/xdg-\xff".to_vec());
+        let xdg_data = OsString::from_vec(b"/tmp/data-\xff".to_vec());
+        let xdg_cache = OsString::from_vec(b"/tmp/cache-\xff".to_vec());
+
+        let mut vars = HashMap::new();
+        vars.insert("XDG_CONFIG_HOME".into(), xdg_config.clone());
+        vars.insert("XDG_DATA_HOME".into(), xdg_data.clone());
+        vars.insert("XDG_CACHE_HOME".into(), xdg_cache.clone());
+
+        let env = TestEnv::with_os_vars(vars)
+            .with_config_dir(abs_path(&["nu-config-test-config"]))
+            .with_data_dir(abs_path(&["nu-config-test-data"]))
+            .with_cache_dir(abs_path(&["nu-config-test-cache"]))
+            .with_home_dir(abs_path(&["nu-config-test-home"]));
+        let (dirs, warnings) = resolve_paths(&env, &CliOverrides::default()).unwrap();
+
+        assert_eq!(dirs.config_home, PathBuf::from(xdg_config).join("nushell"));
+        assert_eq!(dirs.data_home, PathBuf::from(xdg_data).join("nushell"));
+        assert_eq!(dirs.cache_home, PathBuf::from(xdg_cache).join("nushell"));
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_non_utf8_xdg_relative_config_emits_warning() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut vars = HashMap::new();
+        vars.insert(
+            "XDG_CONFIG_HOME".into(),
+            OsString::from_vec(b"relative-\xff".to_vec()),
+        );
+        let env = TestEnv::with_os_vars(vars)
+            .with_config_dir(abs_path(&["nu-config-test-config"]))
+            .with_data_dir(abs_path(&["nu-config-test-data"]))
+            .with_cache_dir(abs_path(&["nu-config-test-cache"]))
+            .with_home_dir(abs_path(&["nu-config-test-home"]));
+        let (_dirs, warnings) = resolve_paths(&env, &CliOverrides::default()).unwrap();
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w,
+                ConfigWarning::XdgConfigIgnored { xdg, .. } if xdg.starts_with("relative-")
+            )),
+            "relative non-UTF-8 XDG_CONFIG_HOME should be reported: {warnings:?}"
         );
     }
 
@@ -724,6 +787,83 @@ mod tests {
             config_path_from_cli(Some(&custom), PathBuf::from("/unused")),
             ConfigPath::Override(custom)
         );
+    }
+
+    // On Linux `dirs::config_dir()` honors XDG_CONFIG_HOME, so the old
+    // platform default (`~/.config/nushell`) must not be derived from it.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    #[test]
+    fn test_xdg_migration_warning_on_linux(playground: Playground) {
+        let home = playground.path().join("home");
+        let xdg = playground.path().join("xdg");
+        let old_config = home.join(".config").join("nushell");
+        let new_config = xdg.join("nushell");
+
+        std::fs::create_dir_all(&old_config).expect("old config dir should be created");
+        std::fs::write(old_config.join("config.nu"), "").expect("config.nu should be written");
+        std::fs::create_dir_all(&new_config).expect("new config dir should be created");
+
+        let mut vars = HashMap::new();
+        vars.insert("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned());
+        let env = TestEnv::new(vars)
+            // dirs::config_dir() on Linux returns the XDG base itself.
+            .with_config_dir(xdg.clone())
+            .with_home_dir(home)
+            .with_data_dir(playground.path().join("data"))
+            .with_cache_dir(playground.path().join("cache"));
+
+        let (_dirs, warnings) =
+            resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
+        assert_eq!(
+            warnings,
+            vec![ConfigWarning::OldConfigDirHasFiles {
+                old: old_config.clone(),
+                new: new_config.clone(),
+            }]
+        );
+
+        // `nu -c 'plugin add'` writes `plugin.msgpackz` without printing the warning;
+        // it must not suppress the warning for the next interactive run.
+        std::fs::write(new_config.join("plugin.msgpackz"), "")
+            .expect("plugin.msgpackz should be written");
+        let (_dirs, warnings) =
+            resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
+        assert_eq!(
+            warnings,
+            vec![ConfigWarning::OldConfigDirHasFiles {
+                old: old_config,
+                new: new_config.clone(),
+            }]
+        );
+
+        // Once another config file exists, the warning stops.
+        std::fs::write(new_config.join("config.nu"), "").expect("config.nu should be written");
+        let (_dirs, warnings) =
+            resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
+        assert!(warnings.is_empty());
+
+        // When XDG_CONFIG_HOME points to the default `home/.config` and only
+        // `plugin.msgpackz` is present, do not warn about migrating a directory to itself.
+        let same_home = playground.path().join("same_home");
+        let same_xdg = same_home.join(".config");
+        let same_config = same_xdg.join("nushell");
+        std::fs::create_dir_all(&same_config).expect("same config dir should be created");
+        std::fs::write(same_config.join("plugin.msgpackz"), "")
+            .expect("plugin.msgpackz should be written");
+
+        let mut same_vars = HashMap::new();
+        same_vars.insert(
+            "XDG_CONFIG_HOME".into(),
+            same_xdg.to_string_lossy().into_owned(),
+        );
+        let same_env = TestEnv::new(same_vars)
+            .with_config_dir(same_xdg)
+            .with_home_dir(same_home)
+            .with_data_dir(playground.path().join("data"))
+            .with_cache_dir(playground.path().join("cache"));
+        let (_dirs, warnings) =
+            resolve_paths(&same_env, &CliOverrides::default()).expect("resolve should succeed");
+        assert!(warnings.is_empty());
     }
 
     #[cfg(feature = "plugin")]

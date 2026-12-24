@@ -535,16 +535,21 @@ fn parse_def_inner(
     }
 
     let call_span = Span::concat(spans);
-    let decl = working_set.get_decl(decl_id);
-    let sig = decl.signature();
 
     match call.positional_iter().nth(2) {
         Some(Expression {
             expr: Expr::Closure(block_id),
             ..
         }) => {
+            // The compiler looks at the parameters.
+            if let Some(signature) = call
+                .positional_iter()
+                .nth(1)
+                .and_then(Expression::as_signature)
+            {
+                working_set.get_block_mut(*block_id).signature = signature;
+            }
             compile_block_with_id(working_set, *block_id);
-            *working_set.get_block_mut(*block_id).signature = sig;
         }
         Some(arg) => working_set.error(ParseError::Expected(
             "definition body closure { ... }",

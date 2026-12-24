@@ -7,12 +7,14 @@ use std::{
     collections::{HashMap, VecDeque},
     fmt::Write as _,
     io::Read,
+    ops::Range,
     path::Path,
     str::FromStr,
     sync::Arc,
     time::Duration,
 };
 
+use super::SearchHighlighter;
 use devicons::icon_for_file;
 use lscolors::{Indicator, LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
@@ -115,7 +117,7 @@ impl Command for Table {
             .named(
                 "abbreviated",
                 SyntaxShape::Int,
-                "Abbreviate the data in the table by truncating the middle part and only showing amount provided on top and bottom.",
+                "Show this many rows from each end of the table, preserving their original indices.",
                 Some('a'),
             )
             .switch("list", "List available table modes/themes.", Some('l'))
@@ -222,6 +224,11 @@ impl Command for Table {
             Example {
                 description: "Force hiding of the #/index column for a single run",
                 example: "[[a b]; [1 2] [3 [4 4]]] | table -i false",
+                result: None,
+            },
+            Example {
+                description: "Show the first and last two rows with their original indices",
+                example: "10..21 | table --abbreviated 2",
                 result: None,
             },
             Example {
@@ -474,6 +481,13 @@ impl<'a> CmdInput<'a> {
     fn get_config(&self) -> std::sync::Arc<Config> {
         self.stack.get_config(self.engine_state)
     }
+
+    fn search_highlighter(&self, metadata: Option<&PipelineMetadata>) -> Option<SearchHighlighter> {
+        if !self.cfg.use_ansi_coloring {
+            return None;
+        }
+        SearchHighlighter::new(metadata, self.engine_state, self.stack, self.call.head)
+    }
 }
 
 fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
@@ -544,6 +558,17 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
                 ListStream::new(val.into_range_iter(span, Signals::empty()), span, signals);
             input.data = PipelineData::empty();
             handle_row_stream(input, stream, metadata)
+        }
+        // Text with a content type is the output of a command like `to json`, not a search result.
+        PipelineData::Value(mut value @ Value::String { .. }, metadata)
+            if metadata.as_ref().is_some_and(|m| m.content_type.is_none()) =>
+        {
+            input.data = PipelineData::empty();
+            let Some(highlighter) = input.search_highlighter(metadata.as_ref()) else {
+                return Ok(PipelineData::value(value, metadata));
+            };
+            highlighter.highlight(&mut value);
+            Ok(value.into_pipeline_data())
         }
         x => Ok(x),
     }
@@ -657,6 +682,10 @@ fn handle_record(
     }
 
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
+
+    if let Some(highlighter) = input.search_highlighter(metadata.as_ref()) {
+        highlighter.highlight_record(&mut record);
+    }
 
     let config = input.get_config();
 
@@ -794,6 +823,14 @@ fn handle_row_stream(
 
     let cfg = input.get_config();
 
+    let stream = match input.search_highlighter(metadata.as_ref()) {
+        Some(highlighter) => stream.map(move |mut value| {
+            highlighter.highlight(&mut value);
+            value
+        }),
+        None => stream,
+    };
+
     let stream = if let Some(metadata) = metadata {
         let stream = if let PipelineMetadata {
             data_source: DataSource::HtmlThemes,
@@ -916,12 +953,17 @@ impl PagingTableCreator {
         }
     }
 
-    fn build_table(&mut self, batch: Vec<Value>) -> ShellResult<Option<String>> {
+    fn build_table(
+        &self,
+        batch: Vec<Value>,
+        omitted_rows: Option<Range<usize>>,
+    ) -> ShellResult<Option<String>> {
         if batch.is_empty() {
             return Ok(None);
         }
 
-        let opts = self.create_table_opts();
+        let mut opts = self.create_table_opts();
+        opts.omitted_rows = omitted_rows;
         build_table_batch(batch, self.table_config.view.clone(), opts, self.head)
     }
 
@@ -945,28 +987,24 @@ impl Iterator for PagingTableCreator {
             return None;
         }
 
-        let batch;
-        let end;
-
-        match self.table_config.abbreviation {
-            Some(abbr) => {
-                (batch, _, end) = stream_collect_abbreviated(
-                    &mut self.stream,
-                    abbr,
-                    self.engine_state.signals(),
-                    self.head,
-                );
-            }
+        let (batch, omitted_rows, end) = match self.table_config.abbreviation {
+            Some(abbr) => stream_collect_abbreviated(
+                &mut self.stream,
+                abbr,
+                self.engine_state.signals(),
+                self.head,
+            ),
             None => {
                 // Pull from stream until time runs out or we have enough items
-                (batch, end) = stream_collect(
+                let (batch, end) = stream_collect(
                     &mut self.stream,
                     self.config.table.stream_page_size.get() as usize,
                     self.config.table.batch_duration,
                     self.engine_state.signals(),
                 );
+                (batch, None, end)
             }
-        }
+        };
 
         let batch_size = batch.len();
 
@@ -999,7 +1037,7 @@ impl Iterator for PagingTableCreator {
             };
         }
 
-        let table = self.build_table(batch);
+        let table = self.build_table(batch, omitted_rows);
 
         self.row_offset += batch_size;
 
@@ -1050,7 +1088,7 @@ fn stream_collect_abbreviated(
     size: usize,
     signals: &Signals,
     span: Span,
-) -> (Vec<Value>, usize, bool) {
+) -> (Vec<Value>, Option<Range<usize>>, bool) {
     let mut end = true;
     let mut read = 0;
     // `size` is user supplied (`--abbreviated`) and can be far larger than the input, so size the
@@ -1058,10 +1096,12 @@ fn stream_collect_abbreviated(
     // `head` ends up with `size` rows, the `...` row and the tail, so reserve that final length.
     let hint = stream.size_hint().0;
     let mut head = Vec::with_capacity(hint.min(size.saturating_mul(2).saturating_add(1)));
-    let mut tail = VecDeque::with_capacity(hint.saturating_sub(size).min(size));
+    // Keep one extra row when an ellipsis would take just as much space.
+    let tail_limit = size.saturating_add(1);
+    let mut tail = VecDeque::with_capacity(hint.saturating_sub(size).min(tail_limit));
 
     if size == 0 {
-        return (vec![], 0, false);
+        return (vec![], None, false);
     }
 
     for item in stream {
@@ -1069,7 +1109,7 @@ fn stream_collect_abbreviated(
 
         if read <= size {
             head.push(item);
-        } else if tail.len() < size {
+        } else if tail.len() < tail_limit {
             tail.push_back(item);
         } else {
             let _ = tail.pop_front();
@@ -1082,15 +1122,20 @@ fn stream_collect_abbreviated(
         }
     }
 
-    let have_filled_list = head.len() == size && tail.len() == size;
-    if have_filled_list {
-        let dummy = get_abbreviated_dummy(&head, &tail, span);
-        head.insert(size, dummy)
+    if read > head.len() + tail.len() {
+        tail.pop_front();
     }
 
+    let omitted = head.len()..read - tail.len();
+    let omitted_rows = if omitted.is_empty() {
+        None
+    } else {
+        head.push(get_abbreviated_dummy(&head, &tail, span));
+        Some(omitted)
+    };
     head.extend(tail);
 
-    (head, read, end)
+    (head, omitted_rows, end)
 }
 
 fn get_abbreviated_dummy(head: &[Value], tail: &VecDeque<Value>, span: Span) -> Value {
