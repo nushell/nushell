@@ -58,13 +58,14 @@ fn keeps_tabs() -> Result {
 
 /// The values a closure returns were never searched.
 #[rstest]
-#[case("each")]
-#[case("par-each")]
+#[case::each("[foo] | find foo | each { 'food court' }")]
+#[case::each_single_value("'foo' | find foo | each { 'food court' }")]
+#[case::each_echo("'foo' | find foo | each { $in + 'd' }")]
+#[case::par_each("[foo] | find foo | par-each { 'food court' }")]
+#[case::par_each_single_value("'foo' | find foo | par-each { 'food court' }")]
 #[nu_test_support::test]
-fn new_values_are_not_highlighted(#[case] command: &str) -> Result {
-    let shown = run_with_colors(&format!(
-        "[foo] | find foo | {command} {{ 'food court' }} | table"
-    ))?;
+fn new_values_are_not_highlighted(#[case] code: &str) -> Result {
+    let shown = run_with_colors(&format!("{code} | table"))?;
     assert!(!shown.contains(ON), "{shown:?}");
     Ok(())
 }

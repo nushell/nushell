@@ -1,307 +1,175 @@
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
-#[rstest]
-#[case::default("moe", "moe")]
-fn find_with_list_search_with_string(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[moe larry curly] | find {find_args} | get 0");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_list_search_with_string() -> Result {
+    test()
+        .run("[moe larry curly] | find moe | get 0")
+        .expect_value_eq("moe")
 }
 
-#[rstest]
-#[case::default(
-    "l",
-    [
-        "larry",
-        "curly",
-    ]
-)]
-fn find_with_list_search_with_char(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[moe larry curly] | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_list_search_with_char() -> Result {
+    test()
+        .run("[moe larry curly] | find l")
+        .expect_value_eq(["larry", "curly"])
 }
 
-#[rstest]
-#[case::default("-i abc", "ABC")]
-fn find_with_bytestream_search_with_char(
-    #[ignore] playground: Playground,
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
+#[test]
+fn find_with_bytestream_search_with_char(playground: Playground) -> Result {
     playground.file("foo.txt", "ABC")?;
-    let code = format!("open foo.txt | find {find_args} | get 0");
     test()
         .cwd(playground.path())
-        .run(code)
-        .expect_value_eq(expected)
+        .run("open foo.txt | find -i abc | get 0")
+        .expect_value_eq("ABC")
 }
 
-#[rstest]
-#[case::default("3", 3)]
-fn find_with_list_search_with_number(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[1 2 3 4 5] | find {find_args} | get 0");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_list_search_with_number() -> Result {
+    test()
+        .run("[1 2 3 4 5] | find 3 | get 0")
+        .expect_value_eq(3)
 }
 
-#[rstest]
-#[case::default("toml", "Cargo.toml")]
-fn find_with_string_search_with_string(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("'Cargo.toml' | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_string() -> Result {
+    test()
+        .run("'Cargo.toml' | find toml")
+        .expect_value_eq("Cargo.toml")
 }
 
-#[rstest]
-#[case::default("shemp", true)]
-fn find_with_string_search_with_string_not_found(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[moe larry curly] | find {find_args} | is-empty");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_string_not_found() -> Result {
+    test()
+        .run("[moe larry curly] | find shemp | is-empty")
+        .expect_value_eq(true)
 }
 
-#[rstest]
-#[case::default(
-    "arep",
-    ["arepas.clu"]
-)]
-fn find_with_filepath_search_with_string(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!(r#"["amigos.txt", "arepas.clu", "los.txt", "tres.txt"] | find {find_args}"#);
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_filepath_search_with_string() -> Result {
+    test()
+        .run(r#"["amigos.txt", "arepas.clu", "los.txt", "tres.txt"] | find arep"#)
+        .expect_value_eq(["arepas.clu"])
 }
 
-#[rstest]
-#[case::default(
-    "arep ami",
-    [
-        "amigos.txt",
-        "arepas.clu",
-    ]
-)]
-fn find_with_filepath_search_with_multiple_patterns(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!(r#"["amigos.txt", "arepas.clu", "los.txt", "tres.txt"] | find {find_args}"#);
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_filepath_search_with_multiple_patterns() -> Result {
+    test()
+        .run(r#"["amigos.txt", "arepas.clu", "los.txt", "tres.txt"] | find arep ami"#)
+        .expect_value_eq(["amigos.txt", "arepas.clu"])
 }
 
-#[rstest]
-#[case::default("a", 2)]
-fn find_takes_into_account_linebreaks_in_string(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!(r#""atest\nanothertest\nnohit\n" | find {find_args} | length"#);
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_takes_into_account_linebreaks_in_string() -> Result {
+    test()
+        .run(r#""atest\nanothertest\nnohit\n" | find a | length"#)
+        .expect_value_eq(2)
 }
 
-#[rstest]
-#[case::default(
-    "--regex ce",
-    [
-        "Maurice",
-        "Laurence",
-    ]
-)]
-fn find_with_regex_in_table_keeps_row_if_one_column_matches(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
+#[test]
+fn find_with_regex_in_table_keeps_row_if_one_column_matches() -> Result {
+    test()
+        .run("[[name nickname]; [Maurice moe] [Laurence larry]] | find --regex ce | get name")
+        .expect_value_eq(["Maurice", "Laurence"])
+}
+
+#[test]
+fn inverted_find_with_regex_in_table_keeps_row_if_none_of_the_columns_matches() -> Result {
     let code =
-        format!("[[name nickname]; [Maurice moe] [Laurence larry]] | find {find_args} | get name");
-    test().run(code).expect_value_eq(expected)
+        "[[name nickname]; [Maurice moe] [Laurence larry]] | find --regex moe --invert | get name";
+    test().run(code).expect_value_eq(["Laurence"])
 }
 
-#[rstest]
-#[case::default(
-    "--regex moe --invert",
-    ["Laurence"]
-)]
-fn inverted_find_with_regex_in_table_keeps_row_if_none_of_the_columns_matches(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code =
-        format!("[[name nickname]; [Maurice moe] [Laurence larry]] | find {find_args} | get name");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_in_table_only_keep_rows_with_matches_on_selected_columns() -> Result {
+    let code = "[[name nickname]; [Maurice moe] [Laurence larry]] | find r --columns [nickname] | get name";
+    test().run(code).expect_value_eq(["Laurence"])
 }
 
-#[rstest]
-#[case::default(
-    "r --columns [nickname]",
-    ["Laurence"]
-)]
-fn find_in_table_only_keep_rows_with_matches_on_selected_columns(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code =
-        format!("[[name nickname]; [Maurice moe] [Laurence larry]] | find {find_args} | get name");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn inverted_find_in_table_keeps_row_if_none_of_the_selected_columns_matches() -> Result {
+    let code = "[[name nickname]; [Maurice moe] [Laurence larry]] | find r --columns [nickname] --invert | get name";
+    test().run(code).expect_value_eq(["Maurice"])
 }
 
-#[rstest]
-#[case::default(
-    "r --columns [nickname] --invert",
-    ["Maurice"]
-)]
-fn inverted_find_in_table_keeps_row_if_none_of_the_selected_columns_matches(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code =
-        format!("[[name nickname]; [Maurice moe] [Laurence larry]] | find {find_args} | get name");
-    test().run(code).expect_value_eq(expected)
-}
-
-#[rstest]
-#[case::default(
-    "Maurice",
-    test_table![
+#[test]
+fn find_in_table_keeps_row_with_single_matched_and_keeps_other_columns() -> Result {
+    let code = "[[name nickname Age]; [Maurice moe 23] [Laurence larry 67] [William will 18]] | find Maurice";
+    test().run(code).expect_value_eq(test_table![
         ["name", "nickname", "Age"];
         ["Maurice", "moe", 23],
-    ]
-)]
-fn find_in_table_keeps_row_with_single_matched_and_keeps_other_columns(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!(
-        "[[name nickname Age]; [Maurice moe 23] [Laurence larry 67] [William will 18]] | find {find_args}"
-    );
-    test().run(code).expect_value_eq(expected)
+    ])
 }
 
-#[rstest]
-#[case::default(
-    "moe William",
-    test_table![
+#[test]
+fn find_in_table_keeps_row_with_multiple_matched_and_keeps_other_columns() -> Result {
+    let code = "[[name nickname Age]; [Maurice moe 23] [Laurence larry 67] [William will 18] [William bill 60]] | find moe William";
+    test().run(code).expect_value_eq(test_table![
         ["name", "nickname", "Age"];
         ["Maurice", "moe", 23],
         ["William", "will", 18],
         ["William", "bill", 60],
-    ]
-)]
-fn find_in_table_keeps_row_with_multiple_matched_and_keeps_other_columns(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!(
-        "[[name nickname Age]; [Maurice moe 23] [Laurence larry 67] [William will 18] [William bill 60]] | find {find_args}"
-    );
-    test().run(code).expect_value_eq(expected)
+    ])
 }
 
-#[rstest]
-#[case::default(
-    "'?'",
-    test_table![
-        ["d"];
-        ["a?b"],
-    ]
-)]
-fn find_with_string_search_with_special_char_1(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[[d]; [a?b] [a*b] [a{{1}}b] ] | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_special_char_1() -> Result {
+    test()
+        .run("[[d]; [a?b] [a*b] [a{1}b] ] | find '?'")
+        .expect_value_eq(test_table![
+            ["d"];
+            ["a?b"],
+        ])
 }
 
-#[rstest]
-#[case::default(
-    "'*'",
-    test_table![
-        ["d"];
-        ["a*b"],
-    ]
-)]
-fn find_with_string_search_with_special_char_2(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[[d]; [a?b] [a*b] [a{{1}}b]] | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_special_char_2() -> Result {
+    test()
+        .run("[[d]; [a?b] [a*b] [a{1}b]] | find '*'")
+        .expect_value_eq(test_table![
+            ["d"];
+            ["a*b"],
+        ])
 }
 
-#[rstest]
-#[case::default(
-    "'{1}'",
-    test_table![
-        ["d"];
-        ["a{1}b"],
-    ]
-)]
-fn find_with_string_search_with_special_char_3(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[[d]; [a?b] [a*b] [a{{1}}b] ] | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_special_char_3() -> Result {
+    test()
+        .run("[[d]; [a?b] [a*b] [a{1}b] ] | find '{1}'")
+        .expect_value_eq(test_table![
+            ["d"];
+            ["a{1}b"],
+        ])
 }
 
-#[rstest]
-#[case::default(
-    "'['",
-    test_table![
-        ["d"];
-        ["a[]b"],
-    ]
-)]
-fn find_with_string_search_with_special_char_4(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[{{d: a?b}} {{d: a*b}} {{d: a{{1}}b}} {{d: a[]b}}] | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_special_char_4() -> Result {
+    test()
+        .run("[{d: a?b} {d: a*b} {d: a{1}b} {d: a[]b}] | find '['")
+        .expect_value_eq(test_table![
+            ["d"];
+            ["a[]b"],
+        ])
 }
 
-#[rstest]
-#[case::default(
-    "']'",
-    test_table![
-        ["d"];
-        ["a[]b"],
-    ]
-)]
-fn find_with_string_search_with_special_char_5(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[{{d: a?b}} {{d: a*b}} {{d: a{{1}}b}} {{d: a[]b}}] | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_special_char_5() -> Result {
+    test()
+        .run("[{d: a?b} {d: a*b} {d: a{1}b} {d: a[]b}] | find ']'")
+        .expect_value_eq(test_table![
+            ["d"];
+            ["a[]b"],
+        ])
 }
 
-#[rstest]
-#[case::default(
-    "'[]'",
-    test_table![
-        ["d"];
-        ["a[]b"],
-    ]
-)]
-fn find_with_string_search_with_special_char_6(
-    #[case] find_args: &str,
-    #[case] expected: impl IntoValue,
-) -> Result {
-    let code = format!("[{{d: a?b}} {{d: a*b}} {{d: a{{1}}b}} {{d: a[]b}}] | find {find_args}");
-    test().run(code).expect_value_eq(expected)
+#[test]
+fn find_with_string_search_with_special_char_6() -> Result {
+    test()
+        .run("[{d: a?b} {d: a*b} {d: a{1}b} {d: a[]b}] | find '[]'")
+        .expect_value_eq(test_table![
+            ["d"];
+            ["a[]b"],
+        ])
 }
 
 #[test]
