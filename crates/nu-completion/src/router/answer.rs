@@ -780,7 +780,7 @@ impl Answering<'_> {
                 Some(TailDelegation::ArgvWords(cmd)) => {
                     self.answer_argv_of_words(cx, &cmd, start, typed_in_hole, sections)
                 }
-                None => {}
+                Some(TailDelegation::Nushell) | None => {}
             },
             PosShape::Literal(_) => {}
         }

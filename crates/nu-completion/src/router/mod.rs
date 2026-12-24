@@ -48,7 +48,11 @@ pub(crate) struct CmdDelegation {
 #[derive(Debug, Clone)]
 pub(crate) enum TailDelegation {
     Command(CmdDelegation),
-    Script { remote_dest: Option<String> },
+    Script {
+        remote_dest: Option<String>,
+    },
+    /// A word that Nushell reads as a script, as `nu -c` has it do.
+    Nushell,
     ArgvWords(String),
 }
 
@@ -106,6 +110,9 @@ pub(crate) fn tail_delegation(
             Some(TailDelegation::Script {
                 remote_dest: destination.as_ref().map(|d| d.item.clone()),
             })
+        }
+        Completion::Delegation(Delegation::Script { shell }) if shell.item == "nu" => {
+            Some(TailDelegation::Nushell)
         }
         Completion::Delegation(Delegation::Script { .. }) => {
             Some(TailDelegation::Script { remote_dest: None })
@@ -402,17 +409,18 @@ impl<'a> Atom<'a> {
             .map(|(script, from)| (script, from + part.start..from + part.end))
     }
 
+    /// All that this says, as a script that Nushell reads.
+    pub(crate) fn as_script(&self) -> Option<InScript> {
+        match self.script {
+            Some(_) => None,
+            None => Some(InScript::line(self.word()?)),
+        }
+    }
+
     /// `word`, of the script that this says.
     fn in_script(&self, word: Word<'static>) -> Option<InScript> {
         let Some((script, from)) = self.script else {
-            let line = self.word()?;
-            return Some(InScript::new(
-                word,
-                Word {
-                    said: line.said.into_owned().into(),
-                    ..line
-                },
-            ));
+            return Some(InScript::line(self.word()?).within(word));
         };
         let shift = |r: Range<usize>| from + r.start..from + r.end;
         Some(script.within(Word {

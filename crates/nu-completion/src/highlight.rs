@@ -325,7 +325,7 @@ impl Painter<'_> {
                                 place.elsewhere |= remote_dest.is_some();
                                 self.script(&slice_atoms(&run), place)
                             }
-                            None => {
+                            Some(TailDelegation::Nushell) | None => {
                                 for atom in run.iter().map(|&a| &atoms[a]) {
                                     let whole = 0..atom.text.map_or(0, str::len);
                                     self.value(pos.grammar(reader), shape, atom, whole, place);

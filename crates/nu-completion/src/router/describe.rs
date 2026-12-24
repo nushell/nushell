@@ -212,7 +212,7 @@ fn describe_delegated(reader: &Reader<'_>, cx: &Call<'_, '_>, at: usize) -> Opti
                     TailDelegation::Script { .. } => {
                         describe_script(reader, &cx.atoms[start..], cx.hole - start, at, cx.depth)
                     }
-                    TailDelegation::Command(_) => None,
+                    TailDelegation::Command(_) | TailDelegation::Nushell => None,
                 },
                 PosShape::Words(_) if cx.hole > start => {
                     describe_words_body(reader, cx, pos, start, at)

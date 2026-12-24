@@ -241,6 +241,29 @@ fn a_script_in_one_word_is_completed_as_a_command_line(#[case] line: &str) {
         .offers(&["one", "two"]);
 }
 
+/// A script that Nushell runs is completed as a line of its own, in the quotes it is in.
+#[rstest]
+#[case::a_command("nu -c 'ls | upsert⌶'", "nu -c 'ls | upsert'")]
+#[case::left_open("nu -c 'ls | upsert⌶", "nu -c 'ls | upsert")]
+#[case::a_column("nu -c 'ls | get nam⌶'", "nu -c 'ls | get name'")]
+#[case::an_external("nu -c 'pick tw⌶'", "nu -c 'pick two'")]
+#[case::other_quotes(r#"nu -c "pick 'a⌶""#, r#"nu -c "pick 'a b'""#)]
+#[case::quotes_that_cannot_hold_it("nu -c 'pick a⌶'", r#"nu -c "pick 'a b'""#)]
+fn a_script_for_nushell_is_a_line_of_its_own(#[case] line: &str, #[case] taken: &str) {
+    let asked = Shell::new()
+        .by_prefix()
+        .with_source(
+            "def names [] { [one two 'a b'] }
+             extern pick [...words: string@names]
+             extern nu [-c: string@(script nu)]",
+        )
+        .at(line);
+    let lines: Vec<String> = (asked.offers.iter())
+        .map(|offer| offer.taken.replace(CURSOR, "").trim_end().to_owned())
+        .collect();
+    assert_eq!(lines, [taken]);
+}
+
 /// What a script is given is written for the shell that runs it, and that for the quotes the
 /// script is in, which are changed where they cannot hold it.
 #[rstest]

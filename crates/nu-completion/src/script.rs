@@ -76,10 +76,22 @@ pub struct InScript {
 }
 
 impl InScript {
-    pub(crate) fn new(word: Word<'static>, line: Word<'static>) -> Self {
+    /// What `word`, one of the line, says.
+    pub(crate) fn line(word: Word<'_>) -> Self {
         Self {
-            within: vec![word],
-            line,
+            within: Vec::new(),
+            line: Word {
+                said: word.said.into_owned().into(),
+                ..word
+            },
+        }
+    }
+
+    /// Who reads what the innermost word says.
+    pub fn reader(&self) -> Dialect {
+        match self.within.is_empty() {
+            true => Dialect::Nushell,
+            false => Dialect::Shell,
         }
     }
 
@@ -602,7 +614,8 @@ mod tests {
                 quoting,
                 inner: None,
             };
-            let (_, written) = (InScript::new(word, line).edit(&(0..1), value)).expect("an edit");
+            let (_, written) =
+                (InScript::line(line).within(word).edit(&(0..1), value)).expect("an edit");
             let said = match written.as_bytes()[0] {
                 b'\'' => written.trim_matches('\'').to_owned(),
                 b'"' => super::unescape_double_quoted(&written[1..written.len() - 1]).into_owned(),

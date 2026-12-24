@@ -18,7 +18,8 @@ use super::{
 use nu_completion::{
     Answer, Asked, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files, Freshness,
     Kept, Offer, Part, Provided, Router, Section, Site, Stop, SyntaxOnlyCatalog, Table, TypeDef,
-    Verdict, World, script::InScript,
+    Verdict, World,
+    script::{Dialect, InScript},
 };
 use nu_engine::eval_ir_call;
 pub(crate) use nu_parser::WorkingSetCatalog as HighlightCatalog;
@@ -876,8 +877,13 @@ pub(crate) fn suggestions_from_answer(
         out.extend(ask([Source::System(System::EnvAssignments)], context));
     }
     for (byte_start, script) in deferred_cmds {
+        // What follows a word that says a script, as the quote that ends it, is not of the script.
+        let line = script.as_ref().map_or(*context, |(_, word)| {
+            let end = (context.offset + word.end).min(context.span.end);
+            context.token(Span::new(context.span.start.min(end), end))
+        });
         if let Some(delegated) =
-            delegation::complete(context, byte_start, delegation::Sources::default())
+            delegation::complete(&line, byte_start, delegation::Sources::default())
         {
             out.extend(in_script(delegated, script.as_ref(), |item| {
                 let (_, word) = script.as_ref()?;
@@ -931,7 +937,11 @@ fn in_script(
     (items.into_iter())
         .filter_map(|mut item| {
             let shown = item.suggestion.display_value().to_owned();
-            let said = quote::unquote(&item.suggestion.value);
+            let value = &item.suggestion.value;
+            let said = match script.reader() {
+                Dialect::Nushell => Cow::Borrowed(value.as_str()),
+                Dialect::Shell => quote::unquote(value),
+            };
             let (replace, value) = script.edit(&part(&item)?, &said)?;
             item.suggestion.span = reedline::Span::new(replace.start, replace.end);
             item.suggestion.value = value;

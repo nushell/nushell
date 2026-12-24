@@ -917,22 +917,38 @@ impl Answering<'_> {
 
         // A script in a word of its own (`bash -c 'git checkout `) is completed as the command
         // line it is, as the words of a rest are.
-        if q.hole_lexeme.is_none()
-            && q.range.start == 0
-            && let Some(TailDelegation::Script { remote_dest: None }) =
-                tail_delegation(self.reader.catalog, q.shape)
-        {
-            return self.answer_script(
-                q.owner_key.to_vec(),
-                self.world,
-                cx.atoms,
-                cx.hole,
-                cx.hole,
-                q.typed.len(),
-                cx.fits,
-                cx.depth,
-                sections,
-            );
+        let whole = q.hole_lexeme.is_none() && q.range.start == 0;
+        match tail_delegation(self.reader.catalog, q.shape).filter(|_| whole) {
+            Some(TailDelegation::Script { remote_dest: None }) => {
+                return self.answer_script(
+                    q.owner_key.to_vec(),
+                    self.world,
+                    cx.atoms,
+                    cx.hole,
+                    cx.hole,
+                    q.typed.len(),
+                    cx.fits,
+                    cx.depth,
+                    sections,
+                );
+            }
+            Some(TailDelegation::Nushell) => {
+                let atom = &cx.atoms[cx.hole];
+                let said = 0..atom.text.map_or(0, str::len);
+                let verdict = match (atom.as_script(), atom.lift(said)) {
+                    (Some(script), Some(written)) if *self.world == World::Local => {
+                        Verdict::Deferred(Deferred::CommandLine {
+                            from_atom: cx.hole,
+                            byte_start: written.start,
+                            script: Some((script, written)),
+                        })
+                    }
+                    _ => Verdict::Opaque("not-as-written".into()),
+                };
+                let key = q.owner_key.to_vec();
+                return sections.push(Section::new(key, q.part.clone(), None, verdict));
+            }
+            _ => {}
         }
 
         let is_hole = q.hole_lexeme.is_some();
