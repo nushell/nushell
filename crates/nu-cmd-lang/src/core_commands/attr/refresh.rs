@@ -82,16 +82,18 @@ are watched, and a provider that runs an external command is refreshed after two
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            Example::plain(
-                "Refresh git refs when the repository's refs change.",
-                "@refresh --watch [.git/HEAD .git/refs .git/packed-refs]
+            Example {
+                description: "Refresh git refs when the repository's refs change.",
+                example: "@refresh --watch [.git/HEAD .git/refs .git/packed-refs]
     def git-refs []: nothing -> table<name: string> { ^git for-each-ref --format '%(refname:short)' | lines | wrap name }",
-            ),
-            Example::plain(
-                "Never cache a process list.",
-                "@refresh live
+                result: None,
+            },
+            Example {
+                description: "Never cache a process list.",
+                example: "@refresh live
     def procs [] { ps | select pid name }",
-            ),
+                result: None,
+            },
         ]
     }
 }

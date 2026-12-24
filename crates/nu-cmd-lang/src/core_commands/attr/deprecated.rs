@@ -104,13 +104,13 @@ impl Command for AttrDeprecated {
                     Span::test_data(),
                 )),
             },
-            Example::with_result(
-                "Announce when a command was deprecated and when it is removed.",
-                r#"@deprecated --since 0.100.0 --remove 0.110.0
+            Example {
+                description: "Announce when a command was deprecated and when it is removed.",
+                example: r#"@deprecated --since 0.100.0 --remove 0.110.0
     def old-cmd [] { "old" }
     old-cmd"#,
-                "old",
-            ),
+                result: Some(Value::test_string("old")),
+            },
         ]
     }
 }
