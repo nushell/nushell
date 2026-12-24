@@ -971,6 +971,7 @@ mod jiff_compat {
         let result = value.as_date().unwrap().to_zoned();
 
         assert_eq!(now, result);
+        assert_eq!(now.time_zone(), result.time_zone());
 
         assert_eq!(Span::test_data(), value.span());
     }

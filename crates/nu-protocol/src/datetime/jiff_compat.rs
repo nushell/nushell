@@ -32,6 +32,6 @@ impl FromValue for ZonedDateTime {
 
 impl IntoValue for ZonedDateTime {
     fn into_value(self, span: Span) -> Value {
-        Value::date(DateTime::from_zoned(&self), span)
+        Value::date(DateTime::from_zoned_keep_zone(&self), span)
     }
 }
