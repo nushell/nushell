@@ -1,7 +1,7 @@
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, ast::PathMember};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
@@ -510,31 +510,39 @@ fn table(
 
     // Put an empty column name where it sits in its own record. Every column
     // before it in that record is already in `headers`, so the index fits.
+    // `merge_descriptors` omits empty names, so stopping at the first match
+    // keeps the first empty column's position.
     for value in &vec_of_values {
         if let Value::Record { val, .. } = value
-            && !headers.contains(&String::new())
             && let Some(index) = val.columns().position(|column| column.is_empty())
         {
             headers.insert(index, String::new());
+            break;
         }
     }
 
     let (escaped_headers, mut column_widths) = collect_headers(&headers, escape_md);
 
-    let mut escaped_rows: Vec<Vec<String>> = Vec::new();
+    let mut escaped_rows: Vec<Vec<String>> = Vec::with_capacity(vec_of_values.len());
 
     for row in vec_of_values {
-        let mut escaped_row: Vec<String> = Vec::new();
-        let span = row.span();
-
-        match row.to_owned() {
+        let escaped_row = match row {
             Value::Record { val: row, .. } => {
-                for i in 0..headers.len() {
-                    let value_string = row
-                        .get(&headers[i])
-                        .cloned()
-                        .unwrap_or_else(|| Value::nothing(span))
-                        .to_expanded_string(", ", config);
+                let mut escaped_row = Vec::with_capacity(headers.len());
+                let mut index_map: Option<HashMap<&str, &Value>> = None;
+                for (i, header) in headers.iter().enumerate() {
+                    let val = match row.get_index(i) {
+                        Some((col, v)) if col == header => Some(v),
+                        _ => {
+                            let map = index_map.get_or_insert_with(|| {
+                                row.iter().map(|(k, v)| (k.as_str(), v)).collect()
+                            });
+                            map.get(header.as_str()).copied()
+                        }
+                    };
+                    let value_string = val
+                        .map(|v| v.to_expanded_string(", ", config))
+                        .unwrap_or_default();
                     let escaped_string = escape_markdown_characters(
                         if escape_html {
                             v_htmlescape::escape_fmt(&value_string).to_string()
@@ -555,6 +563,7 @@ fn table(
                         column_widths[i] = 3;
                     }
                 }
+                escaped_row
             }
             p => {
                 let value_string = escape_value(
@@ -563,9 +572,9 @@ fn table(
                     escape_html,
                     true,
                 );
-                escaped_row.push(value_string);
+                vec![value_string]
             }
-        }
+        };
 
         escaped_rows.push(escaped_row);
     }
@@ -1721,5 +1730,34 @@ mod tests {
 
         // h1 should not affect numbering; items should be 1. and 2.
         assert_eq!(result, "# Title\n1. first\n2. second");
+    }
+
+    #[test]
+    fn table_handles_reordered_and_missing_columns() {
+        let mut r1 = Record::new();
+        r1.push("a", Value::test_int(1));
+        r1.push("b", Value::test_int(2));
+        r1.push("c", Value::test_int(3));
+
+        let mut r2 = Record::new();
+        r2.push("c", Value::test_int(6));
+        r2.push("a", Value::test_int(4));
+
+        let mut r3 = Record::new();
+        r3.push("b", Value::test_int(8));
+        r3.push("d", Value::test_int(9));
+
+        let input = Value::test_list(vec![
+            Value::test_record(r1),
+            Value::test_record(r2),
+            Value::test_record(r3),
+        ])
+        .into_pipeline_data();
+
+        let result = table(input, false, &None, false, false, &Config::default());
+        assert_eq!(
+            result,
+            "| a | b | c | d |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 |  |\n| 4 |  | 6 |  |\n|  | 8 |  | 9 |"
+        );
     }
 }
