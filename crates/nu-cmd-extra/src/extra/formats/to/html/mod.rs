@@ -86,27 +86,27 @@ impl Command for ToHtml {
                     "<html><style>body { background-color:black;color:white; }</style><body><table><thead><tr><th>foo</th><th>bar</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></body></html>",
                 )),
             },
-            Example::with_result(
-                "Optionally, convert ansi colors to html colors",
-                r#"$"(ansi red)hello(ansi reset)" | to html --html-color"#,
-                Value::test_string(
+            Example {
+                description: "Optionally, convert ansi colors to html colors",
+                example: r#"$"(ansi red)hello(ansi reset)" | to html --html-color"#,
+                result: Some(Value::test_string(
                     "<html><style>body { background-color:white;color:black; }</style><body><span style='color:red;'>hello<span style='color:black;font-weight:normal;'></body></html></span></span>",
-                ),
-            ),
-            Example::with_result(
-                "Optionally, remove ansi colors from the output",
-                r#"$"(ansi red)hello(ansi reset)" | to html --no-color"#,
-                Value::test_string(
+                )),
+            },
+            Example {
+                description: "Optionally, remove ansi colors from the output",
+                example: r#"$"(ansi red)hello(ansi reset)" | to html --no-color"#,
+                result: Some(Value::test_string(
                     "<html><style>body { background-color:white;color:black; }</style><body>hello</body></html>",
-                ),
-            ),
-            Example::with_result(
-                "Optionally, use a named color theme",
-                "[[foo bar]; [1 2]] | to html --partial --theme github",
-                Value::test_string(
+                )),
+            },
+            Example {
+                description: "Optionally, use a named color theme",
+                example: "[[foo bar]; [1 2]] | to html --partial --theme github",
+                result: Some(Value::test_string(
                     r#"<div style="background-color:#ffffff;color:#3e3e3e;"><table><thead><tr><th>foo</th><th>bar</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></div>"#,
-                ),
-            ),
+                )),
+            },
         ]
     }
 

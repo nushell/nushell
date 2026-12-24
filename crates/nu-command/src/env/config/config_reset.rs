@@ -31,18 +31,21 @@ impl Command for ConfigReset {
                 example: "config reset",
                 result: None,
             },
-            Example::plain(
-                "Reset only `config.nu`, keeping `env.nu` untouched.",
-                "config reset --nu",
-            ),
-            Example::plain(
-                "Reset only `env.nu`, keeping `config.nu` untouched.",
-                "config reset --env",
-            ),
-            Example::plain(
-                "Reset the configuration files without making backups.",
-                "config reset --without-backup",
-            ),
+            Example {
+                description: "Reset only `config.nu`, keeping `env.nu` untouched.",
+                example: "config reset --nu",
+                result: None,
+            },
+            Example {
+                description: "Reset only `env.nu`, keeping `config.nu` untouched.",
+                example: "config reset --env",
+                result: None,
+            },
+            Example {
+                description: "Reset the configuration files without making backups.",
+                example: "config reset --without-backup",
+                result: None,
+            },
         ]
     }
 

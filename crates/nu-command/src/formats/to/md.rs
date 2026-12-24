@@ -166,11 +166,13 @@ impl Command for ToMd {
                 example: "[one two three] | to md --list none",
                 result: Some(Value::test_string("one\ntwo\nthree")),
             },
-            Example::with_result(
-                "Escape both Markdown and HTML special characters.",
-                r#"[ {a: "_1_", b: "<b>"}] | to md --escape-all"#,
-                Value::test_string("| a | b |\n| --- | --- |\n| \\_1\\_ | &lt;b&gt; |"),
-            ),
+            Example {
+                description: "Escape both Markdown and HTML special characters.",
+                example: r#"[ {a: "_1_", b: "<b>"}] | to md --escape-all"#,
+                result: Some(Value::test_string(
+                    "| a | b |\n| --- | --- |\n| \\_1\\_ | &lt;b&gt; |",
+                )),
+            },
         ]
     }
 

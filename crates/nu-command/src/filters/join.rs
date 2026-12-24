@@ -215,27 +215,47 @@ impl Command for Join {
                     "y" => Value::test_nothing(),
                 })])),
             },
-            Example::with_result(
-                "Inner join two tables, keeping only rows that match on both sides",
-                "[{id: 1 x: 10}] | join --inner [{id: 1 y: 20} {id: 2 y: 30}] id",
-                vec![test_record! { "id" => 1, "x" => 10, "y" => 20 }],
-            ),
-            Example::with_result(
-                "Right join, keeping rows from the right table even when they have no match",
-                "[{id: 1 x: 10}] | join --right [{id: 1 y: 20} {id: 2 y: 30}] id",
-                vec![
-                    test_record! { "id" => 1, "x" => 10, "y" => 20 },
-                    test_record! { "id" => 2, "x" => (), "y" => 30 },
-                ],
-            ),
-            Example::with_result(
-                "Outer join, keeping unmatched rows from both tables",
-                "[{id: 1 x: 10}] | join --outer [{id: 2 y: 20}] id",
-                vec![
-                    test_record! { "id" => 1, "x" => 10, "y" => () },
-                    test_record! { "id" => 2, "x" => (), "y" => 20 },
-                ],
-            ),
+            Example {
+                description: "Inner join two tables, keeping only rows that match on both sides",
+                example: "[{id: 1 x: 10}] | join --inner [{id: 1 y: 20} {id: 2 y: 30}] id",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "id" => Value::test_int(1),
+                    "x" => Value::test_int(10),
+                    "y" => Value::test_int(20),
+                })])),
+            },
+            Example {
+                description: "Right join, keeping rows from the right table even when they have no match",
+                example: "[{id: 1 x: 10}] | join --right [{id: 1 y: 20} {id: 2 y: 30}] id",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "id" => Value::test_int(1),
+                        "x" => Value::test_int(10),
+                        "y" => Value::test_int(20),
+                    }),
+                    Value::test_record(record! {
+                        "id" => Value::test_int(2),
+                        "x" => Value::test_nothing(),
+                        "y" => Value::test_int(30),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Outer join, keeping unmatched rows from both tables",
+                example: "[{id: 1 x: 10}] | join --outer [{id: 2 y: 20}] id",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "id" => Value::test_int(1),
+                        "x" => Value::test_int(10),
+                        "y" => Value::test_nothing(),
+                    }),
+                    Value::test_record(record! {
+                        "id" => Value::test_int(2),
+                        "x" => Value::test_nothing(),
+                        "y" => Value::test_int(20),
+                    }),
+                ])),
+            },
         ]
     }
 }

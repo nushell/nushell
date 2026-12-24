@@ -75,10 +75,11 @@ If a message is received while this command is executing, it may also be discard
                 description: "Clear the mailbox of the current job.",
                 result: None,
             },
-            Example::plain(
-                "Discard only the messages of the current job that carry tag 1.",
-                "job flush --tag 1",
-            ),
+            Example {
+                description: "Discard only the messages of the current job that carry tag 1.",
+                example: "job flush --tag 1",
+                result: None,
+            },
         ]
     }
 }

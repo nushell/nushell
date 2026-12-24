@@ -50,16 +50,16 @@ impl Command for ExportDef {
                 example: r#"module spam { export def foo [] { "foo" } }; use spam foo; foo"#,
                 result: Some(Value::test_string("foo")),
             },
-            Example::with_result(
-                "Export a command that can change the environment with `--env`.",
-                "module env { export def --env set-greeting [value: string] { $env.GREETING = $value } }; use env set-greeting; set-greeting hello; $env.GREETING",
-                "hello",
-            ),
-            Example::with_result(
-                "Export a `--wrapped` command that forwards unknown flags to another command.",
-                r#"module wrap { export def --wrapped call [...args] { $args | str join " " } }; use wrap call; call --verbose --extra value"#,
-                "--verbose --extra value",
-            ),
+            Example {
+                description: "Export a command that can change the environment with `--env`.",
+                example: "module env { export def --env set-greeting [value: string] { $env.GREETING = $value } }; use env set-greeting; set-greeting hello; $env.GREETING",
+                result: Some(Value::test_string("hello")),
+            },
+            Example {
+                description: "Export a `--wrapped` command that forwards unknown flags to another command.",
+                example: r#"module wrap { export def --wrapped call [...args] { $args | str join " " } }; use wrap call; call --verbose --extra value"#,
+                result: Some(Value::test_string("--verbose --extra value")),
+            },
         ]
     }
 
