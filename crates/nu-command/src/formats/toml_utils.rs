@@ -268,8 +268,22 @@ fn toml_values_equal(original: &Value, current: &Value) -> bool {
         }
         (Value::Record { val: a, .. }, Value::Record { val: b, .. }) => {
             a.len() == b.len()
-                && a.iter()
-                    .all(|(k, v)| b.get(k).is_some_and(|bv| toml_values_equal(v, bv)))
+                && if a.columns().eq(b.columns()) {
+                    a.values()
+                        .zip(b.values())
+                        .all(|(x, y)| toml_values_equal(x, y))
+                } else if b.len() > 16 {
+                    let b_map: HashMap<&str, &Value> =
+                        b.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                    a.iter().all(|(k, v)| {
+                        b_map
+                            .get(k.as_str())
+                            .is_some_and(|bv| toml_values_equal(v, bv))
+                    })
+                } else {
+                    a.iter()
+                        .all(|(k, v)| b.get(k).is_some_and(|bv| toml_values_equal(v, bv)))
+                }
         }
         _ => original.strict_eq(current),
     }
@@ -2129,5 +2143,24 @@ values = [
         assert!(out.contains("k10 = 999 # c10"));
         assert!(out.contains("k39 = 39 # c39"));
         assert!(out.contains("k_new = 42"));
+
+        // Exercise toml_values_equal fast path (same order) and HashMap fallback (reordered)
+        // on a large nested `[t]` section table.
+        let mut nested = Record::with_capacity(40);
+        for i in 0..40 {
+            nested.push(format!("n{i}"), Value::test_int(i));
+        }
+        let mut reordered = Record::with_capacity(40);
+        for i in (0..40).rev() {
+            reordered.push(format!("n{i}"), Value::test_int(i));
+        }
+        assert!(toml_values_equal(
+            &Value::test_record(nested.clone()),
+            &Value::test_record(nested.clone())
+        ));
+        assert!(toml_values_equal(
+            &Value::test_record(nested),
+            &Value::test_record(reordered)
+        ));
     }
 }
