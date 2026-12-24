@@ -51,3 +51,13 @@ fn cd_uses_a_name_with_escapes_as_it_is(playground: Playground) -> Result {
         .run("let name = $'(ansi red)red'; cd $name; $env.PWD | path basename | $in == $name")
         .expect_value_eq(true)
 }
+
+#[test]
+fn ls_lists_a_directory_with_escapes_in_its_name(playground: Playground) -> Result {
+    playground.file(format!("{COLORED}/inner.txt"), "")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls $'(ansi red)red' | get name | each { path basename }")
+        .expect_value_eq(["inner.txt"])
+}
