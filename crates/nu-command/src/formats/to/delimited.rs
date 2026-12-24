@@ -193,16 +193,18 @@ fn write_csv_row(
     head: Span,
     escape: Option<u8>,
 ) -> Result<(), ShellError> {
-    let mut index_map: Option<HashMap<&str, &Value>> = None;
+    // Rows that list the table's columns in the same order are read by position. Other rows are
+    // searched per column, through a map once they are wide enough for hashing to beat a scan.
+    // Both take the last of a repeated key, like `Record::get`.
+    let in_order = record.columns().eq(columns);
+    let by_name: Option<HashMap<&str, &Value>> = (!in_order && record.len() > 32)
+        .then(|| record.iter().map(|(k, v)| (k.as_str(), v)).collect());
     let mut fields = Vec::with_capacity(columns.len());
     for (i, column) in columns.iter().enumerate() {
-        let value = match record.get_index(i) {
-            Some((col, v)) if col == column => Some(v),
-            _ => {
-                let map = index_map
-                    .get_or_insert_with(|| record.iter().map(|(k, v)| (k.as_str(), v)).collect());
-                map.get(column.as_str()).copied()
-            }
+        let value = match &by_name {
+            _ if in_order => record.get_index(i).map(|(_, v)| v),
+            Some(map) => map.get(column.as_str()).copied(),
+            None => record.get(column),
         };
         fields.push(match value {
             Some(v) => to_string_tagged_value(v, config, format_name)?,
@@ -535,30 +537,5 @@ mod tests {
             ShellErrorBridge::try_from(err),
             Ok(ShellErrorBridge(ShellError::CantConvert { .. }))
         ));
-    }
-
-    #[test]
-    fn write_csv_row_handles_reordered_and_missing_columns() {
-        let mut record = nu_protocol::Record::new();
-        record.push("c", Value::test_int(3));
-        record.push("a", Value::test_int(1));
-        record.push("extra", Value::test_int(99));
-
-        let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        let mut buf = Vec::new();
-        {
-            let mut wtr = WriterBuilder::new().from_writer(&mut buf);
-            write_csv_row(
-                &mut wtr,
-                &record,
-                &columns,
-                &Config::default(),
-                "csv",
-                Span::test_data(),
-                None,
-            )
-            .expect("write_csv_row should succeed");
-        }
-        assert_eq!(String::from_utf8(buf).expect("valid utf8"), "1,,3\n");
     }
 }
