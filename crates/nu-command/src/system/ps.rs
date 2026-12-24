@@ -30,6 +30,10 @@ impl Command for Ps {
                     ("mem", maybe(Type::Filesize)),
                 ],
             )
+            .column_values(
+                "status",
+                &["Running", "Sleeping", "Idle", "Stopped", "Zombie"],
+            )
             .columns(
                 Some("long"),
                 [

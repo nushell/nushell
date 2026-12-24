@@ -28,6 +28,12 @@ impl Command for Which {
                     ("type", Type::String),
                 ],
             )
+            .column_values(
+                "type",
+                &[
+                    "external", "built-in", "custom", "alias", "keyword", "plugin",
+                ],
+            )
             .allow_variants_without_examples(true)
             .param(Parameter::Rest(
                 PositionalArg::new("applications", SyntaxShape::String)
