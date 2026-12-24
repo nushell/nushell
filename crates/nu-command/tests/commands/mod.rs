@@ -35,6 +35,9 @@ mod each;
 mod echo;
 mod empty;
 mod error_make;
+// Windows has no such file names.
+#[cfg(unix)]
+mod escapes_in_paths;
 mod every;
 mod exec;
 mod export;
