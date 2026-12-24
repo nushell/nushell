@@ -22,7 +22,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::{BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{Arc, OnceLock},
     thread,
@@ -504,14 +504,20 @@ fn expand_glob(
     // We must use `nu_engine::glob_from` here, in order to ensure we get paths from the correct
     // dir
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
+    // `glob_from` expands the literal prefix, which loses a leading `./` in the matches. Put it
+    // back so `./src/*.rs` reaches the program spelled the way the pattern was written.
+    let keep_dot = Path::new(arg).components().next() == Some(Component::CurDir);
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
 
         for m in matches {
             signals.check(&span)?;
-            if let Ok(arg) = m {
-                let arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
-                result.push(arg.into());
+            if let Ok(path) = m {
+                let mut path = resolve_globbed_path_to_cwd_relative(path, prefix.as_ref(), cwd);
+                if keep_dot && path.is_relative() {
+                    path = Path::new(".").join(path);
+                }
+                result.push(path.into());
             } else {
                 result.push(fallback());
             }
@@ -954,6 +960,11 @@ mod test {
         assert_eq!(actual, expected);
 
         let actual = expand_glob("./*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let expected = if cfg!(windows) {
+            &[r".\a.txt", r".\b.txt"]
+        } else {
+            &["./a.txt", "./b.txt"]
+        };
         assert_eq!(actual, expected);
 
         let actual = expand_glob("'*.txt'", cwd, Span::test_data(), Signals::empty()).unwrap();
