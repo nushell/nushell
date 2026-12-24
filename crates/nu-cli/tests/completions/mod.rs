@@ -4658,6 +4658,14 @@ fn filecompletions_for_redirection_target() {
     let command = "echo 'foo' o> foo e> `dir with space/`";
     let suggestions = completer.complete_blocking(command, command.len());
     match_suggestions(&expected, &suggestions);
+
+    // An incomplete redirection target still completes file paths.
+    let sep = std::path::MAIN_SEPARATOR;
+    let expected = [format!("`dir with space{sep}`"), format!("path{sep}")];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let command = "echo 'foo' o> ";
+    let suggestions = completer.complete_blocking(command, command.len());
+    match_suggestions(&expected, &suggestions);
 }
 
 #[rstest]
@@ -4779,8 +4787,8 @@ fn exact_match_case_insensitive(playground: Playground) -> Result {
     let target = format!("open {}", folder(dir.join("aa")));
     match_suggestions(
         &vec![
-            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aa").join("foo")).as_str(),
+            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aaa").join("foo")).as_str(),
         ],
         &completer.complete_blocking(&target, target.len()),

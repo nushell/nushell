@@ -3,7 +3,8 @@ use nu_protocol::{
     DeclId, FilesizeUnit, ParseError, ParseWarning, Signature, Span, SyntaxShape, Type, Unit,
     Value,
     ast::{
-        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
+        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember,
+        PipelineRedirection, Range, RedirectionSource, RedirectionTarget, Traverse,
     },
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
@@ -2196,6 +2197,105 @@ fn test_redirecting_nothing(#[case] text: &[u8]) {
         working_set.parse_errors.first(),
         Some(ParseError::UnexpectedRedirection { .. })
     ));
+}
+
+#[rstest]
+#[case(b"foo o>", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo e>", RedirectionSource::Stderr, 4, 6)]
+#[case(b"foo o+e>", RedirectionSource::StdoutAndStderr, 4, 8)]
+#[case(b"foo o>>", RedirectionSource::Stdout, 4, 7)]
+#[case(b"foo o>\nbar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o>; bar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o> | bar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o> # c", RedirectionSource::Stdout, 4, 6)]
+fn incomplete_redirection_is_not_a_command_argument(
+    #[case] text: &[u8],
+    #[case] source: RedirectionSource,
+    #[case] connector_start: usize,
+    #[case] connector_end: usize,
+) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, text, true);
+    let connector = Span::new(connector_start, connector_end);
+
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|err| matches!(err, ParseError::Expected("redirection target", _))),
+        "parse errors: {:?}",
+        working_set.parse_errors
+    );
+
+    let element = &block.pipelines[0].elements[0];
+    match &element.expr.expr {
+        Expr::ExternalCall(_, args) => {
+            assert!(
+                args.is_empty(),
+                "the incomplete redirection must not be parsed as an argument: {args:?}"
+            );
+        }
+        other => panic!("expected external call, got {other:?}"),
+    }
+    match element.redirection.as_ref() {
+        Some(PipelineRedirection::Single {
+            source: actual,
+            target: RedirectionTarget::Incomplete { span },
+        }) => {
+            assert_eq!(*actual, source);
+            assert_eq!(*span, connector);
+        }
+        other => panic!("expected incomplete redirection, got {other:?}"),
+    }
+
+    let flat = flatten_block(&working_set, &block);
+    assert!(
+        flat.contains(&(connector, FlatShape::Redirection)),
+        "flattened AST: {flat:?}"
+    );
+    assert_eq!(
+        flat.iter().filter(|(span, _)| *span == connector).count(),
+        1,
+        "the incomplete redirection should only appear once: {flat:?}"
+    );
+}
+
+#[test]
+fn failed_incomplete_redirection_keeps_existing_redirection_and_token() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"ls o> a.txt o>", true);
+
+    let element = &block.pipelines[0].elements[0];
+    match element.redirection.as_ref() {
+        Some(PipelineRedirection::Single {
+            source: RedirectionSource::Stdout,
+            target: RedirectionTarget::File { span, .. },
+        }) => assert_eq!(*span, Span::new(3, 5)),
+        other => panic!("expected the first redirection to survive, got {other:?}"),
+    }
+
+    let flat = flatten_block(&working_set, &block);
+    assert!(
+        flat.iter().any(|(span, _)| *span == Span::new(3, 5)),
+        "first redirection missing from flattened AST: {flat:?}"
+    );
+    assert!(
+        flat.iter().any(|(span, _)| *span == Span::new(12, 14)),
+        "trailing operator missing from flattened AST: {flat:?}"
+    );
+
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"o>", true);
+    let flat = flatten_block(&working_set, &block);
+    assert_eq!(flat.len(), 1, "unexpected flattened AST: {flat:?}");
+    assert_eq!(flat[0].0, Span::new(0, 2));
+    assert!(
+        matches!(flat[0].1, FlatShape::External(_)),
+        "a lone incomplete redirection should still be parsed as an external command: {flat:?}"
+    );
 }
 
 #[test]
@@ -5113,11 +5213,17 @@ fn flatten_includes_a_match_guard() {
     let expected = [
         ("match", "shape_internalcall"),
         ("1", "shape_int"),
+        ("{ ", "shape_block"),
         ("$x", "shape_vardecl"),
+        (" ", "shape_block"),
+        ("if", "shape_keyword"),
+        (" ", "shape_block"),
         ("$x", "shape_variable"),
         (">", "shape_operator"),
         ("0", "shape_int"),
+        (" => ", "shape_block"),
         ("1", "shape_int"),
+        (" }", "shape_block"),
     ]
     .map(|(text, shape)| (text.to_string(), shape.to_string()));
     assert_eq!(shapes, expected);
@@ -5125,7 +5231,9 @@ fn flatten_includes_a_match_guard() {
 
 /// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
 /// as garbage. It used to get a second `shape_keyword` entry with the same span. An
-/// interpolation's shapes cover the whole token, even an empty `$""` or `()`.
+/// interpolation's shapes cover the whole token, even an empty `$""` or `()`. Match blocks
+/// emit `shape_block` for their delimiters, `shape_keyword` for guard `if`, and `shape_garbage`
+/// for an incomplete trailing arm.
 #[rstest]
 #[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
 #[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
@@ -5171,13 +5279,97 @@ fn flatten_includes_a_match_guard() {
         ("\"", "shape_glob_interpolation"),
     ]
 )]
+#[case::match_arms_with_block_and_comma(
+    br#"match 1 { 1 | 2 => { "a" }, _ => "b" }"#,
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        ("2", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("{ ", "shape_block"),
+        ("\"a\"", "shape_string"),
+        (" }", "shape_block"),
+        (", ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("\"b\"", "shape_string"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::match_inside_closure(
+    b"def f [] { match 1 { _ => 2 } }",
+    &[
+        ("def", "shape_internalcall"),
+        ("f", "shape_string"),
+        ("[]", "shape_signature"),
+        ("{ ", "shape_closure"),
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+        (" }", "shape_closure"),
+    ]
+)]
+#[case::empty_match_block(
+    b"match 1 {}",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{}", "shape_block"),
+    ]
+)]
+#[case::match_empty_arm_body(
+    b"match 1 { 1 => {}, _ => 2 }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => {}, ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::unclosed_match_block(
+    b"match 1 { 1 => 2",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+    ]
+)]
+#[case::incomplete_match_arm(
+    b"match 1 { [$a, $b] }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("[$a, $b]", "shape_garbage"),
+        (" }", "shape_block"),
+    ]
+)]
 fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
-    let engine_state = EngineState::new();
+    let mut engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(MatchMocked));
     working_set.add_decl(Box::new(TryMocked));
     let sig = Signature::build("g").required("pattern", SyntaxShape::GlobPattern, "A glob.");
     working_set.add_decl(sig.predeclare());
+    let _ = engine_state.merge_delta(working_set.render());
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
     let block = parse(&mut working_set, None, source, false);
 
     let shapes: Vec<_> = flatten_block(&working_set, &block)

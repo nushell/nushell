@@ -4982,6 +4982,7 @@ dependencies = [
  "rayon",
  "reedline",
  "rmp",
+ "ron",
  "roxmltree",
  "rstest",
  "rstest_reuse",
@@ -5116,9 +5117,11 @@ dependencies = [
  "nu-table",
  "nu-utils",
  "ratatui",
+ "serde",
  "serde_json",
  "strip-ansi-escapes",
  "tui-tree-widget",
+ "typetag",
  "unicode-width 0.2.2",
 ]
 
@@ -5188,6 +5191,7 @@ dependencies = [
  "nu-experimental",
  "nu-glob",
  "nu-parser",
+ "nu-path",
  "nu-protocol",
  "nu-std",
  "nu-test-support",
@@ -5196,6 +5200,7 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "tempfile",
  "url",
 ]
 
@@ -5349,7 +5354,6 @@ dependencies = [
  "chrono-humanize",
  "derive_more 2.1.1",
  "fancy-regex",
- "heck",
  "humantime",
  "indexmap 2.14.1",
  "indoc",
@@ -8113,6 +8117,20 @@ checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
 dependencies = [
  "rmp",
  "serde",
+]
+
+[[package]]
+name = "ron"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97b3fe97c18ff24299ea56f802c5693eb34266fb0bc8317f4e101debc8a3ceaf"
+dependencies = [
+ "bitflags 2.13.1",
+ "indexmap 2.14.1",
+ "serde",
+ "serde_derive",
+ "typeid",
+ "unicode-ident",
 ]
 
 [[package]]

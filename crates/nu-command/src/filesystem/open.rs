@@ -5,7 +5,7 @@ use nu_protocol::{
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::{
-    io::Read,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
 };
 
@@ -184,13 +184,11 @@ impl Command for Open {
                     }
 
                     // No content_type by default - Is added later if no converter is found
-                    let stream = PipelineData::byte_stream(
-                        ByteStream::file(file, call_span, engine_state.signals().clone()),
-                        Some(PipelineMetadata {
-                            data_source: DataSource::FilePath(path.to_path_buf()),
-                            ..Default::default()
-                        }),
-                    );
+                    let metadata = Some(PipelineMetadata {
+                        data_source: DataSource::FilePath(path.to_path_buf()),
+                        ..Default::default()
+                    });
+                    let stream = ByteStream::file(file, call_span, engine_state.signals().clone());
 
                     let exts_opt: Option<Vec<String>> = if raw {
                         None
@@ -218,18 +216,25 @@ impl Command for Open {
 
                     // `from dotenv` is picked by the file's name alone, so a file named like
                     // `.env.gpg` that isn't text opens as raw data.
-                    let mut stream = stream;
-                    if converter.as_ref().is_some_and(|(_, ext)| ext == "dotenv") {
-                        let bytes = std::fs::read(path)
-                            .map_err(|err| IoError::new(err, arg_span, PathBuf::from(path)))?;
-                        match String::from_utf8(bytes) {
-                            Ok(text) => {
-                                stream = Value::string(text, call_span)
-                                    .into_pipeline_data_with_metadata(stream.take_metadata());
+                    // Read the open file, since a pipe can't be read a second time.
+                    let stream = if converter.as_ref().is_some_and(|(_, ext)| ext == "dotenv") {
+                        match String::from_utf8(stream.into_bytes()?) {
+                            Ok(text) => Value::string(text, call_span)
+                                .into_pipeline_data_with_metadata(metadata),
+                            Err(err) => {
+                                converter = None;
+                                let stream = ByteStream::read(
+                                    Cursor::new(err.into_bytes()),
+                                    call_span,
+                                    engine_state.signals().clone(),
+                                    ByteStreamType::Unknown,
+                                );
+                                PipelineData::byte_stream(stream, metadata)
                             }
-                            Err(_) => converter = None,
                         }
-                    }
+                    } else {
+                        PipelineData::byte_stream(stream, metadata)
+                    };
 
                     match converter {
                         Some((converter_id, ext)) => {
@@ -424,14 +429,9 @@ impl Read for ChainedReaders {
 /// namespace (`\\.\pipe\...`, `\\?\pipe\...`, `\\server\pipe\...`, or
 /// `\\?\UNC\server\pipe\...`).
 fn is_windows_device_or_pipe_path(path: &Path) -> bool {
-    if is_windows_device_path(path) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-
-        matches!(
+    use std::path::{Component, Prefix};
+    is_windows_device_path(path)
+        || matches!(
             path.components().next(),
             Some(Component::Prefix(prefix))
                 if matches!(
@@ -443,11 +443,6 @@ fn is_windows_device_or_pipe_path(path: &Path) -> bool {
                         if ns.eq_ignore_ascii_case("pipe")
                 )
         )
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
 }
 
 fn permission_denied(dir: impl AsRef<Path>) -> bool {

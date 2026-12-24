@@ -5,7 +5,10 @@ use nu_protocol::{
     NuGlob, record,
     shell_error::{self, generic::GenericError, io::IoError},
 };
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 use uu_mv::{BackupMode, UpdateMode};
 use uucore::{localized_help_template, translate};
 
@@ -139,7 +142,8 @@ impl Command for UMv {
         } else {
             uu_mv::OverwriteMode::Force
         };
-        let update = if call.has_flag(engine_state, stack, "update")? {
+        let update_if_older = call.has_flag(engine_state, stack, "update")?;
+        let update = if update_if_older {
             UpdateMode::IfOlder
         } else {
             UpdateMode::All
@@ -285,22 +289,19 @@ impl Command for UMv {
                 _ => false,
             };
 
-        // Collect verbose messages before the move
-        let verbose = verbose.then(|| {
-            let into_dir = !exact && !case_only_rename && abs_target_path.is_dir();
-
-            source_files
-                .iter()
-                .map(|src| {
-                    let dest = if into_dir {
-                        abs_target_path.join(src.file_name().unwrap_or_default())
-                    } else {
-                        abs_target_path.clone()
-                    };
-                    (src.clone(), dest)
-                })
-                .collect::<Vec<_>>()
-        });
+        // Resolve the destinations before the move, while the target is still untouched
+        let into_dir = !exact && !case_only_rename && abs_target_path.is_dir();
+        let moves: Vec<(PathBuf, PathBuf)> = source_files
+            .iter()
+            .map(|src| {
+                let dest = if into_dir {
+                    abs_target_path.join(src.file_name().unwrap_or_default())
+                } else {
+                    abs_target_path.clone()
+                };
+                (src.clone(), dest)
+            })
+            .collect();
 
         if case_only_rename {
             let src = &source_files[0];
@@ -316,7 +317,7 @@ impl Command for UMv {
             })?;
         } else {
             let mut files_for_mv = source_files;
-            files_for_mv.push(abs_target_path);
+            files_for_mv.push(abs_target_path.clone());
             let files_for_mv = files_for_mv
                 .into_iter()
                 .map(|p| p.into_os_string())
@@ -341,13 +342,54 @@ impl Command for UMv {
                     translate!(&error.to_string()),
                 )));
             }
+
+            // When moving into a directory, uutils prints the error for each file it can't move,
+            // but still returns `Ok`. It only notes the failure in a process-wide exit code, which
+            // can't tell apart commands that run at the same time, for example in `par-each`. A
+            // source that is still there wasn't moved, so check that instead. This has to happen
+            // after the move, because a parallel `mv` can create a destination in the meantime.
+            let not_moved: Vec<&PathBuf> = moves
+                .iter()
+                .filter(|(src, dest)| {
+                    let skipped = || {
+                        let is_older = || update_if_older && !is_newer(src, dest);
+                        dest.exists() && (no_clobber || is_older())
+                    };
+                    // In `mv * dir` the glob also matches `dir`. Compare canonical paths, since
+                    // the case can differ, but a symlink to `dir` is a source like any other.
+                    let is_target = || {
+                        !src.is_symlink()
+                            && matches!(
+                                (std::fs::canonicalize(src), std::fs::canonicalize(&abs_target_path)),
+                                (Ok(src), Ok(target)) if src == target
+                            )
+                    };
+                    into_dir && src.symlink_metadata().is_ok() && !skipped() && !is_target()
+                })
+                .map(|(src, _)| src)
+                .collect();
+            if !not_moved.is_empty() {
+                let label = match not_moved.as_slice() {
+                    [src] => format!("could not move '{}'", src.display()),
+                    _ => format!(
+                        "could not move {} of {} sources",
+                        not_moved.len(),
+                        moves.len()
+                    ),
+                };
+                return Err(ShellError::Generic(GenericError::new(
+                    "Not all files were moved",
+                    label,
+                    call.head,
+                )));
+            }
         }
 
-        let Some(verbose) = verbose else {
+        if !verbose {
             return Ok(PipelineData::empty());
-        };
+        }
 
-        let output: Vec<Value> = verbose
+        let output: Vec<Value> = moves
             .into_iter()
             .map(|(src, dest)| {
                 record! {
@@ -363,5 +405,15 @@ impl Command for UMv {
             })
             .collect();
         Ok(PipelineData::Value(Value::list(output, call.head), None))
+    }
+}
+
+/// Whether `src` was modified after `dest`, which is when `mv --update` replaces `dest`.
+fn is_newer(src: &Path, dest: &Path) -> bool {
+    let modified = |path: &Path| path.metadata().and_then(|metadata| metadata.modified());
+    match (modified(src), modified(dest)) {
+        (Ok(src), Ok(dest)) => src > dest,
+        // `mv` reports an error in this case
+        _ => true,
     }
 }

@@ -28,20 +28,20 @@ impl Command for HttpPut {
             )
             .named(
                 "user",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The username when authenticating.",
                 Some('u'),
             )
             .named(
                 "password",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The password when authenticating.",
                 Some('p'),
             )
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of content to put.")
                     .completion(Completion::new_list(&[
                         "application/json",

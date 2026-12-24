@@ -26,13 +26,13 @@ impl Command for HttpDelete {
             )
             .named(
                 "user",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The username when authenticating.",
                 Some('u'),
             )
             .named(
                 "password",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The password when authenticating.",
                 Some('p'),
             )
@@ -40,7 +40,7 @@ impl Command for HttpDelete {
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of the request body.")
                     .completion(Completion::new_list(&[
                         "application/json",

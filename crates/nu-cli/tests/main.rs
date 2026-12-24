@@ -3,6 +3,8 @@
 mod commands;
 mod completions;
 mod display_output_hook;
+#[cfg(unix)]
+mod edit_special_files;
 mod editor_owned_output;
 mod highlight_use;
 mod last_result;

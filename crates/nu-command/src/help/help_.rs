@@ -2,6 +2,8 @@ use crate::help::{help_aliases, help_commands, help_modules};
 use nu_engine::{HELP_DECL_ID_PARSER_INFO, command_prelude::*, find_builtin_decl, get_full_help};
 use nu_protocol::{DeclId, ir::ParserInfo};
 
+use super::help_commands::help_text_for_name;
+
 #[derive(Clone)]
 pub struct Help;
 
@@ -51,12 +53,11 @@ There already is an alternative `help` command in the standard library you can t
         let rest: Vec<Spanned<String>> = call.rest(engine_state, stack, 0)?;
 
         if let Some(resolved_decl_id) = resolved_help_decl_id(call, stack, engine_state) {
-            return Ok(help_for_decl_id(
-                engine_state,
-                stack,
-                head,
-                resolved_decl_id,
-            ));
+            // `<cmd> --help` passes the name the command is in scope by, as one argument.
+            let decl = engine_state.get_decl(resolved_decl_id);
+            let name = rest.first().map_or(decl.name(), |name| name.item.as_str());
+            let help = help_text_for_name(decl, name, engine_state, stack, head);
+            return Ok(Value::string(help, head).into_pipeline_data());
         }
 
         // `help %cmd` is parsed as a string argument, so `%` must be handled here.
@@ -64,7 +65,9 @@ There already is an alternative `help` command in the standard library you can t
             && let Some(name) = builtin_help_lookup_name(&rest)
         {
             if let Some(decl_id) = find_builtin_decl(engine_state, &name) {
-                return Ok(help_for_decl_id(engine_state, stack, head, decl_id));
+                let decl = engine_state.get_decl(decl_id);
+                let help = get_full_help(decl, engine_state, stack, head);
+                return Ok(Value::string(help, head).into_pipeline_data());
             }
 
             return Err(ShellError::NotFound {
@@ -72,16 +75,6 @@ There already is an alternative `help` command in the standard library you can t
             });
         }
 
-        fn help_for_decl_id(
-            engine_state: &EngineState,
-            stack: &mut Stack,
-            head: Span,
-            decl_id: DeclId,
-        ) -> PipelineData {
-            let decl = engine_state.get_decl(decl_id);
-            let help = get_full_help(decl, engine_state, stack, head);
-            Value::string(help, head).into_pipeline_data()
-        }
         if rest.is_empty() && find.is_none() {
             let msg = r#"Welcome to Nushell.
 

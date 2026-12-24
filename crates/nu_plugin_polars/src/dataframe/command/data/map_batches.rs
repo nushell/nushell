@@ -79,9 +79,9 @@ impl PluginCommand for MapBatches {
         vec![
             Example {
                 description: "Return a constant series from a closure",
-                example: r#"[[a b]; [1 4] [2 5] [3 6]]
+                example: "[[a b]; [1 4] [2 5] [3 6]]
     | polars into-df
-    | polars map-batches --name out { |_cols| [10 20 30] } a"#,
+    | polars map-batches --name out { |_cols| [10 20 30] } a",
                 result: Some(
                     NuDataFrame::new(
                         false,
@@ -95,20 +95,20 @@ impl PluginCommand for MapBatches {
             },
             Example {
                 description: "Double the values of column `a` via a Nushell closure",
-                example: r#"[[a b]; [1 4] [2 5] [3 6]]
+                example: "[[a b]; [1 4] [2 5] [3 6]]
     | polars into-df
-    | polars map-batches { |cols| $cols | first | polars get a | each { |v| $v * 2 } } a"#,
+    | polars map-batches { |cols| $cols | first | polars get a | each { |v| $v * 2 } } a",
                 result: None,
             },
             Example {
                 description: "Sum two columns element-wise and rename the result",
-                example: r#"[[a b]; [1 4] [2 5] [3 6]]
+                example: "[[a b]; [1 4] [2 5] [3 6]]
     | polars into-df
     | polars map-batches --name a_plus_b { |cols|
         let a = $cols | get 0 | polars get a
         let b = $cols | get 1 | polars get b
         $a | zip $b | each { |pair| $pair.0 + $pair.1 }
-      } a b"#,
+      } a b",
                 result: Some(
                     NuDataFrame::new(
                         false,

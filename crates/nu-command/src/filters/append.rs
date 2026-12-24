@@ -115,6 +115,24 @@ only unwrap the outer list, and leave the variable's contents untouched."
         let rest: Vec<Value> = call.rest(engine_state, stack, 1)?;
         let metadata = input.take_metadata();
 
+        // Add to a list where it is instead of going through all of its items. A range or custom
+        // value is left to the stream below, since it may not end.
+        let may_not_end =
+            |value: &Value| matches!(value, Value::Range { .. } | Value::Custom { .. });
+        if let PipelineData::Value(Value::List { vals, .. }, ..) = &mut input
+            && !may_not_end(&other)
+            && !rest.iter().any(may_not_end)
+        {
+            let mut vals = std::mem::take(vals);
+            let list = vals.to_mut();
+            for value in std::iter::once(other).chain(rest) {
+                list.extend(value.into_pipeline_data());
+            }
+            return Ok(
+                Value::list_shared(vals, call.head).into_pipeline_data_with_metadata(metadata)
+            );
+        }
+
         Ok(input
             .into_iter()
             .chain(other.into_pipeline_data())

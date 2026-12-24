@@ -50,4 +50,15 @@ pub enum JobError {
         help("No message arrived within the specified time limit")
     )]
     RecvTimeout { span: Span },
+
+    #[error("Job {id} cannot wait for itself")]
+    #[diagnostic(
+        code(nu::shell::job::wait_for_self),
+        help("A job only finishes after all of its commands did, so this would block forever")
+    )]
+    WaitForSelf {
+        #[label = "this is the id of the current job"]
+        span: Span,
+        id: JobId,
+    },
 }

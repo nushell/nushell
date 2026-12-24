@@ -22,6 +22,23 @@ fn http_post_is_success_pipeline() -> Result {
 }
 
 #[test]
+fn http_post_accepts_null_content_type() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("POST", "/")
+        .match_header("content-type", Matcher::Missing)
+        .match_body("foo")
+        .create();
+
+    let code = format!(
+        "def post [url: string --ct: string] {{ http post $url \"foo\" --content-type=$ct }}; post {url}",
+        url = server.url()
+    );
+
+    test().run(code).expect_value_eq("")
+}
+
+#[test]
 fn http_post_failed_due_to_server_error() -> Result {
     let mut server = Server::new();
 

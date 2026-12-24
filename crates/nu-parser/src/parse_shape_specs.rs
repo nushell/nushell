@@ -129,7 +129,11 @@ fn type_name(bytes: &[u8]) -> &[u8] {
 fn expand_type_alias(working_set: &mut StateWorkingSet, bytes: &[u8], span: Span) -> SyntaxShape {
     let name = type_name(bytes);
 
-    if let Some(type_alias_id) = working_set.find_type_alias(name) {
+    let name_span = Span::new(span.start, span.start + name.len());
+    if let Some(type_alias_id) = working_set
+        .find_type_alias(name)
+        .or_else(|| working_set.importer_type_alias(name, name_span))
+    {
         if name.len() < bytes.len() {
             working_set.error(ParseError::TypeAliasWithParams(
                 String::from_utf8_lossy(name).into_owned(),
@@ -226,7 +230,7 @@ pub fn parse_completer(
 
         // Command completions
         Value::String { val, .. } => working_set
-            .find_decl(val.as_bytes())
+            .find_command_decl(val.as_bytes(), span, &[])
             .map(Completion::Command)
             .ok_or(ParseError::UnknownCommand(span)),
 

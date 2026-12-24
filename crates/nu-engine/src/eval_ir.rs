@@ -7,18 +7,19 @@ use nu_protocol::{
     CompareTypes, DeclId, ENV_VARIABLE_ID, Flag, IntoPipelineData, IntoSpanned, LabeledError,
     ListStream, OutDest, PipelineData, PipelineExecutionData, PositionalArg, Range, Record, RegId,
     ShellError, Signals, Signature, Span, Spanned, Type, TypeSet, Value, VarId,
-    ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator},
+    ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     combined_type_string,
     debugger::{DebugContext, WithDebug, WithoutDebug},
     engine::{
         Argument, Closure, EngineState, EnvName, ErrorHandler, PatternMismatch, Redirection, Stack,
         StateWorkingSet, TryHandler, env_var_eq,
     },
-    ir::{Call, CallBuilder, DataSlice, Instruction, IrBlock, Literal, RedirectMode},
+    ir::{Call, CallBuilder, DataSlice, Instruction, IrBlock, Literal, RedirectMode, VarBinaryOp},
     shell_error::{
         eval_block_with_input::EvalBlockWithInputError, generic::GenericError, io::IoError,
     },
 };
+use nu_utils::SharedCow;
 
 use crate::env::{convert_env_var, is_automatic_env_var, var};
 use crate::{
@@ -775,6 +776,22 @@ fn eval_instruction<D: DebugContext>(
             }
             Ok(Continue)
         }
+        Instruction::TakeVariable { dst, var_id } => {
+            // The variables of a custom command or closure are gone once an error leaves it. At the
+            // top level they can outlive the error (REPL), and so they can inside `try`. A debugger
+            // shows them while the block is running.
+            let can_move = ctx.stack.recursion_count > 0
+                && ctx.stack.error_handlers.get_base() == 0
+                && !ctx.engine_state.is_debugging();
+            let value = match ctx.stack.get_var_mut(*var_id) {
+                Some(value) if can_move => {
+                    std::mem::replace(value, Value::nothing(*span)).with_span(*span)
+                }
+                _ => get_var(ctx, *var_id, *span)?,
+            };
+            ctx.put_value(*dst, value);
+            Ok(Continue)
+        }
         Instruction::StoreVariable { var_id, src } => {
             let value = ctx.collect_reg(*src, *span)?;
             // Perform runtime type checking and conversion for variable assignment
@@ -1319,6 +1336,9 @@ fn eval_instruction<D: DebugContext>(
                 })
             }
         }
+        Instruction::UpdateVarBinaryOp { update, rhs } => {
+            update_var_binary_op(ctx, update, *rhs, *span)
+        }
         Instruction::Jump { index } => Ok(Branch(*index)),
         Instruction::BranchIf { cond, index } => {
             let data = ctx.take_reg(*cond);
@@ -1620,6 +1640,23 @@ fn binary_op(
     // of moving them out of their registers first. An error value has to be moved out to be
     // returned, so that takes the slow path.
     let is_error = |val: &Value| matches!(val, Value::Error { .. });
+
+    // Append to a list, string or binary that nothing else uses instead of making a new one.
+    if matches!(op, Operator::Math(Math::Add | Math::Concatenate))
+        && let (PipelineData::Value(lhs_val, _), PipelineData::Value(rhs_val, _)) =
+            (ctx.borrow_reg(lhs_dst), ctx.borrow_reg(rhs))
+        && is_unshared(lhs_val)
+        && !is_error(rhs_val)
+    {
+        let mut lhs_val = ctx.collect_reg(lhs_dst, span)?;
+        let rhs_val = ctx.collect_reg(rhs, span)?;
+        if let Err(rhs_val) = append_in_place(&mut lhs_val, op, rhs_val, span) {
+            lhs_val = eval_binary_op(ctx.engine_state, &lhs_val, op, &rhs_val, span)?;
+        }
+        ctx.put_value(lhs_dst, lhs_val);
+        return Ok(InstructionResult::Continue);
+    }
+
     let in_place = match (ctx.borrow_reg(lhs_dst), ctx.borrow_reg(rhs)) {
         (PipelineData::Value(lhs_val, _), PipelineData::Value(rhs_val, _))
             if !is_error(lhs_val) && !is_error(rhs_val) =>
@@ -1648,6 +1685,131 @@ fn binary_op(
     ctx.put_value(lhs_dst, result);
 
     Ok(InstructionResult::Continue)
+}
+
+/// Implements [`Instruction::UpdateVarBinaryOp`]
+fn update_var_binary_op(
+    ctx: &mut EvalContext<'_>,
+    update: &VarBinaryOp,
+    rhs: RegId,
+    span: Span,
+) -> Result<InstructionResult, ShellError> {
+    let VarBinaryOp {
+        var_id,
+        var_span,
+        ref path,
+        ref op,
+    } = *update;
+    let rhs = ctx.collect_reg(rhs, op.span)?;
+
+    // The type of a field is unknown if the type of the variable doesn't mention it
+    let expected_ty = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS
+        .get()
+        .then(|| ctx.engine_state.get_var(var_id).ty.follow_cell_path(path))
+        .flatten();
+
+    // Adding items that fit the type of the variable can't make its value stop fitting, unless the
+    // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
+    // Otherwise the check below reports the error.
+    let rhs = if expected_ty
+        .as_deref()
+        .is_none_or(|ty| !matches!(ty, Type::OneOf(_)) && rhs.is_assignable_to(ty))
+        && let Some(var) = ctx.stack.get_var_mut(var_id)
+        && let Some(lhs) = existing_value_mut(var, path)
+    {
+        match append_in_place(lhs, &op.item, rhs, span) {
+            Ok(()) => return Ok(InstructionResult::Continue),
+            Err(rhs) => rhs,
+        }
+    } else {
+        rhs
+    };
+
+    let mut lhs = get_var(ctx, var_id, var_span)?;
+    if !path.is_empty() {
+        lhs = lhs.follow_cell_path(path)?.into_owned();
+    }
+    if let Value::Error { error, .. } = lhs {
+        return Err(*error);
+    }
+    if let Value::Error { error, .. } = rhs {
+        return Err(*error);
+    }
+    let mut value =
+        eval_binary_op(ctx.engine_state, &lhs, &op.item, &rhs, op.span)?.with_span(span);
+    if let Some(ty) = expected_ty {
+        value = check_assignment_type(value, &ty, op.span)?;
+    }
+    if path.is_empty() {
+        ctx.stack.add_var(var_id, value);
+    } else {
+        ctx.stack
+            .upsert_var_cell_path(var_id, path, value, op.span)?;
+    }
+
+    Ok(InstructionResult::Continue)
+}
+
+/// Whether the value is a list, string or binary that isn't shared with another value
+fn is_unshared(value: &Value) -> bool {
+    match value {
+        Value::List { vals, .. } => SharedCow::ref_count(vals) == 1,
+        Value::Binary { val, .. } => SharedCow::ref_count(val) == 1,
+        Value::String { .. } => true,
+        _ => false,
+    }
+}
+
+/// The value at `path`, if every part of the path exists and leads to exactly one value. A column
+/// of a table, for example, has many.
+fn existing_value_mut<'a>(value: &'a mut Value, path: &[PathMember]) -> Option<&'a mut Value> {
+    path.iter()
+        .try_fold(value, |value, member| match (value, member) {
+            (
+                Value::Record { val, .. },
+                PathMember::String {
+                    val: name, casing, ..
+                },
+            ) => val.to_mut().cased_mut(*casing).get_mut(name),
+            (Value::List { vals, .. }, PathMember::Int { val: index, .. }) => {
+                vals.to_mut().get_mut(*index)
+            }
+            _ => None,
+        })
+}
+
+/// Append `rhs` to `lhs` without copying `lhs`, if they are of the same kind and `op` joins them.
+/// Gives `rhs` back if not.
+fn append_in_place(lhs: &mut Value, op: &Operator, rhs: Value, span: Span) -> Result<(), Value> {
+    match (&mut *lhs, op, rhs) {
+        (
+            Value::List { vals: lhs, .. },
+            Operator::Math(Math::Concatenate),
+            Value::List { vals: rhs, .. },
+        ) => {
+            if lhs.is_empty() {
+                *lhs = rhs;
+            } else {
+                match rhs.try_into_owned() {
+                    Ok(rhs) => lhs.to_mut().extend(rhs),
+                    Err(rhs) => lhs.to_mut().extend_from_slice(&rhs),
+                }
+            }
+        }
+        (
+            Value::String { val: lhs, .. },
+            Operator::Math(Math::Add | Math::Concatenate),
+            Value::String { val: rhs, .. },
+        ) => lhs.push_str(&rhs),
+        (
+            Value::Binary { val: lhs, .. },
+            Operator::Math(Math::Concatenate),
+            Value::Binary { val: rhs, .. },
+        ) => lhs.to_mut().extend_from_slice(&rhs),
+        (_, _, rhs) => return Err(rhs),
+    }
+    lhs.set_span(span);
+    Ok(())
 }
 
 /// Apply a binary operator to two values.

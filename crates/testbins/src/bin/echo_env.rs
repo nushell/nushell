@@ -28,7 +28,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Echo's value of env keys from args
 
             Usage: echo_env [KEYS...]
@@ -38,7 +38,7 @@ impl Args {
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

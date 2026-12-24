@@ -92,8 +92,7 @@ fn seq(
     // everything had been generated; this does not work well with ListStreams.
     // As such, the simple test is to check if this errors out: that means there is a float in the
     // input, which necessarily means that parts of the output will be floats.
-    let rest_nums_check: Result<Vec<Spanned<i64>>, ShellError> = call.rest(engine_state, stack, 0);
-    let contains_decimals = rest_nums_check.is_err();
+    let rest_ints: Option<Vec<i64>> = call.rest(engine_state, stack, 0).ok();
 
     if rest_nums.is_empty() {
         return Err(ShellError::Generic(GenericError::new(
@@ -136,27 +135,15 @@ fn seq(
         }
     }
 
-    let rest_nums: Vec<f64> = rest_nums.iter().map(|n| n.item).collect();
+    let n = rest_nums.len();
 
-    run_seq(rest_nums, span, contains_decimals, engine_state)
-}
-
-pub fn run_seq(
-    free: Vec<f64>,
-    span: Span,
-    contains_decimals: bool,
-    engine_state: &EngineState,
-) -> Result<PipelineData, ShellError> {
-    let first = free[0];
-    let step = if free.len() > 2 { free[1] } else { 1.0 };
-    let last = { free[free.len() - 1] };
-
-    let stream = if !contains_decimals {
+    // Ints stay ints all the way: a float can't hold every int above 2^53.
+    let stream = if let Some(ints) = rest_ints {
         ListStream::new(
             IntSeq {
-                count: Some(first as i64),
-                step: step as i64,
-                last: last as i64,
+                count: Some(ints[0]),
+                step: if n > 2 { ints[1] } else { 1 },
+                last: ints[n - 1],
                 span,
             },
             span,
@@ -165,9 +152,9 @@ pub fn run_seq(
     } else {
         ListStream::new(
             FloatSeq {
-                first,
-                step,
-                last,
+                first: rest_nums[0].item,
+                step: if n > 2 { rest_nums[1].item } else { 1.0 },
+                last: rest_nums[n - 1].item,
                 index: 0,
                 span,
             },
@@ -187,6 +174,11 @@ struct FloatSeq {
     span: Span,
 }
 
+impl FloatSeq {
+    /// How far past the end, in ULPs of the values' size, a value still counts as the end itself.
+    const MAX_DRIFT_ULPS: f64 = 4.0;
+}
+
 impl Iterator for FloatSeq {
     type Item = Value;
     fn next(&mut self) -> Option<Value> {
@@ -194,14 +186,21 @@ impl Iterator for FloatSeq {
         // Accuracy guaranteed as far as possible; each time, the value is re-evaluated from the
         // base arguments
 
+        // How far the value lies past the end, whichever way the sequence counts. Rounding error
+        // grows with the size of the values, not with the step, but stays under half a step so
+        // that only one value can snap to the end.
+        let past_end = (count - self.last) * self.step.signum();
+        let max_drift = (Self::MAX_DRIFT_ULPS * f64::EPSILON * self.first.abs().max(count.abs()))
+            .min(self.step.abs() / 2.0);
+
         // Stop iteration if the return value would be non-finite
-        if !count.is_finite()
-            || (count > self.last && self.step >= 0.0)
-            || (count < self.last && self.step <= 0.0)
-        {
+        if !count.is_finite() || past_end > max_drift {
             return None;
         }
         self.index += 1;
+
+        // Rounding can carry the last value just past the end: 3 * 0.1 is 0.30000000000000004
+        let count = if past_end > 0.0 { self.last } else { count };
         Some(Value::float(count, self.span))
     }
 }
