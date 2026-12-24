@@ -964,16 +964,43 @@ mod jiff_compat {
 
     #[test]
     fn into_value() {
-        let now = ZonedDateTime::now();
+        // runner-environment time zone
+        {
+            let now = ZonedDateTime::now();
 
-        let value = now.clone().into_value(Span::test_data());
+            let value = now.clone().into_value(Span::test_data());
 
-        let result = value.as_date().unwrap().to_zoned();
+            let result = value.as_date().unwrap().to_zoned();
 
-        assert_eq!(now, result);
-        assert_eq!(now.time_zone(), result.time_zone());
+            assert_eq!(now, result, "now must round-trip");
+            assert_eq!(
+                now.time_zone(),
+                result.time_zone(),
+                "environment time zone must round-trip"
+            );
 
-        assert_eq!(Span::test_data(), value.span());
+            assert_eq!(Span::test_data(), value.span(), "span must match");
+        }
+
+        // explicitly named time zone
+        {
+            let named: ZonedDateTime = "2026-12-24T11:11:20-08:00[America/Los_Angeles]"
+                .parse()
+                .unwrap();
+
+            let value = named.clone().into_value(Span::test_data());
+
+            let result = value.as_date().unwrap().to_zoned();
+
+            assert_eq!(named, result, "named time must round-trip");
+            assert_eq!(
+                named.time_zone(),
+                result.time_zone(),
+                "named time zone must round-trip"
+            );
+
+            assert_eq!(Span::test_data(), value.span(), "span must match");
+        }
     }
 }
 

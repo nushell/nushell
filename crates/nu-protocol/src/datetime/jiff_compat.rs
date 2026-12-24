@@ -8,7 +8,7 @@ use crate::{DateTime, FromValue, IntoValue, ShellError, Span, Type, Value};
 
 impl From<ZonedDateTime> for DateTime {
     fn from(value: ZonedDateTime) -> Self {
-        DateTime::from_zoned(&value)
+        DateTime::from_zoned_keep_zone(&value)
     }
 }
 
