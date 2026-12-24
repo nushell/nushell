@@ -4,13 +4,11 @@
 
 use jiff::ZonedDateTime;
 
-use crate::{DateParseError, DateTime, FromValue, IntoValue, ShellError, Span, Type, Value};
+use crate::{DateTime, FromValue, IntoValue, ShellError, Span, Type, Value};
 
-impl TryFrom<ZonedDateTime> for DateTime {
-    type Error = DateParseError;
-
-    fn try_from(value: ZonedDateTime) -> Result<Self, Self::Error> {
-        Ok(DateTime::from_zoned(&value))
+impl From<ZonedDateTime> for DateTime {
+    fn from(value: ZonedDateTime) -> Self {
+        DateTime::from_zoned(&value)
     }
 }
 
