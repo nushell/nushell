@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{cell::LazyCell, collections::HashSet, path::PathBuf, sync::Arc};
 
 use crate::completions::{Candidates, Context, delegation::Listed, to_reedline_span};
 use nu_protocol::{
@@ -36,32 +36,17 @@ fn program(name: String, span: reedline::Span) -> SemanticSuggestion {
     SemanticSuggestion::new(name, kind, span)
 }
 
-pub(crate) fn scan_path_executables(
-    engine_state: &nu_protocol::engine::EngineState,
-    stack: &nu_protocol::engine::Stack,
-    cache: Option<&super::cache::CacheView>,
-    trace: Option<&super::trace::Trace>,
-) -> Arc<PathEntries> {
+/// The files of the directories of the `PATH`.
+pub(crate) fn executable_files(context: &Context) -> Arc<PathEntries> {
     // A directory that `PATH` names twice, as each shell in a shell may add its own to it, has
     // nothing to add the second time.
     let mut seen = HashSet::new();
-    let path = nu_engine::env::path_str(engine_state, stack, Span::unknown()).unwrap_or_default();
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path)
+    let engine_state = context.working_set.permanent_state;
+    let path = nu_engine::env::path_str(engine_state, &context.stack, Span::unknown());
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path.unwrap_or_default())
         .filter(|dir| seen.insert(dir.clone()))
         .collect();
-    cache.map_or_else(
-        || Arc::new(PathEntries::scan(&dirs)),
-        |c| c.path_entries(&dirs, trace),
-    )
-}
-
-pub(crate) fn executable_files(context: &Context) -> Arc<PathEntries> {
-    scan_path_executables(
-        context.working_set.permanent_state,
-        &context.stack,
-        Some(&context.cache),
-        context.trace.as_ref(),
-    )
+    context.cache.path_entries(&dirs, context.trace.as_ref())
 }
 
 /// The name the program in the file `file` of the `PATH` is run by: Windows runs `cargo.exe`
@@ -74,6 +59,34 @@ pub(crate) fn run_name(file: &str) -> &str {
             .unwrap_or(file)
     } else {
         file
+    }
+}
+
+/// What of the declared externals can be run: a declaration says how a program is called, and not
+/// that it is there.
+pub(crate) struct Installed<'a> {
+    names: HashSet<&'a str>,
+    cwd: Option<PathBuf>,
+}
+
+impl<'a> Installed<'a> {
+    pub(crate) fn of(files: &'a PathEntries, context: &Context) -> Self {
+        let state = context.working_set.permanent_state;
+        Self {
+            names: files.iter().map(|(file, _)| run_name(file)).collect(),
+            cwd: state.cwd(Some(&context.stack)).ok().map(Into::into),
+        }
+    }
+
+    /// Whether the program that `command` is of, itself or as a subcommand, is there: on the
+    /// `PATH`, or where the path that names it says.
+    pub(crate) fn has(&self, command: &str) -> bool {
+        let program = command.split(' ').next().unwrap_or(command);
+        if program.contains(std::path::is_separator) {
+            let in_cwd = |cwd: &PathBuf| cwd.join(program).exists();
+            return self.cwd.as_ref().is_some_and(in_cwd);
+        }
+        self.names.contains(program)
     }
 }
 
@@ -143,6 +156,8 @@ fn visible_internals(
     // The traversal goes from the innermost scope out, so the first command of a name is the
     // one the name calls: a later one of the same name is shadowed, and is not offered beside it.
     let mut named = HashSet::new();
+    let files = executable_files(context);
+    let installed = LazyCell::new(|| Installed::of(&files, context));
     working_set.traverse_commands(|name_bytes, declaration_id| {
         if !named.insert(name_bytes.to_vec()) {
             return;
@@ -163,7 +178,7 @@ fn visible_internals(
         let matched = probe.matches(&name);
         if let Some(target) = renamed(command) {
             renames.push((name, target, matched));
-        } else if matched {
+        } else if matched && (!command.is_known_external() || installed.has(&raw_name)) {
             found.push((
                 name.clone(),
                 declared(name, working_set, declaration_id, span),

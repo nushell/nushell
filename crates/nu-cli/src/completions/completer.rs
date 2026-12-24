@@ -655,12 +655,14 @@ impl CompletionQuery {
                 item.suggestion.append_whitespace = false;
             } else if replaced.is_some_and(|word| word.starts_with(['"', '\'', '`'])) {
                 item.suggestion.span.end = self.quoted_end(start);
+                taking::keep_what_follows(&self.after, cursor, item);
             } else if in_a_word && replaced.is_some() {
                 item.suggestion.span.end += taking::rest_of_word(&self.after, item);
             }
-            // The space that would follow the value is already there.
+            // The space that would follow the value is already there, or none belongs there.
             let follows = self.after.get(item.suggestion.span.end - cursor..);
-            if follows.is_some_and(|follows| follows.starts_with(char::is_whitespace)) {
+            let closes = |c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'');
+            if follows.is_some_and(|follows| follows.starts_with(closes)) {
                 item.suggestion.append_whitespace = false;
             }
         }

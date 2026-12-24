@@ -8,7 +8,7 @@ use reedline::Opening;
 use std::path::is_separator;
 
 const WORD_ENDS: &[char] = &[
-    '|', ';', '(', ')', '{', '}', '[', ']', ',', '\'', '"', '`', '=', ':', '@',
+    '|', ';', '(', ')', '{', '}', '[', ']', ',', '\'', '"', '`', '=', ':', '@', '#',
 ];
 
 /// Whether the cursor that `typed` ends at is in a word: one that has begun before it. A cursor
@@ -37,6 +37,7 @@ pub(crate) fn rest_of_word(after: &str, item: &SemanticSuggestion) -> usize {
             || (path && is_separator(c))
             || (member && matches!(c, '.' | '?' | '!'))
         {
+            let value = value.trim_end_matches(['"', '\'', '`']);
             return if value.ends_with(c) && !c.is_whitespace() {
                 at + c.len_utf8()
             } else {
@@ -47,11 +48,29 @@ pub(crate) fn rest_of_word(after: &str, item: &SemanticSuggestion) -> usize {
     after.len()
 }
 
+/// Take a directory in quotes for its own part of the path alone, where the word goes on past it
+/// in `after`, the text after the `cursor`: the quote that closes the word is then the word's.
+pub(crate) fn keep_what_follows(after: &str, cursor: usize, item: &mut SemanticSuggestion) {
+    let end = cursor + rest_of_word(after, item);
+    let more = after.get(end - cursor..).is_some_and(|rest| {
+        !rest.is_empty() && !rest.starts_with(['"', '\'', '`']) && !rest.starts_with(is_separator)
+    });
+    if matches!(item.detail.kind, Some(SuggestionKind::Directory))
+        && more
+        && end < item.suggestion.span.end
+        && item.suggestion.value.ends_with(['"', '\'', '`'])
+    {
+        item.suggestion.value.pop();
+        item.suggestion.span.end = end;
+    }
+}
+
 /// Whether a value ends an argument, so that a space should follow it once it is taken.
 pub(crate) fn ends_an_argument(value: &str, kind: Option<&SuggestionKind>) -> bool {
     !matches!(kind, Some(SuggestionKind::Directory))
         && !value.ends_with(|c: char| {
-            is_separator(c) || matches!(c, '@' | '=' | ':' | '.' | ',' | '(' | '[' | '{' | '$')
+            is_separator(c)
+                || matches!(c, '@' | '#' | '=' | ':' | '.' | ',' | '(' | '[' | '{' | '$')
         })
 }
 

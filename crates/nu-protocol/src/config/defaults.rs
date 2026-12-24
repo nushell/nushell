@@ -156,7 +156,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             name: str("completion_menu"),
             marker: str("| "),
             only_buffer_difference: Some(bool(false)),
-            input_mode: None,
+            input_mode: Some(str("full_buffer")),
             output_mode: None,
             style: menu_style_basic(),
             r#type: rec(record! {
@@ -172,7 +172,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             name: str("ide_completion_menu"),
             marker: str("| "),
             only_buffer_difference: Some(bool(false)),
-            input_mode: None,
+            input_mode: Some(str("full_buffer")),
             output_mode: None,
             style: rec(record! {
                 "text" => str("green"),
@@ -194,7 +194,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
                 "max_description_width" => int(50),
                 "max_description_height" => int(10),
                 "description_offset" => int(1),
-                "correct_cursor_pos" => bool(false),
+                "correct_cursor_pos" => bool(true),
             }),
             source: None,
         },

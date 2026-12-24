@@ -6,11 +6,11 @@ use super::{
     Candidates, Context, Detail, HelpAt, HelpFor, Order, Origin, SemanticSuggestion, Slot, Source,
     System, ask, ask_as,
     cache::is_live,
-    command_completions::is_executable_command,
+    command_completions::{executable_files, is_executable_command, run_name},
     completer::CompletionEngine,
     completion_options::NuMatcher,
     custom_completions::{UserCompletion, asked_input},
-    data, delegation, host,
+    data, delegation, host, quote,
     tables::{self, Refresh, Told},
     to_reedline_span,
     trace::Role,
@@ -24,8 +24,8 @@ use nu_engine::eval_ir_call;
 pub(crate) use nu_parser::WorkingSetCatalog as HighlightCatalog;
 use nu_parser::cursor::{self, Wants};
 use nu_protocol::{
-    BuiltinTable, Category, DeclId, ExternDecl, Hooks, PipelineData, PositionalArg, RouteAlias,
-    Signature, Span, SuggestionKind, SyntaxShape, Type, TypeAliasId, Value,
+    BuiltinTable, DeclId, ExternDecl, Hooks, PipelineData, PositionalArg, RouteAlias, Signature,
+    Span, SuggestionKind, SyntaxShape, Type, TypeAliasId, Value,
     engine::{CommandType, Stack, StateWorkingSet},
     ir,
 };
@@ -33,7 +33,7 @@ use reedline::Suggestion;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     sync::{Arc, OnceLock},
@@ -503,43 +503,32 @@ impl Catalog for NuCatalog<'_> {
         if *world != World::Local {
             return None;
         }
-        let (mut seen, mut out) = (HashSet::new(), Vec::new());
-        self.working_set.traverse_commands(|name_bytes, decl_id| {
+        let mut described = HashMap::new();
+        self.working_set.traverse_commands(|name, decl_id| {
             let decl = self.working_set.get_decl(decl_id);
-            if !decl.is_known_external() || decl.signature().category == Category::Removed {
-                return;
-            }
-            if let Ok(name) = std::str::from_utf8(name_bytes)
-                && !name.contains(' ')
-                && fits(typed, name)
-                && seen.insert(name.to_owned())
-            {
-                let desc = (!decl.description().is_empty()).then(|| decl.description().to_owned());
-                out.push((name.to_owned(), desc));
+            if decl.is_known_external() && !decl.description().is_empty() {
+                (described.entry(name.to_owned())).or_insert_with(|| decl.description().to_owned());
             }
         });
 
         // A limit below none is none.
         let max_results = self.config().completions.external.max_results;
         let max_results = usize::try_from(max_results).unwrap_or(0);
-        let files = super::command_completions::scan_path_executables(
-            self.engine_state,
-            &self.stack,
-            Some(&self.cache),
-            None,
-        );
-        let mut path_count = 0usize;
-        for (file_name, file_path) in files.iter() {
-            if path_count < max_results
-                && !seen.contains(file_name)
-                && fits(typed, file_name)
-                && is_executable_command(&file_path)
-            {
-                seen.insert(file_name.to_owned());
-                path_count += 1;
-                out.push((file_name.to_owned(), None));
-            }
-        }
+        let files = executable_files(self.context);
+        let mut seen = HashSet::new();
+        let mut out: Vec<_> = (files.iter())
+            .filter(|(file, path)| {
+                !seen.contains(file)
+                    && fits(typed, file)
+                    && is_executable_command(path)
+                    && seen.insert(*file)
+            })
+            .map(|(file, _)| {
+                let description = described.get(run_name(file).as_bytes());
+                (file.to_owned(), description.cloned())
+            })
+            .take(max_results)
+            .collect();
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Some(out)
     }

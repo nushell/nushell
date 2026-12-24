@@ -170,6 +170,8 @@ struct Place<'a> {
     working_set: &'a StateWorkingSet<'a>,
     /// What the cursor is at.
     wants: &'a Wants<'a>,
+    /// The word the cursor is in, or the empty one that it would begin.
+    word: Span,
     /// What may come at the cursor, in a call of a declared external.
     extern_help: Option<CallHelp>,
 }
@@ -219,6 +221,7 @@ impl reedline::StatusLine for NuStatusLine {
             parsed: &parsed,
             working_set: &working_set,
             wants: &site.wants,
+            word: site.replace,
             extern_help: extern_help_of(&site.wants, &working_set, offset + pos, offset),
         };
 
@@ -304,14 +307,9 @@ impl NuStatusLine {
     /// that belongs.
     fn help(&self, place: &Place) -> (Segments, usize) {
         let before = place.before_cursor();
-        let boundary = before
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| c.is_whitespace() || "|;{([".contains(c));
-        let anchor = match boundary {
-            Some((at, '|' | ';')) if at + 1 == place.pos => at,
-            Some((at, c)) => at + c.len_utf8(),
-            None => 0,
+        let anchor = match before.strip_suffix(['|', ';']) {
+            Some(ended) => ended.len(),
+            None => (place.word.start.saturating_sub(place.offset())).min(place.pos),
         };
         let (block, working_set) = (&place.parsed.block, place.working_set);
         // The last character typed before the cursor.
@@ -320,10 +318,13 @@ impl NuStatusLine {
             return (vec![], anchor);
         };
         // While a command's name is typed the menu offers commands: what the call takes and
-        // gives is said once a word follows the name.
-        if find_active_call(block, working_set, search, true)
-            .is_some_and(|active| active.in_head && place.cursor() <= active.call.head.end)
-        {
+        // gives is said once a word follows the name. A condition that has begun is the menu's
+        // as well, which says what may come next in it.
+        if find_active_call(block, working_set, search, true).is_some_and(|active| {
+            let condition = |arg: &Expression| matches!(arg.expr, Expr::RowCondition(_));
+            (active.in_head && place.cursor() <= active.call.head.end)
+                || active.positional_at(place.cursor()).is_some_and(condition)
+        }) {
             return (vec![], anchor);
         }
         if self.config.signature {
@@ -1265,6 +1266,8 @@ mod tests {
             ("sort-by", ""), ("cargo build", ""), ("ls | each {|f| $f.name | cargo", ""),
             ("let x = ", ""), ("ls --al", ""), ("ls --all", ""), ("ls | length ", ""),
             ("ls | select name type ", ""),
+            // A condition that has begun.
+            ("ls | where nope ", ""), ("ls | where type == ", ""), ("ls | where size > 1kb and ", ""),
             // What is handed on.
             ("[[a b]; [1 2]] | ", "table<a, b>"), ("{a: 1, b: 2} | ", "record<a, b>"),
             ("[1 2] | ", "list<int>"), ("ls | where size > 0b | ", "table<name, type, size, modified>"),
@@ -1280,7 +1283,7 @@ mod tests {
             ("ls | select ", "...(rest: cell-path)"),
             ("sort-by ", "...(comparator:"),
             ("into datetime --format ", "string   Specify"),
-            ("ls | where nope ", "<condition>"),
+            ("ls | where ", "<condition>"),
         ] {
             let said = said(&mut status_line, line);
             assert!(said.starts_with(start), "{line}: {said}");
@@ -1787,7 +1790,6 @@ mod tests {
     fn auto_pairs_leave_the_slot_as_typed() {
         let mut status_line = status_line(no_preview());
         for (before, after, start) in [
-            ("ls | where (", ")", "<condition>"),
             (r#"str replace ""#, r#"""#, "<find: string>"),
             (r#"str replace "foo"#, r#"""#, "<find: string>"),
         ] {
