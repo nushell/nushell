@@ -30,10 +30,7 @@ impl Command for Ps {
                     ("mem", maybe(Type::Filesize)),
                 ],
             )
-            .column_values(
-                "status",
-                &["Running", "Sleeping", "Idle", "Stopped", "Zombie"],
-            )
+            .column_values("status", STATUSES)
             .columns(
                 Some("long"),
                 [
@@ -137,6 +134,14 @@ A column is null when the operating system doesn't make that value available for
         ]
     }
 }
+
+/// What [`nu_system::ProcessInfo::status`] says of most processes on this platform.
+#[cfg(windows)]
+const STATUSES: &[&str] = &["Running", "Sleeping", "Suspended"];
+#[cfg(target_os = "linux")]
+const STATUSES: &[&str] = &["Running", "Sleeping", "Idle", "Stopped", "Zombie"];
+#[cfg(not(any(windows, target_os = "linux")))]
+const STATUSES: &[&str] = &["Running", "Sleeping", "Stopped", "Zombie"];
 
 fn run_ps(
     engine_state: &EngineState,

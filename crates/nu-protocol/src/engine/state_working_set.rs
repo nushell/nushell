@@ -1712,33 +1712,19 @@ impl<'a> StateWorkingSet<'a> {
         let mut found: HashSet<DeclId> = HashSet::new();
         let mut out = Vec::new();
 
-        let mut visit = |overlay: &'s OverlayFrame| {
-            let Some(entries) = overlay.extern_families.get(head) else {
-                return;
-            };
-            for (name, _) in entries {
-                if seen.insert(name)
-                    && let Some(decl_id) = self.find_decl(name)
-                    && self.get_decl(decl_id).as_extern().is_some()
-                    && found.insert(decl_id)
-                {
-                    out.push((name.as_slice(), decl_id));
+        let frames = (self.delta.scope.iter().rev()).chain([&*self.permanent_state.scope]);
+        for scope_frame in frames {
+            for overlay in scope_frame.active_overlays(&mut removed_overlays).rev() {
+                for (name, _) in overlay.extern_families.get(head).into_iter().flatten() {
+                    if seen.insert(name)
+                        && let Some(decl_id) = self.find_decl(name)
+                        && self.get_decl(decl_id).as_extern().is_some()
+                        && found.insert(decl_id)
+                    {
+                        out.push((name.as_slice(), decl_id));
+                    }
                 }
             }
-        };
-
-        for scope_frame in self.delta.scope.iter().rev() {
-            for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
-                visit(overlay_frame);
-            }
-        }
-        for overlay_frame in self
-            .permanent_state
-            .scope
-            .active_overlays(&mut removed_overlays)
-            .rev()
-        {
-            visit(overlay_frame);
         }
         for (declared, _) in self.delta.scope.iter().flat_map(|frame| &frame.unread) {
             if let Declared::Extern(decl_id) = *declared
