@@ -2149,13 +2149,6 @@ pub fn native_atoms<'a>(
         base,
     )
 }
-fn rel_span(span: Span, base: usize) -> (bool, Range<usize>) {
-    if span.start >= base {
-        (true, (span.start - base)..span.end.saturating_sub(base))
-    } else {
-        (false, 0..0)
-    }
-}
 /// Words of an internal [`Call`] as [`Atom`]s, splitting multi-word command heads (`git checkout`).
 pub fn native_words<'a>(
     working_set: &'a StateWorkingSet,
@@ -2228,13 +2221,13 @@ pub(crate) fn call_words<'a>(
                     .span;
                 if last_flag_span != Some(fspan) {
                     last_flag_span = Some(fspan);
-                    let (in_line, range) = rel_span(fspan, base);
+                    let on_line = fspan.within_text(base);
                     let text = std::str::from_utf8(working_set.get_span_contents(fspan)).ok();
                     atoms.push(Atom {
                         text,
                         spread: false,
-                        span: range.clone(),
-                        inner: in_line.then_some(range).filter(|_| text.is_some()),
+                        span: on_line.clone().unwrap_or_default(),
+                        inner: on_line.filter(|_| text.is_some()),
                         quoting: Quoting::Bare,
                     });
                 }
@@ -2251,7 +2244,7 @@ pub(crate) fn call_words<'a>(
         }
     }
     if let Some(eoo) = call.end_of_options {
-        let (_, range) = rel_span(eoo, base);
+        let range = eoo.within_text(base).unwrap_or_default();
         if !atoms.iter().any(|a| a.span == range) {
             let pos = atoms
                 .iter()
@@ -2292,7 +2285,8 @@ fn expr_to_atom<'a>(
     spread: bool,
     base: usize,
 ) -> Atom<'a> {
-    let (in_line, span) = rel_span(expr.span, base);
+    let on_line = expr.span.within_text(base);
+    let span = on_line.clone().unwrap_or_default();
     let is_static = matches!(
         expr.expr,
         Expr::String(_)
@@ -2325,14 +2319,15 @@ fn expr_to_atom<'a>(
         | Expr::GlobPattern(s, _) => Some(s.as_str()),
         _ => None,
     };
-    if let Some(mut atom) = decode_quoted_token(raw, decoded, span.clone(), in_line, true) {
+    if let Some(mut atom) = decode_quoted_token(raw, decoded, span.clone(), on_line.is_some(), true)
+    {
         atom.spread = spread;
         return atom;
     }
     Atom {
         text: Some(raw),
         spread,
-        inner: in_line.then(|| span.clone()),
+        inner: on_line,
         span,
         quoting: Quoting::Bare,
     }

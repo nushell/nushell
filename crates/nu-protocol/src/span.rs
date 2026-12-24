@@ -4,7 +4,10 @@ use crate::{FromValue, IntoValue, ShellError, Signals, SpanId, Type, Value, reco
 use miette::SourceSpan;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::{fmt, ops::Deref};
+use std::{
+    fmt,
+    ops::{Deref, Range},
+};
 
 pub trait GetSpan {
     fn get_span(&self, span_id: SpanId) -> Span;
@@ -246,6 +249,13 @@ impl Span {
 
     pub fn contains(&self, pos: usize) -> bool {
         self.start <= pos && pos < self.end
+    }
+
+    /// Where the span is in a text that starts at `base`, if that is where it was written. The
+    /// spans of what an alias stands for are those of its definition, before the line it is
+    /// used on, and are nowhere on that line.
+    pub fn within_text(&self, base: usize) -> Option<Range<usize>> {
+        Some(self.start.checked_sub(base)?..self.end.checked_sub(base)?)
     }
 
     pub fn contains_span(&self, span: Self) -> bool {

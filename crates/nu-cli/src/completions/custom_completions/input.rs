@@ -33,6 +33,7 @@ use nu_protocol::{
     eval_const::eval_constant,
     record,
 };
+use std::ops::Range;
 
 /// Token kind and span.
 struct Token {
@@ -122,23 +123,19 @@ fn context_tokens(context: &Context, level: &Level) -> Vec<Token> {
             continue;
         }
 
-        let is_on_line = token_span.start >= context.offset
-            && element_span.is_some_and(|element| {
-                token_span.start >= element.start && token_span.end <= element.end
-            });
+        let on_line = (token_span.within_text(context.offset))
+            .filter(|_| element_span.is_some_and(|element| element.contains_span(*token_span)));
 
         let is_first = tokens.is_empty();
         let is_flag_shape = matches!(shape, FlatShape::Flag);
 
-        if is_on_line {
-            let start = token_span.start.saturating_sub(context.offset);
+        if let Some(Range { start, end }) = on_line {
             if start >= cursor {
                 continue;
             }
-            let end = (token_span.end.saturating_sub(context.offset)).min(cursor);
             tokens.push(Token::on_line(
                 context.buffer,
-                (start, end),
+                (start, end.min(cursor)),
                 is_first,
                 is_flag_shape,
             ));
