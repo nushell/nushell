@@ -1,8 +1,8 @@
 use crate::{
     completions::{
-        CompletionEngine, DeclaredInputs, Kinds, LegacyInputs, Loaded, Returned, SpanClamp,
-        TerminalTaken, bind_declared_inputs, block_is_interactive, catch_completion_panic,
-        map_menu_completions, panic_to_shell_error, report,
+        CompletionEngine, DeclaredInputs, Kinds, LegacyInputs, Loaded, Returned, Spacing,
+        SpanClamp, TerminalTaken, bind_declared_inputs, block_is_interactive,
+        catch_completion_panic, map_value_completions, panic_to_shell_error, report,
     },
     menus::{MenuLine, sourced_menu::SourceMode},
 };
@@ -211,10 +211,11 @@ fn convert_to_suggestions(
     };
 
     let kinds = Kinds::new(config);
-    map_menu_completions(
+    map_value_completions(
         returned.completions.into_iter(),
         default,
         SpanClamp::within(seen),
+        Spacing::Verbatim,
     )
     .into_iter()
     .map(|item| item.into_suggestion(&kinds, config))

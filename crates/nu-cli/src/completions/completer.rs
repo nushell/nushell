@@ -7,14 +7,14 @@ use super::{
 use crate::{
     completions::{
         ArgValueCompletion, CommandScope, CompletionOptions, HelpAt, HelpFor, Kinds,
-        SemanticSuggestion, Slot, Source, System, ask, ask_fallback,
+        SemanticSuggestion, Slot, Source, System, ask, ask_as,
         base::to_reedline_span,
         cache::{CacheEnv, CacheView, CompletionCache},
         command_completions::{self, executable_files, run_name},
         condition, declared,
         delegation::{self, Delegation},
         tables::{FOREGROUND, RUN_LIMIT, TableRequest, table_cache},
-        trace::Trace,
+        trace::{Role, Trace},
         usage::{HistoryReader, UsageIndex},
     },
     signature_help::SignatureLabel,
@@ -24,7 +24,6 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use nu_completion::RequestKind;
-pub(crate) use nu_parser::flow::has_marker;
 use nu_parser::{
     cursor::{self as syntax, CursorSite, Frame, SpecPart, Wants},
     flow::{self as piped, Flow, Nest},
@@ -92,9 +91,14 @@ pub(crate) fn is_flag_text(token: impl AsRef<[u8]>) -> bool {
     token.as_ref().starts_with(b"-")
 }
 
-/// Whether `decl_id` names an `@interactive` command.
+/// Whether `decl_id` names an `@interactive` command, or an alias of one.
 pub(crate) fn decl_is_interactive(working_set: &StateWorkingSet, decl_id: DeclId) -> bool {
-    has_marker(working_set.get_decl(decl_id), "interactive")
+    let command = working_set.get_decl(decl_id);
+    std::iter::successors(Some(command), |command| {
+        command.as_alias()?.command.as_deref()
+    })
+    .flat_map(|command| command.attributes())
+    .any(|(name, value)| name == "interactive" && value.as_bool().unwrap_or(false))
 }
 
 /// Whether `block_id` ends with a call of an `@interactive` command.
@@ -1689,7 +1693,12 @@ impl<'engine> CompletionEngine<'engine> {
                     .starts_with(['.', '~'])
                     || typed.contains(std::path::is_separator);
                 if found.is_empty() && runs_a_path && path_like {
-                    ask_fallback([Source::Paths { directories: false }], &context)
+                    ask_as(
+                        Role::Fallback,
+                        [Source::Paths { directories: false }],
+                        &context,
+                    )
+                    .0
                 } else {
                     found
                 }

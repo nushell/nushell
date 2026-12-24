@@ -511,6 +511,7 @@ pub(crate) fn read_candidates(
         returned.completions.into_iter(),
         token,
         SpanClamp::within(ctx.buffer),
+        Spacing::Inferred,
     ) {
         let text = strip_ansi_string_unlikely(suggestion.suggestion.display_value().to_string());
         candidates.push_as(text, suggestion);
@@ -694,10 +695,11 @@ impl ReturnedSpan {
 
 /// How the space that follows a suggestion once it is taken is decided.
 #[derive(Clone, Copy)]
-enum Spacing {
+pub(crate) enum Spacing {
     /// As the completer says, or after a value that ends an argument; see [`spaced`].
     Inferred,
-    /// As the source says, and none when it says nothing; the value is kept as it is.
+    /// As the source says, and none when it says nothing, as a menu's does; the value is kept
+    /// as it is.
     Verbatim,
 }
 
@@ -722,26 +724,9 @@ fn spaced(
     (value, spaced)
 }
 
-/// Parse one `Value` of a completer's list into a SemanticSuggestion.
+/// The suggestions that the values of a source's `list` are, each followed by a space as
+/// `spacing` decides.
 pub(crate) fn map_value_completions(
-    list: impl Iterator<Item = Value>,
-    default_span: reedline::Span,
-    clamp: SpanClamp<'_>,
-) -> Vec<SemanticSuggestion> {
-    map_values(list, default_span, clamp, Spacing::Inferred)
-}
-
-/// [`map_value_completions`] for a menu's source, whose values are taken as they are, a space
-/// following one only where the source asks for it.
-pub(crate) fn map_menu_completions(
-    list: impl Iterator<Item = Value>,
-    default_span: reedline::Span,
-    clamp: SpanClamp<'_>,
-) -> Vec<SemanticSuggestion> {
-    map_values(list, default_span, clamp, Spacing::Verbatim)
-}
-
-fn map_values(
     list: impl Iterator<Item = Value>,
     default_span: reedline::Span,
     clamp: SpanClamp<'_>,
@@ -805,6 +790,7 @@ mod tests {
             std::iter::once(value),
             reedline::Span::new(0, 0),
             SpanClamp::within(""),
+            Spacing::Inferred,
         );
         assert_eq!(found.len(), 1);
         found.pop().expect("one suggestion")
