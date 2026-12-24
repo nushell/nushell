@@ -623,8 +623,6 @@ fn validate_pattern(
     if pattern.item.as_ref().is_empty() {
         return Err(empty_pattern_error(pattern));
     }
-    // `ls_for_one_pattern` strips ANSI before it resolves the path, so do the same here.
-    let pattern = pattern.clone().map(NuGlob::strip_ansi_string_unlikely);
     let is_glob = pattern.item.is_expand() && nu_glob::is_glob_with_backend(pattern.item.as_ref());
 
     // Resolve the path the way `ls_for_one_pattern` does: open a directory, and look
@@ -640,7 +638,7 @@ fn validate_pattern(
         }
     }
     let options = glob_match_options(args.all);
-    let (_, mut paths) = glob_from(&pattern, cwd, pattern.span, options, signals.clone())?;
+    let (_, mut paths) = glob_from(pattern, cwd, pattern.span, options, signals.clone())?;
     let first = paths.next();
     signals.check(&pattern.span)?;
     match first {
@@ -682,7 +680,7 @@ fn ls_for_one_pattern(
         if path.item.as_ref().is_empty() {
             return Err(empty_pattern_error(&path));
         }
-        Some(path.map(NuGlob::strip_ansi_string_unlikely))
+        Some(path)
     } else {
         None
     };
