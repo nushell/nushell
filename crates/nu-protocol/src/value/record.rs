@@ -711,13 +711,39 @@ impl<'de> Visitor<'de> for RecordVisitor {
     where
         A: serde::de::MapAccess<'de>,
     {
-        let mut record = Record::with_capacity(map.size_hint().unwrap_or(0));
+        // Above this threshold, switch to an `IndexMap` so duplicate checks stay O(1)
+        // without cloning keys.
+        const HASH_THRESHOLD: usize = 32;
+        const DUPLICATE_KEY_ERR: &str =
+            "invalid entry, duplicate keys are not allowed for `Record`";
 
+        fn finish_with_map<'de, A>(
+            mut map: A,
+            mut entries: indexmap::IndexMap<String, Value>,
+        ) -> Result<Record, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                if entries.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom(DUPLICATE_KEY_ERR));
+                }
+            }
+            Ok(entries.into_iter().collect())
+        }
+
+        let hint = map.size_hint().unwrap_or(0);
+        if hint > HASH_THRESHOLD {
+            return finish_with_map(map, indexmap::IndexMap::with_capacity(hint));
+        }
+
+        let mut record = Record::with_capacity(hint);
         while let Some((key, value)) = map.next_entry::<String, Value>()? {
             if record.insert(key, value).is_some() {
-                return Err(serde::de::Error::custom(
-                    "invalid entry, duplicate keys are not allowed for `Record`",
-                ));
+                return Err(serde::de::Error::custom(DUPLICATE_KEY_ERR));
+            }
+            if record.len() > HASH_THRESHOLD {
+                return finish_with_map(map, record.into_iter().collect());
             }
         }
 
@@ -1018,3 +1044,33 @@ impl ExactSizeIterator for Drain<'_> {
 }
 
 impl FusedIterator for Drain<'_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserialize_large_record_preserves_order_and_rejects_duplicates() {
+        let mut expected = Record::with_capacity(64);
+        for i in 0..64 {
+            expected.push(format!("field_{i}"), Value::test_int(i as i64));
+        }
+        let json = serde_json::to_string(&expected).expect("serialize should succeed");
+        let parsed: Record = serde_json::from_str(&json).expect("deserialize should succeed");
+        assert_eq!(parsed, expected);
+
+        // `serde_json::Value` gives a size hint, like msgpack does for plugins.
+        let value = serde_json::to_value(&expected).expect("serialize should succeed");
+        let parsed: Record = serde_json::from_value(value).expect("deserialize should succeed");
+        assert_eq!(parsed, expected);
+
+        let mut dup_json = json.strip_suffix('}').expect("closing brace").to_string();
+        let val_json = serde_json::to_string(&Value::test_int(999)).expect("value json");
+        dup_json.push_str(r#","field_0":"#);
+        dup_json.push_str(&val_json);
+        dup_json.push('}');
+        let err = serde_json::from_str::<Record>(&dup_json)
+            .expect_err("duplicate key should be rejected");
+        assert!(err.to_string().contains("duplicate keys"), "{err}");
+    }
+}

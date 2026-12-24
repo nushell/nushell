@@ -2,7 +2,7 @@ use itertools::Itertools;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, Range};
 use std::{io::Cursor, iter::Peekable, str::CharIndices, sync::Arc};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 type Input<'t> = Peekable<CharIndices<'t>>;
 
@@ -710,15 +710,18 @@ where
         .collect()
 }
 
-/// Find column positions (start indices) from a header line.
-/// Returns a vector of (start_position, header_name) pairs.
+/// Find column positions from a header line.
+/// Returns a vector of (display_column, header_name) pairs. Columns are measured
+/// in terminal cells rather than bytes so later data rows can be split by the same
+/// visual alignment even when they contain multibyte characters.
 fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
     let mut positions = vec![];
     let mut in_word = false;
     let mut word_start = 0;
     let mut current_word = String::new();
+    let mut column = 0;
 
-    for (idx, c) in header_line.char_indices() {
+    for c in header_line.chars() {
         if c.is_whitespace() {
             if in_word {
                 // End of a word
@@ -729,11 +732,12 @@ fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
         } else {
             if !in_word {
                 // Start of a new word
-                word_start = idx;
+                word_start = column;
                 in_word = true;
             }
             current_word.push(c);
         }
+        column += c.width().unwrap_or(1);
     }
 
     // Don't forget the last word if the line doesn't end with whitespace
@@ -744,57 +748,36 @@ fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
     positions
 }
 
-/// Adjust an index to the nearest character boundary for the given string.
+/// Convert a display column in `line` to a byte index.
 ///
-/// - if `backward` is true, walk *backwards* from `idx` until a valid boundary is
-///   found (or zero is reached). this is used for column **starts**, since a
-///   header-derived offset landing inside a multibyte char should be moved to the
-///   beginning of that char.
-/// - otherwise walk *forwards* until a valid boundary or the end of the string is
-///   reached. this is used for column **ends** so that we don't truncate a character.
-#[inline]
-fn adjust_char_boundary(s: &str, idx: usize, backward: bool) -> usize {
-    if s.is_char_boundary(idx) {
-        return idx;
+/// If `forward` is true, a column inside a wide character maps to the byte after
+/// that character (for column ends); otherwise it maps to the character's start
+/// (for column starts). Columns past the end of the line map to `line.len()`.
+fn display_col_to_byte(line: &str, target: usize, forward: bool) -> usize {
+    let mut column = 0;
+    for (byte_idx, c) in line.char_indices() {
+        if column == target {
+            return byte_idx;
+        }
+        // Control characters have no display width; count each as one column so
+        // tab-separated rows still split between cells.
+        let width = c.width().unwrap_or(1);
+        if column + width > target {
+            return if forward {
+                byte_idx + c.len_utf8()
+            } else {
+                byte_idx
+            };
+        }
+        column += width;
     }
-
-    if backward {
-        (0..idx).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0)
-    } else {
-        (idx..=s.len())
-            .find(|&i| s.is_char_boundary(i))
-            .unwrap_or(s.len())
-    }
-}
-
-/// Given the raw header-derived byte `start`/`end` positions, compute a safe
-/// (start,end) pair for `line`, clamped to `prev_end` to avoid overlap.  Both
-/// returned indices are guaranteed to be valid char boundaries.
-fn safe_slice_range(line: &str, start: usize, end: usize, prev_end: usize) -> (usize, usize) {
-    let line_len = line.len();
-    let actual_end = end.min(line_len);
-
-    let mut safe_start = adjust_char_boundary(line, start, true);
-    if safe_start < prev_end {
-        safe_start = prev_end;
-    }
-
-    let mut safe_end = adjust_char_boundary(line, actual_end, false);
-    if safe_end < safe_start {
-        safe_end = safe_start;
-    }
-
-    (safe_start, safe_end)
+    line.len()
 }
 
 /// Split a data line into columns based on header positions.
 /// Each column's value is the substring from its header position to the next header position.
-///
-/// Note that the header positions are computed from the first line only and are
-/// therefore byte offsets **in that header string**. subsequent rows may contain
-/// wider characters (e.g. an ellipsis or accented letter) which makes those offsets
-/// invalid for the later lines. we therefore adjust each start/end offset to a
-/// valid character boundary *for the line being sliced* to avoid panics.
+/// Header positions are display columns, which stay aligned when a data row contains
+/// narrower or wider characters (such as an ellipsis or CJK text) than the header.
 fn split_line_by_positions(line: &str, positions: &[(usize, String)]) -> Vec<String> {
     if positions.is_empty() {
         return vec![line.to_string()];
@@ -805,18 +788,15 @@ fn split_line_by_positions(line: &str, positions: &[(usize, String)]) -> Vec<Str
 
     let mut prev_end = 0;
     for (i, (start, _)) in positions.iter().enumerate() {
-        let start = *start;
-        let end = if i + 1 < positions.len() {
-            positions[i + 1].0
-        } else {
-            line_len
-        };
-
+        let start = display_col_to_byte(line, *start, false);
         if start < line_len {
-            let (safe_start, safe_end) = safe_slice_range(line, start, end, prev_end);
-            let value = &line[safe_start..safe_end];
+            // Clamp to the previous column's end so a wide char isn't counted twice.
+            let start = start.max(prev_end);
+            let end = positions.get(i + 1).map_or(usize::MAX, |(col, _)| *col);
+            let end = display_col_to_byte(line, end, true).max(start);
+            let value = &line[start..end];
             values.push(value.trim().to_string());
-            prev_end = safe_end;
+            prev_end = end;
         } else {
             values.push(String::new());
         }

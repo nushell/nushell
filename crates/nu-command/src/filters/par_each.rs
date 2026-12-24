@@ -233,7 +233,11 @@ impl Command for ParEach {
         let mut closure_eval = ClosureEval::try_new(engine_state, stack, closure, head)?;
 
         let mut input = input.into_stream_or_original(engine_state);
-        let metadata = input.take_metadata();
+        let mut metadata = input.take_metadata();
+        // The closure makes new values, which nobody searched.
+        if let Some(metadata) = &mut metadata {
+            metadata.clear_search_highlight();
+        }
 
         // A helper function sorts the output if needed
         let apply_order = |mut vec: Vec<(usize, Value)>| {

@@ -1,6 +1,6 @@
 use crate::{
-    DeclId, ExternDecl, ModuleId, OverlayId, RouteAlias, RoutePart, Span, Spanned, TypeAliasId,
-    VarId, ast::Call, engine::Command,
+    DeclId, ExternDecl, ModuleId, OverlayId, RouteAlias, Span, Spanned, TypeAliasId, VarId,
+    ast::Call,
 };
 use rustc_hash::FxBuildHasher;
 use std::{
@@ -550,28 +550,6 @@ impl ScopeFrame {
             .map(OverlayId::new)
             .filter(|id| self.active_overlays.contains(id))
     }
-}
-
-/// The family heads an [`ExternDecl`](crate::ExternDecl) bound under `bound_name` is indexed by
-/// on an [`OverlayFrame`], none if `decl` is not a `KnownExternal`: the first word of the name it
-/// is bound under (so `use ps.nu as myps` indexes under `b"myps"`), and the program it declares
-/// where that is another word. So a module `use`d without `*` (`find-completions find`)
-/// completes `^find`, and `find` stays the command it was. A module's `main` declares the
-/// command it is bound as.
-pub fn extern_family_heads(bound_name: &[u8], decl: &dyn Command) -> Vec<Vec<u8>> {
-    let Some(RoutePart::Word(program)) = decl.as_extern().and_then(|ext| ext.route.first()) else {
-        return Vec::new();
-    };
-    let head = bound_name
-        .split(|b| b.is_ascii_whitespace())
-        .find(|word| !word.is_empty())
-        .unwrap_or(bound_name);
-    let program = program.item.as_bytes();
-    let mut heads = vec![head.to_vec()];
-    if program != head && program != b"main" {
-        heads.push(program.to_vec());
-    }
-    heads
 }
 
 #[derive(Debug, Clone)]
