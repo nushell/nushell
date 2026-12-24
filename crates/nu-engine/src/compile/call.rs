@@ -577,7 +577,8 @@ fn may_be_lazy_arg(expr: &Expression) -> bool {
         | Expr::StringInterpolation(_)
         | Expr::GlobInterpolation(..)
         | Expr::CellPath(_) => false,
-        Expr::Var(var_id) => *var_id == nu_protocol::IN_VARIABLE_ID,
+        // Variables always hold collected values (even `$in` when passed as a call arg).
+        _ if expr.as_bare_var().is_some() => false,
         _ => true,
     }
 }
