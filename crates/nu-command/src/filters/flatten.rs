@@ -270,12 +270,8 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
             let mut inner_table = None;
 
             for (idx, (column, value)) in val.into_iter().enumerate() {
-                let column_requested = if columns.is_empty() {
-                    None
-                } else {
-                    col_matches[idx]
-                };
-                let need_flatten = columns.is_empty() || column_requested.is_some();
+                let column_requested = col_matches.get(idx).copied().flatten();
+                let need_flatten = need_flatten_at(idx);
                 let span = value.span();
 
                 match value {
@@ -456,28 +452,23 @@ mod test {
     }
 
     #[test]
-    fn flatten_wide_record_renames_retained_and_reserved_collisions() {
-        let mut outer = Record::with_capacity(25);
+    fn flatten_wide_record_renames_lifted_field_colliding_with_later_column() {
+        let mut inner = Record::new();
+        inner.push("c0".to_string(), Value::test_int(99));
+        inner.push("unique".to_string(), Value::test_int(100));
+        // `nested` comes first, so `out` is still empty and only `RetainedColumns` can see
+        // the collision. `c0` went into the `Vec` before the switch to `Large` at 16 entries.
+        let mut outer = Record::with_capacity(21);
+        outer.push("nested".to_string(), Value::test_record(inner));
         for i in 0..20 {
             outer.push(format!("c{i}"), Value::test_int(i));
         }
-        // Exercises switching RetainedColumns to Large (> 16 entries) and renaming
-        // a lifted field that collides with a retained outer column placed after it.
-        let mut inner = Record::new();
-        inner.push("c19".to_string(), Value::test_int(99));
-        inner.push("unique".to_string(), Value::test_int(100));
-        outer.push("nested".to_string(), Value::test_record(inner));
-        outer.push("later".to_string(), Value::test_int(200));
 
         let out = flat_value(&[], Value::test_record(outer), false);
         assert_eq!(out.len(), 1);
         let rec = out[0].as_record().expect("flattened record");
-        assert_eq!(rec.get("c19").and_then(|v| v.as_int().ok()), Some(19));
-        assert_eq!(
-            rec.get("nested_c19").and_then(|v| v.as_int().ok()),
-            Some(99)
-        );
+        assert_eq!(rec.get("nested_c0").and_then(|v| v.as_int().ok()), Some(99));
+        assert_eq!(rec.get("c0").and_then(|v| v.as_int().ok()), Some(0));
         assert_eq!(rec.get("unique").and_then(|v| v.as_int().ok()), Some(100));
-        assert_eq!(rec.get("later").and_then(|v| v.as_int().ok()), Some(200));
     }
 }
