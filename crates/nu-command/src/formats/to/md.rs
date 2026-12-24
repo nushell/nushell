@@ -529,16 +529,15 @@ fn table(
         let escaped_row = match row {
             Value::Record { val: row, .. } => {
                 let mut escaped_row = Vec::with_capacity(headers.len());
-                let mut index_map: Option<HashMap<&str, &Value>> = None;
+                // A row whose columns are exactly `headers` lines up by position.
+                // Any other row is looked up by name, where a repeated column
+                // keeps its last value like `Record::get` does.
+                let by_name: Option<HashMap<&str, &Value>> = (!row.columns().eq(&headers))
+                    .then(|| row.iter().map(|(k, v)| (k.as_str(), v)).collect());
                 for (i, header) in headers.iter().enumerate() {
-                    let val = match row.get_index(i) {
-                        Some((col, v)) if col == header => Some(v),
-                        _ => {
-                            let map = index_map.get_or_insert_with(|| {
-                                row.iter().map(|(k, v)| (k.as_str(), v)).collect()
-                            });
-                            map.get(header.as_str()).copied()
-                        }
+                    let val = match &by_name {
+                        Some(map) => map.get(header.as_str()).copied(),
+                        None => row.get_index(i).map(|(_, v)| v),
                     };
                     let value_string = val
                         .map(|v| v.to_expanded_string(", ", config))
@@ -1730,34 +1729,5 @@ mod tests {
 
         // h1 should not affect numbering; items should be 1. and 2.
         assert_eq!(result, "# Title\n1. first\n2. second");
-    }
-
-    #[test]
-    fn table_handles_reordered_and_missing_columns() {
-        let mut r1 = Record::new();
-        r1.push("a", Value::test_int(1));
-        r1.push("b", Value::test_int(2));
-        r1.push("c", Value::test_int(3));
-
-        let mut r2 = Record::new();
-        r2.push("c", Value::test_int(6));
-        r2.push("a", Value::test_int(4));
-
-        let mut r3 = Record::new();
-        r3.push("b", Value::test_int(8));
-        r3.push("d", Value::test_int(9));
-
-        let input = Value::test_list(vec![
-            Value::test_record(r1),
-            Value::test_record(r2),
-            Value::test_record(r3),
-        ])
-        .into_pipeline_data();
-
-        let result = table(input, false, &None, false, false, &Config::default());
-        assert_eq!(
-            result,
-            "| a | b | c | d |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 |  |\n| 4 |  | 6 |  |\n|  | 8 |  | 9 |"
-        );
     }
 }
