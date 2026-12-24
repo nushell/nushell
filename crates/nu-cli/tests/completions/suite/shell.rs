@@ -374,7 +374,15 @@ fn shared_script(script: &str) -> PathBuf {
         fs::write(written.path(), format!("#!/bin/sh\n{script}\n")).expect("a program");
         fs::set_permissions(written.path(), fs::Permissions::from_mode(0o755))
             .expect("a program can be run");
-        written.persist(&shared).expect("a program in its place");
+        // What is moved is a copy another process made: a program that a test starts while this
+        // one writes holds the file open for a moment too, and no file open for writing is run.
+        let copy = written.path().with_extension("copy");
+        let copied = std::process::Command::new("cp")
+            .arg("-p")
+            .args([written.path(), &copy])
+            .status();
+        assert!(copied.is_ok_and(|status| status.success()), "a copy");
+        fs::rename(copy, &shared).expect("a program in its place");
     }
     shared
 }

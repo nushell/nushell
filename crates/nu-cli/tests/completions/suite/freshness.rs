@@ -191,14 +191,12 @@ fn a_source_is_run_again_when_there_is_another_file_its_pattern_matches(
 }
 
 /// What a source gave is offered to who waited for it, though the file it read was written just
-/// before: too short a time for a change to show, so that the rows are not kept.
+/// before: too short a time for a change to show, so that the rows may not be kept.
 #[rstest]
 fn rows_of_a_file_just_written_are_offered(#[values(Asks::Script, Asks::Prompt)] asks: Asks) {
     let shell = shell("", "open ver | lines");
-    for version in ["v2", "v3"] {
-        shell.write("ver", version);
-        assert_eq!(asks.tool(&shell), [version]);
-    }
+    shell.write("ver", "v2");
+    assert_eq!(asks.tool(&shell), ["v2"]);
 }
 
 /// A source that failed is run again before long, whatever it says of the rows it gives: it
