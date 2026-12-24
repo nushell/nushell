@@ -19,7 +19,7 @@ use crate::{
     },
     scan::{Event, Kind, Scan},
     script::Quoting,
-    table::Table,
+    table::{Table, said_of},
 };
 use nu_protocol::{
     BuiltinTable, DeclId, ExternDecl, FixedColumn, Hole as ProtoHole, RuleKind, SyntaxShape,
@@ -1309,11 +1309,15 @@ impl Answering<'_> {
             (section.loading, section.verdict) = (true, Verdict::Empty("refreshing"));
             return;
         }
-        let narrows = provider_narrows(self.reader.catalog, decl_id);
-        // An answer that says its rows are in order (`options: {sort: false}`) keeps it where a
-        // column of it is read, as it does where the answer is offered as it is.
-        section.ordered = provided.envelope.as_deref().is_some_and(keeps_order);
-        let folds = (provided.envelope.as_deref()).is_some_and(crate::table::folds_case);
+        // What the `options` of an answer say holds of its rows here as it does where the answer
+        // is offered as it is.
+        let said = |option| said_of(option, provided.envelope.as_deref()?);
+        let narrows = said("filter").map_or_else(
+            || provider_narrows(self.reader.catalog, decl_id),
+            |filter| !filter,
+        );
+        section.ordered = said("sort") == Some(false);
+        let folds = said("case_sensitive") == Some(false);
         self.narrow_and_offer_table(
             cx,
             section,
@@ -1411,18 +1415,6 @@ impl Answering<'_> {
             });
         }
     }
-}
-
-/// Whether a completer's answer says to offer its rows in its own order: `options: {sort: false}`.
-fn keeps_order(answer: &Value) -> bool {
-    let Value::Record { val, .. } = answer else {
-        return false;
-    };
-    matches!(
-        val.get("options"),
-        Some(Value::Record { val: options, .. })
-            if matches!(options.get("sort"), Some(Value::Bool { val: false, .. }))
-    )
 }
 
 #[cfg(test)]

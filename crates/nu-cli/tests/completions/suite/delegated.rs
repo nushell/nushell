@@ -280,6 +280,8 @@ fn a_script_for_nushell_is_a_line_of_its_own(#[case] line: &str, #[case] taken: 
 #[case::left_open_in_the_script("single 'pick \"pl⌶", r#"single 'pick "plain""#)]
 #[case::a_plain_function("single 'listed my⌶", r"single 'listed my\ notes")]
 #[case::an_envelope("single 'enveloped my⌶", r"single 'enveloped my\ notes")]
+#[case::that_narrows_itself("single 'narrowed zz⌶", r"single 'narrowed my\ notes")]
+#[case::that_is_narrowed("single 'token my⌶", r"single 'token my\ notes")]
 #[case::a_file("single 'cat my⌶", r"single 'cat my\ file")]
 #[case::a_script_in_a_script("single \"single 'pick my⌶", r#"single "single 'pick my\\ notes'"#)]
 fn what_a_script_is_given_is_written_for_its_shell(#[case] line: &str, #[case] taken: &str) {
@@ -290,9 +292,13 @@ fn what_a_script_is_given_is_written_for_its_shell(#[case] line: &str, #[case] t
             "def refs [] { [[name]; [r#'a'b`touch x`'#] ['my notes'] [plain]] }
              def said [] { ['my notes'] }
              def told [] { {completions: ['my notes']} }
+             def narrow [] { {completions: ['my notes'], options: {filter: false}} }
+             def tokens [token] { {completions: ['my notes' plain], options: {filter: true}} }
              extern pick [ref: string@refs.name]
              extern listed [ref: string@said]
              extern enveloped [ref: string@told]
+             extern narrowed [ref: string@narrow]
+             extern token [ref: string@tokens]
              extern cat [file: path]
              extern single [script: string@(script sh)]",
         )

@@ -33,17 +33,17 @@ pub fn completions_of(answer: &Record) -> Option<&Value> {
         .filter(|rows| matches!(rows, Value::List { .. } | Value::Record { .. }))
 }
 
+/// What a completer's answer says of one of its `options`, as `{completions: [...], options:
+/// {sort: false}}` says of `sort` that its rows are in order.
+pub fn said_of(option: &str, answer: &Value) -> Option<bool> {
+    let options = answer.as_record().ok()?.get("options")?;
+    options.as_record().ok()?.get(option)?.as_bool().ok()
+}
+
 /// Whether an answer says its values are matched without regard to case, as a completer says
 /// with `options: {case_sensitive: false}`: `--strict` takes `info` for `INFO` then too.
-pub fn folds_case(value: &Value) -> bool {
-    let Value::Record { val, .. } = value else {
-        return false;
-    };
-    matches!(
-        val.get("options"),
-        Some(Value::Record { val: options, .. })
-            if matches!(options.get("case_sensitive"), Some(Value::Bool { val: false, .. }))
-    )
+pub fn folds_case(answer: &Value) -> bool {
+    said_of("case_sensitive", answer) == Some(false)
 }
 
 impl Table {

@@ -62,7 +62,7 @@ impl Quote {
         Some(quote)
     }
 
-    fn delimiter(self) -> &'static str {
+    pub(crate) fn delimiter(self) -> &'static str {
         match self {
             Self::Double => "\"",
             Self::Single => "'",
