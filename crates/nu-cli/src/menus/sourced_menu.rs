@@ -212,6 +212,10 @@ impl<M: Menu> Menu for SourcedMenu<M> {
         self.menu.is_active()
     }
 
+    fn is_visible(&self) -> bool {
+        !self.awaiting_list_answer && self.menu.is_visible()
+    }
+
     fn set_active(&mut self, active: bool) {
         self.menu.set_active(active);
     }
