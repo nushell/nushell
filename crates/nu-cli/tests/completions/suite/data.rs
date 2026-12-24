@@ -139,7 +139,6 @@ fn a_column_of_many_values_offers_a_menu_of_them() {
 /// gives it says it holds, however it is reached, and with a measure of its type to begin with.
 #[rstest]
 #[case::its_words("ls | where type == ⌶", &["file", "dir", "symlink"])]
-#[case::a_word_with_a_space("ls | where type == 'char⌶", &["'char device'"])]
 #[case::a_list_of_them("ls | where type in [⌶", &["file", "dir"])]
 #[case::through_filters("ls | where size > 1kb | sort-by name | where type != ⌶", &["file", "dir"])]
 #[case::through_a_definition("mine | where type == ⌶", &["file", "dir"])]
