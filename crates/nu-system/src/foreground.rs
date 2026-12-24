@@ -595,12 +595,15 @@ mod child_pgroup {
                 // group as well.
                 join_group(group.load(Ordering::Relaxed), background)?;
 
-                // `terminal.rs` makes the shell process ignore some signals,
-                //  so we set them to their default behavior for our child
+                // `terminal.rs` makes the shell process ignore job-control signals
+                // and install a SIGTERM handler, so restore their default dispositions
+                // for the child (after `set_foreground_pid` has finished calling `tcsetpgrp`).
                 let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
 
                 let _ = sigaction(Signal::SIGQUIT, &default);
                 let _ = sigaction(Signal::SIGTSTP, &default);
+                let _ = sigaction(Signal::SIGTTIN, &default);
+                let _ = sigaction(Signal::SIGTTOU, &default);
                 let _ = sigaction(Signal::SIGTERM, &default);
 
                 Ok(())

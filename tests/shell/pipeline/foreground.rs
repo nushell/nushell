@@ -244,3 +244,63 @@ fn non_interactive_input_does_not_wait_for_producer() -> Result {
 
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn interactive_external_resets_ignored_job_control_signals() -> Result {
+    // POSIX specifies that non-interactive `sh` cannot trap signals that were
+    // ignored (`SIG_IGN`) on entry, so each trap only fires if Nushell reset
+    // the signal back to `SIG_DFL` after ignoring it in `terminal::acquire`.
+    let code = r#"
+        ^sh -c '
+            trap "echo QUIT" QUIT
+            trap "echo TSTP" TSTP
+            trap "echo TTIN" TTIN
+            trap "echo TTOU" TTOU
+            kill -QUIT $$
+            kill -TSTP $$
+            kill -TTIN $$
+            kill -TTOU $$
+        '
+    "#;
+
+    let out = with_nu(&["-n", "-i", "-c", code], |_terminal, output| {
+        let mut buf = String::new();
+        output.read_to_string(&mut buf)?;
+        Ok(buf)
+    })?;
+
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines, ["QUIT", "TSTP", "TTIN", "TTOU"]);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn interactive_background_job_resets_ignored_job_control_signals() -> Result {
+    let code = r#"
+        job spawn {
+            ^sh -c '
+                trap "echo QUIT" QUIT
+                trap "echo TSTP" TSTP
+                trap "echo TTIN" TTIN
+                trap "echo TTOU" TTOU
+                kill -QUIT $$
+                kill -TSTP $$
+                kill -TTIN $$
+                kill -TTOU $$
+            ' | into string | job send 0
+        } | ignore
+        job recv --timeout 5sec | print -n
+    "#;
+
+    let out = with_nu(&["-n", "-i", "-c", code], |_terminal, output| {
+        let mut buf = String::new();
+        output.read_to_string(&mut buf)?;
+        Ok(buf)
+    })?;
+
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines, ["QUIT", "TSTP", "TTIN", "TTOU"]);
+    Ok(())
+}
