@@ -305,7 +305,7 @@ impl LanguageServer {
         let mut engine_state = self.new_engine_state(Some(path_uri));
 
         let (mut working_set, id, span, file_span) =
-            self.parse_and_find(&mut engine_state, path_uri, params.position)?;
+            self.parse_and_find_at(&mut engine_state, path_uri, params.position, true)?;
 
         if let Id::Value(_) = id {
             return Err(miette!("\nRename only works for variable/command."));
@@ -1079,7 +1079,11 @@ mod tests {
         make_range(0, 22, 0, 31),
         vec![make_text_edit(0, 22, 0, 31), make_text_edit(0, 50, 0, 59)]
     )]
-    fn rename_a_parameter_from_its_declaration(
+    #[case::after_var_decl("let foo = 1; $foo", 7, make_range(0, 4, 0, 7), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_var_ref_at_eof("let foo = 1; $foo", 17, make_range(0, 14, 0, 17), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_utf8_var("let café = 1; $café", 8, make_range(0, 4, 0, 8), vec![make_text_edit(0, 4, 0, 8), make_text_edit(0, 15, 0, 19)])]
+    #[case::after_param("def f [x] { $x }", 8, make_range(0, 7, 0, 8), vec![make_text_edit(0, 7, 0, 8), make_text_edit(0, 13, 0, 14)])]
+    fn rename_at_cursor(
         #[case] file_content: &str,
         #[case] character: u32,
         #[case] expected_prepare: serde_json::Value,
@@ -1097,7 +1101,6 @@ mod tests {
             Some(file_content.into()),
         );
 
-        // The cursor sits on the declaration of `waypoints` inside the signature.
         let messages =
             send_rename_prepare_request(&client_connection, script.clone(), 0, character, 1, false);
         let response = messages
@@ -1110,7 +1113,7 @@ mod tests {
 
         let value = match response.response_result {
             Ok(value) => value,
-            Err(error) => panic!("prepareRename refused the parameter declaration: {error:?}"),
+            Err(error) => panic!("prepareRename refused the cursor position: {error:?}"),
         };
         assert_json_eq!(value, expected_prepare);
 
@@ -1472,5 +1475,40 @@ mod tests {
         };
         let changes = r.response_result.unwrap()["changes"][script.to_string()].clone();
         assert_json_eq!(changes, serde_json::Value::Array(expected_changes));
+    }
+
+    #[test]
+    fn prepare_rename_rejects_whitespace_past_identifier_with_clear_error() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let mut script = FIXTURES.clone();
+        script.push("lsp/rename_ws.nu");
+        let script = path_to_uri(&script);
+
+        let _ = open(
+            &client_connection,
+            script.clone(),
+            Some("let foo = 1".into()),
+        );
+
+        // Position 8 is on the space after `foo` (one char past `foo`'s end at 7).
+        let messages =
+            send_rename_prepare_request(&client_connection, script.clone(), 0, 8, 1, false);
+        let response = messages
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Response(response) => Some(response),
+                _ => None,
+            })
+            .expect("no response to prepareRename");
+
+        let err = response
+            .response_result
+            .expect_err("expected error on whitespace past identifier");
+        assert!(
+            err.message
+                .contains("No variable or command found at cursor position."),
+            "unexpected error message: {}",
+            err.message
+        );
     }
 }

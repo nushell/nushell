@@ -6775,3 +6775,40 @@ fn trailing_pipe_is_still_unexpected_eof(#[case] text: &[u8]) {
         Some(ParseError::UnexpectedEof(..))
     ));
 }
+
+#[test]
+fn nested_unclosed_parens_do_not_backtrack_exponentially() {
+    let depth = 40;
+    let engine_state = EngineState::new();
+    let cases = [
+        "(".repeat(depth),
+        format!("ls {}", "(".repeat(depth)),
+        format!("$\"{}", "(".repeat(depth)),
+        format!("{} #{}", "(".repeat(depth), ")".repeat(depth)),
+    ];
+
+    for source in cases {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_decl(Box::new(LsTest));
+        parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.num_blocks() <= 2 * depth + 10,
+            "input {source:?} produced too many blocks: {}",
+            working_set.num_blocks()
+        );
+        assert!(
+            !working_set.parse_errors.is_empty(),
+            "input {source:?} should report a parse error"
+        );
+    }
+
+    // Unclosed trailing paren after a closed leading paren still splits as interpolation.
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"(1)+(2", false);
+    assert!(!working_set.parse_errors.is_empty());
+    let pipeline = &block.pipelines[0];
+    assert!(matches!(
+        pipeline.elements[0].expr.expr,
+        Expr::StringInterpolation(_)
+    ));
+}
