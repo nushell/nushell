@@ -73,7 +73,9 @@ impl SearchHighlighter {
             }
             Value::String { val, .. } => {
                 if self.regex.is_match(val).unwrap_or(false) {
-                    *val = self.highlight_text(&nu_utils::strip_ansi_unlikely(val));
+                    // Unlike `strip_ansi_unlikely`, this keeps tabs in text without escapes.
+                    let text = nu_utils::strip_ansi_string_unlikely(std::mem::take(val));
+                    *val = self.highlight_text(&text);
                 }
             }
             _ => {}

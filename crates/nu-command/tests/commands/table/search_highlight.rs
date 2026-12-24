@@ -49,6 +49,13 @@ fn does_not_highlight(#[case] code: &str) -> Result {
     Ok(())
 }
 
+#[test]
+fn keeps_tabs() -> Result {
+    let shown = run_with_colors(r#""a\tb" | find a | table"#)?;
+    assert!(shown.contains("\tb"), "{shown:?}");
+    Ok(())
+}
+
 /// The values a closure returns were never searched.
 #[rstest]
 #[case("each")]
