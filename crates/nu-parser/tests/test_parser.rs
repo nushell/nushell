@@ -5280,12 +5280,13 @@ fn flatten_includes_a_match_guard() {
     ]
 )]
 #[case::match_arms_with_block_and_comma(
-    br#"match 1 { 1 => { "a" }, _ => "b" }"#,
+    br#"match 1 { 1 | 2 => { "a" }, _ => "b" }"#,
     &[
         ("match", "shape_internalcall"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("1", "shape_match_pattern"),
+        ("2", "shape_match_pattern"),
         (" => ", "shape_block"),
         ("{ ", "shape_block"),
         ("\"a\"", "shape_string"),
@@ -5333,23 +5334,6 @@ fn flatten_includes_a_match_guard() {
         ("_", "shape_nothing"),
         (" => ", "shape_block"),
         ("2", "shape_int"),
-        (" }", "shape_block"),
-    ]
-)]
-#[case::match_or_pattern(
-    br#"match 1 { 1 | 2 => "a", _ => "b" }"#,
-    &[
-        ("match", "shape_internalcall"),
-        ("1", "shape_int"),
-        ("{ ", "shape_block"),
-        ("1", "shape_match_pattern"),
-        ("2", "shape_match_pattern"),
-        (" => ", "shape_block"),
-        ("\"a\"", "shape_string"),
-        (", ", "shape_block"),
-        ("_", "shape_nothing"),
-        (" => ", "shape_block"),
-        ("\"b\"", "shape_string"),
         (" }", "shape_block"),
     ]
 )]
