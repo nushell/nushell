@@ -9,8 +9,48 @@ impl Command for ScopeModules {
     }
 
     fn signature(&self) -> Signature {
+        let declarations = || Type::Table([("name", Type::String), ("decl_id", Type::Int)].into());
         Signature::build("scope modules")
-            .input_output_types(vec![(Type::Nothing, Type::Any)])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("commands", declarations()),
+                        ("aliases", declarations()),
+                        ("externs", declarations()),
+                        ("submodules", Type::table()),
+                        (
+                            "constants",
+                            Type::Table(
+                                [
+                                    ("name", Type::String),
+                                    ("type", Type::String),
+                                    ("var_id", Type::Int),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "type_aliases",
+                            Type::Table(
+                                [
+                                    ("name", Type::String),
+                                    ("type", Type::String),
+                                    ("type_alias_id", Type::Int),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                        ("has_env_block", Type::Bool),
+                        ("description", Type::String),
+                        ("extra_description", Type::String),
+                        ("module_id", Type::Int),
+                        ("file", Type::String),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
             .category(Category::Core)
     }
