@@ -5245,6 +5245,7 @@ dependencies = [
  "nu-utils",
  "rstest",
  "rustc-hash",
+ "stacker",
 ]
 
 [[package]]

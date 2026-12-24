@@ -162,43 +162,62 @@ pub fn trim_quotes_str(s: &str) -> &str {
     }
 }
 
-/// Maximum nesting depth allowed while parsing before returning a parse error instead of
-/// overflowing the call stack.
+/// Minimum stack headroom kept free before aborting recursive parsing with
+/// [`ParseError::NestingTooDeep`].
 ///
-/// Chosen safely below the stack overflow point measured on unoptimized builds with an 8 MiB
-/// stack (around 180 for nested `if/else` blocks) while leaving headroom for real scripts.
-pub(crate) const MAX_PARSE_DEPTH: usize = 140;
+/// Checking remaining stack adapts automatically across build profiles (debug
+/// frames are much larger than release frames) and thread stack sizes (from
+/// 8 MiB main threads down to 2 MiB worker threads).
+///
+/// 512 KiB leaves generous headroom for unwinding and the non-guarded helper
+/// frames between recursive parser entry points in unoptimized builds.
+const PARSE_STACK_RED_ZONE: usize = 512 * 1024;
+
+/// Fallback nesting depth limit used only on targets where
+/// [`stacker::remaining_stack`] returns `None`.
+pub(crate) const MAX_PARSE_DEPTH: usize = 1024;
 
 std::thread_local! {
     static PARSE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// RAII guard that decrements the thread-local parse nesting depth on drop.
-pub(crate) struct ParseDepthGuard;
+/// RAII guard that tracks fallback parse nesting depth when remaining stack
+/// cannot be queried.
+pub(crate) struct ParseDepthGuard {
+    decrement: bool,
+}
 
 impl Drop for ParseDepthGuard {
     fn drop(&mut self) {
-        PARSE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        if self.decrement {
+            PARSE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
     }
 }
 
 /// Record entry into a nested parser construct.
 ///
-/// Returns `None` and records a parse error when [`MAX_PARSE_DEPTH`] would be exceeded.
+/// Returns `None` and records [`ParseError::NestingTooDeep`] when the thread
+/// is running low on stack space (or when [`MAX_PARSE_DEPTH`] would be exceeded
+/// on targets where remaining stack cannot be queried).
 pub(crate) fn enter_parse_depth(
     working_set: &mut StateWorkingSet,
     span: Span,
 ) -> Option<ParseDepthGuard> {
-    let entered = PARSE_DEPTH.with(|depth| {
-        let current = depth.get();
-        if current >= MAX_PARSE_DEPTH {
-            return false;
-        }
-        depth.set(current + 1);
-        true
-    });
-    if entered {
-        return Some(ParseDepthGuard);
+    let guard = match stacker::remaining_stack() {
+        Some(remaining) if remaining < PARSE_STACK_RED_ZONE => None,
+        Some(_) => Some(ParseDepthGuard { decrement: false }),
+        None => PARSE_DEPTH.with(|depth| {
+            let current = depth.get();
+            if current >= MAX_PARSE_DEPTH {
+                return None;
+            }
+            depth.set(current + 1);
+            Some(ParseDepthGuard { decrement: true })
+        }),
+    };
+    if guard.is_some() {
+        return guard;
     }
     if !matches!(
         working_set.parse_errors.last(),

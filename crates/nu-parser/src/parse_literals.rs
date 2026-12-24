@@ -706,7 +706,10 @@ pub fn parse_paren_expr(
         let malformed_subexpr = working_set.parse_errors[starting_error_count..]
             .first()
             .is_some_and(is_unmatched_paren);
-        if malformed_subexpr {
+        let hit_nesting_limit = working_set.parse_errors[starting_error_count..]
+            .iter()
+            .any(|err| matches!(err, ParseError::NestingTooDeep(_)));
+        if malformed_subexpr && !hit_nesting_limit {
             working_set.parse_errors.truncate(starting_error_count);
             while working_set.delta.scope.len() > starting_scope_count {
                 working_set.exit_scope();
