@@ -589,6 +589,9 @@ pub fn parse_match_block_expression(
     span: Span,
     input_type: Option<&Type>,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     let mut start = span.start;

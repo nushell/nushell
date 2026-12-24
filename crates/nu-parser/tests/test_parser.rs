@@ -6706,8 +6706,8 @@ fn parse_depth_boundary_accepts_limit_and_rejects_one_over() {
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
             let engine_state = EngineState::new();
-            // Root `parse_block` takes 1 level, so 99 nested lists reach depth 100.
-            let at_limit = format!("{}1{}", "[".repeat(99), "]".repeat(99));
+            // Root `parse_block` takes 1 level, so 99 nested lists reach depth 140.
+            let at_limit = format!("{}1{}", "[".repeat(139), "]".repeat(139));
             let mut working_set = StateWorkingSet::new(&engine_state);
             parse(&mut working_set, None, at_limit.as_bytes(), false);
             assert!(
@@ -6716,7 +6716,7 @@ fn parse_depth_boundary_accepts_limit_and_rejects_one_over() {
                 working_set.parse_errors
             );
 
-            let over_limit = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+            let over_limit = format!("{}1{}", "[".repeat(140), "]".repeat(140));
             let mut working_set = StateWorkingSet::new(&engine_state);
             parse(&mut working_set, None, over_limit.as_bytes(), false);
             assert!(

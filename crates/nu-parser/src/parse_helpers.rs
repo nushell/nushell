@@ -167,7 +167,7 @@ pub fn trim_quotes_str(s: &str) -> &str {
 ///
 /// Chosen safely below the stack overflow point measured on unoptimized builds with an 8 MiB
 /// stack (around 180 for nested `if/else` blocks) while leaving headroom for real scripts.
-pub(crate) const MAX_PARSE_DEPTH: usize = 100;
+pub(crate) const MAX_PARSE_DEPTH: usize = 140;
 
 std::thread_local! {
     static PARSE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
