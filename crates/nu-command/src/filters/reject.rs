@@ -190,16 +190,21 @@ impl Command for Reject {
                     Value::test_int(3),
                 ])),
             },
-            Example::with_result(
-                "Reject a column whose name differs only in case.",
-                "[[Name size]; [Cargo.toml 1kb]] | reject --ignore-case name",
-                vec![test_record! { "size" => Value::test_filesize(1000) }],
-            ),
-            Example::with_result(
-                "Reject a column that only some rows have.",
-                "[{a: 1 b: 2} {b: 3}] | reject --optional a",
-                vec![test_record! { "b" => 2 }, test_record! { "b" => 3 }],
-            ),
+            Example {
+                description: "Reject a column whose name differs only in case.",
+                example: "[[Name size]; [Cargo.toml 1kb]] | reject --ignore-case name",
+                result: Some(Value::test_list(vec![Value::test_record(
+                    record! { "size" => Value::test_filesize(1000) },
+                )])),
+            },
+            Example {
+                description: "Reject a column that only some rows have.",
+                example: "[{a: 1 b: 2} {b: 3}] | reject --optional a",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "b" => Value::test_int(2) }),
+                    Value::test_record(record! { "b" => Value::test_int(3) }),
+                ])),
+            },
         ]
     }
 }

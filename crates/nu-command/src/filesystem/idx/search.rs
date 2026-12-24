@@ -82,14 +82,16 @@ impl Command for IdxSearch {
                 example: "idx search pattern *.{rs,js}",
                 result: None,
             },
-            Example::plain(
-                "Use fuzzy line matching instead of plain text matching.",
-                "idx search --fuzzy helo", // spellchecker:disable-line
-            ),
-            Example::plain(
-                "Limit the number of matches returned.",
-                "idx search --limit 10 error",
-            ),
+            Example {
+                description: "Use fuzzy line matching instead of plain text matching.",
+                example: "idx search --fuzzy helo",
+                result: None,
+            },
+            Example {
+                description: "Limit the number of matches returned.",
+                example: "idx search --limit 10 error",
+                result: None,
+            },
         ]
     }
 

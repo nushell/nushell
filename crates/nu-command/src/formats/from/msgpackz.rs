@@ -31,16 +31,21 @@ impl Command for FromMsgpackz {
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            Example::with_result(
-                "Decode a record encoded by `to msgpackz`.",
-                "{a: 1, b: [2 3]} | to msgpackz | from msgpackz",
-                test_record! { "a" => 1, "b" => [2, 3] },
-            ),
-            Example::with_result(
-                "Read a compressed MessagePack stream as a list of objects.",
-                "{a: 1} | to msgpackz | from msgpackz --objects",
-                vec![test_record! { "a" => 1 }],
-            ),
+            Example {
+                description: "Decode a record encoded by `to msgpackz`.",
+                example: "{a: 1, b: [2 3]} | to msgpackz | from msgpackz",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                    "b" => Value::test_list(vec![Value::test_int(2), Value::test_int(3)]),
+                })),
+            },
+            Example {
+                description: "Read a compressed MessagePack stream as a list of objects.",
+                example: "{a: 1} | to msgpackz | from msgpackz --objects",
+                result: Some(Value::test_list(vec![Value::test_record(
+                    record! { "a" => Value::test_int(1) },
+                )])),
+            },
         ]
     }
 

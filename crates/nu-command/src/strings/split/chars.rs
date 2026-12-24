@@ -90,11 +90,14 @@ impl Command for SplitChars {
                     ]),
                 ])),
             },
-            Example::with_result(
-                "Split on code points, which separates combined characters.",
-                "'🇯🇵' | split chars --code-points",
-                ["🇯", "🇵"],
-            ),
+            Example {
+                description: "Split on code points, which separates combined characters.",
+                example: "'🇯🇵' | split chars --code-points",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("🇯"),
+                    Value::test_string("🇵"),
+                ])),
+            },
         ]
     }
 

@@ -5187,11 +5187,17 @@ fn flatten_includes_a_match_guard() {
     let expected = [
         ("match", "shape_internalcall"),
         ("1", "shape_int"),
+        ("{ ", "shape_block"),
         ("$x", "shape_vardecl"),
+        (" ", "shape_block"),
+        ("if", "shape_keyword"),
+        (" ", "shape_block"),
         ("$x", "shape_variable"),
         (">", "shape_operator"),
         ("0", "shape_int"),
+        (" => ", "shape_block"),
         ("1", "shape_int"),
+        (" }", "shape_block"),
     ]
     .map(|(text, shape)| (text.to_string(), shape.to_string()));
     assert_eq!(shapes, expected);
@@ -5199,7 +5205,9 @@ fn flatten_includes_a_match_guard() {
 
 /// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
 /// as garbage. It used to get a second `shape_keyword` entry with the same span. An
-/// interpolation's shapes cover the whole token, even an empty `$""` or `()`.
+/// interpolation's shapes cover the whole token, even an empty `$""` or `()`. Match blocks
+/// emit `shape_block` for their delimiters, `shape_keyword` for guard `if`, and `shape_garbage`
+/// for an incomplete trailing arm.
 #[rstest]
 #[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
 #[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
@@ -5245,13 +5253,97 @@ fn flatten_includes_a_match_guard() {
         ("\"", "shape_glob_interpolation"),
     ]
 )]
+#[case::match_arms_with_block_and_comma(
+    br#"match 1 { 1 | 2 => { "a" }, _ => "b" }"#,
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        ("2", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("{ ", "shape_block"),
+        ("\"a\"", "shape_string"),
+        (" }", "shape_block"),
+        (", ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("\"b\"", "shape_string"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::match_inside_closure(
+    b"def f [] { match 1 { _ => 2 } }",
+    &[
+        ("def", "shape_internalcall"),
+        ("f", "shape_string"),
+        ("[]", "shape_signature"),
+        ("{ ", "shape_closure"),
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+        (" }", "shape_closure"),
+    ]
+)]
+#[case::empty_match_block(
+    b"match 1 {}",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{}", "shape_block"),
+    ]
+)]
+#[case::match_empty_arm_body(
+    b"match 1 { 1 => {}, _ => 2 }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => {}, ", "shape_block"),
+        ("_", "shape_nothing"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+        (" }", "shape_block"),
+    ]
+)]
+#[case::unclosed_match_block(
+    b"match 1 { 1 => 2",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("1", "shape_match_pattern"),
+        (" => ", "shape_block"),
+        ("2", "shape_int"),
+    ]
+)]
+#[case::incomplete_match_arm(
+    b"match 1 { [$a, $b] }",
+    &[
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("{ ", "shape_block"),
+        ("[$a, $b]", "shape_garbage"),
+        (" }", "shape_block"),
+    ]
+)]
 fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
-    let engine_state = EngineState::new();
+    let mut engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(MatchMocked));
     working_set.add_decl(Box::new(TryMocked));
     let sig = Signature::build("g").required("pattern", SyntaxShape::GlobPattern, "A glob.");
     working_set.add_decl(sig.predeclare());
+    let _ = engine_state.merge_delta(working_set.render());
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
     let block = parse(&mut working_set, None, source, false);
 
     let shapes: Vec<_> = flatten_block(&working_set, &block)
@@ -6516,4 +6608,76 @@ fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
         "unexpected parse errors: {:?}",
         working_set.parse_errors
     );
+}
+
+#[rstest]
+#[case::leading_pipe(b"| describe", 0, 1)]
+#[case::empty_middle_pipe(b"ls | | length", 5, 6)]
+#[case::multiple_empty_middle_pipes(b"[1 2 3] | | | describe", 10, 11)]
+#[case::empty_middle_pipe_across_newline(b"[1 2 3] |\n| length", 10, 11)]
+#[case::empty_middle_pipe_after_comment(b"[1 2 3] | # comment\n| length", 20, 21)]
+#[case::empty_pipe_at_end(b"ls | |", 5, 6)]
+fn reject_empty_pipeline_elements(#[case] text: &[u8], #[case] start: usize, #[case] end: usize) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, text, true);
+    assert!(
+        matches!(
+            working_set.parse_errors.first(),
+            Some(ParseError::Expected("command", span)) if *span == Span::new(start, end)
+        ),
+        "unexpected parse_errors for {:?}: {:?}",
+        String::from_utf8_lossy(text),
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::at_eof(b"ls |")]
+#[case::before_comment_and_newline(b"ls | # comment\n")]
+fn trailing_pipe_is_still_unexpected_eof(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, text, true);
+    assert!(matches!(
+        working_set.parse_errors.first(),
+        Some(ParseError::UnexpectedEof(..))
+    ));
+}
+
+#[test]
+fn nested_unclosed_parens_do_not_backtrack_exponentially() {
+    let depth = 40;
+    let engine_state = EngineState::new();
+    let cases = [
+        "(".repeat(depth),
+        format!("ls {}", "(".repeat(depth)),
+        format!("$\"{}", "(".repeat(depth)),
+        format!("{} #{}", "(".repeat(depth), ")".repeat(depth)),
+    ];
+
+    for source in cases {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_decl(Box::new(LsTest));
+        parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.num_blocks() <= 2 * depth + 10,
+            "input {source:?} produced too many blocks: {}",
+            working_set.num_blocks()
+        );
+        assert!(
+            !working_set.parse_errors.is_empty(),
+            "input {source:?} should report a parse error"
+        );
+    }
+
+    // Unclosed trailing paren after a closed leading paren still splits as interpolation.
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"(1)+(2", false);
+    assert!(!working_set.parse_errors.is_empty());
+    let pipeline = &block.pipelines[0];
+    assert!(matches!(
+        pipeline.elements[0].expr.expr,
+        Expr::StringInterpolation(_)
+    ));
 }

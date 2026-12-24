@@ -82,20 +82,33 @@ pub fn clean_charset(text: &str) -> String {
     //    continue;
     // }
 
-    for c in text.chars() {
-        match c {
-            '\r' => continue,
-            '\t' => {
-                buf.push(' ');
-                buf.push(' ');
-                buf.push(' ');
-                buf.push(' ');
+    let mut rest = text;
+    while let Some(pos) = rest.find(['\r', '\t', '\x1b']) {
+        buf.push_str(&rest[..pos]);
+        rest = &rest[pos..];
+        match rest.as_bytes()[0] {
+            b'\t' => {
+                buf.push_str("    ");
+                rest = &rest[1..];
             }
-            c => {
-                buf.push(c);
+            b'\x1b' => {
+                // Non-SGR CSI sequences (such as `\x1b[K` emitted by `ls --color=force`)
+                // are placed inside text blocks by `ansi-str` during wrapping, which
+                // desynchronizes line widths and can overflow column calculations.
+                if let Some(len) = crate::table::control_sequence_len(rest)
+                    && rest.as_bytes()[len - 1] != b'm'
+                {
+                    rest = &rest[len..];
+                } else {
+                    buf.push('\x1b');
+                    rest = &rest[1..];
+                }
             }
+            // `\r`
+            _ => rest = &rest[1..],
         }
     }
+    buf.push_str(rest);
 
     buf
 }
@@ -227,6 +240,35 @@ mod tests {
         ] {
             assert_eq!(string_display_width(text), width, "{text:?}");
         }
+    }
+
+    #[test]
+    fn clean_charset_strips_non_sgr_csi_and_preserves_sgr_and_osc() {
+        assert_eq!(
+            clean_charset("\x1b[31mhi\x1b[0m\x1b[K"),
+            "\x1b[31mhi\x1b[0m"
+        );
+        assert_eq!(clean_charset("a\x1b[2Jb\x1b[1;5Hc"), "abc");
+        assert_eq!(clean_charset("a\r\tb"), "a    b");
+        let linked = "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\";
+        assert_eq!(clean_charset(linked), linked);
+        assert_eq!(clean_charset("\x1b[éK"), "\x1b[éK".to_string());
+    }
+
+    #[test]
+    fn table_handles_non_sgr_csi_with_wide_chars() {
+        let content = (1..=80)
+            .map(|i| format!("\x1b[0mdata3/{}\x1b[0m\x1b[K", "：".repeat(i)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut table = crate::NuTable::new(2, 1);
+        table.insert((0, 0), String::from("a"));
+        table.insert((1, 0), clean_charset(&content));
+        table.set_trim(nu_protocol::TrimStrategy::Wrap {
+            try_to_keep_words: true,
+        });
+        let out = table.draw(90);
+        assert!(out.is_some());
     }
 
     #[test]

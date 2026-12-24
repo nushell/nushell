@@ -184,14 +184,15 @@ fn compound_assign_compiles_to_update_var_binary_op() -> Result {
         def __compound_assign_ir [] {
             mut list = []
             mut text = ''
-            for i in 1..3 { $list ++= [$i]; $text += 'x' }
+            mut rec = {a: []}
+            for i in 1..3 { $list ++= [$i]; $text += 'x'; $rec.a ++= [$i] }
             $list
         }
         view ir __compound_assign_ir
     ";
 
     let ir: String = test().run(code)?;
-    assert_eq!(ir.matches("update-var-binary-op").count(), 2, "{ir}");
+    assert_eq!(ir.matches("update-var-binary-op").count(), 3, "{ir}");
     assert!(!ir.contains(" binary-op"), "{ir}");
     Ok(())
 }
@@ -227,6 +228,27 @@ fn compound_assign_leaves_copies_alone() -> Result {
     test()
         .run(code)
         .expect_value_eq("[[1, 2], [1, 2, 3, 1, 2, 3]]")
+}
+
+/// `$x.field ++= …` appends in place as well, and falls back for anything but one existing value.
+#[rstest]
+#[case::nested("{a: [{b: [1]}]}", "$x.a.0.b ++= [2]", "{a: [[b]; [[1, 2]]]}")]
+#[case::string("{a: x}", "$x.a += 'y'", "{a: xy}")]
+#[case::number("{a: 1}", "$x.a += 2", "{a: 3}")]
+#[case::case_insensitive("{Foo: [1]}", "$x.foo! ++= [2]", "{Foo: [1, 2]}")]
+#[case::missing_field("{a: 1}", "try { $x.b ++= [2] }", "{a: 1}")]
+#[case::copy("{a: [1]}", "let y = $x; $x.a ++= [2]; $x = $y", "{a: [1]}")]
+#[case::inner_assign("{a: [1]}", "$x.a ++= ($x.a = [5]; [2])", "{a: [1, 2]}")]
+#[case::same_field("{a: [1]}", "$x.a ++= $x.a", "{a: [1, 1]}")]
+#[nu_test_support::test]
+fn compound_assign_field(
+    #[case] start: &str,
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    test()
+        .run(format!("mut x = {start}; {code}; $x | to nuon"))
+        .expect_value_eq(expected)
 }
 
 /// The left side is the value from before anything on the right side is evaluated.
@@ -269,8 +291,60 @@ fn compound_assign_checks_type() -> Result {
         .run("mut a: oneof<list<int>, list<string>> = [1]; $a ++= ['x']")
         .expect_error_code_eq("nu::shell::type_mismatch")?;
     tester
+        .run("mut a: record<b: list<int>> = {b: [1]}; $a.b ++= ('[\"x\"]' | from json)")
+        .expect_error_code_eq("nu::shell::type_mismatch")?;
+    tester
         .run("mut a: list<int> = [1]; $a ++= ('[\"x\"]' | from json)")
         .expect_error_code_eq("nu::shell::type_mismatch")
+}
+
+/// A parameter that's read only once is moved out of its variable, so that commands can change it in
+/// place.
+#[rstest]
+#[case::closure("{|it, acc| $acc | append $it }", 2)]
+#[case::branch("{|x| if true { $x | append 1 } else { 2 } }", 1)]
+#[case::read_twice("{|x| $x | append ($x | length) }", 0)]
+#[case::loop_("{|x| for _ in 1..2 { $x | append 1 } }", 0)]
+#[case::row_condition("{|x| $x | where $it in $x }", 0)]
+#[nu_test_support::test]
+fn parameter_read_once_compiles_to_take_variable(
+    #[case] closure: &str,
+    #[case] expected: usize,
+) -> Result {
+    let ir: String = test().run(format!("view ir {closure}"))?;
+    assert_eq!(ir.matches("take-variable").count(), expected, "{ir}");
+    Ok(())
+}
+
+#[test]
+fn custom_command_parameter_compiles_to_take_variable() -> Result {
+    let ir: String = test().run("def f [x] { $x | append 1 }; view ir f")?;
+    assert!(ir.contains("take-variable"), "{ir}");
+    Ok(())
+}
+
+/// A sourced file runs on the same stack, so it can read a parameter after the block's own read.
+#[test]
+fn moved_parameter_kept_for_sourced_file(playground: Playground) -> Result {
+    playground.file("read_x.nu", "$x | length")?;
+    test()
+        .cwd(playground.path())
+        .run("do {|x| $x | append (source read_x.nu) } [1 2]")
+        .expect_value_eq([1, 2, 2])
+}
+
+/// The value a parameter was given must not change with it.
+#[rstest]
+#[case::append("$x | append 2")]
+#[case::concat("$x ++ [2]")]
+#[case::in_try("try { $x | append 2 }")]
+#[nu_test_support::test]
+fn moved_parameter_leaves_argument_alone(#[case] body: &str) -> Result {
+    test()
+        .run(format!(
+            "def f [x] {{ {body} }}; let a = [1]; [(f $a) $a (f $a)] | to nuon"
+        ))
+        .expect_value_eq("[[1, 2], [1], [1, 2]]")
 }
 
 /// An assignment or `let` used as a statement leaves nothing to drain, so the compiler emits no

@@ -80,11 +80,15 @@ impl Command for RollRight {
                     }),
                 ])),
             },
-            Example::with_result(
-                "Rolls two columns of a record to the right",
-                "{a:1 b:2 c:3} | roll right --by 2",
-                test_record! { "b" => 2, "c" => 3, "a" => 1 },
-            ),
+            Example {
+                description: "Rolls two columns of a record to the right",
+                example: "{a:1 b:2 c:3} | roll right --by 2",
+                result: Some(Value::test_record(record! {
+                    "b" => Value::test_int(2),
+                    "c" => Value::test_int(3),
+                    "a" => Value::test_int(1),
+                })),
+            },
         ]
     }
 

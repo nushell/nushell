@@ -49,11 +49,15 @@ impl Command for ToMsgpackz {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example::with_result(
-            "Encode a list with little compression, and decode it again.",
-            "[1 2 3] | to msgpackz --quality 1 | from msgpackz",
-            [1, 2, 3],
-        )]
+        vec![Example {
+            description: "Encode a list with little compression, and decode it again.",
+            example: "[1 2 3] | to msgpackz --quality 1 | from msgpackz",
+            result: Some(Value::test_list(vec![
+                Value::test_int(1),
+                Value::test_int(2),
+                Value::test_int(3),
+            ])),
+        }]
     }
 
     fn run(

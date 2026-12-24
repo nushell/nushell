@@ -1,6 +1,6 @@
 use crate::{
     BlockId, DeclId, Filesize, RegId, ShellError, Span, Spanned, Value, VarId,
-    ast::{CellPath, Operator, Pattern, RangeInclusion},
+    ast::{CellPath, Operator, PathMember, Pattern, RangeInclusion},
     engine::{EngineState, ScopeBindings},
 };
 use serde::{Deserialize, Serialize};
@@ -167,10 +167,11 @@ pub enum Instruction {
     /// Move the value of a variable into the `dst` register, leaving `nothing` behind, so that a
     /// command can change it without copying it.
     ///
-    /// Only used where the variable is always stored again before it's loaded, as in
-    /// `$x = ($x | append 1)`. An error in between could still leave the variable empty, so this
-    /// loads a copy if anything could read the variable after an error. A `scope variables` call
-    /// in the right side, or in a command it calls, still sees `nothing` for the variable.
+    /// Only used where the variable isn't loaded again before it's stored, as in
+    /// `$x = ($x | append 1)`, or for a parameter that's read only once. An error in between could
+    /// still leave the variable empty, so this loads a copy if anything could read the variable
+    /// after an error. A `scope variables` call that runs in the meantime still sees `nothing` for
+    /// the variable.
     TakeVariable { dst: RegId, var_id: VarId },
     /// Store the value of a variable from the `src` register
     StoreVariable { var_id: VarId, src: RegId },
@@ -281,9 +282,10 @@ pub enum Instruction {
         cell_path: RegId,
         new_value: RegId,
     },
-    /// Apply a compound assignment like `$x ++= [1]` directly to a variable in the stack. Combines
-    /// LoadVariable + BinaryOp + StoreVariable, and appends to a list, string or binary in place
-    /// instead of copying it. The variable must be mutable.
+    /// Apply a compound assignment like `$x ++= [1]` or `$x.field ++= [1]` directly to a variable
+    /// in the stack. Combines LoadVariable + BinaryOp + StoreVariable, or LoadVariable +
+    /// FollowCellPath + BinaryOp + UpdateVarCellPath for a field, and appends to a list, string or
+    /// binary in place instead of copying it. The variable must be mutable.
     UpdateVarBinaryOp {
         update: Box<VarBinaryOp>,
         rhs: RegId,
@@ -507,7 +509,14 @@ impl Instruction {
             | Instruction::UnwindJump { .. }
             | Instruction::BeginFinally
             | Instruction::ReturnEarly { .. }
-            | Instruction::Return { .. } => engine_state.signals().check(span),
+            | Instruction::Return { .. } => {
+                engine_state.signals().check(span)?;
+                // Another thread can have reset the interrupt.
+                if crate::termination_requested() {
+                    return Err(ShellError::Interrupted { span: *span });
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -523,6 +532,8 @@ const _: () = assert!(std::mem::size_of::<Instruction>() <= 24);
 pub struct VarBinaryOp {
     pub var_id: VarId,
     pub var_span: Span,
+    /// The path to update in the variable, for `$x.field ++= …`. Empty for `$x ++= …`.
+    pub path: Vec<PathMember>,
     /// The operator to apply, not the assignment: `++` for `++=`
     pub op: Spanned<Operator>,
 }

@@ -164,6 +164,11 @@ they represent."#
         let keep_empty = call.has_flag(engine_state, stack, "keep-empty")?;
         let flatten = call.has_flag(engine_state, stack, "flatten")?;
 
+        // The closure makes new values, which nobody searched.
+        if let Some(metadata) = input.metadata_mut() {
+            metadata.clear_search_highlight();
+        }
+
         let result = match input {
             PipelineData::Empty | PipelineData::Value(Value::Nothing { .. }, ..) => {
                 return Ok(input);

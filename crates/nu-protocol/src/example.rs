@@ -1,4 +1,4 @@
-use crate::{IntoValue, Span, Value};
+use crate::Value;
 #[cfg(feature = "plugin")]
 use serde::{Deserialize, Serialize};
 
@@ -7,24 +7,6 @@ pub struct Example<'a> {
     pub example: &'a str,
     pub description: &'a str,
     pub result: Option<Value>,
-}
-
-impl<'a> Example<'a> {
-    pub const fn plain(description: &'a str, example: &'a str) -> Self {
-        Self {
-            description,
-            example,
-            result: None,
-        }
-    }
-
-    pub fn with_result(description: &'a str, example: &'a str, result: impl IntoValue) -> Self {
-        Self {
-            description,
-            example,
-            result: Some(result.into_value(Span::test_data())),
-        }
-    }
 }
 
 // PluginExample is somehow like struct `Example`, but it owned a String for `example`

@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use super::SearchHighlighter;
 use devicons::icon_for_file;
 use lscolors::{Indicator, LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
@@ -504,6 +505,13 @@ impl<'a> CmdInput<'a> {
     fn get_config(&self) -> std::sync::Arc<Config> {
         self.stack.get_config(self.engine_state)
     }
+
+    fn search_highlighter(&self, metadata: Option<&PipelineMetadata>) -> Option<SearchHighlighter> {
+        if !self.cfg.use_ansi_coloring {
+            return None;
+        }
+        SearchHighlighter::new(metadata, self.engine_state, self.stack, self.call.head)
+    }
 }
 
 fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
@@ -574,6 +582,17 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
                 ListStream::new(val.into_range_iter(span, Signals::empty()), span, signals);
             input.data = PipelineData::empty();
             handle_row_stream(input, stream, metadata)
+        }
+        // Text with a content type is the output of a command like `to json`, not a search result.
+        PipelineData::Value(mut value @ Value::String { .. }, metadata)
+            if metadata.as_ref().is_some_and(|m| m.content_type.is_none()) =>
+        {
+            input.data = PipelineData::empty();
+            let Some(highlighter) = input.search_highlighter(metadata.as_ref()) else {
+                return Ok(PipelineData::value(value, metadata));
+            };
+            highlighter.highlight(&mut value);
+            Ok(value.into_pipeline_data())
         }
         x => Ok(x),
     }
@@ -687,6 +706,10 @@ fn handle_record(
     }
 
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
+
+    if let Some(highlighter) = input.search_highlighter(metadata.as_ref()) {
+        highlighter.highlight_record(&mut record);
+    }
 
     let config = input.get_config();
 
@@ -823,6 +846,14 @@ fn handle_row_stream(
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
 
     let cfg = input.get_config();
+
+    let stream = match input.search_highlighter(metadata.as_ref()) {
+        Some(highlighter) => stream.map(move |mut value| {
+            highlighter.highlight(&mut value);
+            value
+        }),
+        None => stream,
+    };
 
     let stream = if let Some(metadata) = metadata {
         let stream = if let PipelineMetadata {
