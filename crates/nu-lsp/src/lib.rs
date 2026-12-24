@@ -419,21 +419,20 @@ impl LanguageServer {
             .get_document(uri)
             .ok_or_else(|| miette!("\nFailed to get document"))?;
         let location = file.offset_at(pos) as usize + file_span.start;
-        let found = ast::find_id(&block, &working_set, &location).or_else(|| {
-            if allow_end && location > file_span.start {
-                ast::find_id(&block, &working_set, &(location - 1))
-                    .filter(|(_, span)| span.end == location)
-            } else {
-                None
-            }
-        });
-        let (id, span) = found.ok_or_else(|| {
-            if allow_end {
-                miette!("\nNo variable or command found at cursor position.")
-            } else {
-                miette!("\nFailed to find current name")
-            }
-        })?;
+        let at_cursor = ast::find_id(&block, &working_set, &location);
+        // Past a parameter name the cursor is still inside the signature, which reads as a value.
+        let found = if allow_end
+            && location > file_span.start
+            && matches!(at_cursor, None | Some((Id::Value(_), _)))
+        {
+            ast::find_id(&block, &working_set, &(location - 1))
+                .filter(|(id, span)| span.end == location && !matches!(id, Id::Value(_)))
+                .or(at_cursor)
+        } else {
+            at_cursor
+        };
+        let (id, span) =
+            found.ok_or_else(|| miette!("\nNo variable or command found at cursor position."))?;
         Ok((working_set, id, span, file_span))
     }
 

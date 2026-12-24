@@ -1074,7 +1074,11 @@ mod tests {
         make_range(0, 22, 0, 31),
         vec![make_text_edit(0, 22, 0, 31), make_text_edit(0, 50, 0, 59)]
     )]
-    fn rename_a_parameter_from_its_declaration(
+    #[case::after_var_decl("let foo = 1; $foo", 7, make_range(0, 4, 0, 7), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_var_ref_at_eof("let foo = 1; $foo", 17, make_range(0, 14, 0, 17), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_utf8_var("let café = 1; $café", 8, make_range(0, 4, 0, 8), vec![make_text_edit(0, 4, 0, 8), make_text_edit(0, 15, 0, 19)])]
+    #[case::after_param("def f [x] { $x }", 8, make_range(0, 7, 0, 8), vec![make_text_edit(0, 7, 0, 8), make_text_edit(0, 13, 0, 14)])]
+    fn rename_at_cursor(
         #[case] file_content: &str,
         #[case] character: u32,
         #[case] expected_prepare: serde_json::Value,
@@ -1092,7 +1096,6 @@ mod tests {
             Some(file_content.into()),
         );
 
-        // The cursor sits on the declaration of `waypoints` inside the signature.
         let messages =
             send_rename_prepare_request(&client_connection, script.clone(), 0, character, 1, false);
         let response = messages
@@ -1105,7 +1108,7 @@ mod tests {
 
         let value = match response.response_result {
             Ok(value) => value,
-            Err(error) => panic!("prepareRename refused the parameter declaration: {error:?}"),
+            Err(error) => panic!("prepareRename refused the cursor position: {error:?}"),
         };
         assert_json_eq!(value, expected_prepare);
 
@@ -1467,58 +1470,6 @@ mod tests {
         };
         let changes = r.response_result.unwrap()["changes"][script.to_string()].clone();
         assert_json_eq!(changes, serde_json::Value::Array(expected_changes));
-    }
-
-    #[rstest]
-    #[case::after_var_decl("let foo = 1; $foo", 7, make_range(0, 4, 0, 7), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
-    #[case::after_var_ref_at_eof("let foo = 1; $foo", 17, make_range(0, 14, 0, 17), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
-    #[case::after_utf8_var("let café = 1; $café", 8, make_range(0, 4, 0, 8), vec![make_text_edit(0, 4, 0, 8), make_text_edit(0, 15, 0, 19)])]
-    fn prepare_rename_accepts_cursor_at_end_of_identifier(
-        #[case] file_content: &str,
-        #[case] character: u32,
-        #[case] expected_prepare: serde_json::Value,
-        #[case] expected_changes: Vec<serde_json::Value>,
-    ) {
-        let (client_connection, _recv) = initialize_language_server(None, None);
-        let mut script = FIXTURES.clone();
-        script.push("lsp/rename_end.nu");
-        let script = path_to_uri(&script);
-
-        let _ = open(
-            &client_connection,
-            script.clone(),
-            Some(file_content.into()),
-        );
-
-        let messages =
-            send_rename_prepare_request(&client_connection, script.clone(), 0, character, 1, false);
-        let response = messages
-            .into_iter()
-            .find_map(|message| match message {
-                Message::Response(response) => Some(response),
-                _ => None,
-            })
-            .expect("no response to prepareRename");
-
-        let value = response
-            .response_result
-            .unwrap_or_else(|err| panic!("prepareRename failed at end of identifier: {err:?}"));
-        assert_json_eq!(value, expected_prepare);
-
-        let Message::Response(r) =
-            send_rename_request(&client_connection, script.clone(), 0, character)
-        else {
-            panic!("unexpected message type");
-        };
-        let mut changes = r.response_result.unwrap()["changes"][script.to_string()]
-            .as_array()
-            .expect("no edits for the rename")
-            .clone();
-        changes.sort_by_key(|edit| {
-            let start = &edit["range"]["start"];
-            (start["line"].as_u64(), start["character"].as_u64())
-        });
-        assert_json_eq!(changes, expected_changes);
     }
 
     #[test]
