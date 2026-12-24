@@ -8,7 +8,8 @@ use std::fs;
 const PLAIN: &str = "red";
 const COLORED: &str = "\x1b[31mred";
 
-/// Every case works on the colored name in `$name`, next to a file or folder called `red`.
+/// Every case works on the colored name in `$name`, next to a file or folder called `red`. It also
+/// has to work if the name is written in place of `$name`, where it's read as a glob pattern.
 #[rstest]
 #[case::ls("ls $name | get size | $in == [7B]")]
 #[case::ls_directory("ls --directory $name | get size | $in == [7B]")]
@@ -29,6 +30,14 @@ fn file_name_with_escapes_is_used_as_it_is(
     test()
         .cwd(playground.path())
         .run(format!("let name = $'(ansi red)red'; {code}"))
+        .expect_value_eq(true)?;
+
+    fs::write(playground.path().join(PLAIN), "plain")?;
+    fs::write(playground.path().join(COLORED), "colored")?;
+    let _ = fs::remove_file(playground.path().join("moved"));
+    test()
+        .cwd(playground.path())
+        .run(code.replace("$name", "$'(ansi red)red'"))
         .expect_value_eq(true)
 }
 
