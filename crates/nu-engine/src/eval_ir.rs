@@ -19,6 +19,7 @@ use nu_protocol::{
         eval_block_with_input::EvalBlockWithInputError, generic::GenericError, io::IoError,
     },
 };
+use nu_utils::SharedCow;
 
 use crate::env::{convert_env_var, is_automatic_env_var, var};
 use crate::{
@@ -777,11 +778,13 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::TakeVariable { dst, var_id } => {
             // The variables of a custom command or closure are gone once an error leaves it. At the
-            // top level they can outlive the error (REPL), and so they can inside `try`.
-            let is_lost_on_error =
-                ctx.stack.recursion_count > 0 && ctx.stack.error_handlers.get_base() == 0;
+            // top level they can outlive the error (REPL), and so they can inside `try`. A debugger
+            // shows them while the block is running.
+            let can_move = ctx.stack.recursion_count > 0
+                && ctx.stack.error_handlers.get_base() == 0
+                && !ctx.engine_state.is_debugging();
             let value = match ctx.stack.get_var_mut(*var_id) {
-                Some(value) if is_lost_on_error => {
+                Some(value) if can_move => {
                     std::mem::replace(value, Value::nothing(*span)).with_span(*span)
                 }
                 _ => get_var(ctx, *var_id, *span)?,
@@ -1637,6 +1640,23 @@ fn binary_op(
     // of moving them out of their registers first. An error value has to be moved out to be
     // returned, so that takes the slow path.
     let is_error = |val: &Value| matches!(val, Value::Error { .. });
+
+    // Append to a list, string or binary that nothing else uses instead of making a new one.
+    if matches!(op, Operator::Math(Math::Add | Math::Concatenate))
+        && let (PipelineData::Value(lhs_val, _), PipelineData::Value(rhs_val, _)) =
+            (ctx.borrow_reg(lhs_dst), ctx.borrow_reg(rhs))
+        && is_unshared(lhs_val)
+        && !is_error(rhs_val)
+    {
+        let mut lhs_val = ctx.collect_reg(lhs_dst, span)?;
+        let rhs_val = ctx.collect_reg(rhs, span)?;
+        if let Err(rhs_val) = append_in_place(&mut lhs_val, op, rhs_val, span) {
+            lhs_val = eval_binary_op(ctx.engine_state, &lhs_val, op, &rhs_val, span)?;
+        }
+        ctx.put_value(lhs_dst, lhs_val);
+        return Ok(InstructionResult::Continue);
+    }
+
     let in_place = match (ctx.borrow_reg(lhs_dst), ctx.borrow_reg(rhs)) {
         (PipelineData::Value(lhs_val, _), PipelineData::Value(rhs_val, _))
             if !is_error(lhs_val) && !is_error(rhs_val) =>
@@ -1728,6 +1748,16 @@ fn update_var_binary_op(
     }
 
     Ok(InstructionResult::Continue)
+}
+
+/// Whether the value is a list, string or binary that isn't shared with another value
+fn is_unshared(value: &Value) -> bool {
+    match value {
+        Value::List { vals, .. } => SharedCow::ref_count(vals) == 1,
+        Value::Binary { val, .. } => SharedCow::ref_count(val) == 1,
+        Value::String { .. } => true,
+        _ => false,
+    }
 }
 
 /// The value at `path`, if every part of the path exists and leads to exactly one value. A column

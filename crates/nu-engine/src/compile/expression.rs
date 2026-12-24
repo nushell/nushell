@@ -684,7 +684,7 @@ fn can_skip_collect(working_set: &StateWorkingSet, var_id: VarId, expr: &Express
 pub(crate) fn is_read_at_most_once(
     working_set: &StateWorkingSet,
     var_id: VarId,
-    expr: &Expression,
+    expr: &impl Traverse,
 ) -> bool {
     let reads = Cell::new(0);
     let second_read = expr.find_map(working_set, &|expr| {

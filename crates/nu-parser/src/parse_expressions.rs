@@ -950,6 +950,10 @@ pub fn parse_closure_expression(
         input_type,
     );
     output.parameter_patterns = parameter_patterns;
+    // The compiler looks at the parameters.
+    if let Some(signature) = signature {
+        output.signature = signature.0;
+    }
 
     // NOTE: closures need to be compiled eagerly due to these reasons:
     //  - their `Block`s (which contains their `IrBlock`) are stored in the working_set
@@ -964,10 +968,6 @@ pub fn parse_closure_expression(
     // compiling it here too would only be thrown away.
     if working_set.parse_errors.is_empty() && working_set.def_body_span != Some(span) {
         compile_block(working_set, &mut output);
-    }
-
-    if let Some(signature) = signature {
-        output.signature = signature.0;
     }
 
     output.span = Some(span);
