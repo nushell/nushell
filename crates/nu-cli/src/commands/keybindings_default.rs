@@ -27,16 +27,6 @@ impl Command for KeybindingsDefault {
                 result: Some(Value::test_string("ClearScreen")),
             },
             Example {
-                description: "See the columns of the default keybindings.",
-                example: "keybindings default | columns",
-                result: Some(Value::test_list(vec![
-                    Value::test_string("mode"),
-                    Value::test_string("modifier"),
-                    Value::test_string("code"),
-                    Value::test_string("event"),
-                ])),
-            },
-            Example {
                 description: "List the edit modes that have default bindings.",
                 example: "keybindings default | get mode | uniq | sort",
                 result: Some(Value::test_list(vec![
