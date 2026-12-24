@@ -39,6 +39,7 @@ impl Word<'_> {
         part: &Range<usize>,
         value: &str,
     ) -> Option<(Range<usize>, String)> {
+        let part = range_within(&self.said, part);
         let whole = part.start == 0 && part.end == self.said.len();
         let left_open = |inner: &Range<usize>| {
             dialect == Dialect::Shell
@@ -47,16 +48,15 @@ impl Word<'_> {
         };
         let as_said = (self.inner.as_ref())
             .filter(|inner| inner.len() == self.said.len() && !left_open(inner));
-        match (dialect.encode(value, self.quoting), as_said) {
+        let (before, after) = (self.said.get(..part.start)?, self.said.get(part.end..)?);
+        match (dialect.encode_after(before, value, self.quoting), as_said) {
             (Some(held), Some(inner)) => {
-                let part = range_within(&self.said, part);
                 Some((inner.start + part.start..inner.start + part.end, held))
             }
             (Some(held), None) if whole && self.quoting == Quoting::Bare => {
                 Some((self.written.clone(), held))
             }
             _ => {
-                let (before, after) = (self.said.get(..part.start)?, self.said.get(part.end..)?);
                 let said = format!("{before}{value}{after}");
                 let anew = dialect.quote(&said, self.quoting == Quoting::Double);
                 Some((self.written.clone(), anew))
@@ -457,6 +457,14 @@ pub fn is_shell_builtin(name: &str) -> bool {
 impl Dialect {
     /// `value` as it is written in `quoting`, or `None` where that cannot hold it.
     pub fn encode(self, value: &str, quoting: Quoting) -> Option<String> {
+        self.encode_after("", value, quoting)
+    }
+
+    /// [`encode`](Self::encode), for a `value` that goes on a word that says `before`. A `#` begins
+    /// a comment and a `~` names the home only where they begin a word: `nixpkgs#hello` and
+    /// `main~2` are words as they are.
+    fn encode_after(self, before: &str, value: &str, quoting: Quoting) -> Option<String> {
+        let begins = before.is_empty();
         match quoting {
             Quoting::Single => (!value.contains('\'')).then(|| value.to_owned()),
             // Of what a shell escapes, a backtick has no escape in Nushell, and needs none.
@@ -464,14 +472,14 @@ impl Dialect {
                 is_dq_esc(c) && (c != '`' || self == Self::Shell)
             })),
             // An empty value written bare is no word at all.
-            Quoting::Bare if value.is_empty() => None,
+            Quoting::Bare if begins && value.is_empty() => None,
             // A line that goes on after a newline is the one thing a backslash does not escape.
             Quoting::Bare if self == Self::Shell => {
                 // `~` and `~/…` name the home, and `~ann` that of another user.
                 let home = value == "~" || value.starts_with("~/");
-                let plain = |c: char| c.is_alphanumeric() || "_./~@%+=:,-".contains(c);
+                let plain = |c: char| c.is_alphanumeric() || "_./~@%+=:,-#".contains(c);
                 let held = escaped(value, |c| !plain(c));
-                let held = if value.starts_with('~') && !home {
+                let held = if begins && value.starts_with(['#', '~']) && !home {
                     format!("\\{held}")
                 } else {
                     held
@@ -482,11 +490,12 @@ impl Dialect {
             // quotes.
             Quoting::Bare => {
                 let special = |c: char| c.is_whitespace() || "'\"\\$`;|&<>()*?[]{}".contains(c);
-                // A `#` begins a comment and a `~` names the home only where they begin a word:
-                // `nixpkgs#hello` and `main~2` are words as they are.
                 let first = value.starts_with(['#', '~']);
                 let operator = value.contains('=') && value.chars().all(|c| "=!~+*/".contains(c));
-                (!operator && !first && !value.chars().any(special)).then(|| value.to_owned())
+                // `r#` opens a raw string wherever it is.
+                let raw = value.contains("r#") || before.ends_with('r') && value.starts_with('#');
+                let misread = raw || begins && (operator || first);
+                (!misread && !value.chars().any(special)).then(|| value.to_owned())
             }
         }
     }
@@ -605,11 +614,14 @@ mod tests {
             (Nushell, "main~", Some("main~"), "'main~'", r#""main~""#),
             (Nushell, "~a", None, "'~a'", r#""~a""#),
             (Nushell, "#a", None, "'#a'", r##""#a""##),
+            (Nushell, "for#a", None, "'for#a'", r##""for#a""##),
             (Shell, "", None, "''", r#""""#),
             (Shell, "a b", Some(r"a\ b"), "'a b'", r#""a b""#),
             (Shell, "it's `x`", Some(r"it\'s\ \`x\`"), r#""it's \`x\`""#, r#""it's \`x\`""#),
             (Shell, "a\nb", None, "'a\nb'", "\"a\nb\""),
             (Shell, "~/notes", Some("~/notes"), "'~/notes'", r#""~/notes""#),
+            (Shell, "nixpkgs#", Some("nixpkgs#"), "'nixpkgs#'", r#""nixpkgs#""#),
+            (Shell, "#a", Some(r"\#a"), "'#a'", r##""#a""##),
             (Shell, "~backup", Some(r"\~backup"), "'~backup'", r#""~backup""#),
         ];
         for (dialect, word, bare, quoted, double) in cases {
@@ -617,6 +629,25 @@ mod tests {
             assert_eq!(of.encode(word, Quoting::Bare).as_deref(), bare, "{word:?}");
             let written = [of.quote(word, false), of.quote(word, true)];
             assert_eq!(written, [quoted, double], "{word:?}");
+        }
+    }
+
+    #[test]
+    fn what_goes_on_a_word_does_not_begin_one() {
+        #[rustfmt::skip]
+        let cases = [
+            ("pick nixpkgs", "#", "#"), ("pick main", "~2", "~2"), ("pick a", "==", "=="),
+            ("pick for", "#", "'for#'"), ("pick a", " b", "'a b'"),
+        ];
+        for (line, value, written) in cases {
+            let word = words(line).remove(1);
+            let end = word.said.len();
+            let edit = word.edit(Nushell, &(end..end), value);
+            assert_eq!(
+                edit.map(|(_, held)| held).as_deref(),
+                Some(written),
+                "{line}"
+            );
         }
     }
 
