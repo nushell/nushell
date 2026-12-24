@@ -1580,6 +1580,8 @@ impl ShellError {
             | Self::CoreDumped { signal, span, .. } => (-signal, span),
             // Reports as the closure's error, so it carries that error's exit code too.
             Self::EvalBlockWithInput(ref err) => return err.error.external_exit_code(),
+            // The first source is the error that was chained, any others are related to it.
+            Self::ChainedError(ref err) => return err.sources.first()?.external_exit_code(),
             _ => return None,
         };
         Some(Spanned { item, span })
