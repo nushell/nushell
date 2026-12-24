@@ -268,6 +268,8 @@ serde = { version = "1.0" }
 serde_json = "1.0.157"
 serde_urlencoded = "0.7.1"
 sha2 = "0.11.0"
+# Same minor version as crossterm, so only one gets built. Bump them together.
+signal-hook = "0.3.18"
 stacker = "0.1.23"
 strip-ansi-escapes = "0.2.1"
 strum = { version = "0.28.0", features = ["derive"] }
@@ -385,6 +387,7 @@ nix = { workspace = true, default-features = false, features = [
   "fs",
   "term",
 ] }
+signal-hook = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # `GetCommandLineW` lets us recover the raw, still-quoted command line for the

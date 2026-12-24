@@ -4754,6 +4754,7 @@ dependencies = [
  "rstest",
  "same-file",
  "serde_json",
+ "signal-hook 0.3.18",
  "simplelog",
  "tango-bench",
  "tempfile",
