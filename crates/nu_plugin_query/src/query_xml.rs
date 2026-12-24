@@ -377,7 +377,7 @@ impl NodeOutputOptions {
 mod tests {
     use super::execute_xpath_query as query;
     use nu_plugin::EvaluatedCall;
-    use nu_protocol::{IntoSpanned, Span, Spanned, Value, record};
+    use nu_protocol::{IntoSpanned, Record, Span, Spanned, Value, record};
 
     #[test]
     fn position_function_in_predicate() {
@@ -676,5 +676,145 @@ mod tests {
         let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_string("en"));
+    }
+
+    #[test]
+    fn multiple_queries_return_named_results() {
+        let call = EvaluatedCall {
+            head: Span::test_data(),
+            positional: vec![],
+            named: vec![],
+        };
+
+        let text = Value::test_string("<root><a>one</a><a>two</a><b>three</b></root>");
+
+        let queries = record! {
+            "items" => Value::test_string("//a"),
+            "count" => Value::test_string("count(//a)"),
+            "exists" => Value::test_string("boolean(//b)"),
+            "first" => Value::test_string("string((//a)[1])"),
+        };
+
+        let actual = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect("queries should succeed");
+
+        let expected = Value::test_record(record! {
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("one"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("two"),
+                }),
+            ]),
+            "count" => Value::test_float(2.0),
+            "exists" => Value::test_bool(true),
+            "first" => Value::test_string("one"),
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn multiple_queries_use_namespaces() {
+        let call = EvaluatedCall {
+            head: Span::test_data(),
+            positional: vec![],
+            named: vec![],
+        };
+
+        let text = Value::test_string(
+            r#"<root xmlns:dp="http://example.com/ns">
+            <dp:item xml:lang="en">hello</dp:item>
+            <dp:item xml:lang="sv">hej</dp:item>
+        </root>"#,
+        );
+
+        let namespaces = record! {
+            "qp" => Value::test_string("http://example.com/ns"),
+        };
+
+        let queries = record! {
+            "items" => Value::test_string("//qp:item"),
+            "languages" => Value::test_string("//qp:item/@xml:lang"),
+        };
+
+        let actual =
+            super::execute_multiple_xpath_queries(&call, &text, &queries, Some(namespaces))
+                .expect("queries should succeed");
+
+        let expected = Value::test_record(record! {
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("hello"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("hej"),
+                }),
+            ]),
+            "languages" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("en"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("sv"),
+                }),
+            ]),
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn multiple_queries_report_invalid_xpath() {
+        let call = EvaluatedCall {
+            head: Span::test_data(),
+            positional: vec![],
+            named: vec![],
+        };
+
+        let text = Value::test_string("<root><a>hello</a></root>");
+
+        let queries = record! {
+            "valid" => Value::test_string("//a"),
+            "invalid" => Value::test_string("//*["),
+        };
+
+        let error = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect_err("invalid XPath should fail");
+
+        assert_eq!(error.labels[0].span, Span::test_data());
+    }
+
+    #[test]
+    fn empty_query_record_returns_empty_record() {
+        let call = EvaluatedCall {
+            head: Span::test_data(),
+            positional: vec![],
+            named: vec![],
+        };
+
+        // Intentionally invalid XML: no query means no parsing should happen.
+        let text = Value::test_string("<root>");
+
+        let queries = Record::new();
+
+        let actual = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect("empty query record should succeed");
+
+        assert_eq!(actual, Value::test_record(Record::new()));
+    }
+
+    #[test]
+    fn multiple_queries_reject_non_string_values() {
+        let queries = record! {
+            "valid" => Value::test_string("//a"),
+            "invalid" => Value::test_int(42),
+        };
+
+        let error = super::validate_xpath_queries(&queries)
+            .expect_err("non-string query values should be rejected");
+
+        assert_eq!(error.labels[0].span, Span::test_data());
     }
 }
