@@ -14,7 +14,7 @@ use crate::{
     signature_help::{SignatureLabel, find_active_call, in_closure_params},
     syntax_highlight::{LineParseCache, ParsedHighlight},
 };
-use faults::Programs;
+pub(crate) use faults::Faults;
 use nu_ansi_term::{Color, Style};
 use nu_color_config::{StyleComputer, get_shape_color};
 use nu_completion::{ActiveSlot, CallHelp, Declarations, ReadingHelp, SlotSummary, Stop};
@@ -28,7 +28,8 @@ use nu_protocol::{
     Config, Flag, OptionalValue, PipelineData, Signature, Span, StatusLineConfig, SyntaxShape,
     Type, Value,
     ast::{
-        Argument, Block, Call, Expr, FlagRef, Pipeline, PipelineElement, Slot, Traverse, path_at,
+        Argument, Block, Call, Expr, Expression, FlagRef, Pipeline, PipelineElement, Slot,
+        Traverse, path_at,
     },
     engine::{EngineState, Stack, StateDelta, StateWorkingSet},
     eval_const::eval_const_subexpression,
@@ -75,7 +76,7 @@ pub(crate) struct NuStatusLine {
     config: StatusLineConfig,
     styles: StatusStyles,
     preview: ConstPreview,
-    programs: Programs,
+    faults: Faults,
 }
 
 /// How the parts of the status line are drawn.
@@ -159,12 +160,35 @@ fn is_empty_pair_at(line: &str, pos: usize) -> bool {
     )
 }
 
+/// `line` without the closing delimiters that auto-pairs put after the cursor, where they
+/// hold nothing yet or an error reaches them: what `(1 + )` lacks is still to be typed.
+fn effective_line<'a>(
+    cache: &LineParseCache,
+    engine_state: &EngineState,
+    line: &'a str,
+    pos: usize,
+) -> &'a str {
+    let (before, tail) = line.split_at(pos);
+    if !is_auto_pair_tail(tail) {
+        return line;
+    }
+    let unfinished = || {
+        let parsed = cache.parsed(engine_state, line);
+        let cursor = parsed.global_span_offset + pos;
+        parsed.errors.iter().any(|error| error.span().end >= cursor)
+    };
+    if is_empty_pair_at(line, pos) || unfinished() {
+        before
+    } else {
+        line
+    }
+}
+
 /// A line, and the place in it the status is about.
 struct Place<'a> {
     line: &'a str,
     /// The cursor, a byte offset of `line`.
     pos: usize,
-    columns: u16,
     engine_state: &'a EngineState,
     parsed: &'a ParsedHighlight,
     working_set: &'a StateWorkingSet<'a>,
@@ -177,6 +201,30 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
+    /// What `about` makes of the cursor at `pos` in `line`, which `parsed` is the parse of.
+    fn read<T>(
+        engine_state: &EngineState,
+        parsed: &ParsedHighlight,
+        line: &str,
+        pos: usize,
+        about: impl FnOnce(&Place) -> T,
+    ) -> T {
+        let working_set = parsed.working_set(engine_state);
+        let offset = parsed.global_span_offset;
+        let span = Span::new(offset, offset + line.len());
+        let site = cursor::analyze(&working_set, &parsed.block, span, offset + pos);
+        about(&Place {
+            line,
+            pos,
+            engine_state,
+            parsed,
+            working_set: &working_set,
+            wants: &site.wants,
+            word: site.replace,
+            extern_help: extern_help_of(&site.wants, &working_set, offset + pos, offset),
+        })
+    }
+
     fn offset(&self) -> usize {
         self.parsed.global_span_offset
     }
@@ -200,7 +248,7 @@ impl reedline::StatusLine for NuStatusLine {
         let pos = line.floor_char_boundary(pos);
         let engine_state =
             with_modules(self.on_demand.as_ref(), &self.engine_state, line, Wait::No);
-        let line = self.effective_line(&engine_state, line, pos);
+        let line = effective_line(&self.parse_cache, &engine_state, line, pos);
         if line.trim().is_empty() {
             // The REPL highlights the empty line first, which replaces the
             // cached parse. This covers callers that skip the highlighter.
@@ -209,24 +257,9 @@ impl reedline::StatusLine for NuStatusLine {
         }
 
         let parsed = self.parse_cache.parsed(&engine_state, line);
-        let working_set = parsed.working_set(&engine_state);
         let offset = parsed.global_span_offset;
-        let span = Span::new(offset, offset + line.len());
-        let site = cursor::analyze(&working_set, &parsed.block, span, offset + pos);
-        let place = Place {
-            line,
-            pos,
-            columns,
-            engine_state: &engine_state,
-            parsed: &parsed,
-            working_set: &working_set,
-            wants: &site.wants,
-            word: site.replace,
-            extern_help: extern_help_of(&site.wants, &working_set, offset + pos, offset),
-        };
-
         let fault = (self.config.errors)
-            .then(|| place.fault(&mut self.programs))
+            .then(|| self.faults.at(&engine_state, line, pos))
             .flatten();
         let (segments, anchor) = match fault {
             Some(fault) => (
@@ -234,9 +267,13 @@ impl reedline::StatusLine for NuStatusLine {
                 fault.span.start.saturating_sub(offset),
             ),
             None => {
-                let (mut segments, mut anchor) = self.help(&place);
+                let (mut segments, mut anchor) =
+                    Place::read(&engine_state, &parsed, line, pos, |place| {
+                        self.help(place, columns)
+                    });
                 if self.config.preview
                     && !parsed.skipped_module_load
+                    && let working_set = parsed.working_set(&engine_state)
                     && let Some(value) = self.preview.preview(&parsed, &working_set, &engine_state)
                 {
                     if segments.is_empty() {
@@ -266,7 +303,7 @@ impl NuStatusLine {
         styles: StatusStyles,
     ) -> Self {
         Self {
-            programs: Programs::new(engine_state.clone(), stack, parse_cache.clone()),
+            faults: Faults::new(engine_state.clone(), stack, parse_cache.clone()),
             engine_state,
             on_demand: None,
             parse_cache,
@@ -284,28 +321,15 @@ impl NuStatusLine {
         self
     }
 
-    /// `line` without the closing delimiters that auto-pairs put after the cursor, where they
-    /// hold nothing yet or an error reaches them: what `(1 + )` lacks is still to be typed.
-    fn effective_line<'a>(&self, engine_state: &EngineState, line: &'a str, pos: usize) -> &'a str {
-        let (before, tail) = line.split_at(pos);
-        if !is_auto_pair_tail(tail) {
-            return line;
-        }
-        let unfinished = || {
-            let parsed = self.parse_cache.parsed(engine_state, line);
-            let cursor = parsed.global_span_offset + pos;
-            parsed.errors.iter().any(|error| error.span().end >= cursor)
-        };
-        if is_empty_pair_at(line, pos) || unfinished() {
-            before
-        } else {
-            line
-        }
+    /// What finds the faults that this says, and the style they are said in, for the highlighter
+    /// to mark the words at fault in it.
+    pub(crate) fn faults(&self) -> Option<(Faults, Style)> {
+        (self.config.errors).then(|| (self.faults.clone(), self.styles.error))
     }
 
     /// What the call at the cursor takes next or the pipeline hands on, and where in the line
     /// that belongs.
-    fn help(&self, place: &Place) -> (Segments, usize) {
+    fn help(&self, place: &Place, columns: u16) -> (Segments, usize) {
         let before = place.before_cursor();
         let anchor = match before.strip_suffix(['|', ';']) {
             Some(ended) => ended.len(),
@@ -328,7 +352,7 @@ impl NuStatusLine {
             return (vec![], anchor);
         }
         if self.config.signature {
-            let segments = self.signature(place, search);
+            let segments = self.signature(place, search, columns);
             if !segments.is_empty() {
                 return (segments, anchor);
             }
@@ -420,9 +444,9 @@ impl NuStatusLine {
 
     /// What the call around `search` takes at the cursor and after it, or what is handed on to
     /// the next one.
-    fn signature(&self, place: &Place, search: usize) -> Segments {
+    fn signature(&self, place: &Place, search: usize, columns: u16) -> Segments {
         if let Some(help) = &place.extern_help {
-            return self.extern_signature(help, place);
+            return self.extern_signature(help, place, columns);
         }
         let (block, working_set, cursor) = (&place.parsed.block, place.working_set, place.cursor());
         let active = find_active_call(block, working_set, search, true);
@@ -459,7 +483,7 @@ impl NuStatusLine {
                 return vec![];
             };
             let ty = type_parts(&ty, self.styles.types, self.styles.active);
-            return self.fit(vec![ty], Some(&flag.desc), place.columns);
+            return self.fit(vec![ty], Some(&flag.desc), columns);
         }
         let index = active.positionals_before(cursor);
         if let Some(arg) = active.positional_at(cursor) {
@@ -491,7 +515,7 @@ impl NuStatusLine {
         let mut parts = vec![self.typed_slot(slot, ty.as_deref())];
         parts.extend(rest.iter().map(|part| self.plain(part)));
         let description = parameter.map(|parameter| parameter.desc.as_str());
-        self.fit(parts, description, place.columns)
+        self.fit(parts, description, columns)
     }
 
     fn plain(&self, part: &str) -> Segments {
@@ -500,7 +524,7 @@ impl NuStatusLine {
 
     /// What may come next in the call of an external, by the readings of its declarations that
     /// the words typed so far leave.
-    fn extern_signature(&self, help: &CallHelp, place: &Place) -> Segments {
+    fn extern_signature(&self, help: &CallHelp, place: &Place, columns: u16) -> Segments {
         let route = help.route.join(" ");
         let has_flags = (help.route.first()).is_some_and(|head| {
             let family = HighlightCatalog(place.working_set).family(head);
@@ -553,7 +577,7 @@ impl NuStatusLine {
                 parts.push(self.plain(&format!("│ +{} more", others.len())));
             }
         }
-        self.fit(parts, *description, place.columns)
+        self.fit(parts, *description, columns)
     }
 
     /// The slot of an external that the cursor is in, and what its declaration says of it.

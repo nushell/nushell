@@ -1,9 +1,10 @@
 //! What is wrong with a line, as the status line says it.
 
-use super::{Place, rows_into};
+use super::{Place, effective_line, rows_into};
 use crate::{
     completions::{condition, rank::nearest},
     syntax_highlight::LineParseCache,
+    syntax_layout::Layout,
     validation::is_incomplete,
 };
 use nu_parser::math_result_type;
@@ -13,18 +14,66 @@ use nu_protocol::{
     casing::Casing,
     engine::{EngineState, Stack, StateWorkingSet},
 };
-use std::{cell::OnceCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::OnceCell,
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 /// Something wrong with a line: what is said of it, and the text it is about.
-pub(super) struct Fault {
-    pub(super) span: Span,
+#[derive(Clone)]
+pub(crate) struct Fault {
+    pub(crate) span: Span,
     pub(super) note: String,
+}
+
+/// Finds what is wrong with the line of a prompt: once, for the highlighter to mark the words at
+/// fault and for the status line to say what is wrong with them.
+#[derive(Clone)]
+pub(crate) struct Faults(Arc<Mutex<Checked>>);
+
+struct Checked {
+    programs: Programs,
+    /// What was last asked about, by its parse and the cursor, and what was wrong.
+    last: Option<(Arc<Layout>, usize, Option<Fault>)>,
+}
+
+impl Faults {
+    pub(crate) fn new(
+        engine_state: Arc<EngineState>,
+        stack: Arc<Stack>,
+        cache: LineParseCache,
+    ) -> Self {
+        Self(Arc::new(Mutex::new(Checked {
+            programs: Programs::new(engine_state, stack, cache),
+            last: None,
+        })))
+    }
+
+    /// What is wrong with `line`, read in `engine_state`, while the cursor is at `pos`.
+    pub(crate) fn at(&self, engine_state: &EngineState, line: &str, pos: usize) -> Option<Fault> {
+        let mut checked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Checked { programs, last } = &mut *checked;
+        let line = effective_line(&programs.cache, engine_state, line, pos);
+        let parsed = programs.cache.parsed(engine_state, line);
+        if let Some((layout, at, fault)) = last
+            && Arc::ptr_eq(layout, &parsed.layout)
+            && *at == pos
+        {
+            return fault.clone();
+        }
+        let fault = Place::read(engine_state, &parsed, line, pos, |place| {
+            place.fault(programs)
+        });
+        *last = Some((parsed.layout, pos, fault.clone()));
+        fault
+    }
 }
 
 impl Place<'_> {
     /// The fault to say: the one the cursor is on, or else the first. What is still being typed
     /// is not a fault yet, and a line whose imports are not loaded has errors it doesn't have.
-    pub(super) fn fault(&self, programs: &mut Programs) -> Option<Fault> {
+    fn fault(&self, programs: &mut Programs) -> Option<Fault> {
         if self.parsed.skipped_module_load {
             return None;
         }
@@ -323,7 +372,7 @@ fn remedy(error: &ParseError, working_set: &StateWorkingSet) -> Option<String> {
 
 /// The programs of the session, as the highlighter finds them, and what was meant by a word that
 /// names none.
-pub(super) struct Programs {
+struct Programs {
     engine_state: Arc<EngineState>,
     stack: Arc<Stack>,
     cache: LineParseCache,
@@ -334,11 +383,7 @@ pub(super) struct Programs {
 }
 
 impl Programs {
-    pub(super) fn new(
-        engine_state: Arc<EngineState>,
-        stack: Arc<Stack>,
-        cache: LineParseCache,
-    ) -> Self {
+    fn new(engine_state: Arc<EngineState>, stack: Arc<Stack>, cache: LineParseCache) -> Self {
         Self {
             engine_state,
             stack,
