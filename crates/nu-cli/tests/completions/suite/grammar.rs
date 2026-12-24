@@ -195,6 +195,7 @@ fn shell(spec: &str) -> Shell {
 #[case::by_a_name_the_user_gave(GIT, "git sw d⌶", &["dev"])]
 #[case::by_a_name_for_another_command(GIT, "git co ⌶", &["dev", "main", "v1.0"])]
 #[case::by_another_name_of_its_own(TMUX, "tmux neww -⌶", &["-F", "-d", "-t"])]
+#[case::and_no_other_program(TMUX, "tmux ⌶", &["new-window", "split-window"])]
 #[case::by_what_it_begins_with(TMUX, "tmux new-w -⌶", &["-F", "-d", "-t"])]
 #[case::after_another_on_the_line(TMUX, "tmux neww -d ';' split-window -⌶", &["-h", "-t"])]
 fn what_a_grammar_reads_is_offered(
@@ -344,7 +345,7 @@ fn an_expression_is_completed_term_by_term() {
 /// own, and a value that was begun in a quote goes on in it.
 #[rstest]
 #[case::braces("braces foo ⌶", &["'{}'"])]
-#[case::a_sign_after_a_word("kvcmd mykey⌶", &["'mykey='"])]
+#[case::a_sign_after_a_word("kvcmd mykey⌶", &["'mykey="])]
 #[case::a_sign_in_a_quote("kvcmd 'mykey⌶", &["="])]
 fn text_of_a_value_is_quoted_where_it_must_be(#[case] line: &str, #[case] offers: &[&str]) {
     shell(WORDS).at(line).lists(offers);

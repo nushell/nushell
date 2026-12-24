@@ -719,10 +719,9 @@ fn offer_suggestion(
         ),
         _ => SuggestionKind::Value(Type::String),
     });
-    let ends = !matches!(offer.kind, Part::Capture(_))
-        && taking::ends_an_argument(&offer.value, kind.as_ref());
-    // The quote that closes a word which goes on is written once it is over.
-    if !ends && value != offer.value && !offer.raw_custom && offer.replace.end >= typed_end {
+    let is_whole = taking::ends_an_argument(&offer.value, kind.as_ref());
+    // The quote that closes a value is written once it is over.
+    if !is_whole && value != offer.value && !offer.raw_custom && offer.replace.end >= typed_end {
         value.truncate(value.trim_end_matches(['"', '\'', '`']).len());
     }
     let help_at = (declared(program).filter(|_| !sec.delegated)).map(|command| {
@@ -736,7 +735,7 @@ fn offer_suggestion(
         display_override,
         description: offer.description.clone(),
         span,
-        append_whitespace: ends,
+        append_whitespace: is_whole && !matches!(offer.kind, Part::Capture(_)),
         ..Suggestion::default()
     };
     let section = provider.clone().or_else(|| match offer.kind {

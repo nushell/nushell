@@ -247,8 +247,8 @@ fn a_script_in_one_word_is_completed_as_a_command_line(#[case] line: &str) {
 #[case::left_open("nu -c 'ls | upsert⌶", "nu -c 'ls | upsert")]
 #[case::a_column("nu -c 'ls | get nam⌶'", "nu -c 'ls | get name'")]
 #[case::an_external("nu -c 'pick tw⌶'", "nu -c 'pick two'")]
-#[case::other_quotes(r#"nu -c "open 'my⌶""#, r#"nu -c "open 'my file'"#)]
-#[case::quotes_that_cannot_hold_it("nu -c 'open my⌶'", r#"nu -c "open 'my file'""#)]
+#[case::other_quotes(r#"nu -c "open 'my⌶""#, r#"nu -c "open 'my file'""#)]
+#[case::a_space("nu -c 'open my⌶'", "nu -c 'open `my file`'")]
 fn a_script_for_nushell_is_a_line_of_its_own(#[case] line: &str, #[case] taken: &str) {
     let asked = Shell::new()
         .by_prefix()

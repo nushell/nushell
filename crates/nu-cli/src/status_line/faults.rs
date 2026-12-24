@@ -2,7 +2,7 @@
 
 use super::{Place, effective_line, rows_into};
 use crate::{
-    completions::{condition, rank::nearest},
+    completions::{condition, keywords_of, rank::nearest},
     syntax_highlight::LineParseCache,
     syntax_layout::Layout,
     validation::is_incomplete,
@@ -12,7 +12,7 @@ use nu_parser::{
     math_result_type,
 };
 use nu_protocol::{
-    BlockId, IN_VARIABLE_ID, ParseError, Span, SyntaxShape, Type, VarId,
+    BlockId, IN_VARIABLE_ID, ParseError, Span, Type, VarId,
     ast::{Argument, Expr, Expression, FullCellPath, Operator, PathMember, Traverse},
     casing::Casing,
     engine::{EngineState, Stack, StateWorkingSet},
@@ -181,12 +181,11 @@ impl Place<'_> {
         );
         let (span, call) = calls.into_iter().min_by_key(|(span, _)| span.len())?;
         let signature = ws.get_decl_signature_shared(call.decl_id);
-        let keywords = (signature.optional_positional.iter())
-            .chain(&signature.required_positional)
-            .filter_map(|arg| match &arg.shape {
-                SyntaxShape::Keyword(keyword, _) => std::str::from_utf8(keyword).ok(),
-                _ => None,
-            });
+        let mut keywords = Vec::new();
+        for arg in (signature.required_positional.iter()).chain(&signature.optional_positional) {
+            keywords_of(&arg.shape, &mut keywords);
+        }
+        let keywords = (keywords.iter()).filter_map(|word| std::str::from_utf8(word).ok());
         let after = Span::new(call.head.end, span.end.max(call.head.end));
         (words(ws.get_span_contents(after)).into_iter()).find_map(|(range, word)| {
             let word = std::str::from_utf8(word).ok()?;

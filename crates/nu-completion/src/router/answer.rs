@@ -201,7 +201,7 @@ impl Answering<'_> {
                 if is_leader(view, value) && scan.options_allowed_at_hole {
                     self.answer_options_and_value(cx, at, sections);
                 } else {
-                    self.answer_tail(cx, slot, typed_in_hole, sections);
+                    self.answer_tail(cx, slot, typed_in_hole, selectors, sections);
                 }
             }
             Some((Kind::Body { slot }, _)) => {
@@ -695,6 +695,7 @@ impl Answering<'_> {
         cx: &Call<'_, '_>,
         slot: usize,
         typed_in_hole: usize,
+        selectors: &BTreeSet<String>,
         sections: &mut Vec<Section>,
     ) {
         let Some(start) = cx.scan.tail_start() else {
@@ -712,6 +713,9 @@ impl Answering<'_> {
                 sections,
             ),
             PosShape::Single(shape) => match tail_delegation(self.reader.catalog, shape) {
+                // What the program's own commands are is known, and no other program is one.
+                Some(TailDelegation::Command(cmd)) if cmd.is_several() && !selectors.is_empty() => {
+                }
                 Some(TailDelegation::Command(cmd)) => {
                     let start = last_terminated(cx.words, &cmd.until, start, cx.hole)
                         .map_or(start, |i| i + 1);

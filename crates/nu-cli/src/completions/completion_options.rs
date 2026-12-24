@@ -2,14 +2,14 @@ use nu_completion::{is_version_like, natural_version_cmp};
 use nu_protocol::{CompletionAlgorithm, CompletionSort};
 use nu_utils::IgnoreCaseExt;
 use std::{
-    borrow::Cow, cmp::Ordering, collections::HashSet, fmt::Display, ops::Range, path::PathBuf,
+    borrow::Cow, cmp::Ordering, collections::HashMap, fmt::Display, ops::Range, path::PathBuf,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     Context, SemanticSuggestion, Trace,
     quote::QUOTES,
-    rank::{Boost, FITS, Ranked, Ranker, Score, tie_break},
+    rank::{Boost, Ranked, Ranker, Score, tie_break},
     usage::{Asking, Used, unix_now},
 };
 
@@ -43,7 +43,7 @@ pub(crate) struct NuMatcher<'a> {
     strip_quotes: bool,
     mode: Mode,
     boost: Option<BoostFn<'a>>,
-    fits: Option<&'a HashSet<String>>,
+    fits: Option<&'a HashMap<String, i32>>,
     typos: bool,
 }
 
@@ -176,8 +176,8 @@ impl NuMatcher<'_> {
                     None if self.typos => (ranker.typo(text, boost)?, Standing::Slip),
                     None => return None,
                 };
-                if self.fits.is_some_and(|fits| fits.contains(text)) {
-                    score.fits = FITS;
+                if let Some(&fits) = self.fits.and_then(|fits| fits.get(text)) {
+                    score.fits = fits;
                 }
                 (Some(score), indices, standing)
             }
@@ -212,12 +212,18 @@ impl NuMatcher<'_> {
         order: Order,
     ) -> (Vec<Matched<T>>, Vec<(String, &'static str)>) {
         let strong = found.iter().any(|m| m.standing == Standing::Strong);
+        let begins = |m: &Matched<T>| m.score.is_none_or(|score| score.prefix > 0);
+        let is_exact = |m: &Matched<T>| m.score.is_some_and(|score| score.exact > 0);
+        let exact = found.iter().any(is_exact);
         let mut left_out = Vec::new();
         let mut shown = Vec::with_capacity(found.len());
         for matched in found {
             match matched.standing {
                 Standing::Scattered => left_out.push((matched.haystack, SCATTERED)),
                 Standing::Slip if strong => left_out.push((matched.haystack, CORRECTION)),
+                _ if exact && !is_exact(&matched) && !begins(&matched) => {
+                    left_out.push((matched.haystack, LOOSE));
+                }
                 Standing::Strong | Standing::Weak | Standing::Slip => shown.push(matched),
             }
         }
@@ -269,6 +275,8 @@ impl NuMatcher<'_> {
 
 /// Why a name that holds every letter typed is not offered.
 const SCATTERED: &str = "its letters are scattered through the name";
+/// Why a name that what was typed is only a part of is not offered.
+const LOOSE: &str = "what was typed is a name itself, and this one does not begin with it";
 /// Why a name that is a typo away from what was typed is not offered.
 const CORRECTION: &str = "typo correction not shown: a better match exists";
 
@@ -352,7 +360,8 @@ pub(crate) struct Candidates<T = SemanticSuggestion> {
     pub(crate) order: Order,
     pub(crate) partial: bool,
     pub(crate) typos: bool,
-    pub(crate) fits: HashSet<String>,
+    /// How a name fits where it is offered, as [`Score::fits`]; one that isn't here just does.
+    pub(crate) fits: HashMap<String, i32>,
     pub(crate) literal: bool,
 }
 
@@ -368,7 +377,7 @@ impl<T> Default for Candidates<T> {
             order: Order::Ranked,
             partial: false,
             typos: true,
-            fits: HashSet::new(),
+            fits: HashMap::new(),
             literal: false,
         }
     }
@@ -524,7 +533,7 @@ impl Candidates<SemanticSuggestion> {
                     && needle.len() > h.len()
                     && needle.starts_with(h.as_str())
                     // A space forgotten is told of a word, not of text that has one already.
-                    && !needle.contains(char::is_whitespace)
+                    && !needle[h.len()..].contains(char::is_whitespace)
             })
             .max_by_key(|(h, _)| h.len())?;
         super::taking::space_between(item, haystack, &needle[haystack.len()..], needle)

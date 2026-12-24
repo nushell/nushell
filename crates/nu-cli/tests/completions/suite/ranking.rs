@@ -155,29 +155,36 @@ fn a_command_that_takes_what_is_piped_in_is_offered_first() {
     assert!(last_that_takes < first_that_does_not, "{values:?}");
 }
 
-/// After a bar are only the commands that the parser lets take what is piped. What begins a block
-/// is on its own, though its input is piped into it.
+/// After a bar, a command that the parser does not let take what is piped comes after those it
+/// does. What begins a block is on its own, though its input is piped into it.
 #[rstest]
-#[case::a_statement("ls | f⌶", "for", false)]
-#[case::a_statement_after_a_program("^x | f⌶", "for", false)]
-#[case::one_for_nothing("ls | version⌶", "version", false)]
-#[case::one_for_text("ls | str tri⌶", "str trim", true)]
-#[case::one_for_a_number("ls | math ab⌶", "math abs", false)]
-#[case::in_a_block("ls | each { version⌶", "version", true)]
-#[case::on_its_own("version⌶", "version", true)]
-fn a_command_is_offered_after_a_bar_where_it_takes_what_is_piped(
+#[case::a_statement("ls | f⌶", &["first", "for"])]
+#[case::a_statement_after_a_program("^x | f⌶", &["find", "for"])]
+#[case::a_group("ls | ⌶", &["str", "cd"])]
+#[case::one_for_a_number("ls | math a⌶", &["math avg", "math abs"])]
+#[case::in_a_block("ls | each { f⌶", &["for", "format"])]
+#[case::on_its_own("f⌶", &["for", "format"])]
+fn a_command_that_cannot_take_what_is_piped_comes_last(
     #[case] line: &str,
-    #[case] name: &str,
-    #[case] offered: bool,
+    #[case] in_order: &[&str],
 ) {
     let shell = Shell::new();
     let asked = shell.at(line);
-    let values = asked.values();
-    assert_eq!(
-        values.iter().any(|value| *value == name),
-        offered,
-        "{values:?}"
-    );
+    let mut values = asked.values().into_iter();
+    for name in in_order {
+        assert!(
+            values.any(|value| value == *name),
+            "`{name}` in {in_order:?}"
+        );
+    }
+}
+
+/// Once a name is typed out, only names that begin with it are offered beside it.
+#[test]
+fn a_name_typed_out_is_beside_none_it_is_only_a_part_of() {
+    let shell = Shell::new().with_source("def push [] {}\ndef push-all [] {}\ndef 'jj push' [] {}");
+    shell.at("push⌶").lists(&["push", "push-all"]);
+    shell.at("pus⌶").includes(&["push", "push-all", "jj push"]);
 }
 
 /// A command whose name another took is offered by its alias, which is all that still calls it.

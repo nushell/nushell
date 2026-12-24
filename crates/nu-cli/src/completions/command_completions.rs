@@ -1,4 +1,9 @@
-use std::{cell::LazyCell, collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    cell::LazyCell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use crate::completions::{Candidates, Context, delegation::Listed, to_reedline_span};
 use nu_protocol::{
@@ -13,6 +18,7 @@ use super::{
     cache::PathEntries,
     completion_options::NuMatcher,
     quote::{Spelling, quote},
+    rank::{FITS, MISFITS},
     usage::Used,
 };
 
@@ -153,19 +159,6 @@ fn visible_internals(
         }
     };
 
-    // What is after a bar takes what is piped into it: a statement, or a command for something
-    // else, is an error there, by the rule the parser has for it.
-    let after_bar = context.after_bar();
-    let takes_input = |id: DeclId| {
-        after_bar.is_none_or(|piped| {
-            let takes = &working_set.get_signature_shared(id).input_output_types;
-            let takes_nothing =
-                !takes.is_empty() && takes.iter().all(|(input, _)| *input == Type::Nothing);
-            working_set.get_decl(id).is_known_external()
-                || !takes_nothing && working_set.decl_output_type(id, Some(piped)).is_some()
-        })
-    };
-
     // The traversal goes from the innermost scope out, so the first command of a name is the
     // one the name calls: a later one of the same name is shadowed, and is not offered beside it.
     let mut named = HashSet::new();
@@ -189,9 +182,6 @@ fn visible_internals(
         }
         let name = spell(&raw_name);
         let matched = probe.matches(&name);
-        if !takes_input(declaration_id) {
-            return;
-        }
         // A command that another took the name of is only called by its alias.
         let called = |id: &DeclId| {
             let name = working_set.get_decl(*id).name();
@@ -361,24 +351,39 @@ fn external_commands(
     out
 }
 
-fn taking(
-    piped: &Type,
-    internals: &[(String, SemanticSuggestion)],
-    context: &Context,
-) -> HashSet<String> {
-    if matches!(piped, Type::Any | Type::Nothing) {
-        return HashSet::new();
-    }
-    internals
-        .iter()
-        .filter_map(|(haystack, suggestion)| match suggestion.detail.kind {
-            Some(SuggestionKind::Command(_, Some(decl_id))) => context
-                .working_set
-                .get_signature_shared(decl_id)
-                .input_output_types
-                .iter()
-                .any(|(input, _)| *input != Type::Any && piped.is_subtype_of(input))
-                .then(|| haystack.clone()),
+/// How each of `internals` fits what is piped into the word: one for this very type best, and one
+/// the parser would not let take it worst. A group fits as its commands do, once one is named.
+fn fitting(internals: &[(String, SemanticSuggestion)], context: &Context) -> HashMap<String, i32> {
+    let working_set = context.working_set;
+    let groups: HashSet<&str> = (internals.iter())
+        .filter_map(|(name, _)| Some(name.rsplit_once(' ')?.0))
+        .collect();
+    let fit = |id: DeclId| {
+        let takes = &working_set.get_signature_shared(id).input_output_types;
+        let is_for = |piped: &Type| {
+            !matches!(piped, Type::Any | Type::Nothing)
+                && (takes.iter())
+                    .any(|(input, _)| *input != Type::Any && piped.is_subtype_of(input))
+        };
+        let refuses = |piped: &Type| {
+            !takes.is_empty() && takes.iter().all(|(input, _)| *input == Type::Nothing)
+                || working_set.decl_output_type(id, Some(piped)).is_none()
+        };
+        let decl = working_set.get_decl(id);
+        if context.piped().is_some_and(is_for) {
+            Some(FITS)
+        } else if !decl.is_known_external()
+            && context.after_bar().is_some_and(refuses)
+            && !groups.contains(decl.name())
+        {
+            Some(MISFITS)
+        } else {
+            None
+        }
+    };
+    (internals.iter())
+        .filter_map(|(haystack, item)| match item.detail.kind {
+            Some(SuggestionKind::Command(_, Some(id))) => Some((haystack.clone(), fit(id)?)),
             _ => None,
         })
         .collect()
@@ -417,10 +422,10 @@ pub(crate) fn commands(
 
     let mut candidates = Candidates {
         used: Some(Used::Command),
-        fits: context
-            .piped()
-            .filter(|_| !quoted)
-            .map_or_else(HashSet::new, |piped| taking(piped, &internals, context)),
+        fits: match quoted {
+            true => HashMap::new(),
+            false => fitting(&internals, context),
+        },
         ..Candidates::default()
     };
     for (haystack, suggestion) in internals {

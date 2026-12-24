@@ -44,6 +44,14 @@ pub(crate) struct CmdDelegation {
     pub(crate) repeat: bool,
 }
 
+impl CmdDelegation {
+    /// Whether the words are command lines one after another, as `tmux a ; b` has them: of the
+    /// program's own commands, where it declares some.
+    pub(crate) fn is_several(&self) -> bool {
+        self.repeat && !self.until.is_empty()
+    }
+}
+
 /// Normalized word-stream tail delegation extracted from a [`SyntaxShape`].
 #[derive(Debug, Clone)]
 pub(crate) enum TailDelegation {

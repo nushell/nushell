@@ -262,8 +262,7 @@ fn family_repeat_until(catalog: &dyn Catalog, family: &[Arc<ExternDecl>]) -> Opt
             if found.is_none()
                 && let SplicedKind::Hole(h) = &e.kind
                 && h.rest
-                && let Some(c) = command_delegation(catalog, &h.shape)
-                    .filter(|c| c.repeat && !c.until.is_empty())
+                && let Some(c) = command_delegation(catalog, &h.shape).filter(|c| c.is_several())
             {
                 found = Some(c.until);
             }

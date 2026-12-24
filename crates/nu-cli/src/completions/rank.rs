@@ -53,6 +53,9 @@ pub const BASENAME: i32 = 10;
 pub const HIDDEN: i32 = -60;
 /// A command that takes the type piped into it, by [`Score::fits`].
 pub const FITS: i32 = 30;
+/// A command that is an error after the bar it would be written after, by [`Score::fits`]: more
+/// than having been run often makes up for.
+pub const MISFITS: i32 = -200;
 /// A candidate that is only a typo away from the needle; one more per extra edit.
 pub const TYPO: i32 = -2000;
 /// Alignment points per typed character a match needs to count as strong.
