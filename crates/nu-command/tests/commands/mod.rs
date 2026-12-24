@@ -35,6 +35,9 @@ mod each;
 mod echo;
 mod empty;
 mod error_make;
+// Windows has no such file names.
+#[cfg(unix)]
+mod escapes_in_paths;
 mod every;
 mod exec;
 mod export;
@@ -60,6 +63,7 @@ mod histogram;
 mod idx;
 mod if_;
 mod ignore;
+mod ignored_pipeline_input;
 mod insert;
 mod inspect;
 mod interleave;
