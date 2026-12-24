@@ -259,8 +259,11 @@ pub(crate) fn compile_call(
     }
 
     let mut compiled_args = vec![];
+    // Collect any earlier argument that may still hold a lazy stream or running child process
+    // before evaluating a later argument, so call arguments run strictly left-to-right (#17478).
+    let last_expr_arg = call.arguments.iter().rposition(|arg| arg.expr().is_some());
 
-    for arg in &call.arguments {
+    for (idx, arg) in call.arguments.iter().enumerate() {
         let arg_reg = arg
             .expr()
             .map(|expr| {
@@ -287,6 +290,11 @@ pub(crate) fn compile_call(
                     None,
                     arg_reg,
                 )?;
+
+                if last_expr_arg.is_some_and(|last| idx < last) && may_be_lazy_arg(expr) {
+                    builder
+                        .push(Instruction::Collect { src_dst: arg_reg }.into_spanned(arg.span()))?;
+                }
 
                 Ok(arg_reg)
             })
@@ -542,4 +550,35 @@ pub(crate) fn compile_unlet(
     // Load empty value as the result
     builder.load_empty(io_reg)?;
     Ok(())
+}
+
+/// Whether evaluating `expr` as a call argument can leave a lazy stream or unwaited child process
+/// in its destination register.
+fn may_be_lazy_arg(expr: &Expression) -> bool {
+    match &expr.expr {
+        Expr::Bool(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::ValueWithUnit(..)
+        | Expr::DateTime(_)
+        | Expr::String(_)
+        | Expr::RawString(_)
+        | Expr::Binary(_)
+        | Expr::GlobPattern(..)
+        | Expr::Filepath(..)
+        | Expr::Directory(..)
+        | Expr::Nothing
+        | Expr::Closure(_)
+        | Expr::Block(_)
+        | Expr::Keyword(_)
+        | Expr::List(_)
+        | Expr::Record(_)
+        | Expr::Table(_)
+        | Expr::StringInterpolation(_)
+        | Expr::GlobInterpolation(..)
+        | Expr::CellPath(_) => false,
+        // Variables always hold collected values (even `$in` when passed as a call arg).
+        _ if expr.as_bare_var().is_some() => false,
+        _ => true,
+    }
 }

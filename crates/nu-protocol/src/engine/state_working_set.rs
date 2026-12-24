@@ -1,13 +1,14 @@
 use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ReportMode, ResolvedImportPattern, ResolvedSpan, Signature, Span,
-    SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    ParseError, ParseWarning, ReportMode, ResolvedImportPattern, ResolvedSpan, RoutePart,
+    Signature, Span, SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId,
+    VirtualPathId,
     ast::Block,
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME, Declared,
         EngineState, OverlayFrame, Pending, ScopeBindings, ScopeFrame, StateDelta, Variable,
         VirtualPath, Visibility, VisibilityStack, description::build_desc, engine_state::FileHint,
-        extern_family_heads, signature_cache::SignatureCache,
+        signature_cache::SignatureCache,
     },
     parser_path::ParserPath,
 };
@@ -325,13 +326,28 @@ impl<'a> StateWorkingSet<'a> {
         }
     }
 
-    /// Bind `name` to `decl_id` in the active overlay, indexing it there when it is an extern
-    /// (see [`OverlayFrame::index_extern`]), and return that overlay. Only an extern's name is
-    /// copied for its index.
+    /// Bind `name` to `decl_id` in the active overlay and return that overlay.
+    ///
+    /// An extern is indexed there (see [`OverlayFrame::index_extern`]) under the first word of
+    /// `name`, `myps` for `use ps.nu as myps`, and under the program it declares where that is
+    /// another word. So a module `use`d without `*` (`find-completions find`) completes `^find`,
+    /// and `find` stays the command it was. A module's `main` declares the command it is bound as.
     fn insert_decl(&mut self, name: Vec<u8>, decl_id: DeclId) -> &mut OverlayFrame {
-        let heads = extern_family_heads(&name, self.get_decl(decl_id));
+        let declared = self.get_decl(decl_id).as_extern();
+        let program = match declared.and_then(|declared| declared.route.first()) {
+            Some(RoutePart::Word(program)) => Some(program.item.as_bytes().to_vec()),
+            _ => None,
+        };
         let overlay_frame = self.last_overlay_mut();
-        for head in heads {
+        if let Some(program) = program {
+            let mut words = name.split(u8::is_ascii_whitespace);
+            let head = words
+                .find(|word| !word.is_empty())
+                .unwrap_or(&name)
+                .to_vec();
+            if program != head && program != b"main" {
+                overlay_frame.index_extern(program, name.clone(), decl_id);
+            }
             overlay_frame.index_extern(head, name.clone(), decl_id);
         }
         overlay_frame.insert_decl(name, decl_id);

@@ -469,6 +469,17 @@ fn watch_expressions_can_call_the_scripts_own_commands() {
     assert_eq!(d.response("evaluate")["body"]["result"], "\"small\"");
 }
 
+/// The value of a parameter isn't moved out for its only read while debugging.
+#[test]
+#[deps(NU)]
+fn closure_param_visible_after_its_only_read() {
+    let script = example("closure.nu");
+    let mut d = Dap::spawn();
+    d.start(&script, json!({}), &[4]); // `$doubled`, after `$elt` was read
+    assert_eq!(d.event("stopped")["body"]["reason"], "breakpoint");
+    assert_eq!(d.locals().get("elt").map(String::as_str), Some("10"));
+}
+
 #[test]
 #[deps(NU)]
 fn closure_params_and_in_are_visible() {

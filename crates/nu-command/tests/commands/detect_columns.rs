@@ -187,7 +187,7 @@ fn detect_columns_ignore_box_chars_flag(
 
 // Regression test for the panic reported when a data row contained a
 // multibyte character (... ellipsis) and a header offset landed inside it.
-// The command should complete successfully and provide the expected field.
+// The ellipsis is one display column wide, so the later columns must not drift.
 #[test]
 fn detect_columns_no_panic_with_multibyte_data() -> Result {
     let input = indoc! {"
@@ -196,11 +196,32 @@ fn detect_columns_no_panic_with_multibyte_data() -> Result {
     "};
 
     test()
-        .run_with_data(
-            "$in | detect columns --ignore-box-chars | get Version | first",
-            input,
-        )
-        .expect_value_eq("1.0.0-canar…")
+        .run_with_data("$in | detect columns --ignore-box-chars", input)
+        .expect_value_eq(test_table![
+            ["Name", "Id", "Version", "Match", "Source"];
+            ["katharsis", "arghena.katharsis", "1.0.0-canar…", "Tag: rust", "winget"]
+        ])
+}
+
+// Control characters such as tab have no terminal width; counting them as one
+// column keeps tab-separated rows splitting where they did before display-width
+// alignment was introduced.
+#[rstest]
+#[case("ID\tNAME\n123\tfoo", test_table![
+    ["ID", "NAME"];
+    ["123", "foo"]
+])]
+#[case("A\tBB\tC\nxx\tyy\tz", test_table![
+    ["A", "BB", "C"];
+    ["xx", "yy", "z"]
+])]
+fn detect_columns_tab_separated_input(
+    #[case] input: &str,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test()
+        .run_with_data("$in | detect columns --ignore-box-chars", input)
+        .expect_value_eq(expected)
 }
 
 // A header such as "Mounted on" can have two words above one value (#17477).
