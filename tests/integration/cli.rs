@@ -1,4 +1,5 @@
 use assert_cmd::cargo_bin;
+use nu_test_support::prelude::*;
 use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -613,6 +614,42 @@ fn ide_check_missing_file_reports_error() -> TestResult {
     Ok(())
 }
 
+/// A module that can't be loaded is reported once, by the error that says why.
+#[test]
+fn ide_check_reports_module_error_once(playground: Playground) -> TestResult {
+    playground.dir("no_mod_nu")?;
+
+    for (script, message) in [
+        ("use missing/module", "Module not found."),
+        ("module missing/module", "Module not found."),
+        ("use no_mod_nu", "Missing mod.nu file."),
+        ("use script.nu", "Circular import."),
+        ("overlay use missing/module", "Module not found."),
+        ("overlay use no_mod_nu", "Missing mod.nu file."),
+        ("overlay use script.nu", "Circular import."),
+    ] {
+        playground.file("script.nu", script)?;
+        let output = Command::new(cargo_bin!())
+            .current_dir(playground.path())
+            .args(["--no-config-file", "--no-std-lib", "--ide-check", "5"])
+            .arg("script.nu")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let errors: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.contains(r#""severity":"Error""#))
+            .collect();
+
+        assert_eq!(errors.len(), 1, "`{script}` reported: {errors:?}");
+        assert!(
+            errors[0].contains(message),
+            "`{script}` reported: {errors:?}"
+        );
+    }
+
+    Ok(())
+}
+
 #[test]
 fn ide_ast_flag_runs() -> TestResult {
     let mut cmd = Command::new(cargo_bin!());
@@ -654,6 +691,32 @@ fn ide_complete_out_of_range_locations() -> TestResult {
         let json: serde_json::Value = serde_json::from_str(&stdout)?;
         assert!(json["completions"].is_array());
         assert!(!stderr.contains("panicked"));
+    }
+
+    let _ = std::fs::remove_file(&script_path);
+    Ok(())
+}
+
+#[test]
+fn ide_goto_def_negative_location() -> TestResult {
+    let script_path = unique_temp_script_path("ide_goto_def_negative_location");
+    std::fs::write(&script_path, "let x = 1")?;
+
+    for flag in ["--ide-goto-def", "--ide-hover"] {
+        let query = |position: &str| {
+            let output = Command::new(cargo_bin!())
+                .args(["--no-config-file", "--no-std-lib", flag, position])
+                .arg(&script_path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{flag}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        assert_eq!(query("-1"), query("0"), "{flag}");
     }
 
     let _ = std::fs::remove_file(&script_path);
@@ -1463,19 +1526,29 @@ fn experimental_options_accepts_unquoted_bracketed_multivalue() -> TestResult {
 
 #[test]
 fn experimental_options_accepts_all() -> TestResult {
-    let mut cmd = Command::new(cargo_bin!());
-    let output = cmd
-        .args([
-            "--no-config-file",
-            "--no-std-lib",
-            "--experimental-options",
-            "all",
-            "-c",
-            "print 'test'",
-        ])
-        .output()?;
+    for (options, expected) in [
+        ("all", "dc-glob=true"),
+        ("all=true", "dc-glob=true"),
+        ("all = true", "dc-glob=true"),
+        ("all,all=false", "dc-glob=false"),
+    ] {
+        let output = Command::new(cargo_bin!())
+            .args([
+                "--no-config-file",
+                "--no-std-lib",
+                "--experimental-options",
+                options,
+                "-c",
+                "version | get experimental_options",
+            ])
+            .output()?;
 
-    assert!(output.status.success());
+        assert!(output.status.success(), "{options}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{options}: {output:?}"
+        );
+    }
     Ok(())
 }
 

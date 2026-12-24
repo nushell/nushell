@@ -217,7 +217,7 @@ impl Call {
             .get_parser_info(stack, name)
             .ok_or_else(|| ShellError::CantFindColumn {
                 col_name: name.into(),
-                span: None,
+                span: self.head,
                 src_span: self.head,
             })?;
         get(info).ok_or_else(|| ShellError::NushellFailedSpanned {
@@ -387,6 +387,7 @@ impl CallBuilder {
                 short,
                 span,
                 val,
+                attached: false,
             },
         )
     }

@@ -176,6 +176,26 @@ fn menu_with_source<M: Menu + 'static>(
     }
 }
 
+/// Every ASCII punctuation character but `;` and `|`, which end an argument as
+/// a space does. As a menu's word characters, they leave those two, whitespace
+/// and non-ASCII characters that aren't alphanumeric (`€`, emoji, the
+/// Devanagari virama) as the typed characters that end the word.
+const COMPLETION_WORD_CHARS: &str = r##"!"#$%&'()*+,-./:<=>?@[\]^_`{}~"##;
+
+/// Menu over the line editor's own completer, as the default `completion_menu`
+/// and `ide_completion_menu` are.
+///
+/// It closes once a typed space, `;` or `|` ends the word it was opened for,
+/// see [`COMPLETION_WORD_CHARS`]. Left open, it
+/// moves on to the next argument, and Enter accepts its first suggestion
+/// instead of running the line: `git merge f<Tab>`, then typing `eature-one `
+/// and Enter, would give `git merge feature-one feature-two`.
+fn engine_completer_menu<M: MenuBuilder + 'static>(menu: M) -> ReedlineMenu {
+    ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(
+        menu.with_word_chars(COMPLETION_WORD_CHARS),
+    )))
+}
+
 /// Resolve the menu's effective reedline `InputMode` from the optional
 /// `input_mode` and legacy `only_buffer_difference` fields. The result drives
 /// both the reedline menu and `NuMenuCompleter`'s span math, so it must be
@@ -276,7 +296,7 @@ pub(crate) fn add_columnar_menu(
             terminal_taken,
         )
     } else {
-        ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(columnar_menu)))
+        engine_completer_menu(columnar_menu)
     };
 
     Ok(line_editor.with_menu(completer))
@@ -511,7 +531,7 @@ pub(crate) fn add_ide_menu(
             terminal_taken,
         )
     } else {
-        ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(ide_menu)))
+        engine_completer_menu(ide_menu)
     };
 
     Ok(line_editor.with_menu(completer))
@@ -2188,6 +2208,22 @@ mod test {
             Ok(DescriptionPosition::Before)
         ));
         assert!(parse_description_position(&Value::test_string("nope"), &config).is_err());
+    }
+
+    // Paths, flags, cell paths and closures keep the menu open; whitespace, as
+    // after `git merge feature-one `, and the `;` and `|` that end an argument
+    // the same way close it.
+    #[test]
+    fn engine_completer_menu_closes_where_an_argument_ends() {
+        let menu = engine_completer_menu(ColumnarMenu::default());
+        for c in [' ', '\t', '\n', ';', '|'] {
+            assert!(menu.settings().word_ends_at(c), "{c:?} should end the word");
+        }
+        for c in [
+            '/', '\\', '.', '-', '_', '~', '$', '"', ')', '}', 'a', '7', 'ö',
+        ] {
+            assert!(!menu.settings().word_ends_at(c), "{c:?} should not end it");
+        }
     }
 
     #[test]

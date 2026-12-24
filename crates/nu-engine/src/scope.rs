@@ -12,7 +12,7 @@
 //!    `Variable.name` still appear via overlays.
 //!
 //! 2. **Commands / aliases / externs / modules** — parse snapshots
-//!    [`ScopeBindings`](nu_protocol::engine::ScopeBindings) onto [`Block`](nu_protocol::ast::Block).
+//!    [`ScopeBindings`] onto [`Block`](nu_protocol::ast::Block).
 //!    At runtime:
 //!    - Whole blocks (closures, custom commands) push bindings on
 //!      [`Stack::active_scope_bindings`] in `eval_ir_block`.
@@ -87,6 +87,7 @@ impl<'e, 's> ScopeData<'e, 's> {
             visibility.push(&frame.visibility);
             if let Some(decl_id) = frame.decls.get(name)
                 && visibility.is_decl_id_visible(decl_id)
+                && !self.alias_defined_after(*decl_id, frame, at)
             {
                 return Some(*decl_id);
             }
@@ -100,6 +101,18 @@ impl<'e, 's> ScopeData<'e, 's> {
             }
         }
         None
+    }
+
+    /// Whether `decl_id` is an alias written in `frame`'s block after `at`. Aliases aren't
+    /// hoisted, so code before the `alias` line can't call it yet.
+    fn alias_defined_after(&self, decl_id: DeclId, frame: &ScopeBindings, at: Span) -> bool {
+        self.engine_state
+            .get_decl(decl_id)
+            .as_alias()
+            .is_some_and(|alias| {
+                let def = alias.wrapped_call.span;
+                def.start > at.start && frame.span.is_some_and(|block| block.contains_span(def))
+            })
     }
 
     /// Find a module by name as seen from the running block, including modules defined or
@@ -161,7 +174,7 @@ impl<'e, 's> ScopeData<'e, 's> {
     /// List variables currently nameable at this stack depth (local ∪ global).
     ///
     /// Permanent overlay names are the baseline (global scope). Stack VarIds with
-    /// [`Variable::name`] overwrite so locals and shadowed `let` bindings report the live
+    /// [`Variable::name`](nu_protocol::engine::Variable::name) overwrite so locals and shadowed `let` bindings report the live
     /// binding. Values are read through the stack parent chain (capture stacks keep the caller
     /// as parent) so outer/`let` globals remain visible inside `do`/closures. Entries removed
     /// with `unlet` are omitted.

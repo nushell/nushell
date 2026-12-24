@@ -34,6 +34,9 @@ pub struct Block {
     /// snapshots as `None`. Needed so `source` does not reuse a `source-env` parse.
     #[serde(skip)]
     pub parsed_scoped: bool,
+    /// Innermost file module whose scope was used to parse this cached block.
+    #[serde(skip)]
+    pub module_file: Option<Span>,
     /// For a file parsed without a scope of its own (`scoped = false`), the names the parse bound
     /// in the caller's scope frame, or `None` if it changed that frame in other ways too.
     ///
@@ -82,6 +85,7 @@ impl Block {
             parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }
@@ -97,6 +101,7 @@ impl Block {
             parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }
@@ -138,6 +143,7 @@ where
             parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }

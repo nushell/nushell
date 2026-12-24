@@ -288,6 +288,19 @@ pub enum ParseError {
     )]
     BuiltinCommandInPipeline(String, #[label("not allowed in pipeline")] Span),
 
+    /// `source` is used inside a pipeline.
+    ///
+    /// Separate from [`ParseError::BuiltinCommandInPipeline`] so that the help can point
+    /// at `run`, which runs a script as part of a pipeline.
+    #[error("Statement used in pipeline.")]
+    #[diagnostic(
+        code(nu::parser::unexpected_keyword),
+        help(
+            "'source' keyword is not allowed in pipeline. Use 'source' by itself, outside of a pipeline, or use 'run <file>' to run a script as part of a pipeline, in an isolated scope."
+        )
+    )]
+    SourceInPipeline(#[label("not allowed in pipeline")] Span),
+
     #[error("{0} statement used in pipeline.")]
     #[diagnostic(
         code(nu::parser::unexpected_keyword),
@@ -442,15 +455,6 @@ pub enum ParseError {
         String,
         #[label = "already exists {1} a prefix"] Span,
     ),
-
-    #[error("Module or overlay not found.")]
-    #[diagnostic(
-        code(nu::parser::module_or_overlay_not_found),
-        help(
-            "Requires either an existing overlay, a module, or an import pattern defining a module."
-        )
-    )]
-    ModuleOrOverlayNotFound(#[label = "not a module or an overlay"] Span),
 
     #[error("Cannot remove the last overlay.")]
     #[diagnostic(
@@ -949,6 +953,7 @@ impl ParseError {
             ParseError::CantAliasKeyword(_, s) => *s,
             ParseError::CantAliasExpression(_, s) => *s,
             ParseError::BuiltinCommandInPipeline(_, s) => *s,
+            ParseError::SourceInPipeline(s) => *s,
             ParseError::AssignInPipeline(_, _, _, s) => *s,
             ParseError::NameIsBuiltinVar(_, s) => *s,
             ParseError::NameIsKeyword(_, _, s) => *s,
@@ -969,7 +974,6 @@ impl ParseError {
             ParseError::ModuleDoubleMain(_, s) => *s,
             ParseError::ExportMainAliasNotAllowed(s) => *s,
             ParseError::CircularImport(_, s) => *s,
-            ParseError::ModuleOrOverlayNotFound(s) => *s,
             ParseError::ActiveOverlayNotFound(s) => *s,
             ParseError::OverlayPrefixMismatch(_, _, s) => *s,
             ParseError::CantRemoveLastOverlay(s) => *s,

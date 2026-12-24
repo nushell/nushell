@@ -769,3 +769,54 @@ fn non_executable_shebang_interpreter_error(
         err => Err(err.into()),
     }
 }
+
+/// `sleep` keeps the pipe open after `sh` has exited, so without the interrupt these would wait
+/// for it (#18113). It holds only one of stdout and stderr, or `complete` would wait for the other.
+#[cfg(unix)]
+#[rstest]
+#[case::ignore("2>", "SH | ignore")]
+#[case::ignore_both("2>", "SH out+err>| ignore")]
+#[case::lines("2>", "SH | lines")]
+#[case::collect("2>", "SH | str length")]
+#[case::complete("2>", "SH | complete")]
+#[case::do_capture_stderr(">", "do -c { SH } | complete")]
+#[case::save_stderr(">", "SH | save -f /dev/null")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interrupt_ends_waiting_for_a_pipe_left_open(
+    #[case] redirect: &str,
+    #[case] pipeline: &str,
+) -> Result {
+    let sh = format!("^sh -c 'sleep 15 {redirect} /dev/null & kill -INT $PPID'");
+    let code = pipeline.replace("SH", &sh);
+
+    let start = nu_utils::time::Instant::now();
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_contains("Operation interrupted", result.stderr);
+    assert!(start.elapsed() < std::time::Duration::from_secs(12));
+    Ok(())
+}
+
+#[test]
+fn command_with_non_breaking_space_gets_hint() -> Result {
+    // A non-breaking space before `select` isn't a separator, so it becomes part of the
+    // command name (#19122).
+    let err = test()
+        .run("[{a: 1}] |\u{a0}select a")
+        .expect_shell_error()?;
+
+    match err {
+        ShellError::ExternalCommand { label, help, .. } => {
+            assert_eq!(label, "Command `\u{a0}select` not found");
+            assert_eq!(
+                help,
+                "The command name contains a non-breaking space (U+00A0). \
+                 Replace it with a normal space: `select`"
+            );
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
+}

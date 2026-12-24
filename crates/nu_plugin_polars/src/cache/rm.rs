@@ -31,8 +31,8 @@ impl PluginCommand for CacheRemove {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Removes a stored ",
-            example: r#"let df = ([[a b];[1 2] [3 4]] | polars into-df);
-    polars store-ls | get key | first | polars store-rm $in"#,
+            example: "let df = ([[a b];[1 2] [3 4]] | polars into-df);
+    polars store-ls | get key | first | polars store-rm $in",
             result: None,
         }]
     }

@@ -340,6 +340,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             FromOds,
             FromSsv,
             FromToml,
+            FromRon,
             FromTsv,
             FromXlsx,
             FromXml,
@@ -358,6 +359,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             TO_TXT,
             ToToml,
             ToTsv,
+            ToRon,
             ToKdl,
             Upsert,
             Where,
@@ -556,6 +558,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             JobSend,
             JobRecv,
             JobFlush,
+            JobWait,
         }
 
         #[cfg(all(unix, feature = "os"))]

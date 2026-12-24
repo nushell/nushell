@@ -371,6 +371,90 @@ fn copy_to_non_existing_dir(
 #[case::with_progress("--progress")]
 #[nu_test_support::test]
 #[deps(NU)]
+fn copy_recursive_directory_to_missing_dest_with_trailing_slash(
+    #[ignore] playground: Playground,
+    #[case] progress_flag: &str,
+) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.at("day00", |day00| day00.empty_file("a.txt"))?;
+    playground.dir("day01")?;
+    playground.dir("day04")?;
+
+    let cwd = playground.path();
+
+    let code = format!("cp {progress_flag} -r day00 day02{MAIN_SEPARATOR}");
+    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert!(cwd.join("day02").join("a.txt").exists());
+    assert!(!cwd.join("day02").join("day00").exists());
+
+    let code = format!("cp {progress_flag} -r day00 day04{MAIN_SEPARATOR}");
+    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert!(cwd.join("day04").join("day00").join("a.txt").exists());
+
+    for args in [
+        "a.txt missing",
+        "day00 day01 missing",
+        "day00 a.txt",
+        "day00 nope/new",
+    ] {
+        let code = format!("cp {progress_flag} -r {args}{MAIN_SEPARATOR}");
+        let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+        assert_ne!(result.exit_code, 0, "{args}");
+        assert_contains("is not a directory", result.stderr);
+    }
+    assert!(!cwd.join("missing").exists());
+    assert!(!cwd.join("nope").exists());
+    Ok(())
+}
+
+#[rstest]
+#[case::without_progress("")]
+#[case::with_progress("--progress")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn copy_recursive_directory_symlink_to_missing_dest_with_trailing_slash(
+    #[ignore] playground: Playground,
+    #[case] progress_flag: &str,
+) -> Result {
+    playground.at("src", |src| src.file("a.txt", "hello"))?;
+    playground.dir("nested")?;
+    playground.symlink("src", "link")?;
+
+    let cwd = playground.path();
+
+    let code = format!("cp {progress_flag} -r link nested/dest{MAIN_SEPARATOR}");
+    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("is not a directory", result.stderr);
+    // `exists` alone would miss a dangling symlink created at the destination.
+    assert!(fs::symlink_metadata(cwd.join("nested/dest")).is_err());
+
+    let code =
+        format!("cp {progress_flag} -r -l --no-dereference link nested/dest{MAIN_SEPARATOR}");
+    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("is not a directory", result.stderr);
+    assert!(fs::symlink_metadata(cwd.join("nested/dest")).is_err());
+
+    let code = format!("cp {progress_flag} -r -l link nested/dest{MAIN_SEPARATOR}");
+    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    let dest = cwd.join("nested/dest");
+    let dest_file = dest.join("a.txt");
+    assert!(dest.is_dir() && !dest.is_symlink());
+    assert!(dest_file.is_file() && !dest_file.is_symlink());
+    assert!(!dest.join("link").exists());
+    assert_hard_linked(cwd.join("src/a.txt"), dest_file)?;
+    Ok(())
+}
+
+#[rstest]
+#[case::without_progress("")]
+#[case::with_progress("--progress")]
+#[nu_test_support::test]
+#[deps(NU)]
 fn copy_dir_contains_symlink_ignored(
     #[case] progress_flag: &str,
     #[ignore] playground: Playground,
@@ -1328,11 +1412,11 @@ fn errors_linking_over_existing_file(
     playground.file("a.txt", "source")?;
     playground.file("b.txt", "existing")?;
 
-    // uu_cp reports the failed link but returns NotAllFilesCopied, which
-    // nu's cp wrapper swallows, so the command still exits 0. Assert on
-    // uutils' own message; the OS error suffix differs across platforms.
+    // uu_cp reports the failed link and returns NotAllFilesCopied; nu's cp wrapper
+    // must turn that into a shell error so the command exits non-zero.
     let code = format!("cp {progress_flag} -l a.txt b.txt");
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0, "stderr: {}", result.stderr);
     assert_contains("cannot create hard link", result.stderr);
     assert_eq!(
         fs::read_to_string(playground.path().join("b.txt"))?,
@@ -1399,5 +1483,35 @@ fn linking_does_not_change_source_mode(
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
 
     assert_eq!(fs::metadata(&source)?.permissions().mode() & 0o777, 0o755);
+    Ok(())
+}
+
+#[rstest]
+#[case::dot(".", "cp -r src/. dst")]
+#[case::quoted(".", "cp -r 'src/.' dst")]
+#[case::trailing_separator(".", "cp -r src/./ dst")]
+#[case::parent_of_subdirectory(".", "cp -r src/sub/.. dst")]
+#[case::new_destination(".", "cp -r src/. new; mv new/* new/.hidden dst")]
+#[case::current_directory("src", "cp -r . ../dst")]
+#[case::parent_directory("src/sub", "cp -r .. ../../dst")]
+#[case::ndots("src/sub/deep", "cp -r ... ../../../dst")]
+#[case::quoted_ndots("src/sub/deep", "cp -r '...' ../../../dst")]
+#[nu_test_support::test]
+fn copies_directory_contents_for_source_ending_with_dots(
+    #[case] cwd: &str,
+    #[case] command: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file("src/.hidden", "hidden")?;
+    playground.file("src/sub/a.txt", "a")?;
+    playground.dir("src/sub/deep")?;
+    playground.dir("dst")?;
+
+    let () = test().cwd(playground.path().join(cwd)).run(command)?;
+
+    let dst = playground.path().join("dst");
+    assert_eq!(fs::read_to_string(dst.join(".hidden"))?, "hidden");
+    assert_eq!(fs::read_to_string(dst.join("sub/a.txt"))?, "a");
+    assert_eq!(fs::read_dir(&dst)?.count(), 2);
     Ok(())
 }
