@@ -179,12 +179,14 @@ fn a_command_that_cannot_take_what_is_piped_comes_last(
     }
 }
 
-/// Once a name is typed out, only names that begin with it are offered beside it.
+/// A name typed out comes before those it is only a part of, and once a word follows it, it is
+/// the command that the word goes on from.
 #[test]
-fn a_name_typed_out_is_beside_none_it_is_only_a_part_of() {
-    let shell = Shell::new().with_source("def push [] {}\ndef push-all [] {}\ndef 'jj push' [] {}");
-    shell.at("push⌶").lists(&["push", "push-all"]);
-    shell.at("pus⌶").includes(&["push", "push-all", "jj push"]);
+fn a_name_typed_out_is_the_one_meant() {
+    let shell =
+        Shell::new().with_source("def git [] {}\ndef 'git push' [] {}\ndef 'jj git push' [] {}");
+    shell.at("git⌶").lists(&["git", "git push", "jj git push"]);
+    shell.at("git pu⌶").lists(&["git push"]);
 }
 
 /// A command whose name another took is offered by its alias, which is all that still calls it.

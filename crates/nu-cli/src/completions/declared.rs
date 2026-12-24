@@ -968,9 +968,32 @@ fn in_script(
         .collect()
 }
 
+/// `range` of `line`, with the quote it directly follows, which a name is written with, and the one
+/// that closes it.
+fn with_quotes(line: &str, range: &Range<usize>) -> Range<usize> {
+    let before = line.get(..range.start).unwrap_or("");
+    let Some(mark) = before
+        .chars()
+        .next_back()
+        .filter(|c| quote::QUOTES.contains(c))
+    else {
+        return range.clone();
+    };
+    let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+    if word.matches(mark).count() != 1 {
+        return range.clone();
+    }
+    let closed = line
+        .get(range.end..)
+        .is_some_and(|rest| rest.starts_with(mark));
+    range.start - 1..range.end + usize::from(closed)
+}
+
 fn list_files(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
-    let start = context.offset + files.replace.start;
-    let target_span = Span::new(start, (context.offset + files.replace.end).max(start));
+    let line = Span::new(context.offset, context.span.end.max(context.offset));
+    let line = String::from_utf8_lossy(context.working_set.get_span_contents(line));
+    let Range { start, end } = with_quotes(&line, &files.replace);
+    let target_span = Span::new(context.offset + start, context.offset + end.max(start));
     let target = if target_span != context.span {
         context.token(target_span)
     } else {

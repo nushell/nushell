@@ -150,7 +150,12 @@ fn visible_internals(
     let working_set = context.working_set;
     let span = to_reedline_span(context.span, context.offset);
     let (mut found, mut renames) = (Vec::new(), Vec::new());
-    let spelling = Spelling::of_typed(&context.prefix_str());
+    let typed = context.prefix_str();
+    let spelling = Spelling::of_typed(&typed);
+    // A command that is typed whole, with a word after it, is the one its subcommand is of.
+    let command = (typed.split_once(' '))
+        .map(|(command, _)| command.as_bytes())
+        .filter(|command| working_set.find_decl(command).is_some());
     let spell = |s: &str| {
         if quoted {
             quote(s, spelling).into_owned()
@@ -165,7 +170,10 @@ fn visible_internals(
     let files = executable_files(context);
     let installed = LazyCell::new(|| Installed::of(&files, context));
     working_set.traverse_commands(|name_bytes, declaration_id| {
-        if !named.insert(name_bytes.to_vec()) {
+        let is_of = |command: &[u8]| {
+            (name_bytes.strip_prefix(command)).is_some_and(|rest| rest.starts_with(b" "))
+        };
+        if !named.insert(name_bytes.to_vec()) || !command.is_none_or(is_of) {
             return;
         }
         let command = working_set.get_decl(declaration_id);
@@ -448,9 +456,8 @@ pub(crate) fn commands(
 /// it can be run where it is.
 fn run_on(context: &Context) -> Option<SemanticSuggestion> {
     let typed = context.prefix_str();
-    if typed.contains(char::is_whitespace) {
-        return None;
-    }
+    // The words before the last are written as they are meant.
+    let last = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
     let files = executable_files(context);
     let named = |name: &str| match context.working_set.find_decl(name.as_bytes()) {
         Some(id) => {
@@ -464,7 +471,7 @@ fn run_on(context: &Context) -> Option<SemanticSuggestion> {
     if named(&typed).is_some() {
         return None;
     }
-    let from = typed.char_indices().nth(2)?.0;
+    let from = last + typed.get(last..)?.char_indices().nth(2)?.0;
     let mut ends = typed[from..].char_indices().rev().map(|(at, _)| from + at);
     let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at])?)))?;
     let (name, rest) = typed.split_at(at);

@@ -8,7 +8,7 @@ use crate::{
     validation::is_incomplete,
 };
 use nu_parser::{
-    cursor::{has_subcommands, words},
+    cursor::{has_subcommands, subcommands, words},
     math_result_type,
 };
 use nu_protocol::{
@@ -141,7 +141,7 @@ impl Place<'_> {
         };
         let finished = (errors.iter()).filter(|error| !next_token(error) && !self.is_named(error));
         let error = self.spoken(finished, |error| error.span())?;
-        if let Some(fault) = self.keyword_slip(error.span()) {
+        if let Some(fault) = self.word_slip(error) {
             return self.spoken([fault], |fault| fault.span);
         }
         Some(Fault {
@@ -166,10 +166,11 @@ impl Place<'_> {
             && has_subcommands(self.working_set, self.working_set.get_span_contents(*head))
     }
 
-    /// A word misspelling a keyword of the command that failed to parse at `failed`: the parser
-    /// reads `els` as a part of the condition, and says so of what comes before it.
-    fn keyword_slip(&self, failed: Span) -> Option<Fault> {
-        let ws = self.working_set;
+    /// The word that is why a command failed to parse with `error`: one that is no subcommand of a
+    /// command that has no other use for a word, or one misspelling a keyword. The parser reads
+    /// `els` as a part of the condition, and says so of what comes before it.
+    fn word_slip(&self, error: &ParseError) -> Option<Fault> {
+        let (ws, failed) = (self.working_set, error.span());
         let mut calls = Vec::new();
         self.parsed.block.flat_map(
             ws,
@@ -180,6 +181,20 @@ impl Place<'_> {
             &mut calls,
         );
         let (span, call) = calls.into_iter().min_by_key(|(span, _)| span.len())?;
+        if let ParseError::ExtraPositional(..) = error
+            && let between = Span::new(call.head.end, failed.start.max(call.head.end))
+            && ws.get_span_contents(between).trim_ascii().is_empty()
+        {
+            let known = subcommands(ws, ws.get_span_contents(call.head));
+            let word = String::from_utf8_lossy(ws.get_span_contents(failed));
+            let command = String::from_utf8_lossy(ws.get_span_contents(call.head));
+            let meant = nearest(&word, known.iter().map(String::as_str));
+            let meant = meant.map_or(String::new(), |meant| format!(": `{meant}`?"));
+            return (!known.is_empty()).then(|| Fault {
+                span: failed,
+                note: format!("`{word}` is no subcommand of `{command}`{meant}"),
+            });
+        }
         let signature = ws.get_decl_signature_shared(call.decl_id);
         let mut keywords = Vec::new();
         for arg in (signature.required_positional.iter()).chain(&signature.optional_positional) {

@@ -65,6 +65,20 @@ fn a_space_follows_what_is_finished(#[case] line: &str, #[case] offer: &str, #[c
     assert_eq!(shell().at(line).taking(offer), after);
 }
 
+/// A file whose name must be quoted is written in quotes of its own, in place of any that were
+/// opened for it.
+#[rstest]
+#[case::none("play m⌶", "play `my song` ⌶")]
+#[case::one_that_is_open("play 'm⌶", "play 'my song' ⌶")]
+#[case::one_that_is_closed("play \"m⌶\"", "play \"my song\" ⌶")]
+#[case::one_after_a_flag("play --from='m⌶", "play --from='my song' ⌶")]
+fn a_file_is_taken_in_the_quotes_around_it(#[case] line: &str, #[case] after: &str) {
+    let shell = Shell::new()
+        .with_files(&["my song"])
+        .with_source("extern play [file: path, --from: path]");
+    assert_eq!(shell.at(line).taking("my song"), after);
+}
+
 /// The end of a line is no space after what is finished, however a file ends its lines.
 #[rstest]
 fn a_space_follows_what_ends_a_line_of_a_file(#[values("\n", "\r\n")] end: &str) {

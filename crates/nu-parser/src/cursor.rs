@@ -1846,9 +1846,16 @@ fn condition_of<'a>(path: &[(Role, &'a Expression)]) -> Option<(&'a Call, usize)
 }
 /// Whether the commands that `word` names go on with another word.
 pub fn has_subcommands(ws: &StateWorkingSet, word: &[u8]) -> bool {
-    let mut found = false;
+    !subcommands(ws, word).is_empty()
+}
+/// The words that go on from `command` to its subcommands, as `sum` does from `math`.
+pub fn subcommands(ws: &StateWorkingSet, command: &[u8]) -> Vec<String> {
+    let mut found = Vec::new();
     ws.traverse_commands(|name, _| {
-        found |= name.strip_prefix(word).is_some_and(|r| r.starts_with(b" "));
+        let rest = (name.strip_prefix(command)).and_then(|rest| rest.strip_prefix(b" "));
+        if let Some(word) = rest.and_then(|rest| rest.split(|&byte| byte == b' ').next()) {
+            found.push(String::from_utf8_lossy(word).into_owned());
+        }
     });
     found
 }

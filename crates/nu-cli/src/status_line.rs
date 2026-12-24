@@ -1345,7 +1345,8 @@ mod tests {
             ("$X + 1", "✗ Variable not found"),
             // A command whose name goes on takes what its first word alone does not.
             ("'a' | into in", ""), ("'a' | str ", ""),
-            ("'a' | math su x", "✗ Command does not support string input"),
+            ("'a' | math smu x", "✗ `smu` is no subcommand of `math`: `sum`?"),
+            ("'a' | math zzz x", "✗ `zzz` is no subcommand of `math`"),
             // What auto-pairs put after the cursor doesn't finish the text before it.
             ("let x: int = (‸)", ""), ("(1 + ‸)", ""),
             ("(ls --hepl ‸)", "✗ `ls` has no flag `--hepl`: `--help`?"),

@@ -434,16 +434,17 @@ impl<'a> Flow<'a> {
                 .body(self.working_set.get_block(*id), input, depth)
                 .unwrap_or_else(declared),
             Expr::FullCellPath(p) if is_unknown(&element.ty) => self
-                .variable(&p.head, &p.tail, collected, input, depth)
+                .path(&p.head, &p.tail, collected, input, depth)
                 .unwrap_or_else(declared),
             Expr::Var(_) if is_unknown(&element.ty) => self
-                .variable(element, &[], collected, input, depth)
+                .path(element, &[], collected, input, depth)
                 .unwrap_or_else(declared),
             _ => declared(),
         }
     }
 
-    fn variable(
+    /// What is at `tail` of `head`, a variable or what is run in parentheses.
+    fn path(
         &self,
         head: &Expression,
         tail: &[PathMember],
@@ -451,8 +452,9 @@ impl<'a> Flow<'a> {
         input: Option<&Type>,
         depth: usize,
     ) -> Option<Type> {
+        let at_tail = |ty: Type| ty.follow_cell_path(tail).map(|t| t.into_owned());
         let Expr::Var(var_id) = head.expr else {
-            return None;
+            return at_tail(self.within(head, input, collected, depth));
         };
         let standing = collected
             .filter(|(id, _)| *id == var_id)
@@ -465,7 +467,7 @@ impl<'a> Flow<'a> {
             .map(|(_, ty)| ty);
         let held = || self.held(var_id, depth);
         match standing.or(named).cloned().or_else(held) {
-            Some(ty) => ty.follow_cell_path(tail).map(|t| t.into_owned()),
+            Some(ty) => at_tail(ty),
             None => (self.vars?)(head, tail),
         }
     }
@@ -479,12 +481,20 @@ impl<'a> Flow<'a> {
         if let CommandType::Builtin | CommandType::Keyword = cmd.command_type() {
             match switched_columns(&sig, call) {
                 None => return declared,
-                Some(columns) if !columns.is_empty() => return Type::Table(columns.into()),
+                Some(columns) if !columns.is_empty() => {
+                    return match declared {
+                        Type::Record(_) => Type::Record(columns.into()),
+                        _ => Type::Table(columns.into()),
+                    };
+                }
                 Some(_) => {}
             }
             let declared = declared_output(&sig, input).unwrap_or(declared);
             return input
-                .and_then(|inp| follows(sig.follows, call, inp, &declared))
+                .and_then(|inp| {
+                    let of = |arg: &Expression| self.within(arg, None, None, depth);
+                    follows(sig.follows, call, inp, &declared, of)
+                })
                 .unwrap_or(declared);
         }
         match cmd.block_id() {
@@ -593,8 +603,14 @@ fn declared_output(sig: &Signature, input: Option<&Type>) -> Option<Type> {
 }
 
 /// What `rule` makes of `input` for `call`. `declared` is what `input_output_types` gives for it.
-/// `None` where the input or the arguments don't tell.
-fn follows(rule: Follows, call: &Call, input: &Type, declared: &Type) -> Option<Type> {
+/// `of` gives the type of an argument. `None` where the input or the arguments don't tell.
+fn follows(
+    rule: Follows,
+    call: &Call,
+    input: &Type,
+    declared: &Type,
+    of: impl Fn(&Expression) -> Type,
+) -> Option<Type> {
     let args: Vec<&Expression> = call
         .arguments
         .iter()
@@ -665,6 +681,12 @@ fn follows(rule: Follows, call: &Call, input: &Type, declared: &Type) -> Option<
         Follows::Enumerate => Some(Type::Table(
             [("index", Type::Int), ("item", row_of(input))].into(),
         )),
+        Follows::Merge if is_unknown(input) || given("prefix") || given("suffix") => None,
+        Follows::Merge if given("anti") => Some(input.clone()),
+        Follows::Merge => {
+            let both = Type::one_of([input.clone(), of(args.first()?)]);
+            reshaped(input, both.own_columns())
+        }
         Follows::Select | Follows::Reject => {
             with_columns(input, &columns()?, rule == Follows::Select)
         }
