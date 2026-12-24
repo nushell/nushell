@@ -11,7 +11,7 @@ use nu_protocol::{
     SyntaxShape, TableRef, TypeAliasId,
 };
 use nu_utils::NuCow;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 
 const BODY_VARIANTS: usize = 64;
 const MAX_SPLICED_ELEMENTS: usize = 4096;
@@ -708,7 +708,7 @@ pub enum Unread {
     Nothing,
     /// The forms past [`BODY_VARIANTS`]. Their options are among those of this view, which
     /// reads the alternatives of every form together.
-    Forms(Arc<CallView>),
+    Forms(Rc<CallView>),
     /// What its spreads splice past [`MAX_SPLICED_ELEMENTS`], which may be anything.
     Elements,
 }
@@ -769,7 +769,7 @@ impl CallView {
         forms.split(body.clone(), 0, &mut bodies);
         let unread = match (cut, forms.cut) {
             (true, _) => Unread::Elements,
-            (false, true) => Unread::Forms(Arc::new(view_of(&body))),
+            (false, true) => Unread::Forms(Rc::new(view_of(&body))),
             (false, false) => Unread::Nothing,
         };
         (bodies.iter())
