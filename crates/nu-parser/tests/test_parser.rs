@@ -6594,3 +6594,171 @@ fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
         working_set.parse_errors
     );
 }
+
+#[test]
+fn deeply_nested_input_returns_parse_error_instead_of_overflowing() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let mut engine_state = EngineState::new();
+            let mut setup = StateWorkingSet::new(&engine_state);
+            setup.add_decl(Box::new(IfMocked));
+            setup.add_decl(Box::new(Let));
+            setup.add_decl(Box::new(Def));
+            setup.add_decl(Box::new(Where));
+            setup.add_decl(Box::new(MatchMocked));
+            #[derive(Clone)]
+            struct ModuleMocked;
+            impl Command for ModuleMocked {
+                fn name(&self) -> &str {
+                    "module"
+                }
+                fn description(&self) -> &str {
+                    ""
+                }
+                fn signature(&self) -> Signature {
+                    Signature::build("module")
+                        .required("module_name", SyntaxShape::String, "")
+                        .required("block", SyntaxShape::Block, "")
+                }
+                fn run(
+                    &self,
+                    _: &EngineState,
+                    _: &mut Stack,
+                    _: &nu_protocol::engine::Call,
+                    _: nu_protocol::PipelineData,
+                ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+                    Ok(nu_protocol::PipelineData::empty())
+                }
+            }
+            setup.add_decl(Box::new(ModuleMocked));
+            let _ = engine_state.merge_delta(setup.render());
+
+            let depth = 500;
+            let cases = [
+                ("unclosed braces", "{".repeat(depth)),
+                ("unclosed brackets", "[".repeat(depth)),
+                ("nested records", "{a:".repeat(depth)),
+                ("nested if/else", "if true {1} else {\n".repeat(depth)),
+                (
+                    "flat else-if chain",
+                    "if true {1} else ".repeat(depth) + "2",
+                ),
+                (
+                    "nested if condition",
+                    "if ".repeat(depth) + "true {1} else {2}",
+                ),
+                ("nested closure default", "{ |x = ".repeat(depth)),
+                ("nested module", "module a { ".repeat(depth)),
+                ("nested match", "match 1 { _ => {\n".repeat(depth)),
+                ("nested let", "let x = ".repeat(depth)),
+                (
+                    "nested list pattern",
+                    format!("let {} = 1", "[".repeat(depth)),
+                ),
+                (
+                    "nested record pattern",
+                    format!("let {} = 1", "{a: ".repeat(depth)),
+                ),
+                (
+                    "nested type annotation",
+                    format!(
+                        "def f [x: {}{}] {{}}",
+                        "list<".repeat(depth),
+                        "int".to_string() + &">".repeat(depth)
+                    ),
+                ),
+                (
+                    "nested row condition",
+                    "where {|x| ".repeat(depth) + "true" + &"}".repeat(depth),
+                ),
+                (
+                    "nested paren range",
+                    format!("{}1{}", "(".repeat(depth), ")..2".repeat(depth)),
+                ),
+                (
+                    "closed parens",
+                    format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
+                ),
+            ];
+
+            for (label, source) in cases {
+                let mut working_set = StateWorkingSet::new(&engine_state);
+                parse(&mut working_set, None, source.as_bytes(), false);
+                assert!(
+                    working_set
+                        .parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::NestingTooDeep(_))),
+                    "{label}: expected NestingTooDeep error, got {:?}",
+                    working_set.parse_errors.last()
+                );
+            }
+        })
+        .expect("spawn test thread")
+        .join()
+        .expect("test thread panicked");
+}
+
+#[test]
+fn parse_depth_boundary_accepts_limit_and_rejects_one_over() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let engine_state = EngineState::new();
+            // Root `parse_block` takes 1 level, so 99 nested lists reach depth 100.
+            let at_limit = format!("{}1{}", "[".repeat(99), "]".repeat(99));
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, at_limit.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "expected no errors at nesting limit, got {:?}",
+                working_set.parse_errors
+            );
+
+            let over_limit = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, over_limit.as_bytes(), false);
+            assert!(
+                working_set
+                    .parse_errors
+                    .iter()
+                    .any(|err| matches!(err, ParseError::NestingTooDeep(_))),
+                "expected NestingTooDeep one level over limit, got {:?}",
+                working_set.parse_errors
+            );
+        })
+        .expect("spawn test thread")
+        .join()
+        .expect("test thread panicked");
+}
+
+#[test]
+fn parse_depth_guard_resets_after_error() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let engine_state = EngineState::new();
+            let deep = "{".repeat(500);
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, deep.as_bytes(), false);
+            assert!(
+                working_set
+                    .parse_errors
+                    .iter()
+                    .any(|err| matches!(err, ParseError::NestingTooDeep(_)))
+            );
+
+            // Subsequent normal parses on the same thread still succeed cleanly.
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, b"[1, {a: [2, 3]}]", false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "unexpected parse errors after deep input: {:?}",
+                working_set.parse_errors
+            );
+        })
+        .expect("spawn test thread")
+        .join()
+        .expect("test thread panicked");
+}

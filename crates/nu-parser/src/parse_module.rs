@@ -499,6 +499,11 @@ pub fn parse_module_block(
     span: Span,
     module_name: &[u8],
 ) -> (Block, Module, Vec<Span>) {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        let mut block = Block::new();
+        block.span = Some(span);
+        return (block, Module::from_span(module_name.to_vec(), span), vec![]);
+    };
     working_set.enter_scope();
 
     // A bracket table recorded for the module's file serves only this parse (see `lex_file`).

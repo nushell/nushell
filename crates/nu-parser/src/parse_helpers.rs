@@ -162,6 +162,53 @@ pub fn trim_quotes_str(s: &str) -> &str {
     }
 }
 
+/// Maximum nesting depth allowed while parsing before returning a parse error instead of
+/// overflowing the call stack.
+///
+/// Chosen safely below the stack overflow point measured on unoptimized builds with an 8 MiB
+/// stack (around 180 for nested `if/else` blocks) while leaving headroom for real scripts.
+pub(crate) const MAX_PARSE_DEPTH: usize = 100;
+
+std::thread_local! {
+    static PARSE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// RAII guard that decrements the thread-local parse nesting depth on drop.
+pub(crate) struct ParseDepthGuard;
+
+impl Drop for ParseDepthGuard {
+    fn drop(&mut self) {
+        PARSE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Record entry into a nested parser construct.
+///
+/// Returns `None` and records a parse error when [`MAX_PARSE_DEPTH`] would be exceeded.
+pub(crate) fn enter_parse_depth(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+) -> Option<ParseDepthGuard> {
+    let entered = PARSE_DEPTH.with(|depth| {
+        let current = depth.get();
+        if current >= MAX_PARSE_DEPTH {
+            return false;
+        }
+        depth.set(current + 1);
+        true
+    });
+    if entered {
+        return Some(ParseDepthGuard);
+    }
+    if !matches!(
+        working_set.parse_errors.last(),
+        Some(ParseError::NestingTooDeep(_))
+    ) {
+        working_set.error(ParseError::NestingTooDeep(span));
+    }
+    None
+}
+
 #[cfg(test)]
 mod identifier_tests {
     use super::is_identifier_byte;

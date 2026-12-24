@@ -682,6 +682,13 @@ pub fn parse_paren_expr(
         return expr;
     }
 
+    if working_set.parse_errors[starting_error_count..]
+        .iter()
+        .any(|err| matches!(err, ParseError::NestingTooDeep(_)))
+    {
+        return garbage(working_set, span);
+    }
+
     working_set.parse_errors.truncate(starting_error_count);
 
     if let SyntaxShape::Signature = shape {
