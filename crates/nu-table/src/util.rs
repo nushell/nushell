@@ -87,7 +87,6 @@ pub fn clean_charset(text: &str) -> String {
         buf.push_str(&rest[..pos]);
         rest = &rest[pos..];
         match rest.as_bytes()[0] {
-            b'\r' => rest = &rest[1..],
             b'\t' => {
                 buf.push_str("    ");
                 rest = &rest[1..];
@@ -105,7 +104,8 @@ pub fn clean_charset(text: &str) -> String {
                     rest = &rest[1..];
                 }
             }
-            _ => unreachable!(),
+            // `\r`
+            _ => rest = &rest[1..],
         }
     }
     buf.push_str(rest);
