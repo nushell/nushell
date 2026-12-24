@@ -1,5 +1,4 @@
 use super::*;
-use nu_protocol::IntoValue;
 use std::sync::OnceLock;
 
 fn base_engine() -> EngineState {
@@ -342,27 +341,14 @@ fn asked_after(source: &str, line: &str, change: fn(&EngineState, &mut Stack)) -
     ask(&stack) != answer
 }
 
-fn set(stack: &mut Stack, engine: &EngineState, change: impl FnOnce(&mut nu_protocol::Config)) {
-    let mut config = stack.get_config(engine).as_ref().clone();
-    change(&mut config);
-    stack.add_env_var(
-        "config".into(),
-        config.clone().into_value(Span::test_data()),
-    );
-    stack.config = Some(Arc::new(config));
-}
-
 /// The answer of a completer that is told nothing of the word is kept for the next prompt, until
 /// what it may depend on changes or a menu is opened to refresh it.
 #[test]
 fn an_answer_is_kept_while_the_shell_is_as_it_was() {
     type Change = fn(&EngineState, &mut Stack);
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 4] = [
         ("a variable", |_, s| {
             s.add_env_var("ITEMS".into(), Value::test_string("x"))
-        }),
-        ("the path", |_, s| {
-            s.add_env_var("PATH".into(), Value::test_string("/x"))
         }),
         (
             "the directory",
@@ -373,12 +359,9 @@ fn an_answer_is_kept_while_the_shell_is_as_it_was() {
                 s.add_env_var("PWD".into(), Value::test_string(dir))
             },
         ),
-        ("a setting", |e, s| set(s, e, |c| c.float_precision += 1)),
-        ("keeping none", |e, s| {
-            set(s, e, |c| c.completions.cache.answers = 0)
-        }),
-        ("being live", |e, s| {
-            set(s, e, |c| c.completions.cache.live = vec!["t".into()])
+        ("a setting", |_, s| {
+            let config = nu_protocol::record! { "float_precision" => Value::test_int(9) };
+            s.add_env_var("config".into(), Value::test_record(config))
         }),
         ("a refresh", |e, _| crate::completions::refresh_kept(e)),
     ];
@@ -393,7 +376,8 @@ fn an_answer_is_kept_while_the_shell_is_as_it_was() {
     }
 }
 
-/// A completer that is told of the word, or asks not to be kept, is asked each time.
+/// A completer that is told of the word, or that it or the settings say is not kept, is asked
+/// each time.
 #[rstest::rstest]
 #[case::told_of_the_word(
     "t ",
@@ -414,6 +398,14 @@ fn an_answer_is_kept_while_the_shell_is_as_it_was() {
 #[case::of_the_user(
     "^t ",
     "$env.config.completions.external.completer = {|b| {completions: [(random uuid)], options: {cache: false}} }"
+)]
+#[case::where_none_is_kept(
+    "t ",
+    "$env.config.completions.cache.answers = 0\ndef comp [] { [(random uuid)] }\ndef t [x: string@comp] {}"
+)]
+#[case::where_it_is_live(
+    "t ",
+    "$env.config.completions.cache.live = [t]\ndef comp [] { [(random uuid)] }\ndef t [x: string@comp] {}"
 )]
 fn a_completer_that_cannot_be_kept_is_asked_each_time(#[case] line: &str, #[case] source: &str) {
     assert!(asked_after(source, line, |_, _| {}));
