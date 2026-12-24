@@ -24,13 +24,18 @@ const TAKEN: i32 = -1;
 static SCRIPT_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
 /// Counts a `finally` block that hasn't run yet, for as long as this value exists.
+///
+/// A clone doesn't count: a job or a helper thread gets a copy of its caller's stack, but never
+/// runs the `finally` blocks on it.
 #[derive(Debug)]
-pub struct WaitingFinally(());
+pub struct WaitingFinally {
+    counted: bool,
+}
 
 impl WaitingFinally {
     pub fn new() -> Self {
         WAITING_FINALLY.fetch_add(1, Ordering::SeqCst);
-        Self(())
+        Self { counted: true }
     }
 }
 
@@ -42,13 +47,15 @@ impl Default for WaitingFinally {
 
 impl Clone for WaitingFinally {
     fn clone(&self) -> Self {
-        Self::new()
+        Self { counted: false }
     }
 }
 
 impl Drop for WaitingFinally {
     fn drop(&mut self) {
-        WAITING_FINALLY.fetch_sub(1, Ordering::SeqCst);
+        if self.counted {
+            WAITING_FINALLY.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -72,7 +79,7 @@ pub fn request_termination(signal: i32) -> bool {
 
 /// Whether the script still has to be ended by the current thread.
 #[inline]
-pub fn termination_requested() -> bool {
+pub(crate) fn termination_requested() -> bool {
     #[cold]
     fn on_script_thread() -> bool {
         SCRIPT_THREAD.get() == Some(&std::thread::current().id())
@@ -85,4 +92,14 @@ pub fn termination_requested() -> bool {
 /// that the `finally` blocks can handle their own errors.
 pub fn take_termination() -> Option<i32> {
     termination_requested().then(|| 128 + SIGNAL.swap(TAKEN, Ordering::SeqCst))
+}
+
+/// Whether a signal has to end the script, but the script thread hasn't noticed yet.
+pub fn termination_pending() -> bool {
+    SIGNAL.load(Ordering::SeqCst) > NONE
+}
+
+/// Whether the script is ending because of a signal.
+pub fn termination_taken() -> bool {
+    SIGNAL.load(Ordering::SeqCst) == TAKEN
 }

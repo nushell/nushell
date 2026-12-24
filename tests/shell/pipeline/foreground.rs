@@ -244,3 +244,14 @@ fn non_interactive_input_does_not_wait_for_producer() -> Result {
 
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn sigterm_runs_finally_with_interactive_flag() -> Result {
+    let code = r#"^$nu.current-exe -n -i -c "try { kill --signal 15 $nu.pid; sleep 5sec } finally { print cleanup }"
+        | complete
+        | print $"($in.stdout | str trim) ($in.exit_code)""#;
+    let output = with_nu(&["-n", "-c", code], |_, output| io::read_to_string(output))?;
+    assert_eq!(output.trim_end(), "cleanup 143");
+    Ok(())
+}

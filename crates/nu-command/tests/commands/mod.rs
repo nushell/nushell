@@ -41,8 +41,6 @@ mod export;
 mod export_def;
 mod extern_;
 mod fill;
-#[cfg(unix)]
-mod finally_on_signal;
 mod find;
 mod first;
 mod flatten;

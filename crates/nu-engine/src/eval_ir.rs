@@ -602,8 +602,14 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
             }
             TryHandler::RunningFinally => {
                 // Leaving a running `finally` block: whatever it was going to resume is replaced
-                // by this unwinding.
-                ctx.finally_resumes.pop();
+                // by this unwinding, unless it is the exit of a signal.
+                if let Some(Some(exit)) = ctx.finally_resumes.pop()
+                    && let Unwind::Error(err) = &exit
+                    && err.item.is_exit()
+                    && nu_protocol::termination_taken()
+                {
+                    unwind = exit;
+                }
             }
         }
     }
@@ -628,8 +634,11 @@ fn collect_returned(
 
 /// An interrupt (ctrl-c) that is about to be handled by `catch` or `finally` must not keep
 /// interrupting the handler block itself.
+///
+/// If a signal ends the script, the interrupt stays until the script thread has taken it. A `catch`
+/// in a thread of `par-each` would otherwise keep that thread and with it the script running.
 fn reset_signals_if_interrupted(ctx: &EvalContext<'_>, err: &ShellError) {
-    if err.is_interrupt() {
+    if err.is_interrupt() && !nu_protocol::termination_pending() {
         ctx.engine_state.signals().reset();
     }
 }

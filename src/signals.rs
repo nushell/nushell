@@ -26,15 +26,11 @@ pub(crate) fn ctrlc_protection(engine_state: &mut EngineState, is_repl: bool) {
         handle_interrupt(&interrupt, &signal_handlers, &jobs, is_repl);
     })
     .expect("Error setting Ctrl-C handler");
-
-    // At the prompt, a signal that ends Nu does so right away.
-    #[cfg(unix)]
-    if !is_repl {
-        termination::run_finally_before_ending(engine_state);
-    }
 }
 
-/// SIGTERM and SIGHUP end a script only after its `finally` blocks have run.
+#[cfg(unix)]
+pub(crate) use termination::run_finally_before_ending;
+
 #[cfg(unix)]
 mod termination {
     use super::handle_interrupt;
@@ -43,7 +39,11 @@ mod termination {
     use signal_hook::{iterator::Signals, low_level::emulate_default_handler};
     use std::sync::Arc;
 
-    pub fn run_finally_before_ending(engine_state: &EngineState) {
+    /// Let SIGTERM and SIGHUP end a script only after its `finally` blocks have run.
+    ///
+    /// This replaces other handlers for these signals, so call it after
+    /// [`terminal::acquire`](crate::terminal::acquire).
+    pub(crate) fn run_finally_before_ending(engine_state: &EngineState) {
         let watched: Vec<i32> = [Signal::SIGTERM, Signal::SIGHUP]
             .into_iter()
             .filter(|signal| !is_ignored(*signal))
@@ -88,6 +88,7 @@ mod termination {
     }
 
     fn end_process(signal: i32) {
+        crate::terminal::restore_terminal();
         // The first process of a container isn't ended by its own signals.
         if std::process::id() == 1 {
             std::process::exit(128 + signal);
