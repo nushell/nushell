@@ -104,10 +104,7 @@ impl Command for Open {
 
         let mut output = vec![];
 
-        for mut path in paths {
-            //FIXME: `open` should not have to do this
-            path.item = path.item.strip_ansi_string_unlikely();
-
+        for path in paths {
             super::util::record_pattern_read(engine_state, &cwd, path.item.as_ref());
 
             let arg_span = path.span;

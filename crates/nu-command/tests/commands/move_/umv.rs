@@ -393,7 +393,7 @@ fn does_not_error_when_some_file_is_moving_into_itself(playground: Playground) -
 
 #[test]
 #[deps(NU)]
-fn mv_ignores_ansi(playground: Playground) -> Result {
+fn mv_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("test.txt")?;
 
     let code = "ls | find test | mv $in.0.name success.txt; ls | $in.0.name";

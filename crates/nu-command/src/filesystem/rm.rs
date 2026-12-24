@@ -183,7 +183,7 @@ fn rm(
         stack.require_stdin(call.head)?;
     }
     let all = call.has_flag(engine_state, stack, "all")?;
-    let mut paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
+    let paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
 
     if paths.is_empty() {
         return Err(ShellError::MissingParameter {
@@ -208,7 +208,7 @@ fn rm(
         .into()
     });
 
-    for (idx, path) in paths.clone().into_iter().enumerate() {
+    for path in &paths {
         if let Some(ref home) = home
             && expand_path_with(path.item.as_ref(), &currentdir_path, path.item.is_expand())
                 .to_string_lossy()
@@ -217,8 +217,6 @@ fn rm(
         {
             unique_argument_check = Some(path.span);
         }
-        let corrected_path = path.map(NuGlob::strip_ansi_string_unlikely);
-        let _ = std::mem::replace(&mut paths[idx], corrected_path);
     }
 
     let span = call.head;

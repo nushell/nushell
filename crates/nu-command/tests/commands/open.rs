@@ -476,7 +476,7 @@ fn test_open_with_converter_flags() -> Result {
 }
 
 #[test]
-fn open_ignore_ansi(playground: Playground) -> Result {
+fn open_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("nu.zion.txt")?;
     let code = "ls | find nu.zion | get 0 | get name | open $in";
     let _: Value = test().cwd(playground.path()).run(code)?;
