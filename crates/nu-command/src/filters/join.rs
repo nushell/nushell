@@ -587,9 +587,6 @@ fn lookup_table<'a>(rows: &'a [Value], on: &str, cap: usize) -> JoinLookup<'a> {
     map
 }
 
-// Merge `left` and `right` records, renaming keys in `right` where they clash
-// with keys in `left`. Emit a shared join column once, keeping the left value
-// when both records have it.
 /// Returns `k` with `prefix`/`suffix` applied when either is configured.
 fn renamed_key(k: &str, rename: &RightColumnRename) -> String {
     format!(
@@ -600,6 +597,9 @@ fn renamed_key(k: &str, rename: &RightColumnRename) -> String {
     )
 }
 
+// Merge `left` and `right` records, renaming keys in `right` where they clash
+// with keys in `left`. Emit a shared join column once, keeping the left value
+// when both records have it.
 fn merge_records(
     left: &Record,
     right: &Record,
@@ -647,19 +647,14 @@ fn merge_records(
 
     for (k, v) in right {
         let k_shared = shared_key == Some(k.as_str());
-        // Do not output shared join key twice
-        if k_shared && seen.contains(k.as_str()) {
+        // Do not output shared join key twice (check `renamed` too in case an earlier
+        // renamed right column took the join key's name).
+        if k_shared && (seen.contains(k.as_str()) || renamed.contains(k.as_str())) {
             continue;
         }
 
         let mut out_key = if has_rename {
-            let s = renamed_key(k, rename);
-            if !seen.contains(s.as_str()) && !renamed.contains(s.as_str()) {
-                record.push(s.clone(), v.clone());
-                renamed.insert(s);
-                continue;
-            }
-            s
+            renamed_key(k, rename)
         } else if seen.contains(k.as_str()) || renamed.contains(k.as_str()) {
             format!("{k}_")
         } else {
@@ -745,5 +740,16 @@ mod test {
         assert!(wide_cols.contains(&"dup__"));
         assert!(wide_cols.contains(&"dup___"));
         assert_eq!(wide_cols.iter().filter(|c| **c == "id").count(), 1);
+
+        // Wide path: right `d` becomes `r_d`, the join key, so right's own `r_d` is dropped.
+        let mut wide_x = make_record(&[("x", 1)]);
+        for i in 0..31 {
+            wide_x.push(format!("p{i}"), Value::test_int(i));
+        }
+        let right_d = make_record(&[("d", 2), ("r_d", 3)]);
+        let merged = merge_records(&wide_x, &right_d, Some("r_d"), &prefixed);
+        let cols: Vec<&str> = merged.columns().map(String::as_str).collect();
+        assert_eq!(cols.len(), 33);
+        assert_eq!(cols.last(), Some(&"r_d"));
     }
 }
