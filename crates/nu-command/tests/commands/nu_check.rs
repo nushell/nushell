@@ -686,3 +686,14 @@ fn debug_error_is_marked_already_reported(playground: Playground) -> Result {
 
     Ok(())
 }
+
+/// The Docker images are built in another repository, and only after this script has run. So nobody
+/// notices here if a change to the parser breaks it.
+#[test]
+#[deps(NU)]
+fn docker_test_script_is_valid() -> Result {
+    test()
+        .cwd("docker")
+        .run("nu -n -c 'nu-check test_docker.nu' | str trim")
+        .expect_value_eq("true")
+}
