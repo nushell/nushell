@@ -816,8 +816,15 @@ const CSI: &str = "\x1b[";
 
 /// Length of the control sequence (`CSI ... final byte`) `text` starts with,
 /// when it starts with one.
-fn control_sequence_len(text: &str) -> Option<usize> {
-    let end = text.strip_prefix(CSI)?.find(|c| ('@'..='~').contains(&c))?;
+pub(crate) fn control_sequence_len(text: &str) -> Option<usize> {
+    let body = text.strip_prefix(CSI)?;
+    let end = body.bytes().position(|b| (0x40..=0x7e).contains(&b))?;
+    if !body.as_bytes()[..end]
+        .iter()
+        .all(|b| (0x20..=0x3f).contains(b))
+    {
+        return None;
+    }
     Some(CSI.len() + end + 1)
 }
 
