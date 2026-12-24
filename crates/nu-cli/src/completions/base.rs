@@ -180,7 +180,7 @@ fn candidates(source: &Source, ctx: &Context) -> Option<Candidates> {
         Source::Durations => super::data::durations(ctx),
         Source::CellPath { path, cursor } => cell_path(path, *cursor, ctx),
         Source::Columns => columns(ctx),
-        Source::Operand(operand) => operands(&operand.members, operand.comparison, ctx),
+        Source::Operand(operand) => operands(operand, ctx),
         Source::List(values) => list(values, ctx),
         Source::Spec(part) => super::language::candidates(part, ctx),
         Source::Exports {

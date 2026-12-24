@@ -6,7 +6,7 @@ use nu_protocol::{
 };
 use strum::{EnumMessage, IntoEnumIterator};
 
-use super::cell_path_completions::eval_cell_path;
+use super::{cell_path_completions::eval_cell_path, data::when_held};
 
 struct OperatorItem {
     pub symbols: String,
@@ -299,7 +299,7 @@ fn operators_of(left_hand_side: &Expression, ctx: &Context) -> Vec<OperatorItem>
         }
         _ => None,
     };
-    let left_hand_side_type = column_type.as_ref().unwrap_or(&left_hand_side.ty);
+    let left_hand_side_type = when_held(column_type.as_ref().unwrap_or(&left_hand_side.ty));
     // Complete according expression type
     // TODO: type inference on left_hand_side to get more accurate completions
     let mut possible_operations: Vec<OperatorItem> = match left_hand_side_type {

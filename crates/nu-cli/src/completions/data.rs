@@ -7,6 +7,7 @@
 
 use super::{
     Candidates, Context, Order, Origin, SemanticSuggestion, Trace,
+    completer::Operand,
     quote::{Quote, Spelling, quote},
     tables::{Given, LeftOut},
     trace::{Outcome, Role},
@@ -15,7 +16,7 @@ use nu_completion::completions_of;
 use nu_engine::eval_block;
 use nu_protocol::{
     DateTime, PipelineData, Record, ShellError, Span, SuggestionKind, Type, Value,
-    ast::{Block, Comparison, PathMember},
+    ast::{Block, Comparison},
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
 };
@@ -284,13 +285,14 @@ pub(crate) fn rows(data: &Value) -> &[Value] {
     }
 }
 
+/// A value as it is written after an operator.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Operand {
+enum Written {
     Text(String),
     Literal(String),
 }
 
-impl Operand {
+impl Written {
     fn of(value: &Value, operator: Comparison) -> Option<Self> {
         use Comparison::*;
         let text = matches!(
@@ -341,32 +343,70 @@ fn value_suggestion(
     item
 }
 
-/// Distinct values in column `members` compatible with `operator`, most frequent first.
-pub(crate) fn operands(members: &[PathMember], operator: Comparison, ctx: &Context) -> Candidates {
+/// What a cell of type `ty` is where it holds something: `string` for `oneof<string, nothing>`.
+pub(crate) fn when_held(ty: &Type) -> &Type {
+    match ty {
+        Type::OneOf(types) => {
+            let mut held = types.iter().filter(|ty| **ty != Type::Nothing);
+            match (held.next(), held.next()) {
+                (Some(only), None) => only,
+                _ => ty,
+            }
+        }
+        _ => ty,
+    }
+}
+
+/// The values that a column of type `ty` can hold and that can be listed, `words` being those its
+/// text is declared to be of.
+fn listed(ty: &Type, words: &[String]) -> Vec<Value> {
+    let span = Span::unknown();
+    match ty {
+        Type::Bool => [true, false].map(|b| Value::bool(b, span)).into(),
+        Type::String => words.iter().map(|word| Value::string(word, span)).collect(),
+        Type::OneOf(types) => types.iter().flat_map(|ty| listed(ty, words)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The values to compare the column of `operand` with: those the rows piped in hold, most frequent
+/// first, or, where reading the rows would run something, those its type and its command tell of.
+pub(crate) fn operands(operand: &Operand, ctx: &Context) -> Candidates {
     let mut candidates = Candidates::default();
-    let Some(data) = ctx.prior.and_then(|span| evaluate(ctx, span)) else {
-        return candidates;
+    let (members, operator) = (operand.members.as_slice(), operand.comparison);
+    let data = ctx.prior.and_then(|span| evaluate(ctx, span));
+    let ty = (ctx.rows.filter(|_| data.is_none())).and_then(|rows| rows.follow_cell_path(members));
+    let ty = ty.as_deref().map(when_held);
+    let cells: Vec<Cow<Value>> = match (&data, ty) {
+        (Some(data), _) => (rows(data).iter())
+            .filter_map(|row| row.follow_cell_path(members).ok())
+            .collect(),
+        (None, Some(ty)) => (listed(ty, &operand.words).into_iter())
+            .map(Cow::Owned)
+            .collect(),
+        (None, None) => return candidates,
     };
-    if let Some(moments) = dated(rows(&data), members) {
-        return relative_dates(&moments, operator, ctx);
+    let moments: Vec<DateTime> = cells
+        .iter()
+        .filter_map(|cell| cell.as_date().ok())
+        .collect();
+    if !moments.is_empty() || ty == Some(&Type::Date) {
+        return relative_dates(data.is_some().then_some(&moments), operator, ctx);
     }
 
     let (mut seen, mut counted) = (
-        HashMap::<Operand, usize>::new(),
-        Vec::<(Operand, Type, usize)>::new(),
+        HashMap::<Written, usize>::new(),
+        Vec::<(Written, Type, usize)>::new(),
     );
-    for row in rows(&data) {
-        let Ok(cell) = row.follow_cell_path(members) else {
+    for cell in &cells {
+        let Some(written) = Written::of(cell, operator) else {
             continue;
         };
-        let Some(operand) = Operand::of(&cell, operator) else {
-            continue;
-        };
-        match seen.get(&operand) {
+        match seen.get(&written) {
             Some(&at) => counted[at].2 += 1,
             None => {
-                seen.insert(operand.clone(), counted.len());
-                counted.push((operand, cell.get_type(), 1));
+                seen.insert(written.clone(), counted.len());
+                counted.push((written, cell.get_type(), 1));
             }
         }
     }
@@ -375,7 +415,7 @@ pub(crate) fn operands(members: &[PathMember], operator: Comparison, ctx: &Conte
     let wall = counted.len() > DISTINCT
         && counted
             .iter()
-            .any(|(op, ..)| matches!(op, Operand::Literal(_)));
+            .any(|(written, ..)| matches!(written, Written::Literal(_)));
     counted.sort_by_key(|(.., count)| std::cmp::Reverse(*count));
 
     let typed = ctx.prefix_str();
@@ -386,10 +426,15 @@ pub(crate) fn operands(members: &[PathMember], operator: Comparison, ctx: &Conte
     candidates.needle = Some(needle.to_owned());
     candidates.order = Order::RankedThenGiven;
     candidates.typos = false;
-    if let Some((_, ty, _)) = counted.first() {
-        let before = candidates.items.len();
-        push_units(&mut candidates, ty, needle, ctx);
-        if candidates.items.len() != before {
+    if let Some(ty) = counted.first().map(|(_, ty, _)| ty).or(ty) {
+        // A measure to begin with, where no value the rows hold is one to go on from.
+        let number = if needle.is_empty() && (wall || data.is_none()) {
+            "1"
+        } else {
+            needle
+        };
+        push_units(&mut candidates, ty, number, ctx);
+        if !candidates.items.is_empty() {
             candidates.order = Order::Given;
         }
     }
@@ -401,12 +446,12 @@ pub(crate) fn operands(members: &[PathMember], operator: Comparison, ctx: &Conte
         inside: inside.or(Some(Quote::Single)),
         ..Spelling::default()
     };
-    for (operand, ty, count) in counted.into_iter().take(shown) {
-        let value = match &operand {
-            Operand::Text(t) => quote(t, spelling),
-            Operand::Literal(l) => Cow::Borrowed(l.as_str()),
+    for (written, ty, count) in counted.into_iter().take(shown) {
+        let value = match &written {
+            Written::Text(t) => quote(t, spelling),
+            Written::Literal(l) => Cow::Borrowed(l.as_str()),
         };
-        let held = value_suggestion(&value, ty, Some(count), ctx);
+        let held = value_suggestion(&value, ty, data.is_some().then_some(count), ctx);
         // A value the column holds may be one a unit was put to: it is offered once, as the
         // value that is held, which says of how many rows it is.
         match candidates
@@ -415,24 +460,18 @@ pub(crate) fn operands(members: &[PathMember], operator: Comparison, ctx: &Conte
             .find(|(_, unit)| unit.suggestion.value == held.suggestion.value)
         {
             Some((_, unit)) => *unit = held,
-            None => candidates.push_as(operand.haystack(), held),
+            None => candidates.push_as(written.haystack(), held),
         }
     }
     candidates
 }
 
-fn dated(rows: &[Value], members: &[PathMember]) -> Option<Vec<DateTime>> {
-    let moments: Vec<_> = rows
-        .iter()
-        .filter_map(|r| match r.follow_cell_path(members).ok()?.as_ref() {
-            Value::Date { val, .. } => Some(*val),
-            _ => None,
-        })
-        .collect();
-    (!moments.is_empty()).then_some(moments)
-}
-
-fn relative_dates(moments: &[DateTime], operator: Comparison, ctx: &Context) -> Candidates {
+/// Dates some time ago to compare with, and how many of `moments` compare so, where they are known.
+fn relative_dates(
+    moments: Option<&Vec<DateTime>>,
+    operator: Comparison,
+    ctx: &Context,
+) -> Candidates {
     use Comparison::*;
     let now = DateTime::now();
     let spans = matches!(operator, OlderThan | NewerThan);
@@ -452,19 +491,17 @@ fn relative_dates(moments: &[DateTime], operator: Comparison, ctx: &Context) -> 
         let Some(since) = now.checked_sub_nanos(seconds.saturating_mul(1_000_000_000)) else {
             continue;
         };
-        let count = moments
-            .iter()
-            .filter(|&&m| if newer { m > since } else { m < since })
-            .count();
+        let within = |moment: &&DateTime| match newer {
+            true => **moment > since,
+            false => **moment < since,
+        };
+        let count = moments.map(|moments| moments.iter().filter(within).count());
         let value = if spans {
             (*written).to_owned()
         } else {
             format!("(date now) - {written}")
         };
-        candidates.push_as(
-            &value,
-            value_suggestion(&value, ty.clone(), Some(count), ctx),
-        );
+        candidates.push_as(&value, value_suggestion(&value, ty.clone(), count, ctx));
     }
     candidates
 }

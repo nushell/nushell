@@ -135,6 +135,34 @@ fn a_column_of_many_values_offers_a_menu_of_them() {
     assert!(wrapped.offers.len() <= SHOWN, "{:?}", wrapped.values());
 }
 
+/// Where reading the rows would run something, a column is compared with what the command that
+/// gives it says it holds, however it is reached, and with a measure of its type to begin with.
+#[rstest]
+#[case::its_words("ls | where type == ⌶", &["file", "dir", "symlink"])]
+#[case::a_word_with_a_space("ls | where type == 'char⌶", &["'char device'"])]
+#[case::a_list_of_them("ls | where type in [⌶", &["file", "dir"])]
+#[case::through_filters("ls | where size > 1kb | sort-by name | where type != ⌶", &["file", "dir"])]
+#[case::through_a_definition("mine | where type == ⌶", &["file", "dir"])]
+#[case::one_that_may_be_empty("ps | where status == ⌶", &["Running", "Sleeping"])]
+#[case::of_another_command("which ls | where type == ⌶", &["external", "built-in"])]
+#[case::a_size("ls | where size > ⌶", &["1kb", "1mb"])]
+#[case::a_size_that_may_be_unknown("ps | where mem > ⌶", &["1kb", "1mb"])]
+#[case::a_date("ls | where modified > ⌶", &["(date now) - 1day"])]
+#[case::any_text("ls | where name == ⌶", &[])]
+fn a_column_is_compared_with_what_its_command_says_of_it(
+    #[case] line: &str,
+    #[case] values: &[&str],
+) {
+    let shell = shell().with_source("def mine [] { ls | sort-by type name }");
+    let asked = shell.at(line);
+    asked.includes(values);
+    let read = asked.offers.iter().filter(|o| o.kind().contains("row"));
+    assert_eq!(read.count(), 0, "`{line}` says how many rows hold a value");
+    if values.is_empty() {
+        asked.offers(&[]);
+    }
+}
+
 /// Nothing on the line is run to find what to offer, however harmless: a command, a definition,
 /// an alias or a program before the cursor leaves nothing to read, and what a command would
 /// have changed is as it was.
@@ -158,7 +186,11 @@ fn a_command_on_the_line_is_never_run(
     let shell = shell();
     shell.write("fixture.toml", "[package]\nname = 'fixture'\n");
     assert_eq!(evaluation(&shell, line), "refused");
-    shell.at(&format!("{line}⌶")).offers(&[]);
+    let asked = shell.at(&format!("{line}⌶"));
+    assert!(
+        !asked.offers.iter().any(|o| o.kind().contains("row")),
+        "`{line}` read rows"
+    );
     assert!(shell.here().join("beta.md").exists());
     assert!(!shell.here().join("out.txt").exists());
 }

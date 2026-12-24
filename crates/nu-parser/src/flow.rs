@@ -88,6 +88,42 @@ pub fn is_binding(working_set: &StateWorkingSet, call: &Call) -> bool {
     is_builtin_of(working_set, call, &["let", "const"])
 }
 
+/// The words that a command run in `source` says the column `column` of its rows holds, the body
+/// of a custom command being read as its call is, up to [`BODIES`] deep.
+pub fn words_of_column(
+    working_set: &StateWorkingSet,
+    block: &Block,
+    source: Span,
+    column: &str,
+) -> Option<Vec<String>> {
+    fn search(
+        ws: &StateWorkingSet,
+        block: &Block,
+        source: Option<Span>,
+        column: &str,
+        depth: usize,
+    ) -> Option<Vec<String>> {
+        block.find_map(ws, &|expr| {
+            let Expr::Call(call) = &expr.expr else {
+                return ControlFlow::Continue(());
+            };
+            if source.is_some_and(|source| !source.contains_span(expr.span)) {
+                return ControlFlow::Continue(());
+            }
+            let words = match ws.get_decl(call.decl_id).block_id() {
+                Some(id) if depth > 0 => search(ws, ws.get_block(id), None, column, depth - 1),
+                _ => (ws.get_decl_signature_shared(call.decl_id).columns.iter())
+                    .find(|declared| declared.name == column && !declared.values.is_empty())
+                    .map(|declared| declared.values.clone()),
+            };
+            words.map_or(ControlFlow::Continue(()), |words| {
+                ControlFlow::Break(Some(words))
+            })
+        })
+    }
+    search(working_set, block, Some(source), column, BODIES)
+}
+
 fn is_per_row(ws: &StateWorkingSet, call: &Call) -> bool {
     ws.get_decl_signature_shared(call.decl_id).hands_rows
 }

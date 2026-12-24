@@ -470,6 +470,8 @@ pub(crate) struct Operand {
     /// The path to the column in its rows.
     pub members: Vec<PathMember>,
     pub comparison: Comparison,
+    /// The words that the command whose rows they are says the column holds.
+    pub words: Vec<String>,
 }
 
 impl Operand {
@@ -496,6 +498,7 @@ impl Operand {
             head,
             members,
             comparison,
+            words: Vec::new(),
         })
     }
 }
@@ -1711,7 +1714,13 @@ impl<'engine> CompletionEngine<'engine> {
                     ..context
                 },
             ),
-            SiteKind::Operand(operand) => ask([Source::Operand(operand)], &context),
+            SiteKind::Operand(operand) => ask(
+                [Source::Operand(operand)],
+                &Context {
+                    rows: site.rows.as_ref(),
+                    ..context
+                },
+            ),
             SiteKind::CellPath { path } => {
                 let src = Source::CellPath {
                     path,
@@ -1900,10 +1909,11 @@ impl<'engine> CompletionEngine<'engine> {
         if matches!(slot, Slot::Positional(_))
             && let Some(operand) = &site.condition_operand
         {
-            return match site.prior.is_some() || site.rows.is_some() {
-                true => ask([Source::Operand(operand)], context),
-                false => Vec::new(),
+            let context = &Context {
+                rows: site.rows.as_ref(),
+                ..*context
             };
+            return ask([Source::Operand(operand)], context);
         }
 
         let awaits_col = Self::awaits_column(site, context);
@@ -2080,6 +2090,13 @@ impl<'engine> CompletionEngine<'engine> {
         if site.condition_operand.is_some() || site.rows.is_some() || head_src.is_some() {
             site.prior = head_src.as_ref().map(|s| s.span);
             site.feed = head_src.and_then(|s| s.feed);
+        }
+        if let Some(prior) = site.prior
+            && let (Some(operand), _) | (None, SiteKind::Operand(operand)) =
+                (&mut site.condition_operand, &mut site.kind)
+            && let [PathMember::String { val: column, .. }] = operand.members.as_slice()
+        {
+            operand.words = piped::words_of_column(ws, block, prior, column).unwrap_or_default();
         }
 
         site.prelude = prelude_of(&cursor.frames, ws);
