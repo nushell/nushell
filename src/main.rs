@@ -406,6 +406,10 @@ fn main() -> Result<()> {
     {
         start_time = nu_utils::time::Instant::now();
         terminal::acquire(engine_state.is_interactive);
+        // At the prompt, a signal that ends Nu does so right away.
+        if !is_repl && !parsed_nu_cli_args.is_mcp() {
+            signals::run_finally_before_ending(&engine_state);
+        }
         perf!("acquire_terminal", start_time, use_color);
     }
 

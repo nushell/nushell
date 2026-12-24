@@ -496,6 +496,13 @@ enum Unwound {
 /// that block was going to resume, so e.g. `return` inside `finally` wins over the error that
 /// led there.
 fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: Span) -> Unwound {
+    // A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the
+    // interrupt that came with it must not reach the `finally` blocks.
+    if let Some(code) = nu_protocol::take_termination() {
+        ctx.engine_state.signals().reset();
+        unwind = Unwind::Error(ShellError::Exit { code, abort: false }.into_spanned(span));
+    }
+
     loop {
         if let Unwind::Jump { index, handlers: 0 } = unwind {
             return Unwound::Branch(index);
@@ -556,7 +563,7 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => {}
                 }
             }
-            TryHandler::Finally(handler) => {
+            TryHandler::Finally(handler, _) => {
                 // `finally` must not start until the value being returned has been fully
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
@@ -595,8 +602,14 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
             }
             TryHandler::RunningFinally => {
                 // Leaving a running `finally` block: whatever it was going to resume is replaced
-                // by this unwinding.
-                ctx.finally_resumes.pop();
+                // by this unwinding, unless it is the exit of a signal.
+                if let Some(Some(exit)) = ctx.finally_resumes.pop()
+                    && let Unwind::Error(err) = &exit
+                    && err.item.is_exit()
+                    && nu_protocol::termination_taken()
+                {
+                    unwind = exit;
+                }
             }
         }
     }
@@ -621,8 +634,11 @@ fn collect_returned(
 
 /// An interrupt (ctrl-c) that is about to be handled by `catch` or `finally` must not keep
 /// interrupting the handler block itself.
+///
+/// If a signal ends the script, the interrupt stays until the script thread has taken it. A `catch`
+/// in a thread of `par-each` would otherwise keep that thread and with it the script running.
 fn reset_signals_if_interrupted(ctx: &EvalContext<'_>, err: &ShellError) {
-    if err.is_interrupt() {
+    if err.is_interrupt() && !nu_protocol::termination_pending() {
         ctx.engine_state.signals().reset();
     }
 }
@@ -1214,20 +1230,36 @@ fn eval_instruction<D: DebugContext>(
                 Value::Nothing { .. } => Record::new(),
                 _ => return Err(ShellError::CannotSpreadAsRecord { span: items_span }),
             };
-            // Not using .extend() here because it doesn't handle duplicates
-            for (key, val) in items {
-                if let Some(first_value) = record.insert(&key, val) {
-                    let first_use = ctx
-                        .record_item_of_key(*src_dst, &record, &key)
-                        .map_or_else(|| first_value.span(), |item| item.span);
-                    return Err(ShellError::ColumnDefinedTwice {
-                        col_name: key,
-                        second_use: *span,
-                        first_use,
-                        help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
-                    });
-                }
+            // Not using .extend() alone because it doesn't handle duplicates.
+            // Above 32 keys, check uniqueness with a borrowed HashSet to avoid O(N*M) scans.
+            let duplicate = if record.len() + items.len() > 32 {
+                let mut seen = std::collections::HashSet::with_capacity(record.len() + items.len());
+                seen.extend(record.columns().map(String::as_str));
+                items.columns().find(|key| !seen.insert(key.as_str()))
+            } else {
+                items
+                    .columns()
+                    .enumerate()
+                    .find(|&(i, key)| {
+                        record.contains(key) || items.columns().take(i).any(|k| k == key)
+                    })
+                    .map(|(_, key)| key)
+            };
+            if let Some(key) = duplicate {
+                let first_use = ctx
+                    .record_item_of_key(*src_dst, &record, key)
+                    .map(|item| item.span)
+                    .or_else(|| record.get(key).map(Value::span))
+                    .or_else(|| items.iter().find(|(k, _)| *k == key).map(|(_, v)| v.span()))
+                    .unwrap_or(*span);
+                return Err(ShellError::ColumnDefinedTwice {
+                    col_name: key.clone(),
+                    second_use: *span,
+                    first_use,
+                    help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
+                });
             }
+            record.extend(items);
             ctx.push_record_item(*src_dst, record.len(), *span, true);
             ctx.put_reg(
                 *src_dst,
@@ -1510,12 +1542,13 @@ fn eval_instruction<D: DebugContext>(
             Ok(Continue)
         }
         Instruction::FinallyInto { index, dst } => {
-            ctx.stack
-                .error_handlers
-                .push(TryHandler::Finally(ErrorHandler {
+            ctx.stack.error_handlers.push(TryHandler::Finally(
+                ErrorHandler {
                     handler_index: *index,
                     error_register: Some(*dst),
-                }));
+                },
+                nu_protocol::WaitingFinally::new(),
+            ));
             Ok(Continue)
         }
         Instruction::PopErrorHandler => {
@@ -1531,7 +1564,7 @@ fn eval_instruction<D: DebugContext>(
             // Fall-through entry into a `finally` block: swap the handler for a running marker
             // with nothing to resume afterwards. Unwinding entries do this swap themselves.
             match ctx.stack.error_handlers.pop(ctx.error_handler_base) {
-                Some(TryHandler::Finally(_)) => {
+                Some(TryHandler::Finally(..)) => {
                     ctx.stack.error_handlers.push(TryHandler::RunningFinally);
                     ctx.finally_resumes.push(None);
                     Ok(Continue)
