@@ -672,3 +672,16 @@ fn uses_runtime_filesize_precision() -> Result {
     let code = "$env.config.filesize.precision = 3; [[size]; [10.1234MB]] | to csv";
     test().run(code).expect_value_eq("size\n10.123 MB\n")
 }
+
+#[test]
+fn to_csv_repeated_key_takes_the_last_value() -> Result {
+    // `from url` keeps repeated keys, and `get` returns the last one.
+    let code = "[('a=1&a=2&b=3' | from url)] | to csv";
+    test().run(code).expect_value_eq("a,b\n2,3\n")
+}
+
+#[test]
+fn to_csv_wide_reordered_row_matches_in_order_row() -> Result {
+    let code = "let row = (0..<40 | each {|c| [$'c($c)' $c] } | into record); [$row ($row | reject c0 | insert c0 0)] | to csv | lines | $in.1 == $in.2";
+    test().run(code).expect_value_eq(true)
+}
