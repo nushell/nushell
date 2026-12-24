@@ -136,7 +136,19 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     let starting_error_count = working_set.parse_errors.len();
 
     working_set.enter_scope();
-    let sig = parse_full_signature(working_set, &spans[signature_pos..], is_extern);
+    // Leave out the body. It would be read as a type, and a type with an unknown name is looked up
+    // in the signatures of all commands, which takes several milliseconds the first time.
+    let signature_spans = match &spans[signature_pos..] {
+        [signature @ .., body]
+            if !is_extern
+                && !signature.is_empty()
+                && working_set.get_span_contents(*body).starts_with(b"{") =>
+        {
+            signature
+        }
+        signature => signature,
+    };
+    let sig = parse_full_signature(working_set, signature_spans, is_extern);
     working_set.parse_errors.truncate(starting_error_count);
     working_set.exit_scope();
 

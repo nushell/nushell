@@ -6666,3 +6666,57 @@ fn nested_unclosed_parens_do_not_backtrack_exponentially() {
         Expr::StringInterpolation(_)
     ));
 }
+
+/// A command that counts how often its signature is built.
+#[derive(Clone)]
+struct CountsSignatures(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Command for CountsSignatures {
+    fn name(&self) -> &str {
+        "counts-signatures"
+    }
+
+    fn signature(&self) -> Signature {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Signature::build("counts-signatures")
+    }
+
+    fn description(&self) -> &str {
+        "Counts how often its signature is built."
+    }
+
+    fn run(
+        &self,
+        _engine_state: &EngineState,
+        _stack: &mut Stack,
+        _call: &nu_protocol::engine::Call,
+        _input: nu_protocol::PipelineData,
+    ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+        Ok(nu_protocol::PipelineData::empty())
+    }
+}
+
+/// Looking up an unknown type builds the signatures of all commands, which is slow. The body of a
+/// `def` must not be taken for a type, since that would slow down every start of Nushell.
+#[rstest]
+#[case::types("def f []: nothing -> string { 'a' }")]
+#[case::several_types("def f []: [nothing -> string, int -> string] { 'a' }")]
+#[case::no_types("def f [] { 'a' }")]
+fn def_does_not_build_all_signatures(#[case] code: &str) {
+    let count = std::sync::Arc::default();
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(CountsSignatures(std::sync::Arc::clone(&count))));
+    let delta = working_set.render();
+    engine_state.merge_delta(delta).expect("merge");
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, code.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
