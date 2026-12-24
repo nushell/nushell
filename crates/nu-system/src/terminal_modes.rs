@@ -31,8 +31,8 @@ pub fn restore_terminal_modes() {
             .local_flags
             .insert(LocalFlags::ECHO | LocalFlags::ICANON | LocalFlags::IEXTEN | LocalFlags::ISIG);
         if modes != now {
-            // Wait for the output that was written with the old modes.
-            let _ = tcsetattr(&stdin, SetArg::TCSADRAIN, &modes);
+            // Don't wait for pending output. If nobody reads it, that would block the prompt.
+            let _ = tcsetattr(&stdin, SetArg::TCSANOW, &modes);
         }
     }
 }

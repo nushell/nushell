@@ -331,7 +331,7 @@ impl UnfreezeHandle {
             && let Some(modes) = &self.terminal_modes
         {
             // SAFETY: the file descriptor is only used for this call.
-            let _ = tcsetattr(unsafe { stdin_fd() }, SetArg::TCSADRAIN, modes);
+            let _ = tcsetattr(unsafe { stdin_fd() }, SetArg::TCSANOW, modes);
         }
 
         // we only keep the guard for its drop impl
