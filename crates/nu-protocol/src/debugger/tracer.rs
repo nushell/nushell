@@ -201,11 +201,11 @@ fn find_statements(engine_state: &EngineState, block: &Block, span: Span) -> Arc
     block.flat_map(
         &working_set,
         &|expr: &Expression| match &expr.expr {
-            // The value of `let` is a block as well, whose only statement is the value itself.
+            // The value of `let` is a block as well, whose only statement starts with the value.
             Expr::Block(id) | Expr::Closure(id) => {
                 statements_of(&working_set, working_set.get_block(*id))
                     .into_iter()
-                    .filter(|statement| *statement != expr.span)
+                    .filter(|statement| statement.start != expr.span.start)
                     .collect()
             }
             _ => vec![],

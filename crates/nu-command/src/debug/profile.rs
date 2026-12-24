@@ -1,6 +1,6 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
-    debugger::{DurationMode, Profiler, ProfilerOptions},
+    debugger::{Debugger, DurationMode, Profiler, ProfilerOptions},
     engine::Closure,
     shell_error::generic::GenericError,
 };
@@ -151,9 +151,9 @@ confusing the id/parent_id hierarchy."#
 
         // `nu --trace` is a debugger too, and goes on after the profile.
         let was_debugging = engine_state.is_debugging();
-        let previous = engine_state
-            .activate_debugger(Box::new(profiler))
-            .map_err(lock_err)?;
+        let profiler: Box<dyn Debugger> = Box::new(profiler);
+        let ours: *const dyn Debugger = &*profiler;
+        let previous = engine_state.activate_debugger(profiler).map_err(lock_err)?;
 
         let result = ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)
             .and_then(|eval| eval.run_with_input(input))
@@ -165,7 +165,8 @@ confusing the id/parent_id hierarchy."#
         // Stop profiling before returning any error, so a failed closure can't leave the job in
         // debugging mode.
         let debugger = engine_state.deactivate_debugger().map_err(lock_err)?;
-        if was_debugging {
+        // A profile that runs at the same time, as in `par-each`, can have replaced this one.
+        if was_debugging && std::ptr::addr_eq(&*debugger, ours) {
             engine_state.activate_debugger(previous).map_err(lock_err)?;
         }
         result?;

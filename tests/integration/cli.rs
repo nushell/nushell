@@ -2728,3 +2728,15 @@ fn trace_works_with_a_script_and_keeps_its_exit_code(playground: Playground) -> 
     assert_eq!(result.exit_code, 3);
     Ok(())
 }
+
+#[test]
+#[deps(NU, TESTBIN_COCOCO)]
+fn trace_prints_the_value_of_let_with_a_redirection_once(playground: Playground) -> Result {
+    let code = "nu -n --trace -c 'let x = ^cococo a (1 + 1) e> err.txt' | complete | get stderr";
+    let trace: String = test().cwd(playground.path()).run(code)?;
+    assert_eq!(
+        trace.trim_end(),
+        "+ let x = ^cococo a (1 + 1) e> err.txt\n+   => ^cococo a 2"
+    );
+    Ok(())
+}
