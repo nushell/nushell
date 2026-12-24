@@ -1658,7 +1658,15 @@ impl ShellError {
     }
 
     /// Convert self error to a [`ShellError::ChainedError`] variant.
+    ///
+    /// `exit` and interrupts are returned as they are, like
+    /// [`EvalBlockWithInputError::wrap`](eval_block_with_input::EvalBlockWithInputError::wrap)
+    /// does. The code that handles them (`catch`, `finally`, the REPL, `nu -c`) matches the bare
+    /// variant.
     pub fn into_chained(self, span: Span) -> Self {
+        if self.is_exit() || self.is_interrupt() {
+            return self;
+        }
         Self::ChainedError(match self {
             Self::ChainedError(inner) => ChainedError::new_chained(inner, span),
             other => {
@@ -1880,5 +1888,15 @@ mod test {
                 "This implementation is defined in the test module to ensure no other implementation exists."
             )
         }
+    }
+
+    #[test]
+    fn into_chained_preserves_interrupt() {
+        let span = Span::test_data();
+        let interrupt = ShellError::Interrupted { span };
+        assert!(matches!(
+            interrupt.into_chained(span),
+            ShellError::Interrupted { .. }
+        ));
     }
 }

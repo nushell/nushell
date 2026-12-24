@@ -234,10 +234,14 @@ pub(crate) fn compile_expression(
         }
         Expr::BinaryOp(lhs, op, rhs) => {
             if let Expr::Operator(operator) = op.expr {
-                // Don't drop input if the expression uses $in
-                if !expr.has_in_variable(working_set) {
+                // Don't drop input if the expression uses $in; when it doesn't,
+                // pass `None` down so child binary ops skip re-checking the subtree.
+                let in_reg = if in_reg.is_some() && expr.has_in_variable(working_set) {
+                    in_reg
+                } else {
                     drop_input(builder)?;
-                }
+                    None
+                };
                 compile_binary_op(
                     working_set,
                     builder,

@@ -6594,3 +6594,38 @@ fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
         working_set.parse_errors
     );
 }
+
+#[rstest]
+#[case::leading_pipe(b"| describe", 0, 1)]
+#[case::empty_middle_pipe(b"ls | | length", 5, 6)]
+#[case::multiple_empty_middle_pipes(b"[1 2 3] | | | describe", 10, 11)]
+#[case::empty_middle_pipe_across_newline(b"[1 2 3] |\n| length", 10, 11)]
+#[case::empty_middle_pipe_after_comment(b"[1 2 3] | # comment\n| length", 20, 21)]
+#[case::empty_pipe_at_end(b"ls | |", 5, 6)]
+fn reject_empty_pipeline_elements(#[case] text: &[u8], #[case] start: usize, #[case] end: usize) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, text, true);
+    assert!(
+        matches!(
+            working_set.parse_errors.first(),
+            Some(ParseError::Expected("command", span)) if *span == Span::new(start, end)
+        ),
+        "unexpected parse_errors for {:?}: {:?}",
+        String::from_utf8_lossy(text),
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::at_eof(b"ls |")]
+#[case::before_comment_and_newline(b"ls | # comment\n")]
+fn trailing_pipe_is_still_unexpected_eof(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, text, true);
+    assert!(matches!(
+        working_set.parse_errors.first(),
+        Some(ParseError::UnexpectedEof(..))
+    ));
+}
