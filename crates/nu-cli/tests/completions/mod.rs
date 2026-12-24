@@ -3398,7 +3398,9 @@ fn file_completion_quoted_match_indices(
                 } else {
                     display_override.replace("/", "\\")
                 };
-                (value, Some(display_override), Some(match_indices.clone()))
+                // A name that needs no quotes is shown as it is written.
+                let shown = (value != display_override).then_some(display_override);
+                (value, shown, Some(match_indices.clone()))
             })
             .collect::<Vec<_>>(),
         suggestions
@@ -3424,7 +3426,8 @@ fn file_completion_quoted_match_indices(
                     .map(|(value, display_override, match_indices)| {
                         (
                             value.replace("/", "\\"),
-                            Some(display_override.replace("/", "\\")),
+                            (value != display_override)
+                                .then(|| display_override.replace("/", "\\")),
                             Some(match_indices),
                         )
                     })
