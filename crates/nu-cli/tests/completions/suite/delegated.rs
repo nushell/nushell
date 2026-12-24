@@ -167,17 +167,19 @@ fn the_other_machine_is_asked_once() {
 }
 
 /// A line that is handed back from inside a quote is written for the shell that reads the
-/// quote: what that shell would split or end the quote on is escaped.
+/// quote: what that shell would split or end the quote on is escaped. It is the same line
+/// where what is handed back begins with the quote.
 #[rstest]
-#[case::single("'", "xcmd 'cat ⌶", &[r#"a\"b"#, r"my\ notes", "plain"])]
-#[case::double(r#"\""#, "xcmd \"cat ⌶", &[r#"a\\\"b"#, r"it\\'s", r"my\\ notes", "plain"])]
+#[case::single("xcmd 'cat ⌶", &[r#"a\"b"#, r"my\ notes", "plain"])]
+#[case::closed("xcmd 'cat ⌶'", &[r#"a\"b"#, r"my\ notes", "plain"])]
+#[case::double("xcmd \"cat ⌶", &[r#"a\\\"b"#, r"it\\'s", r"my\\ notes", "plain"])]
 fn a_line_inside_a_quote_is_written_for_the_shell_that_reads_it(
-    #[case] quote: &str,
+    #[values(5, 6)] from: usize,
     #[case] line: &str,
     #[case] offers: &[&str],
 ) {
     handing_back(&format!(
-        "{{delegate: {{from: 6, inside: \"{quote}\", paths: {{|dir| [\"it's\", 'a\"b', 'my notes', 'plain']}}}}}}"
+        "{{delegate: {{from: {from}, paths: {{|dir| [\"it's\", 'a\"b', 'my notes', 'plain']}}}}}}"
     ))
     .by_prefix()
     .at(line)

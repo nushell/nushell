@@ -558,9 +558,8 @@ $env.config.completions.external.max_results = 100
 #   paths: closure     {|dir| ...} returns the entry names in `dir` (directories end in `/`,
 #                      `dir` is `.` when none is typed) in place of the local filesystem.
 #   commands: closure  {|| ...} returns command names in place of those on PATH.
-#   inside: string     the quote (`'`, `"` or a backtick) that `from` is inside of, as in
-#                      `ssh host 'cat f`; names are then escaped for that string.
 #   path: bool         `from` starts one path of the other machine (`scp host:dir/f`).
+# In a string of a line for another machine (`ssh host 'cat f`), what the string says is completed.
 # What `paths` and `commands` return is kept for about 30 seconds. A `from` that is negative,
 # past the end of the line or inside a character declines, as `null` does. The same is built
 # in for sudo, doas, env, nice, nohup, time, timeout, watch, xargs and exec.

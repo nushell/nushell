@@ -88,13 +88,9 @@ export def delegate [
     from: oneof<int, string>  # Where the line starts: a byte offset into `buffer`, or the name of the parameter given it
     --paths: closure          # {|dir| ...}: the names in `dir`, directories ending in `/` (`.` if none is typed)
     --commands: closure       # {|| ...}: the names of the commands to complete the first word from
-    --inside: string          # The quote of the string `from` is inside of: names are escaped for it
     --path                    # `from` starts one path (`host:dir/f`), not a command line
 ]: nothing -> record {
     mut delegation = {from: $from}
-    if $inside != null {
-        $delegation.inside = $inside
-    }
     if $path {
         $delegation.path = true
     }

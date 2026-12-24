@@ -1641,6 +1641,8 @@ pub fn format_shape_label(catalog: &dyn Declarations, shape: &SyntaxShape) -> St
                 }
             }
             Completion::Delegation(Delegation::Command { .. }) => "command".into(),
+            // With no host to run it on, it is one of this machine's shell.
+            Completion::Delegation(Delegation::Remote { destination: None }) => "script:sh".into(),
             Completion::Delegation(Delegation::Remote { .. }) => "remote-cmd".into(),
             Completion::Delegation(Delegation::Script { shell }) => {
                 format!("script:{}", shell.item)

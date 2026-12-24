@@ -529,6 +529,16 @@ impl NuStatusLine {
         if help.stray.as_ref().is_some_and(|stray| !stray.option) {
             return vec![];
         }
+        // The name of a command is the menu's until it is written out.
+        let names_a_command = |reading: &ReadingHelp| match &reading.active {
+            ActiveSlot::Subcommand { .. } => true,
+            ActiveSlot::Positional(slot) => slot.shape == "command",
+            ActiveSlot::Sequence { expected, .. } => expected.iter().any(|it| it == "<command>"),
+            _ => false,
+        };
+        if place.word.start < place.cursor() && help.readings.iter().any(names_a_command) {
+            return vec![];
+        }
         let route = help.route.join(" ");
         let has_flags = (help.route.first()).is_some_and(|head| {
             let family = HighlightCatalog(place.working_set).family(head);
@@ -1629,7 +1639,7 @@ mod tests {
             ("mycp ", "<source: path> <dest> │ +1 more   Source file"),
             ("git annotate HEAD file ", "[options]   Annotate file lines with commit information"),
             ("git annotate HEAD file extra ", ""),
-            ("pair ", "<one: string> <two>   Take one or two"), ("tool b", "<subcommand>"),
+            ("pair ", "<one: string> <two>   Take one or two"), ("tool b", ""),
             ("co ma", "target: <rev>[(~|^)[<int>]]…   The revision"), ("git ", "<subcommand>"),
             ("runner -exec ", "-exec: <command>   Run a command; end with `;` or `+`"),
             ("runner -exec rm ", "-exec ...(arguments)   Run a command; end with `;` or `+`"),
@@ -1663,6 +1673,7 @@ mod tests {
             ("sudo git annotate HEAD~1 ", "<file: path>   The file to annotate"),
             ("sudo FOO=1 git annotate HEAD~1 ", "<file: path>   The file to annotate"),
             ("env FOO=1 tmux attach-session -t ", "-t <target-session>   Session to attach to"),
+            ("sudo git", ""), ("sudo git annotate", ""), ("sudo git ", "<subcommand>"),
         ];
         check(
             &mut status_line_in(base_engine(), &source, only("signature")),

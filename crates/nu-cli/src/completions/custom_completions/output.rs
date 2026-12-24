@@ -10,7 +10,7 @@ use crate::completions::{
 };
 use nu_color_config::{color_record_to_nustyle, lookup_ansi_color_style};
 use nu_protocol::{
-    FromValue, Record, ShellError, SuggestionKind, Type, Value,
+    FromValue, Record, ShellError, Span, SuggestionKind, Type, Value,
     engine::{Closure, CommandType},
     levenshtein_distance,
 };
@@ -317,10 +317,6 @@ returned_record! {
         paths: Option<Closure>,
         /// `{|| ...}`: command names, standing in for `PATH` when the line's command is completed.
         commands: Option<Closure>,
-        /// The quote (`'`, `"` or a backtick) of the string that `from` is inside of, as in
-        /// `ssh host 'cat f`, where `from` is the byte after the quote. What the delegated line
-        /// inserts is then written to stay within the string.
-        inside: Option<String>,
         /// Whether `from` starts one path of the other machine (`scp host:dir/f`) and not a
         /// command line; `paths` lists its directories.
         path: Option<bool>,
@@ -332,25 +328,34 @@ impl ReturnedDelegate {
     /// inside a character.
     fn resolve(self, ctx: &Context) -> Option<Vec<SemanticSuggestion>> {
         let from = self.from.byte(ctx)?;
-        let inside = self.inside.and_then(|quote| {
-            let read = Quote::opened_by(&quote).filter(|_| quote.chars().count() == 1);
-            if read.is_none() {
-                report(format!(
-                    "a delegate's `inside` ({quote:?}) must be a single quote character"
-                ));
+        let is_path = self.path == Some(true);
+        let is_remote = self.paths.is_some() || self.commands.is_some();
+        // Another machine is given a line by its shell, which reads what a string says: the line
+        // of `ssh host 'cat f` begins after the quote, and stays within the string.
+        let word = ctx.span.start - ctx.offset;
+        let inside = Quote::left_open_by(ctx.buffer.get(word..).unwrap_or_default())
+            .filter(|_| from > word || (from == word && is_remote && !is_path));
+        let (from, ctx) = match inside {
+            Some(quote) => {
+                let whole = ctx.working_set.get_span_contents(ctx.span);
+                let typed = ctx.buffer.len() - word;
+                let closed = whole.len() > typed && whole.ends_with(quote.delimiter().as_bytes());
+                let end = ctx.span.end - usize::from(closed);
+                let said = ctx.token(Span::new(ctx.span.start, end));
+                (from.max(word + 1), said)
             }
-            read
-        });
+            None => (from, *ctx),
+        };
         let sources = Sources {
             paths: self.paths.map(Arc::new),
             commands: self.commands.map(Arc::new),
             inside,
         };
 
-        let fetched = if self.path == Some(true) {
-            delegation::complete_path(ctx, from, sources)
+        let fetched = if is_path {
+            delegation::complete_path(&ctx, from, sources)
         } else {
-            delegation::complete(ctx, from, nu_completion::script::Dialect::Shell, sources)
+            delegation::complete(&ctx, from, nu_completion::script::Dialect::Shell, sources)
         };
         if fetched.is_none() {
             report(format!(
