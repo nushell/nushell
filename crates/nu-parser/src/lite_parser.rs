@@ -250,6 +250,7 @@ pub fn lite_parse(
     let mut curr_comment: Option<Vec<Span>> = None;
     let mut mode = Mode::Normal;
     let mut error = None;
+    let mut empty_pipe_error = None;
 
     for (idx, token) in tokens.iter().enumerate() {
         match mode {
@@ -466,6 +467,10 @@ pub fn lite_parse(
                             pipeline.push(&mut command);
                         }
                         TokenContents::Pipe => {
+                            if command.parts.is_empty() && command.redirection.is_none() {
+                                empty_pipe_error = empty_pipe_error
+                                    .or(Some(ParseError::Expected("command", token.span)));
+                            }
                             command.pipe = Some(token.span);
                             pipeline.push(&mut command);
                         }
@@ -523,15 +528,10 @@ pub fn lite_parse(
     pipeline.push(&mut command);
     block.push(&mut pipeline);
 
-    if last_non_comment_token(tokens, tokens.len()) == Some(TokenContents::Pipe) {
-        (
-            block,
-            Some(ParseError::UnexpectedEof(
-                "pipeline missing end".into(),
-                tokens[tokens.len() - 1].span,
-            )),
-        )
-    } else {
-        (block, error)
-    }
+    let error = error.or(empty_pipe_error).or_else(|| {
+        (last_non_comment_token(tokens, tokens.len()) == Some(TokenContents::Pipe)).then(|| {
+            ParseError::UnexpectedEof("pipeline missing end".into(), tokens[tokens.len() - 1].span)
+        })
+    });
+    (block, error)
 }
