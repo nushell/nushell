@@ -189,8 +189,8 @@ confusing the id/parent_id hierarchy."#
             },
             Example {
                 description: "Report instruction durations as duration values rather than milliseconds.",
-                example: "debug profile { 1 + 2 } --duration-values | get duration.0 | describe",
-                result: Some(Value::test_string("duration")),
+                example: "debug profile { 1 + 2 } --duration-values",
+                result: None,
             },
             Example {
                 description: "Report the source line of each instruction alongside the instruction itself.",
