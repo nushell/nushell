@@ -1,7 +1,6 @@
 use super::load_env::EnvLoad;
 use nu_engine::env::{is_automatic_env_var, var};
-use nu_engine::{command_prelude::*, eval_block};
-use nu_protocol::debugger::WithoutDebug;
+use nu_engine::{command_prelude::*, get_eval_block};
 use nu_protocol::engine::{Closure, env_var_eq};
 
 #[derive(Clone)]
@@ -127,7 +126,7 @@ fn with_env(
 
     load.finish(engine_state, &mut stack)?;
 
-    eval_block::<WithoutDebug>(engine_state, &mut stack, block, input).map(|p| p.body)
+    get_eval_block(engine_state)(engine_state, &mut stack, block, input).map(|p| p.body)
 }
 #[cfg(test)]
 mod test {

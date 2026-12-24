@@ -2667,6 +2667,26 @@ fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
     "let x = 'a b'; ^cococo $x b (1 + 1)",
     "+ let x = 'a b'\n+ ^cococo $x b (1 + 1)\n+   => ^cococo \"a b\" b 2"
 )]
+#[case::external_with_streams(
+    "^cococo a (^cococo b) ...(seq 1 2)",
+    "+ ^cococo a (^cococo b) ...(seq 1 2)\n+   => ^cococo b\n+   => ^cococo a b 1 2"
+)]
+#[case::external_gets_other_text_than_the_table_shows(
+    "let x = 1.0; ^cococo $x 2020-01-01 (\"~/x\")",
+    "+ let x = 1.0\n+ ^cococo $x 2020-01-01 (\"~/x\")\n+   => ^cococo 1 2020-01-01 \"~/x\""
+)]
+#[case::let_with_braces(
+    "let r = {a: 1}; let f = {|| 1 }",
+    "+ let r = {a: 1}\n+ let f = {|| 1 }"
+)]
+#[case::with_env(
+    "with-env {A: 1} { print a }",
+    "+ with-env {A: 1} { print a }\n+   print a"
+)]
+#[case::after_a_profile(
+    "debug profile { 1 } | ignore; print a",
+    "+ debug profile { 1 } | ignore\n+ print a"
+)]
 #[case::external_without_values("^cococo a", "+ ^cococo a")]
 #[case::loop_(
     "for i in 1..2 { print $i }",

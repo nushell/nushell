@@ -149,7 +149,9 @@ confusing the id/parent_id hierarchy."#
         // closure can't leave the job in debugging mode.
         engine_state.get_closure_block(&closure, call.head)?;
 
-        engine_state
+        // `nu --trace` is a debugger too, and goes on after the profile.
+        let was_debugging = engine_state.is_debugging();
+        let previous = engine_state
             .activate_debugger(Box::new(profiler))
             .map_err(lock_err)?;
 
@@ -163,6 +165,9 @@ confusing the id/parent_id hierarchy."#
         // Stop profiling before returning any error, so a failed closure can't leave the job in
         // debugging mode.
         let debugger = engine_state.deactivate_debugger().map_err(lock_err)?;
+        if was_debugging {
+            engine_state.activate_debugger(previous).map_err(lock_err)?;
+        }
         result?;
 
         Ok(debugger

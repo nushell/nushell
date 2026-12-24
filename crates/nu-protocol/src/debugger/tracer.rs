@@ -1,10 +1,10 @@
 //! Prints the statements of a script as they run, like `set -x` in Bash. Used by `nu --trace`.
 
 use crate::{
-    PipelineData, PipelineExecutionData, Span, Value,
+    PipelineExecutionData, ShellError, Span, Value,
     ast::{Block, Expr, Expression, Traverse},
     debugger::Debugger,
-    engine::{EngineState, Stack, StateWorkingSet},
+    engine::{Argument, EngineState, Stack, StateWorkingSet},
     ir::{Instruction, IrBlock},
 };
 use nu_utils::{escape_quote_string, needs_quoting};
@@ -82,7 +82,7 @@ impl Debugger for Tracer {
         _stack: &Stack,
         ir_block: &IrBlock,
         instruction_index: usize,
-        registers: &[PipelineExecutionData],
+        _registers: &[PipelineExecutionData],
     ) {
         let frames = self.frames();
         let Some((frame, outer)) = frames.split_last_mut() else {
@@ -116,33 +116,53 @@ impl Debugger for Tracer {
             frame.running = current;
         }
 
-        match instruction {
-            Instruction::PushPositional { src } => {
-                if let PipelineData::Value(value, _) = &registers[src.get() as usize].body {
-                    frame.args.push(display_arg(value));
-                }
+        if let Instruction::Call { decl_id, .. } = instruction {
+            let args = std::mem::take(&mut frame.args);
+            if engine_state.get_decl(*decl_id).name() == "run-external"
+                && frame
+                    .running
+                    .last()
+                    .is_some_and(|statement| has_values(engine_state, *statement))
+            {
+                let command = args.join(" ");
+                print_line(depth + frame.running.len(), &format!("=> ^{command}"));
             }
-            Instruction::AppendRest { src } => {
-                if let PipelineData::Value(Value::List { vals, .. }, _) =
-                    &registers[src.get() as usize].body
-                {
-                    frame.args.extend(vals.iter().map(display_arg));
-                }
-            }
-            Instruction::Call { decl_id, .. } => {
-                let args = std::mem::take(&mut frame.args);
-                let source = engine_state.get_span_contents(span);
-                if engine_state.get_decl(*decl_id).name() == "run-external"
-                    && frame
-                        .running
-                        .last()
-                        .is_some_and(|statement| has_values(engine_state, *statement))
-                    && !source.is_empty()
-                {
-                    let command = args.join(" ");
-                    print_line(depth + frame.running.len(), &format!("=> ^{command}"));
-                }
-            }
+        }
+    }
+
+    fn leave_instruction(
+        &mut self,
+        _engine_state: &EngineState,
+        stack: &Stack,
+        ir_block: &IrBlock,
+        instruction_index: usize,
+        _registers: &[PipelineExecutionData],
+        error: Option<&ShellError>,
+    ) {
+        if error.is_some()
+            || !matches!(
+                ir_block.instructions[instruction_index],
+                Instruction::PushPositional { .. } | Instruction::AppendRest { .. }
+            )
+        {
+            return;
+        }
+        let Some(frame) = self.frames().last_mut() else {
+            return;
+        };
+        if frame.statements.is_empty() {
+            return;
+        }
+        // The instruction has collected the argument, also if it was a stream, and put it on top.
+        let len = stack.arguments.get_base();
+        match stack.arguments.get_args(len.saturating_sub(1), len.min(1)) {
+            [Argument::Positional { val, .. }] => frame.args.push(display_arg(val)),
+            [
+                Argument::Spread {
+                    vals: Value::List { vals, .. },
+                    ..
+                },
+            ] => frame.args.extend(vals.iter().map(display_arg)),
             _ => {}
         }
     }
@@ -181,11 +201,12 @@ fn find_statements(engine_state: &EngineState, block: &Block, span: Span) -> Arc
     block.flat_map(
         &working_set,
         &|expr: &Expression| match &expr.expr {
-            // The value of `let` is a block as well, but without braces.
-            Expr::Block(id) | Expr::Closure(id)
-                if working_set.get_span_contents(expr.span).starts_with(b"{") =>
-            {
+            // The value of `let` is a block as well, whose only statement is the value itself.
+            Expr::Block(id) | Expr::Closure(id) => {
                 statements_of(&working_set, working_set.get_block(*id))
+                    .into_iter()
+                    .filter(|statement| *statement != expr.span)
+                    .collect()
             }
             _ => vec![],
         },
@@ -231,10 +252,16 @@ fn source_line(engine_state: &EngineState, statement: Span) -> String {
 
 fn display_arg(value: &Value) -> String {
     match value {
-        Value::String { val, .. } if val.is_empty() || needs_quoting(val) => {
+        Value::String { val, .. }
+            if val.is_empty() || needs_quoting(val) || val.starts_with('~') =>
+        {
             escape_quote_string(val)
         }
-        value => value.to_expanded_string(" ", &crate::Config::default()),
+        // The text that `run-external` passes on.
+        value => match value.coerce_str() {
+            Ok(text) => text.into_owned(),
+            Err(_) => value.to_expanded_string(" ", &crate::Config::default()),
+        },
     }
 }
 
