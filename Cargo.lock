@@ -7888,7 +7888,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.54.0"
-source = "git+https://github.com/philocalyst/reedline?branch=feat%2Fcompletion-panel#7024826b3f9a5ef320b28d101d4d0eb0004b5750"
+source = "git+https://github.com/philocalyst/reedline?branch=feat%2Fcompletion-panel#5d757d3006a6de90aae3ad60a84d1a0b03b33f62"
 dependencies = [
  "arboard",
  "crossterm",

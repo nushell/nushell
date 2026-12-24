@@ -679,6 +679,24 @@ fn typed_range(sec: &Section, offer: &Offer) -> Range<usize> {
         .unwrap_or_else(|| offer.replace.clone())
 }
 
+/// Put what has the same heading together, after what has none, so that a list says each heading
+/// once. A list ranked by the name being typed has the best match first, whatever it is headed.
+fn under_headings(found: &mut [SemanticSuggestion], names_one: bool) {
+    if names_one {
+        for item in found {
+            item.detail.group_title = None;
+        }
+        return;
+    }
+    let mut titles = vec![None];
+    for item in found.iter() {
+        if !titles.contains(&item.detail.group_title) {
+            titles.push(item.detail.group_title.clone());
+        }
+    }
+    found.sort_by_key(|item| titles.iter().position(|t| *t == item.detail.group_title));
+}
+
 fn offer_suggestion(
     sec: &Section,
     offer: &Offer,
@@ -715,7 +733,7 @@ fn offer_suggestion(
         Part::OptionName => SuggestionKind::Flag,
         Part::Dispatch => SuggestionKind::Command(
             CommandType::External,
-            declared(&format!("{program} {}", offer.value)),
+            declared(&format!("{program} {}", offer.insert)),
         ),
         _ => SuggestionKind::Value(Type::String),
     });
@@ -787,7 +805,7 @@ pub(crate) fn suggestions_from_answer(
 
     let (mut deferred_cmds, mut deferred_paths, mut deferred_custom) =
         (Vec::new(), Vec::new(), Vec::new());
-    let mut pre_filtered = Vec::new();
+    let (mut pre_filtered, mut operators) = (Vec::new(), Vec::new());
     type RankedGroup = (bool, Vec<(String, SemanticSuggestion)>);
     let mut grouped_ranked: BTreeMap<(usize, usize), RankedGroup> = BTreeMap::new();
     let mut seen_keys = HashSet::new();
@@ -823,10 +841,10 @@ pub(crate) fn suggestions_from_answer(
                     if !seen_keys.insert((item.suggestion.value.clone(), span.start, span.end)) {
                         continue;
                     }
-                    let keep_raw = offer.pre_filtered
-                        || (raw_typed.is_empty() && sec.owner.part == Part::Terminator);
-                    if keep_raw {
+                    if offer.pre_filtered {
                         pre_filtered.push(item);
+                    } else if raw_typed.is_empty() && sec.owner.part == Part::Terminator {
+                        operators.push(item);
                     } else {
                         let typed = if offer.raw_custom {
                             span.start..span.end
@@ -880,7 +898,10 @@ pub(crate) fn suggestions_from_answer(
         for (match_text, item) in items {
             candidates.push_as(match_text, item);
         }
-        out.extend(candidates.suggestions(context));
+        let mut found = candidates.suggestions(context);
+        let names_one = !raw_typed.trim_start_matches('-').is_empty();
+        under_headings(&mut found, names_one);
+        out.extend(found);
     }
     let needs_env_assign = answer.sections.iter().any(|sec| {
         let on_hole = matches!(
@@ -931,6 +952,8 @@ pub(crate) fn suggestions_from_answer(
     for files in deferred_paths {
         out.extend(files_of(files, context));
     }
+    // `^` may come before a revision and `..` between two, but a revision is what is wanted.
+    out.extend(Candidates::kept(operators).suggestions(context));
     Some(out)
 }
 

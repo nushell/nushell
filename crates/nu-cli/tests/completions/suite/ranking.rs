@@ -483,3 +483,25 @@ fn the_commands_of_a_command_are_offered_after_its_name() {
     );
     assert_eq!(kinds, "checkout:command,cherry:value");
 }
+
+/// What may be written around a value comes after the values, and the options of one heading are
+/// listed together, after those that have none, until a name is typed.
+#[rstest]
+#[case::operators("vcs log ⌶", &["main", "dev", "^"])]
+#[case::headings("tool --⌶", &["--plain", "--json", "--yaml", "--loud", "--zero"])]
+#[case::a_name_typed("tool --o⌶", &["--loud", "--json", "--zero"])]
+fn a_list_has_an_order_to_read_it_in(#[case] line: &str, #[case] listed: &[&str]) {
+    Shell::new()
+        .with_source(
+            "def refs [] { {options: {sort: false}, completions: [main dev]} }
+             type revs = [('^')? from: string@refs ('..' to: string@refs)?]
+             extern 'vcs log' [range: revs]
+             # Output
+             type output = (--json, --yaml)
+             # Noise
+             type noise = (--loud, --zero)
+             extern tool [...output, ...noise, --plain]",
+        )
+        .at(line)
+        .lists(listed);
+}

@@ -304,7 +304,7 @@ fn what_was_read_is_named_after_the_command() {
 /// examples and the parameters of.
 #[test]
 fn a_command_of_a_program_is_offered_as_what_declares_it() {
-    let offers = shell("extern vcs []\nextern 'vcs commit' []").detailed("vcs ⌶");
+    let offers = shell("extern vcs []\nextern 'vcs commit(ci)' []").detailed("vcs ⌶");
     let kinds: Vec<_> = offers.iter().map(|offer| &offer.detail.kind).collect();
     assert!(
         matches!(kinds[..], [Some(SuggestionKind::Command(_, Some(_)))]),
