@@ -2583,14 +2583,16 @@ mod string {
             let subexprs: Vec<&Expr> = match &element.expr.expr {
                 Expr::ExternalCall(_, args) => match &args[0] {
                     ExternalArgument::Regular(expression) => match &expression.expr {
-                        Expr::StringInterpolation(expressions) => {
+                        // A bare external argument is a glob, even when it starts with a
+                        // subexpression (#15829).
+                        Expr::GlobInterpolation(expressions, false) => {
                             expressions.iter().map(|e| &e.expr).collect()
                         }
-                        _ => panic!("Expected an `ExternalArgument::Regular`"),
+                        _ => panic!("Expected an `Expr::GlobInterpolation`"),
                     },
-                    _ => panic!("Expected an `Expr::StringInterpolation`"),
+                    _ => panic!("Expected an `ExternalArgument::Regular`"),
                 },
-                _ => panic!("Expected an `Expr::BinaryOp`"),
+                _ => panic!("Expected an `Expr::ExternalCall`"),
             };
 
             assert_eq!(subexprs.len(), 2);

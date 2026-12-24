@@ -74,6 +74,38 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     Ok(())
 }
 
+/// A bare external argument that starts with a subexpression is still a glob: `($dir)/*` and
+/// `("t")*.txt` should expand like `sub/*` and `t*.txt` do.
+#[apply(direct_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn glob_interpolation_starting_with_subexpression(
+    prefix: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.dir("sub")?;
+    playground.empty_file("sub/a.txt")?;
+    playground.empty_file("t1.txt")?;
+
+    let actual: String = test()
+        .cwd(playground.path())
+        .run(format!(r#"let dir = "sub"; {prefix}cococo ($dir)/*"#))?;
+    assert_eq!(
+        actual,
+        if cfg!(windows) {
+            r"sub\a.txt"
+        } else {
+            "sub/a.txt"
+        }
+    );
+
+    let actual: String = test()
+        .cwd(playground.path())
+        .run(format!(r#"{prefix}cococo ("t")*.txt"#))?;
+    assert_eq!(actual, "t1.txt");
+    Ok(())
+}
+
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,
 /// `?` or `[` isn't a glob, so it reaches the program unchanged. Glob matches come in
 /// filesystem order, so the arguments are sorted before comparing.

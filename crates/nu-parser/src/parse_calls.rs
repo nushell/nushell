@@ -395,7 +395,11 @@ pub(crate) fn parse_regular_external_arg(
 ) -> Expression {
     match working_set.get_span_contents(span) {
         [b'$', ..] => crate::parser::parse_dollar_expr(working_set, span, &SyntaxShape::Any, None),
-        [b'(', ..] => crate::parser::parse_paren_expr(working_set, span, &SyntaxShape::Any),
+        // A bare word like `($dir)/*.txt` starts with `(` but is a glob interpolation, not a
+        // parenthesized expression. `GlobPattern` only matters in `parse_paren_expr`'s fallback
+        // for such words, where it keeps the glob (instead of parsing a plain string
+        // interpolation) so `run-external` expands it.
+        [b'(', ..] => crate::parser::parse_paren_expr(working_set, span, &SyntaxShape::GlobPattern),
         [b'[', ..] => crate::parser::parse_list_expression(working_set, span, &SyntaxShape::Any),
         [b'{', ..] => crate::parser::parse_brace_expr(working_set, span, &SyntaxShape::Any, None),
         _ => parse_external_string(working_set, span),
