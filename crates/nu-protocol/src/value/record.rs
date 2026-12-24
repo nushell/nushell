@@ -739,16 +739,11 @@ impl<'de> Visitor<'de> for RecordVisitor {
 
         let mut record = Record::with_capacity(hint);
         while let Some((key, value)) = map.next_entry::<String, Value>()? {
-            if record.len() >= HASH_THRESHOLD {
-                let mut entries = indexmap::IndexMap::with_capacity(record.len() + 1);
-                entries.extend(record);
-                if entries.insert(key, value).is_some() {
-                    return Err(serde::de::Error::custom(DUPLICATE_KEY_ERR));
-                }
-                return finish_with_map(map, entries);
-            }
             if record.insert(key, value).is_some() {
                 return Err(serde::de::Error::custom(DUPLICATE_KEY_ERR));
+            }
+            if record.len() > HASH_THRESHOLD {
+                return finish_with_map(map, record.into_iter().collect());
             }
         }
 
@@ -1062,6 +1057,11 @@ mod tests {
         }
         let json = serde_json::to_string(&expected).expect("serialize should succeed");
         let parsed: Record = serde_json::from_str(&json).expect("deserialize should succeed");
+        assert_eq!(parsed, expected);
+
+        // `serde_json::Value` gives a size hint, like msgpack does for plugins.
+        let value = serde_json::to_value(&expected).expect("serialize should succeed");
+        let parsed: Record = serde_json::from_value(value).expect("deserialize should succeed");
         assert_eq!(parsed, expected);
 
         let mut dup_json = json.strip_suffix('}').expect("closing brace").to_string();
