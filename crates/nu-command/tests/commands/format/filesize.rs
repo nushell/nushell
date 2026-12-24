@@ -17,6 +17,12 @@ fn format_filesize_respects_float_precision_for_fractional_values() -> Result {
 }
 
 #[test]
+fn format_filesize_caps_float_precision() -> Result {
+    let code = "$env.config.float_precision = 70000; 1500B | format filesize kB | str length";
+    test().run(code).expect_value_eq(65540)
+}
+
+#[test]
 fn format_filesize_with_invalid_unit() -> Result {
     let code = "1MB | format filesize sec";
     let err = test().run(code).expect_error()?;

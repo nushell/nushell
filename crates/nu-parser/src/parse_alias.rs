@@ -333,6 +333,7 @@ pub fn parse_alias(
             };
 
             let decl_id = working_set.add_decl(Box::new(decl));
+            working_set.alias_blocks_end = working_set.num_blocks();
 
             // Leave the signature's arguments intact for completion. A copy of the
             // wrapped call would share blocks with the alias, so rewriting `$in`

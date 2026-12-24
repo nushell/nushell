@@ -27,3 +27,6 @@ git2 = { version = "0.21.0", features = ["vendored-libgit2"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

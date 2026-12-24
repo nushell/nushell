@@ -50,6 +50,55 @@ fn into_sqlite_schema(playground: Playground) -> Result {
 }
 
 #[test]
+fn into_sqlite_quotes_table_and_column_identifiers(playground: Playground) -> Result {
+    let db_path = playground.path().join("special.db");
+    let () = test().run_with_data(
+        r#"let db = $in; [{'a`b': 1, 'col"q': 'ok'}] | into sqlite $db -t "t'1]""#,
+        db_path.clone(),
+    )?;
+
+    let conn = rusqlite::Connection::open(db_path).expect("open test database");
+    let (number, text): (i64, String) = conn
+        .query_row(r#"SELECT "a`b", "col""q" FROM "t'1]""#, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("select from quoted table");
+    assert_eq!(number, 1);
+    assert_eq!(text, "ok");
+    Ok(())
+}
+
+/// The insert statement is reused, but only for rows with the same columns in the same order.
+#[test]
+fn into_sqlite_rows_with_changing_columns(playground: Playground) -> Result {
+    let db_path = playground.path().join("changing.db");
+    let () = test().run_with_data(
+        "let db = $in; [{a: 1, b: 2} {b: 3, a: 4} {a: 5} {b: 6}] | into sqlite $db",
+        db_path.clone(),
+    )?;
+
+    let conn = rusqlite::Connection::open(db_path).expect("open test database");
+    let mut stmt = conn
+        .prepare("SELECT a, b FROM main")
+        .expect("prepare select");
+    let rows: Vec<(Option<i64>, Option<i64>)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query rows")
+        .collect::<std::result::Result<_, _>>()
+        .expect("read rows");
+    assert_eq!(
+        rows,
+        vec![
+            (Some(1), Some(2)),
+            (Some(4), Some(3)),
+            (Some(5), None),
+            (None, Some(6)),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn into_sqlite_values(playground: Playground) -> Result {
     insert_test_rows(
         playground.path(),

@@ -1291,3 +1291,16 @@ fn table_not_striped() -> Result {
     );
     Ok(())
 }
+
+#[rstest]
+#[case::list("[1.25] | table")]
+#[case::expanded_record("{a: 1.25} | table --expand")]
+fn table_clamps_out_of_range_float_precision(#[case] table: &str) -> Result {
+    let negative: String = test().run(format!("$env.config.float_precision = -1; {table}"))?;
+    assert_contains(" 1 ", &negative);
+
+    // `format!` panics on a precision above `u16::MAX`.
+    let too_large: String = test().run(format!("$env.config.float_precision = 70000; {table}"))?;
+    assert_contains("1.25000", &too_large);
+    Ok(())
+}

@@ -2135,6 +2135,49 @@ fn external_completer_fallback() {
     match_suggestions(&expected, &suggestions);
 }
 
+/// `--flag=path` / `key=path` external arguments complete the path after `=` (#10783).
+#[rstest]
+#[case::flag_assignment("foo --config=test")]
+#[case::key_assignment("foo config=test")]
+fn external_argument_completes_path_after_assignment(#[case] input: &str) {
+    let suggestions = run_external_completion("{|input| null}", input);
+    let expected = [folder("test_a"), folder("test_a_symlink"), folder("test_b")];
+    match_suggestions_by_string(&expected, &suggestions);
+
+    let value_start = input.find('=').expect("assignment") + 1;
+    assert!(!suggestions.is_empty());
+    assert!(
+        suggestions
+            .iter()
+            .all(|suggestion| suggestion.span.start == value_start
+                && suggestion.span.end == input.len()),
+        "unexpected spans: {suggestions:?}"
+    );
+}
+
+#[test]
+fn external_argument_prefers_full_token_over_assignment(playground: Playground) -> Result {
+    playground.empty_file("foo=1.log")?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+
+    let suggestions = run_external_completion_within_pwd("{|input| null}", "foo foo=1", pwd);
+    match_suggestions(&vec!["foo=1.log"], &suggestions);
+    Ok(())
+}
+
+#[test]
+fn external_argument_does_not_complete_after_equals_inside_quote(playground: Playground) -> Result {
+    playground.empty_file("world.txt")?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+
+    let suggestions = run_external_completion_within_pwd("{|input| null}", "foo \"hello=wo", pwd);
+    assert!(
+        suggestions.is_empty(),
+        "unexpected suggestions: {suggestions:?}"
+    );
+    Ok(())
+}
+
 #[rstest]
 /// A returned `span` is byte offsets; ends beyond what was shown clamp.
 #[case::happy("{ start: 7, end: 20 }", (7, 20))]
@@ -2260,6 +2303,36 @@ fn command_wide_completion_sees_every_word_of_an_extern() {
     let input = "tool issue list --state ";
     let suggestions = completer.complete_blocking(input, input.len());
     match_suggestions(&vec![r#"["tool issue list", --state, ""]"#], &suggestions);
+}
+
+/// Each flag of a short flag batch has its own span (#12925), but a command-wide
+/// completer still sees the batch as one word, also when an alias supplies it.
+#[rstest]
+#[case::batch("tool -av ", r#"[tool, -av, ""]"#)]
+#[case::batch_ending_with_value("tool -aj 1 ", r#"[tool, -aj, "1", ""]"#)]
+#[case::separate_flags("tool -a -v ", r#"[tool, -a, -v, ""]"#)]
+#[case::from_an_alias("tl ", r#"[tool, -av, ""]"#)]
+// The alias ends in a batch whose last flag takes the typed value.
+#[case::alias_ending_in_a_value_flag("taj 1 ", r#"[tool, -aj, "1", ""]"#)]
+fn command_wide_completion_sees_a_short_flag_batch_as_one_word(
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    let (_, _, mut engine, mut stack) = new_engine();
+    let setup = /* lang=nu */ r#"
+        def "nu-complete tool" [place: record] { [{value: ($place.command | to nuon)}] }
+
+        @complete "nu-complete tool"
+        extern tool [--all(-a) --verbose(-v) --jobs(-j): int ...args]
+
+        alias tl = tool -av
+        alias taj = tool -aj
+    "#;
+    assert!(support::merge_input(setup.as_bytes(), &mut engine, &mut stack).is_ok());
+
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let suggestions = completer.complete_blocking(input, input.len());
+    match_suggestions(&vec![expected], &suggestions);
 }
 
 #[rstest]
@@ -4585,6 +4658,14 @@ fn filecompletions_for_redirection_target() {
     let command = "echo 'foo' o> foo e> `dir with space/`";
     let suggestions = completer.complete_blocking(command, command.len());
     match_suggestions(&expected, &suggestions);
+
+    // An incomplete redirection target still completes file paths.
+    let sep = std::path::MAIN_SEPARATOR;
+    let expected = [format!("`dir with space{sep}`"), format!("path{sep}")];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let command = "echo 'foo' o> ";
+    let suggestions = completer.complete_blocking(command, command.len());
+    match_suggestions(&expected, &suggestions);
 }
 
 #[rstest]
@@ -4706,8 +4787,8 @@ fn exact_match_case_insensitive(playground: Playground) -> Result {
     let target = format!("open {}", folder(dir.join("aa")));
     match_suggestions(
         &vec![
-            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aa").join("foo")).as_str(),
+            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aaa").join("foo")).as_str(),
         ],
         &completer.complete_blocking(&target, target.len()),

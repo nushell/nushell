@@ -1,13 +1,19 @@
 use nu_protocol::{
-    ENV_VARIABLE_ID, IntoSpanned, RegId, Span, Spanned, Value,
-    ast::{Assignment, Boolean, CellPath, Expr, Expression, Math, Operator, PathMember, Pattern},
+    ENV_VARIABLE_ID, IntoSpanned, RegId, Span, Spanned, Value, VarId,
+    ast::{
+        Assignment, Boolean, CellPath, Expr, Expression, Math, Operator, PathMember, Pattern,
+        Traverse,
+    },
     engine::StateWorkingSet,
-    ir::{Instruction, Literal},
+    ir::{Instruction, Literal, VarBinaryOp},
 };
+use std::ops::ControlFlow;
 
 use crate::env::is_automatic_env_var;
 
-use super::{BlockBuilder, CompileError, RedirectModes, compile_expression};
+use super::{
+    BlockBuilder, CompileError, RedirectModes, compile_expression, expression::is_read_at_most_once,
+};
 
 /// Compile a binary operation (arithmetic, comparison, boolean, or assignment).
 ///
@@ -33,6 +39,32 @@ pub(crate) fn compile_binary_op(
 ) -> Result<(), CompileError> {
     if let Operator::Assignment(assign_op) = op.item {
         if let Some(decomposed_op) = decompose_assignment(assign_op) {
+            if let Some((var_id, var_span, path)) = updatable_var(working_set, lhs, rhs) {
+                // Apply the operator to the variable where it is, so that adding to a list or
+                // string doesn't copy it each time
+                compile_expression(
+                    working_set,
+                    builder,
+                    rhs,
+                    RedirectModes::value(rhs.span),
+                    in_reg.filter(|_| rhs.has_in_variable(working_set)),
+                    out_reg,
+                )?;
+                builder.push(
+                    Instruction::UpdateVarBinaryOp {
+                        update: Box::new(VarBinaryOp {
+                            var_id,
+                            var_span,
+                            path: path.to_vec(),
+                            op: decomposed_op.into_spanned(op.span),
+                        }),
+                        rhs: out_reg,
+                    }
+                    .into_spanned(span),
+                )?;
+                return builder.load_literal(out_reg, Literal::Nothing.into_spanned(op.span));
+            }
+
             // Compiling an assignment that uses a binary op with the existing value
             compile_binary_op(
                 working_set,
@@ -46,6 +78,7 @@ pub(crate) fn compile_binary_op(
             )?;
         } else {
             // Compiling a plain assignment, where the current left-hand side value doesn't matter
+            let start = builder.here();
             compile_expression(
                 working_set,
                 builder,
@@ -54,6 +87,12 @@ pub(crate) fn compile_binary_op(
                 None,
                 out_reg,
             )?;
+            if let Some(var_id) = lhs.as_bare_var()
+                && is_read_at_most_once(working_set, var_id, rhs)
+                && !sources_file(working_set, rhs)
+            {
+                builder.take_variable_since(start, var_id);
+            }
         }
 
         compile_assignment(working_set, builder, lhs, op.span, out_reg)?;
@@ -196,6 +235,63 @@ pub(crate) fn compile_binary_op(
 
         Ok(())
     }
+}
+
+/// The variable a compound assignment can update in place, with its span and the path to update in
+/// it, if `lhs` is a mutable variable or a field of one.
+///
+/// `$x += ($x = 5; 1)` uses the value from before the inner assignment, so the variable has to be
+/// loaded first if `rhs` assigns to it as well.
+fn updatable_var<'a>(
+    working_set: &StateWorkingSet,
+    lhs: &'a Expression,
+    rhs: &Expression,
+) -> Option<(VarId, Span, &'a [PathMember])> {
+    let (var, path) = match &lhs.expr {
+        Expr::FullCellPath(full_path) => (&full_path.head, full_path.tail.as_slice()),
+        _ => (lhs, [].as_slice()),
+    };
+    let var_id = var.as_bare_var()?;
+    if var_id == ENV_VARIABLE_ID
+        || !working_set.get_variable(var_id).mutable
+        || sources_file(working_set, rhs)
+    {
+        return None;
+    }
+    let assigned_in_rhs = rhs.find_map(working_set, &|expr| match &expr.expr {
+        Expr::BinaryOp(target, op, _)
+            if matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
+                && assigns_to(target, var_id) =>
+        {
+            ControlFlow::Break(Some(()))
+        }
+        _ => ControlFlow::Continue(()),
+    });
+    assigned_in_rhs
+        .is_none()
+        .then_some((var_id, var.span, path))
+}
+
+/// Whether assigning to `target` changes the variable, including `$x.field` and `[$x, $y]`
+fn assigns_to(target: &Expression, var_id: VarId) -> bool {
+    match &target.expr {
+        Expr::Var(id) => *id == var_id,
+        Expr::FullCellPath(path) => assigns_to(&path.head, var_id),
+        Expr::AssignmentPattern(pattern) => pattern.variables().contains(&var_id),
+        _ => false,
+    }
+}
+
+/// Whether `expr` runs a file with `source`. That runs on the same stack, so the file can use the
+/// variables here, but its block isn't part of the expression.
+pub(crate) fn sources_file(working_set: &StateWorkingSet, expr: &impl Traverse) -> bool {
+    expr.find_map(working_set, &|expr| match &expr.expr {
+        Expr::Call(call) if call.get_parser_info("block_id").is_some() => {
+            ControlFlow::Break(Some(()))
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_some()
 }
 
 /// The equivalent plain operator to use for an assignment, if any

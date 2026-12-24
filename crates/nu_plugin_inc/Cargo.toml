@@ -21,3 +21,6 @@ nu-plugin.workspace = true
 nu-protocol = { workspace = true, features = ["plugin"] }
 
 semver = { workspace = true }
+
+[lints]
+workspace = true

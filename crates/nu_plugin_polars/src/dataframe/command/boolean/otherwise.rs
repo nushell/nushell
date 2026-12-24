@@ -46,7 +46,7 @@ impl PluginCommand for ExprOtherwise {
             },
             Example {
                 description: "Create a new column for the dataframe",
-                example: r#"[[a b]; [6 2] [1 4] [4 1]]
+                example: "[[a b]; [6 2] [1 4] [4 1]]
    | polars into-lazy
    | polars with-column (
     polars when ((polars col a) > 2) 4 | polars otherwise 5 | polars as c
@@ -54,7 +54,7 @@ impl PluginCommand for ExprOtherwise {
    | polars with-column (
     polars when ((polars col a) > 5) 10 | polars when ((polars col a) < 2) 6 | polars otherwise 0 | polars as d
      )
-   | polars collect"#,
+   | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

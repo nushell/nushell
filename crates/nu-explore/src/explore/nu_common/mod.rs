@@ -16,7 +16,7 @@ pub use command::run_command_with_value;
 pub use lscolor::{create_lscolors, get_path_style, get_path_style_with_metadata, lscolorize};
 pub use string::{string_width, truncate_str};
 pub use table::try_build_table;
-pub use value::{collect_input, collect_pipeline, create_map};
+pub use value::{base_pipeline, base_value, collect_input, collect_pipeline, create_map};
 
 pub fn has_simple_value(data: &[Vec<Value>]) -> Option<&Value> {
     if data.len() == 1

@@ -822,9 +822,24 @@ fn parse_module_file(
             working_set.error(e);
             return None;
         }
+        working_set.record_file_import_span(new_span);
 
+        // These bindings say where to find files, not what names mean (#11801).
+        let dirs_vars = [crate::parse_source::LIB_DIRS_VAR, "NU_PLUGIN_DIRS"]
+            .map(|name| (name, crate::parse_source::find_dirs_var(working_set, name)));
+
+        // Parse the file without the importer's scope, so its names resolve the same way
+        // whoever imports it (#11801). Putting the frames back also drops any scope an
+        // unclosed block in the file left open.
+        working_set.enter_module_file(new_span);
+        for (name, var_id) in dirs_vars {
+            if let Some(var_id) = var_id {
+                working_set.insert_variable_into_scope(name.into(), var_id);
+            }
+        }
         let (block, mut module, module_comments) =
             parse_module_block(working_set, new_span, module_name.as_bytes());
+        working_set.exit_module_file();
 
         working_set.files.pop();
 
@@ -1226,25 +1241,14 @@ pub fn parse_module(
             Type::Any,
         )]);
 
-        if working_set.skip_module_load {
-            working_set.skipped_module_load = true;
-            return (pipeline, None);
-        }
-
-        if let Some(module_id) = parse_module_file_or_dir(
+        // Reports its own error when it returns `None`, unless the load was skipped.
+        let module_id = parse_module_file_or_dir(
             working_set,
             module_name_or_path.as_bytes(),
             module_name_or_path_span,
             None,
-        ) {
-            return (pipeline, Some(module_id));
-        } else {
-            working_set.error(ParseError::ModuleNotFound(
-                module_name_or_path_span,
-                module_name_or_path,
-            ));
-            return (pipeline, None);
-        }
+        );
+        return (pipeline, module_id);
     }
 
     if spans.len() < split_id + 2 {
@@ -1494,17 +1498,6 @@ pub fn parse_use(
             module,
             module_id,
         )
-    } else if working_set.skip_module_load {
-        working_set.skipped_module_load = true;
-        return (
-            Pipeline::from_vec(vec![Expression::new(
-                working_set,
-                Expr::Call(call),
-                call_span,
-                Type::Any,
-            )]),
-            vec![],
-        );
     } else if let Some(module_id) = parse_module_file_or_dir(
         working_set,
         &import_pattern.head.name,
@@ -1527,10 +1520,7 @@ pub fn parse_use(
             module_id,
         )
     } else {
-        working_set.error(ParseError::ModuleNotFound(
-            import_pattern.head.span,
-            String::from_utf8_lossy(&import_pattern.head.name).to_string(),
-        ));
+        // `parse_module_file_or_dir` already reported the error, or the load was skipped.
         return (
             Pipeline::from_vec(vec![Expression::new(
                 working_set,
@@ -1726,7 +1716,10 @@ pub fn parse_hide(working_set: &mut StateWorkingSet, lite_command: &LiteCommand)
             if let Some(module_id) = working_set.find_module(&import_pattern.head.name) {
                 (Some(module_id), working_set.get_module(module_id).clone())
             } else if import_pattern.members.is_empty() {
-                if let Some(id) = working_set.find_decl(&import_pattern.head.name) {
+                if let Some(id) = working_set
+                    .find_decl(&import_pattern.head.name)
+                    .or_else(|| working_set.find_importer_decl(&import_pattern.head.name))
+                {
                     let mut module = Module::new(b"tmp".to_vec());
                     module.add_decl(import_pattern.head.name.clone(), id);
 
@@ -2057,9 +2050,6 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
                     module_id,
                     true,
                 )
-            } else if working_set.skip_module_load {
-                working_set.skipped_module_load = true;
-                return pipeline;
             } else if let Some(module_id) = parse_module_file_or_dir(
                 working_set,
                 overlay_name.as_bytes(),
@@ -2076,7 +2066,7 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
                     true,
                 )
             } else {
-                working_set.error(ParseError::ModuleOrOverlayNotFound(overlay_name_span));
+                // `parse_module_file_or_dir` already reported the error, or the load was skipped.
                 return pipeline;
             }
         };
@@ -2214,7 +2204,9 @@ pub fn parse_overlay_hide(working_set: &mut StateWorkingSet, call: Box<Call>) ->
         .unique_overlay_names()
         .contains(&overlay_name.as_bytes())
     {
-        working_set.error(ParseError::ActiveOverlayNotFound(overlay_name_span));
+        if !working_set.hide_importer_overlay(overlay_name.as_bytes()) {
+            working_set.error(ParseError::ActiveOverlayNotFound(overlay_name_span));
+        }
         return pipeline;
     }
 

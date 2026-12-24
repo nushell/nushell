@@ -326,31 +326,20 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
             let mut expanded = vec![];
             match inner_table {
                 Some(TableInside::Entries(column, entries, parent_column_index)) => {
+                    // `parent_column_index` was `out.len()` when the list was found, so it is in bounds.
+                    let (before, after) = out.as_slice().split_at(parent_column_index);
+                    expanded.reserve(entries.len());
                     for entry in entries {
-                        let base = out.clone();
-                        let mut record = Record::new();
-                        let mut index = 0;
-                        for (col, val) in base.into_iter() {
-                            // meet the flattened column, push them to result record first
-                            // this can avoid output column order changed.
-                            if index == parent_column_index
-                                && let Err(error) =
-                                    push_unique(&mut record, column.clone(), entry.clone())
-                            {
+                        // `out` has unique keys, so the columns before the flattened one can't collide.
+                        let mut record = IndexMap::with_capacity(out.len() + 1);
+                        record.extend(before.iter().map(|(col, val)| (col.clone(), val.clone())));
+                        let after = after.iter().map(|(col, val)| (col.clone(), val.clone()));
+                        for (col, val) in std::iter::once((column.clone(), entry)).chain(after) {
+                            if let Err(error) = insert_unique(&mut record, col, val) {
                                 return vec![error];
                             }
-                            if let Err(error) = push_unique(&mut record, col, val) {
-                                return vec![error];
-                            }
-                            index += 1;
                         }
-                        // the flattened column may be the last column in the original table.
-                        if index == parent_column_index
-                            && let Err(error) = push_unique(&mut record, column.clone(), entry)
-                        {
-                            return vec![error];
-                        }
-                        expanded.push(Value::record(record, tag));
+                        expanded.push(Value::record(record.into_iter().collect(), tag));
                     }
                 }
                 Some(TableInside::FlattenedRows {
@@ -358,47 +347,28 @@ fn flat_value(columns: &[CellPath], item: Value, all: bool) -> Vec<Value> {
                     parent_column_name,
                     parent_column_index,
                 }) => {
+                    let (before, after) = out.as_slice().split_at(parent_column_index);
+                    expanded.reserve(records.len());
                     for inner_record in records {
-                        let base = out.clone();
-                        let mut record = Record::new();
-                        let mut index = 0;
-
-                        for (base_col, base_val) in base {
-                            // meet the flattened column, push them to result record first
-                            // this can avoid output column order changed.
-                            if index == parent_column_index {
-                                for (col, val) in &inner_record {
-                                    let name = if record.contains(col) || out.contains_key(col) {
-                                        format!("{parent_column_name}_{col}")
-                                    } else {
-                                        col.clone()
-                                    };
-                                    if let Err(error) = push_unique(&mut record, name, val.clone())
-                                    {
-                                        return vec![error];
-                                    }
-                                }
-                            }
-                            if let Err(error) = push_unique(&mut record, base_col, base_val) {
+                        let mut record = IndexMap::with_capacity(out.len() + inner_record.len());
+                        record.extend(before.iter().map(|(col, val)| (col.clone(), val.clone())));
+                        for (col, val) in inner_record {
+                            let name = if record.contains_key(&col) || out.contains_key(&col) {
+                                format!("{parent_column_name}_{col}")
+                            } else {
+                                col
+                            };
+                            if let Err(error) = insert_unique(&mut record, name, val) {
                                 return vec![error];
                             }
-                            index += 1;
                         }
-
-                        // the flattened column may be the last column in the original table.
-                        if index == parent_column_index {
-                            for (col, val) in inner_record {
-                                let name = if record.contains(&col) || out.contains_key(&col) {
-                                    format!("{parent_column_name}_{col}")
-                                } else {
-                                    col
-                                };
-                                if let Err(error) = push_unique(&mut record, name, val) {
-                                    return vec![error];
-                                }
+                        for (col, val) in after {
+                            if let Err(error) = insert_unique(&mut record, col.clone(), val.clone())
+                            {
+                                return vec![error];
                             }
                         }
-                        expanded.push(Value::record(record, tag));
+                        expanded.push(Value::record(record.into_iter().collect(), tag));
                     }
                 }
                 None => {
@@ -424,14 +394,23 @@ fn column_defined_twice(col_name: String, first_use: Span, second_use: Span) -> 
     )
 }
 
-/// Push `name`: `val` onto `record` if `name` is not present in `record`
-fn push_unique(record: &mut Record, name: String, val: Value) -> Result<(), Value> {
-    if let Some(previous) = record.get(&name) {
-        let error = column_defined_twice(name, previous.span(), val.span());
-        return Err(error);
+/// Insert `name`: `val` into `record` if `name` is not already present
+fn insert_unique(
+    record: &mut IndexMap<String, Value>,
+    name: String,
+    val: Value,
+) -> Result<(), Value> {
+    match record.entry(name) {
+        indexmap::map::Entry::Occupied(entry) => {
+            let previous_span = entry.get().span();
+            let name = entry.key().clone();
+            Err(column_defined_twice(name, previous_span, val.span()))
+        }
+        indexmap::map::Entry::Vacant(entry) => {
+            entry.insert(val);
+            Ok(())
+        }
     }
-    record.push(name, val);
-    Ok(())
 }
 
 #[cfg(test)]

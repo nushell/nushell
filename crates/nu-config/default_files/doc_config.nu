@@ -168,7 +168,9 @@ $env.config.edit_mode = "emacs"
 # buffer_editor (string|list|null): Command to edit the current line buffer with Ctrl+O.
 # The editor must not exit until editing is finished (for example, `code` needs `--wait`).
 # null: Uses $env.VISUAL, then $env.EDITOR. With neither set, there is no editor.
-# string: Command name to invoke (e.g., "vim", "nano", "hx").
+# string: Command name to invoke (e.g., "vim", "nano", "hx"). $env.VISUAL and $env.EDITOR
+# are read the same way, so an EDITOR="code --wait" inherited from another shell won't work;
+# set buffer_editor to ["code", "--wait"] instead.
 # list: Command with arguments as a list (e.g., ["vim", "-p"], ["code", "--wait"]).
 # Default: null
 $env.config.buffer_editor = null
@@ -346,6 +348,13 @@ $env.config.completions.sort = "smart"
 # false: Completions are case-insensitive.
 # Default: false
 $env.config.completions.case_sensitive = false
+
+# completions.background (bool): Controls whether the editor accepts input during completion.
+# true: Keep editing while completions are computed.
+# false: Wait up to 30 seconds for completions before processing the next key.
+# Use false to let Tab finish before a following Enter. Slow completers can delay input.
+# Default: true
+$env.config.completions.background = true
 
 # completions.quick (bool): Controls auto-selection of single completion results.
 # true: Auto-select the completion when only one option remains.

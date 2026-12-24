@@ -1105,7 +1105,7 @@ pub fn parse_variable_expr(
     };
 
     let bytes = working_set.get_span_contents(span);
-    let suggestion = || {
+    let suggestion = |working_set: &StateWorkingSet<'_>| {
         DidYouMean::new(
             &working_set.list_variables(),
             working_set.get_span_contents(span),
@@ -1128,11 +1128,14 @@ pub fn parse_variable_expr(
     if !is_variable(bytes) {
         working_set.error(ParseError::ExpectedWithDidYouMean(
             "valid variable name",
-            suggestion(),
+            suggestion(working_set),
             span,
         ));
         garbage(working_set, span)
-    } else if let Some(id) = working_set.find_variable(bytes) {
+    } else if let Some(id) = working_set
+        .find_variable(bytes)
+        .or_else(|| working_set.importer_variable(name.as_bytes(), span))
+    {
         Expression::new(
             working_set,
             Expr::Var(id),
@@ -1143,7 +1146,7 @@ pub fn parse_variable_expr(
         working_set.error(ParseError::EnvVarNotVar(name, span));
         garbage(working_set, span)
     } else {
-        working_set.error(ParseError::VariableNotFound(suggestion(), span));
+        working_set.error(ParseError::VariableNotFound(suggestion(working_set), span));
         garbage(working_set, span)
     }
 }

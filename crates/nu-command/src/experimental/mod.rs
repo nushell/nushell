@@ -15,6 +15,8 @@ mod job_flush;
 mod job_recv;
 #[cfg(not(target_family = "wasm"))]
 mod job_send;
+#[cfg(not(target_family = "wasm"))]
+mod job_wait;
 
 pub use is_admin::IsAdmin;
 pub use job::Job;
@@ -30,6 +32,8 @@ pub use job_flush::JobFlush;
 pub use job_recv::JobRecv;
 #[cfg(not(target_family = "wasm"))]
 pub use job_send::JobSend;
+#[cfg(not(target_family = "wasm"))]
+pub use job_wait::JobWait;
 
 #[cfg(all(unix, feature = "os"))]
 pub use job_unfreeze::JobUnfreeze;

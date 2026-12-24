@@ -945,3 +945,20 @@ fn http_get_allow_errors_post_echo_type_mismatch() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn http_get_omits_null_auth_flags() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .match_header("authorization", mockito::Matcher::Missing)
+        .with_body("foo")
+        .create();
+
+    let code = format!(
+        "def fetch [url: string --user: string --password: string] {{ http get $url --user=$user --password=$password }}; fetch {url}",
+        url = server.url()
+    );
+
+    test().run(code).expect_value_eq("foo")
+}
