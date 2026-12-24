@@ -950,29 +950,9 @@ fn parse_with_block_cache(
     scoped: bool,
     use_block_cache: bool,
 ) -> Arc<Block> {
-    #[cfg(target_env = "musl")]
-    {
-        // musl's pthread_getattr_np reports only the mapped part of the main
-        // thread's stack (rust-lang/stacker#155), so run the outermost parse on
-        // a stacker-allocated 8 MiB stack where remaining_stack() is accurate.
-        std::thread_local! {
-            static IN_GROWN_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        }
-        if !IN_GROWN_STACK.get() {
-            struct ResetGuard;
-            impl Drop for ResetGuard {
-                fn drop(&mut self) {
-                    IN_GROWN_STACK.set(false);
-                }
-            }
-            IN_GROWN_STACK.set(true);
-            let _reset = ResetGuard;
-            return stacker::grow(8 * 1024 * 1024, || {
-                parse_with_block_cache_inner(working_set, fname, contents, scoped, use_block_cache)
-            });
-        }
-    }
-    parse_with_block_cache_inner(working_set, fname, contents, scoped, use_block_cache)
+    crate::parse_helpers::with_parse_stack(|| {
+        parse_with_block_cache_inner(working_set, fname, contents, scoped, use_block_cache)
+    })
 }
 
 fn parse_with_block_cache_inner(

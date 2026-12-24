@@ -499,6 +499,16 @@ pub fn parse_module_block(
     span: Span,
     module_name: &[u8],
 ) -> (Block, Module, Vec<Span>) {
+    crate::parse_helpers::with_parse_stack(|| {
+        parse_module_block_inner(working_set, span, module_name)
+    })
+}
+
+fn parse_module_block_inner(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    module_name: &[u8],
+) -> (Block, Module, Vec<Span>) {
     let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
         let mut block = Block::new();
         block.span = Some(span);

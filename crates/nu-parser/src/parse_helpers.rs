@@ -195,6 +195,32 @@ impl Drop for ParseDepthGuard {
     }
 }
 
+/// Runs `f` on a stacker-allocated 8 MiB stack on musl, once per thread.
+///
+/// musl's `pthread_getattr_np` reports only the mapped part of the main thread's
+/// stack (rust-lang/stacker#155), so `stacker::remaining_stack` is right there
+/// only inside a stack that stacker allocated. Other targets call `f` directly.
+pub(crate) fn with_parse_stack<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_env = "musl")]
+    {
+        std::thread_local! {
+            static IN_GROWN_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !IN_GROWN_STACK.get() {
+            struct ResetGuard;
+            impl Drop for ResetGuard {
+                fn drop(&mut self) {
+                    IN_GROWN_STACK.set(false);
+                }
+            }
+            IN_GROWN_STACK.set(true);
+            let _reset = ResetGuard;
+            return stacker::grow(8 * 1024 * 1024, f);
+        }
+    }
+    f()
+}
+
 /// Record entry into a nested parser construct.
 ///
 /// Returns `None` and records [`ParseError::NestingTooDeep`] when the thread
