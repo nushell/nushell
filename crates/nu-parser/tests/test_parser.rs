@@ -6812,3 +6812,204 @@ fn nested_unclosed_parens_do_not_backtrack_exponentially() {
         Expr::StringInterpolation(_)
     ));
 }
+
+fn export_test_engine() -> EngineState {
+    use nu_protocol::{Category, PipelineData, ShellError, engine::Call};
+
+    #[derive(Clone)]
+    struct SimpleKeyword(&'static str);
+
+    impl Command for SimpleKeyword {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn description(&self) -> &str {
+            "Mock keyword command."
+        }
+
+        fn signature(&self) -> Signature {
+            match self.0 {
+                "module" => Signature::build("module")
+                    .input_output_types(vec![(Type::Nothing, Type::Nothing)])
+                    .required("module", SyntaxShape::String, "Module name or path.")
+                    .optional("block", SyntaxShape::Block, "Module body.")
+                    .category(Category::Core),
+                name => Signature::build(name)
+                    .input_output_types(vec![(Type::Nothing, Type::Nothing)])
+                    .category(Category::Core),
+            }
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+    }
+
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(mock::Const));
+    working_set.add_decl(Box::new(mock::Def));
+    working_set.add_decl(Box::new(mock::Alias));
+    working_set.add_decl(Box::new(LsTest));
+    for kw in [
+        "module",
+        "export",
+        "export def",
+        "export alias",
+        "export module",
+        "export const",
+    ] {
+        working_set.add_decl(Box::new(SimpleKeyword(kw)));
+    }
+    engine_state
+        .merge_delta(working_set.render())
+        .expect("merging mock export commands");
+    engine_state
+}
+
+#[test]
+fn export_errors_do_not_emit_spurious_internal_errors() {
+    let engine_state = export_test_engine();
+
+    type ErrorCheck = fn(&ParseError) -> bool;
+    let single_error_cases: &[(&[u8], ErrorCheck)] = &[
+        (b"module foo { export module missing }", |e| {
+            matches!(e, ParseError::ModuleNotFound(..))
+        }),
+        (b"module foo { export module foo {} }", |e| {
+            matches!(e, ParseError::NamedAsModule(..))
+        }),
+        (b"module foo { export module bar 123 }", |e| {
+            matches!(e, ParseError::Expected("block", _))
+        }),
+        (b"module foo { export alias 123 = ls }", |e| {
+            matches!(e, ParseError::AliasNotValid(_))
+        }),
+        (b"module foo { export const x = (ls) }", |e| {
+            !matches!(e, ParseError::InternalError(..))
+        }),
+        (b"module foo { export const [$a, $b] = (ls) }", |e| {
+            !matches!(e, ParseError::InternalError(..))
+        }),
+        (b"export", |e| {
+            matches!(e, ParseError::UnexpectedKeyword(..))
+        }),
+        (b"export alias 123 = ls", |e| {
+            matches!(e, ParseError::AliasNotValid(_))
+        }),
+    ];
+
+    for (code, check) in single_error_cases {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        parse(&mut working_set, None, code, false);
+        assert_eq!(
+            working_set.parse_errors.len(),
+            1,
+            "expected 1 error for {:?}, got: {:?}",
+            String::from_utf8_lossy(code),
+            working_set.parse_errors
+        );
+        assert!(
+            check(&working_set.parse_errors[0]),
+            "unexpected error for {:?}: {:?}",
+            String::from_utf8_lossy(code),
+            working_set.parse_errors[0]
+        );
+    }
+
+    // Destructuring a mismatched constant must not add per-binding `InternalError`s.
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(
+        &mut working_set,
+        None,
+        b"module foo { export const [$a, $b] = 1 }",
+        false,
+    );
+    assert!(!working_set.parse_errors.is_empty());
+    assert!(
+        !working_set
+            .parse_errors
+            .iter()
+            .any(|e| matches!(e, ParseError::InternalError(..))),
+        "unexpected InternalError: {:?}",
+        working_set.parse_errors
+    );
+
+    // `--help` inside a module and `skip_module_load` during syntax highlighting should not error.
+    for code in [
+        b"module foo { export module --help }".as_slice(),
+        b"module foo { export alias --help }".as_slice(),
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        parse(&mut working_set, None, code, false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "expected no errors for {:?}, got: {:?}",
+            String::from_utf8_lossy(code),
+            working_set.parse_errors
+        );
+    }
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.skip_module_load = true;
+    parse(
+        &mut working_set,
+        None,
+        b"module foo { export module missing }",
+        false,
+    );
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "expected no errors when skip_module_load is true, got: {:?}",
+        working_set.parse_errors
+    );
+
+    // Failed `export alias` must not export an existing command of the same name.
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(
+        &mut working_set,
+        None,
+        b"module foo { def x [] {}; export alias x = 1 + 2 }",
+        false,
+    );
+    assert_eq!(
+        working_set.parse_errors.len(),
+        1,
+        "unexpected errors: {:?}",
+        working_set.parse_errors
+    );
+    let mod_id = working_set.find_module(b"foo").expect("module foo exists");
+    assert!(
+        !working_set
+            .get_module(mod_id)
+            .decls
+            .contains_key(b"x".as_slice()),
+        "failed export alias should not export private def `x`"
+    );
+
+    // Valid module exports still register submodules, aliases, and constants.
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(
+        &mut working_set,
+        None,
+        b"module foo { export module bar { export def baz [] { 1 } }; export alias hi = ls; export const X = 42 }",
+        false,
+    );
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected errors: {:?}",
+        working_set.parse_errors
+    );
+    let mod_id = working_set.find_module(b"foo").expect("module foo exists");
+    let module = working_set.get_module(mod_id);
+    assert!(module.submodules.contains_key(b"bar".as_slice()));
+    assert!(module.decls.contains_key(b"hi".as_slice()));
+    assert!(module.constants.contains_key(b"X".as_slice()));
+}
