@@ -22,6 +22,21 @@ pub(crate) fn compile_expression(
     in_reg: Option<RegId>,
     out_reg: RegId,
 ) -> Result<(), CompileError> {
+    // Deeply nested expressions that parse within the stack guard can still
+    // overflow IR compilation on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        compile_expression_inner(working_set, builder, expr, redirect_modes, in_reg, out_reg)
+    })
+}
+
+fn compile_expression_inner(
+    working_set: &StateWorkingSet,
+    builder: &mut BlockBuilder,
+    expr: &Expression,
+    redirect_modes: RedirectModes,
+    in_reg: Option<RegId>,
+    out_reg: RegId,
+) -> Result<(), CompileError> {
     let drop_input = |builder: &mut BlockBuilder| {
         if let Some(in_reg) = in_reg
             && in_reg != out_reg
@@ -234,10 +249,14 @@ pub(crate) fn compile_expression(
         }
         Expr::BinaryOp(lhs, op, rhs) => {
             if let Expr::Operator(operator) = op.expr {
-                // Don't drop input if the expression uses $in
-                if !expr.has_in_variable(working_set) {
+                // Don't drop input if the expression uses $in; when it doesn't,
+                // pass `None` down so child binary ops skip re-checking the subtree.
+                let in_reg = if in_reg.is_some() && expr.has_in_variable(working_set) {
+                    in_reg
+                } else {
                     drop_input(builder)?;
-                }
+                    None
+                };
                 compile_binary_op(
                     working_set,
                     builder,

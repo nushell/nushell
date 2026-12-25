@@ -24,6 +24,7 @@
 mod chrono_compat;
 mod format;
 mod humanize;
+mod jiff_compat;
 mod parse;
 mod strptime;
 mod zone;

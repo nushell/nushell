@@ -28,6 +28,75 @@ pub(crate) fn ctrlc_protection(engine_state: &mut EngineState, is_repl: bool) {
     .expect("Error setting Ctrl-C handler");
 }
 
+#[cfg(unix)]
+pub(crate) use termination::run_finally_before_ending;
+
+#[cfg(unix)]
+mod termination {
+    use super::handle_interrupt;
+    use nix::sys::signal::{SigHandler, Signal, signal};
+    use nu_protocol::{engine::EngineState, request_termination, set_script_thread};
+    use signal_hook::{iterator::Signals, low_level::emulate_default_handler};
+    use std::sync::Arc;
+
+    /// Let SIGTERM and SIGHUP end a script only after its `finally` blocks have run.
+    ///
+    /// This replaces other handlers for these signals, so call it after
+    /// [`terminal::acquire`](crate::terminal::acquire).
+    pub(crate) fn run_finally_before_ending(engine_state: &EngineState) {
+        let watched: Vec<i32> = [Signal::SIGTERM, Signal::SIGHUP]
+            .into_iter()
+            .filter(|signal| !is_ignored(*signal))
+            .map(|signal| signal as i32)
+            .collect();
+        let mut watched = match Signals::new(watched) {
+            Ok(watched) => watched,
+            Err(err) => {
+                log::warn!("can't watch for signals: {err}");
+                return;
+            }
+        };
+
+        set_script_thread();
+        let interrupt = engine_state.signals().clone();
+        let handlers = engine_state.signal_handlers.clone().unwrap_or_default();
+        let jobs = Arc::clone(&engine_state.jobs);
+
+        let watcher = std::thread::Builder::new().name("signals".into());
+        let _ = watcher.spawn(move || {
+            for signal in watched.forever() {
+                if request_termination(signal) {
+                    if let Some(flag) = interrupt.interrupt_flag() {
+                        handle_interrupt(&flag, &handlers, &jobs, false);
+                    }
+                } else {
+                    end_process(signal);
+                }
+            }
+        });
+    }
+
+    /// Whether the parent process told Nu to ignore `signal`, as `nohup` does.
+    fn is_ignored(signal_: Signal) -> bool {
+        // SAFETY: neither of the two handlers runs any code.
+        let previous = unsafe { signal(signal_, SigHandler::SigIgn) };
+        let ignored = matches!(previous, Ok(SigHandler::SigIgn));
+        if !ignored {
+            let _ = unsafe { signal(signal_, SigHandler::SigDfl) };
+        }
+        ignored
+    }
+
+    fn end_process(signal: i32) {
+        crate::terminal::restore_terminal();
+        // The first process of a container isn't ended by its own signals.
+        if std::process::id() == 1 {
+            std::process::exit(128 + signal);
+        }
+        let _ = emulate_default_handler(signal);
+    }
+}
+
 fn handle_interrupt(
     interrupt: &AtomicBool,
     signal_handlers: &Handlers,

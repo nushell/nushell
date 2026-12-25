@@ -1602,6 +1602,17 @@ impl ShellError {
         matches!(self, Self::Exit { .. })
     }
 
+    /// Whether a `try` that hands its output on as a stream swallows this error when it comes up
+    /// later, while the stream is read.
+    ///
+    /// `exit`, `break` and `continue` always go through a `try`. Ctrl-C has to stop the commands
+    /// that read the stream too, so it isn't swallowed either.
+    pub(crate) fn ends_try_stream(&self) -> bool {
+        !(self.is_exit()
+            || self.is_interrupt()
+            || matches!(self, Self::Break { .. } | Self::Continue { .. }))
+    }
+
     pub fn exit_code(&self) -> Option<i32> {
         // `Return` is deprecated but still a valid variant to match on here.
         #[allow(deprecated)]
@@ -1647,7 +1658,15 @@ impl ShellError {
     }
 
     /// Convert self error to a [`ShellError::ChainedError`] variant.
+    ///
+    /// `exit` and interrupts are returned as they are, like
+    /// [`EvalBlockWithInputError::wrap`](eval_block_with_input::EvalBlockWithInputError::wrap)
+    /// does. The code that handles them (`catch`, `finally`, the REPL, `nu -c`) matches the bare
+    /// variant.
     pub fn into_chained(self, span: Span) -> Self {
+        if self.is_exit() || self.is_interrupt() {
+            return self;
+        }
         Self::ChainedError(match self {
             Self::ChainedError(inner) => ChainedError::new_chained(inner, span),
             other => {
@@ -1869,5 +1888,15 @@ mod test {
                 "This implementation is defined in the test module to ensure no other implementation exists."
             )
         }
+    }
+
+    #[test]
+    fn into_chained_preserves_interrupt() {
+        let span = Span::test_data();
+        let interrupt = ShellError::Interrupted { span };
+        assert!(matches!(
+            interrupt.into_chained(span),
+            ShellError::Interrupted { .. }
+        ));
     }
 }

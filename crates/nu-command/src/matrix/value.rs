@@ -660,6 +660,12 @@ fn compare_matrix(
             compare_all_to_scalar(&left.array, *val, comparison, op, op_span, lhs_span)?,
             op_span,
         )),
+        // As for built-in types: never equal to null, and ordering against null gives null.
+        Value::Nothing { .. } => Ok(match comparison {
+            Comparison::Equal => Value::bool(false, op_span),
+            Comparison::NotEqual => Value::bool(true, op_span),
+            _ => Value::nothing(op_span),
+        }),
         _ => Err(ShellError::OperatorIncompatibleTypes {
             op,
             lhs: Type::Custom("matrix".into()),

@@ -12,6 +12,7 @@ mod cal;
 mod cd;
 mod chunk_by;
 mod chunks;
+mod collect;
 mod columns;
 mod compact;
 mod complete;
@@ -35,6 +36,9 @@ mod each;
 mod echo;
 mod empty;
 mod error_make;
+// Windows has no such file names.
+#[cfg(unix)]
+mod escapes_in_paths;
 mod every;
 mod exec;
 mod export;

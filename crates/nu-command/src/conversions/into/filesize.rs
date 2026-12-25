@@ -3,6 +3,7 @@ use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
 
 use nu_utils::get_system_locale;
+use num_format::{Grouping, Locale};
 
 #[derive(Clone)]
 pub struct IntoFilesize;
@@ -154,33 +155,105 @@ fn action(input: &Value, _args: &CellPathOnlyArgs, span: Span) -> Value {
 }
 
 fn i64_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
-    // Get the Locale so we know what the thousands separator is
     let locale = get_system_locale();
+    let clean_string = a_string.trim();
 
-    // Now that we know the locale, get the thousands separator and remove it
-    // so strings like 1,123,456 can be parsed as 1123456
-    let no_comma_string = a_string.replace(locale.separator(), "");
-    let clean_string = no_comma_string.trim();
-
-    // Handle negative file size
-    if let Some(stripped_negative_string) = clean_string.strip_prefix('-') {
-        match stripped_negative_string.parse::<bytesize::ByteSize>() {
-            Ok(n) => i64_from_byte_size(n, true, span),
-            Err(_) => Err(string_convert_error(span)),
-        }
-    } else if let Some(stripped_positive_string) = clean_string.strip_prefix('+') {
-        match stripped_positive_string.parse::<bytesize::ByteSize>() {
-            Ok(n) if stripped_positive_string.starts_with(|c: char| c.is_ascii_digit()) => {
-                i64_from_byte_size(n, false, span)
+    let (is_negative, unsigned_string) =
+        if let Some(stripped_negative_string) = clean_string.strip_prefix('-') {
+            (true, stripped_negative_string)
+        } else if let Some(stripped_positive_string) = clean_string.strip_prefix('+') {
+            if !stripped_positive_string.starts_with(|c: char| c.is_ascii_digit()) {
+                return Err(string_convert_error(span));
             }
-            _ => Err(string_convert_error(span)),
-        }
-    } else {
-        match clean_string.parse::<bytesize::ByteSize>() {
-            Ok(n) => i64_from_byte_size(n, false, span),
-            Err(_) => Err(string_convert_error(span)),
-        }
+            (false, stripped_positive_string)
+        } else {
+            (false, clean_string)
+        };
+
+    let Some(byte_size) = parse_byte_size(unsigned_string, &locale) else {
+        return Err(string_convert_error(span));
+    };
+
+    i64_from_byte_size(byte_size, is_negative, span)
+}
+
+fn parse_byte_size(input: &str, locale: &Locale) -> Option<bytesize::ByteSize> {
+    // Parse the locale's formatted representation, such as `1,234.5kB` in
+    // en_US or `1.234,5kB` in de_DE. A grouping separator only counts as one
+    // when it forms a valid group, so ambiguous strings like `425,1528kB` are
+    // rejected instead of being silently rescaled.
+    match remove_grouping_separators(input, locale) {
+        Some(ungrouped) => ungrouped.replace(locale.decimal(), ".").parse().ok(),
+        // A separator that doesn't form a group, like `.` in `3.50kB` under de_DE,
+        // is nushell's own decimal point.
+        None => input.parse().ok(),
     }
+}
+
+fn remove_grouping_separators(input: &str, locale: &Locale) -> Option<String> {
+    let separator = locale.separator();
+    if separator.is_empty() || !input.contains(separator) {
+        return Some(input.to_owned());
+    }
+
+    let grouping = locale.grouping();
+    let bytes = input.as_bytes();
+    let mut valid_separators = Vec::new();
+
+    for (index, _) in input.match_indices(separator) {
+        // A separator with no digit after it sits before the unit; leave it
+        // in the string instead of treating it as a group separator.
+        let after = &bytes[index + separator.len()..];
+        if after.first().is_none_or(|byte| !byte.is_ascii_digit()) {
+            continue;
+        }
+
+        let digits_before = bytes[..index]
+            .iter()
+            .rev()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let digits_after = after
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+
+        // A grouped number never starts with a lone `0`, so `0.500kB` keeps
+        // its decimal point.
+        if digits_before == 1 && bytes[index - 1] == b'0' {
+            return None;
+        }
+
+        match grouping {
+            Grouping::Posix => return Some(input.replace(separator, "")),
+            Grouping::Standard => {
+                if digits_before == 0 || digits_before > 3 || digits_after != 3 {
+                    return None;
+                }
+            }
+            Grouping::Indian => {
+                // The last group holds three digits; every preceding group
+                // holds two, except the leading group which may hold one or two.
+                let is_last = !after[digits_after..].starts_with(separator.as_bytes());
+                let valid =
+                    digits_after == if is_last { 3 } else { 2 } && (1..=2).contains(&digits_before);
+                if !valid {
+                    return None;
+                }
+            }
+        }
+        valid_separators.push(index);
+    }
+
+    // Remove only the separators that passed the grouping check.
+    let mut result = String::with_capacity(input.len());
+    let mut last = 0;
+    for index in valid_separators {
+        result.push_str(&input[last..index]);
+        last = index + separator.len();
+    }
+    result.push_str(&input[last..]);
+    Some(result)
 }
 
 fn i64_from_byte_size(
