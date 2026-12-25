@@ -39,6 +39,9 @@ pub struct GlobWalkOptions {
     /// it nor lets the rest of the pattern match it. Mirrors
     /// [`MatchOptions::recursive_match_hidden_dir`](crate::MatchOptions) set to `false`.
     pub skip_hidden_in_recursion: bool,
+    /// When `true`, skip directories and entries that cannot be read due to
+    /// permission errors (`io::ErrorKind::PermissionDenied`) during traversal.
+    pub ignore_permission_errors: bool,
 }
 
 impl GlobWalkOptions {
@@ -50,6 +53,7 @@ impl GlobWalkOptions {
             ignore_case: !options.case_sensitive,
             require_literal_leading_dot: options.require_literal_leading_dot,
             skip_hidden_in_recursion: !options.recursive_match_hidden_dir,
+            ignore_permission_errors: options.ignore_permission_errors,
             ..GlobWalkOptions::default()
         }
     }
@@ -154,6 +158,7 @@ pub fn glob_with(
         globber::TraversalOptions {
             max_depth: options.max_depth,
             follow_symlinks: options.follow_symlinks,
+            ignore_permission_errors: options.ignore_permission_errors,
         },
         exclude_programs,
         globber::InterruptFlag(options.interrupt.clone()),
@@ -2689,5 +2694,50 @@ mod tests {
         assert!(!is_glob_component("src"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_with_ignore_permission_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("dc_glob_ignore_perm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let readable = root.join("sub-1");
+        let locked = root.join("sub-2");
+        fs::create_dir_all(&readable).unwrap();
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(readable.join("file"), b"").unwrap();
+
+        let orig_perms = fs::metadata(&locked).unwrap().permissions();
+        let mut no_read = orig_perms.clone();
+        no_read.set_mode(0o000);
+        fs::set_permissions(&locked, no_read).unwrap();
+
+        let can_read_locked = fs::read_dir(&locked).is_ok();
+
+        let default_res: Vec<_> = glob_with(&root, "**/*", &GlobWalkOptions::default())
+            .unwrap()
+            .collect();
+        let ignored_res: Vec<_> = glob_with(
+            &root,
+            "**/*",
+            &GlobWalkOptions {
+                ignore_permission_errors: true,
+                ..GlobWalkOptions::default()
+            },
+        )
+        .unwrap()
+        .collect();
+
+        fs::set_permissions(&locked, orig_perms).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        if !can_read_locked {
+            assert!(default_res.iter().any(|r| r.is_err()));
+        }
+        assert!(ignored_res.iter().all(|r| r.is_ok()));
+        let paths: Vec<PathBuf> = ignored_res.into_iter().map(Result::unwrap).collect();
+        assert!(paths.contains(&PathBuf::from("sub-1").join("file")));
     }
 }

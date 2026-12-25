@@ -49,6 +49,7 @@
 //!     require_literal_separator: false,
 //!     require_literal_leading_dot: false,
 //!     recursive_match_hidden_dir: true,
+//!     ignore_permission_errors: false,
 //! };
 //! for entry in glob_with("local/*a*", options, Uninterruptible).unwrap() {
 //!     if let Ok(path) = entry {
@@ -1158,10 +1159,14 @@ fn fill_todo(
                     }
                 }
                 Err(e) => {
-                    todo.push(Err(GlobError {
-                        path: path.to_path_buf(),
-                        error: e,
-                    }));
+                    if !(options.ignore_permission_errors
+                        && e.kind() == io::ErrorKind::PermissionDenied)
+                    {
+                        todo.push(Err(GlobError {
+                            path: path.to_path_buf(),
+                            error: e,
+                        }));
+                    }
                 }
             }
         }
@@ -1255,6 +1260,10 @@ pub struct MatchOptions {
     /// if given pattern contains `**`, this flag check if `**` matches hidden directory.
     /// For example: if true, `**` will match `.abcdef/ghi`.
     pub recursive_match_hidden_dir: bool,
+
+    /// Whether or not to skip directories that cannot be read due to permission errors
+    /// (`io::ErrorKind::PermissionDenied`) during traversal.
+    pub ignore_permission_errors: bool,
 }
 
 // Overwrite default behavior, because we want to make `recursive_match_hidden_dir` to true.
@@ -1265,6 +1274,7 @@ impl Default for MatchOptions {
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         }
     }
 }
@@ -1551,6 +1561,7 @@ mod test {
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
 
         assert!(pat.matches_with("aBcDeFg", options));
@@ -1569,12 +1580,14 @@ mod test {
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: false,
+            ignore_permission_errors: false,
         };
         let options_case_sensitive = MatchOptions {
             case_sensitive: true,
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: false,
+            ignore_permission_errors: false,
         };
 
         assert!(pat_within.matches_with("a", options_case_insensitive));
@@ -1593,12 +1606,14 @@ mod test {
             require_literal_separator: true,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
         let options_not_require_literal = MatchOptions {
             case_sensitive: true,
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
 
         assert!(
@@ -1651,12 +1666,14 @@ mod test {
             require_literal_separator: false,
             require_literal_leading_dot: true,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
         let options_not_require_literal_leading_dot = MatchOptions {
             case_sensitive: true,
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
 
         let f = |options| {
@@ -1731,5 +1748,61 @@ mod test {
     fn test_path_join() {
         let pattern = Path::new("one").join(Path::new("**/*.rs"));
         assert!(Pattern::new(pattern.to_str().unwrap()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ignore_permission_errors() {
+        use crate::glob_with;
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::PathBuf;
+
+        let root = std::env::temp_dir().join(format!("nu_glob_ignore_perm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let readable = root.join("sub-1");
+        let locked = root.join("sub-2");
+        fs::create_dir_all(&readable).unwrap();
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(readable.join("file"), b"").unwrap();
+
+        let orig_perms = fs::metadata(&locked).unwrap().permissions();
+        let mut no_read = orig_perms.clone();
+        no_read.set_mode(0o000);
+        fs::set_permissions(&locked, no_read).unwrap();
+
+        // If running as root, the kernel allows reading regardless of chmod.
+        let can_read_locked = fs::read_dir(&locked).is_ok();
+
+        let pattern = format!("{}/**/*", root.display());
+        let default_res: Vec<_> = glob_with(&pattern, MatchOptions::default(), Uninterruptible)
+            .unwrap()
+            .collect();
+        let ignored_res: Vec<_> = glob_with(
+            &pattern,
+            MatchOptions {
+                ignore_permission_errors: true,
+                ..MatchOptions::default()
+            },
+            Uninterruptible,
+        )
+        .unwrap()
+        .collect();
+
+        fs::set_permissions(&locked, orig_perms).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        if !can_read_locked {
+            assert!(
+                default_res.iter().any(|r| r.is_err()),
+                "default options should report permission denied"
+            );
+        }
+        assert!(
+            ignored_res.iter().all(|r| r.is_ok()),
+            "ignore_permission_errors should skip unreadable directories"
+        );
+        let paths: Vec<PathBuf> = ignored_res.into_iter().map(Result::unwrap).collect();
+        assert!(paths.contains(&readable.join("file")));
     }
 }

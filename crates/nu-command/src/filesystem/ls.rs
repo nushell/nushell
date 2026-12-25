@@ -193,6 +193,7 @@ struct Args {
     use_mime_type: bool,
     use_threads: bool,
     call_span: Span,
+    ignore_permission_errors: bool,
 }
 
 impl Command for Ls {
@@ -239,6 +240,11 @@ impl Command for Ls {
             .switch("mime-type", "Show mime-type in type column instead of 'file' (based on filenames only; files' contents are not examined).", Some('m'))
             .switch("threads", "Use multiple threads to list contents. Output will be non-deterministic.", Some('t'))
             .category(Category::FileSystem)
+            .switch(
+                "ignore-permission-errors",
+                "Ignore permission denied errors when traversing directories with glob patterns.",
+                None,
+            )
     }
 
     fn run(
@@ -256,6 +262,8 @@ impl Command for Ls {
         let directory = call.has_flag(engine_state, stack, "directory")?;
         let use_mime_type = call.has_flag(engine_state, stack, "mime-type")?;
         let use_threads = call.has_flag(engine_state, stack, "threads")?;
+        let ignore_permission_errors =
+            call.has_flag(engine_state, stack, "ignore-permission-errors")?;
         let call_span = call.head;
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
 
@@ -268,6 +276,7 @@ impl Command for Ls {
             directory,
             use_mime_type,
             use_threads,
+            ignore_permission_errors,
             call_span,
         };
 
@@ -607,9 +616,10 @@ fn no_matches_error(pattern: &NuGlob, span: Span) -> ShellError {
     )
 }
 
-fn glob_match_options(all: bool) -> Option<MatchOptions> {
-    (!all).then(|| MatchOptions {
-        recursive_match_hidden_dir: false,
+fn glob_match_options(all: bool, ignore_permission_errors: bool) -> Option<MatchOptions> {
+    (!all || ignore_permission_errors).then(|| MatchOptions {
+        recursive_match_hidden_dir: all,
+        ignore_permission_errors,
         ..Default::default()
     })
 }
@@ -639,7 +649,7 @@ fn validate_pattern(
             return Ok(());
         }
     }
-    let options = glob_match_options(args.all);
+    let options = glob_match_options(args.all, args.ignore_permission_errors);
     let (_, mut paths) = glob_from(&pattern, cwd, pattern.span, options, signals.clone())?;
     let first = paths.next();
     signals.check(&pattern.span)?;
@@ -811,7 +821,7 @@ fn ls_for_one_pattern(
             absolute_path,
         } => {
             let path = pattern.into_spanned(p_tag);
-            let glob_options = glob_match_options(all);
+            let glob_options = glob_match_options(all, args.ignore_permission_errors);
 
             let (prefix, glob_paths) =
                 glob_from(&path, &cwd, call_span, glob_options, signals.clone())?;
@@ -1544,6 +1554,7 @@ mod tests {
                 directory: false,
                 use_mime_type: false,
                 use_threads: false,
+                ignore_permission_errors: false,
                 call_span: Span::test_data(),
             },
             cwd: cwd.clone(),

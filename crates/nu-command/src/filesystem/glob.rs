@@ -470,6 +470,7 @@ fn run_dc_glob(
         // `glob` lists hidden names, as it does with the legacy backend.
         require_literal_leading_dot: false,
         skip_hidden_in_recursion: false,
+        ignore_permission_errors: true,
     };
     // Drop `.` components, so a cwd like `dir/.` gives `dir/name` matches rather than
     // `dir/./name`, as with wax.
