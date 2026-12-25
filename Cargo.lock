@@ -4990,6 +4990,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "same-file",
  "scopeguard",
  "semver",
  "serde",
