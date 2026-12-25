@@ -1,4 +1,4 @@
-use std::{cmp::max, sync::Arc};
+use std::{cmp::max, collections::HashMap, sync::Arc};
 
 use nu_color_config::{Alignment, StyleComputer, TextStyle};
 use nu_engine::column::get_columns;
@@ -341,6 +341,14 @@ fn list_layout<'v>(
         }
     }
 
+    let row_lookups = if headers.is_empty() {
+        Vec::new()
+    } else {
+        vals.iter()
+            .map(|item| RowLookup::new(item, &headers))
+            .collect()
+    };
+
     let mut nested = vec![];
     for col in 0..count_data_columns {
         let column = col + first_column;
@@ -359,7 +367,9 @@ fn list_layout<'v>(
             cfg.check_row(item)?;
 
             let cell = match header {
-                Some(header) => build_cell_with_header(item, header, cfg, cell_width),
+                Some(header) => {
+                    build_cell_with_lookup(&row_lookups[row], col, header, cfg, cell_width)
+                }
                 None => build_cell(item, cfg, CellKind::ListItem, cell_width),
             };
             insert_cell(table, &mut nested, (row + first_row, column), cell, None);
@@ -458,21 +468,54 @@ fn insert_cell<'v>(
     }
 }
 
-fn build_cell_with_header<'v>(
-    item: &'v Value,
+const HASH_THRESHOLD: usize = 32;
+
+enum RowLookup<'v> {
+    InOrder(&'v Record),
+    Map(HashMap<&'v str, &'v Value>),
+    Linear(&'v Record),
+    Scalar(&'v Value),
+}
+
+impl<'v> RowLookup<'v> {
+    fn new(item: &'v Value, headers: &[String]) -> Self {
+        match item {
+            Value::Record { val, .. } => {
+                if val.columns().eq(headers) {
+                    Self::InOrder(val)
+                } else if val.len() > HASH_THRESHOLD {
+                    // Overwrite earlier entries so repeated keys keep their last value,
+                    // matching `Record::get`.
+                    let by_name = val.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                    Self::Map(by_name)
+                } else {
+                    Self::Linear(val)
+                }
+            }
+            _ => Self::Scalar(item),
+        }
+    }
+}
+
+fn build_cell_with_lookup<'v>(
+    lookup: &RowLookup<'v>,
+    col: usize,
     header: &str,
     cfg: &Cfg<'_>,
     width: usize,
 ) -> Cell<'v> {
-    match item {
-        Value::Record { val, .. } => match val.get(header) {
-            Some(val) => build_cell(val, cfg, CellKind::ListItem, width),
-            None => Cell::Text(error_sign(
-                cfg.opts.config.table.missing_value_symbol.clone(),
-                &cfg.opts.style_computer,
-            )),
-        },
-        _ => build_cell(item, cfg, CellKind::ListItem, width),
+    let value = match lookup {
+        RowLookup::InOrder(val) => val.get_index(col).map(|(_, v)| v),
+        RowLookup::Map(by_name) => by_name.get(header).copied(),
+        RowLookup::Linear(val) => val.get(header),
+        RowLookup::Scalar(item) => return build_cell(item, cfg, CellKind::ListItem, width),
+    };
+    match value {
+        Some(val) => build_cell(val, cfg, CellKind::ListItem, width),
+        None => Cell::Text(error_sign(
+            cfg.opts.config.table.missing_value_symbol.clone(),
+            &cfg.opts.style_computer,
+        )),
     }
 }
 
@@ -584,4 +627,70 @@ fn cfg_expand_next_level(mut cfg: Cfg<'_>, span: Span) -> Cfg<'_> {
     }
 
     cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use nu_color_config::StyleComputer;
+    use nu_protocol::engine::{EngineState, Stack};
+    use nu_protocol::{Config, Record, Signals, Span, TableIndexMode, TableMode, Value};
+
+    use super::*;
+
+    fn test_opts<'a>(
+        engine_state: &'a EngineState,
+        stack: &'a Stack,
+        config: &'a Config,
+        signals: &'a Signals,
+        width: usize,
+    ) -> TableOpts<'a> {
+        let style_computer = StyleComputer::new(engine_state, stack, HashMap::new());
+        TableOpts::new(
+            config,
+            style_computer,
+            signals,
+            Span::test_data(),
+            width,
+            TableMode::Basic,
+            0,
+            false,
+            false,
+            vec![],
+        )
+    }
+
+    #[test]
+    fn wide_reordered_row_keeps_last_duplicate_key_and_missing_cells() {
+        let engine_state = EngineState::new();
+        let stack = Stack::new();
+        let mut config = Config::default();
+        config.table.index_mode = TableIndexMode::Never;
+        config.table.missing_value_symbol = "MISSING".into();
+        let signals = Signals::empty();
+        let opts = test_opts(&engine_state, &stack, &config, &signals, 1000);
+        let cfg = Cfg::new(opts, ExpandedTable::new(None, false, String::new()), false);
+
+        let cols: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+        let mut first = Record::new();
+        for (i, c) in cols.iter().enumerate() {
+            first.push(c.clone(), Value::test_int(i as i64));
+        }
+
+        let mut second = Record::new();
+        second.push("c1", Value::test_int(100));
+        for c in cols.iter().skip(2).rev() {
+            second.push(c.clone(), Value::test_int(7));
+        }
+        second.push("c1", Value::test_int(999));
+
+        let vals = vec![Value::test_record(first), Value::test_record(second)];
+        let mut layout = list_layout(&vals, &cfg, 1000).unwrap().unwrap();
+        let records = layout.out.table.get_records_mut();
+        assert_eq!(records[2][0].as_ref(), "MISSING");
+        assert_eq!(records[2][1].as_ref(), "999");
+        assert_eq!(records[2][2].as_ref(), "7");
+        assert_eq!(records[2][39].as_ref(), "7");
+    }
 }
