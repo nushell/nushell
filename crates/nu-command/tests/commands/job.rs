@@ -15,10 +15,10 @@ mod unfreeze {
     };
     use nu_system::ForegroundChild;
     use nu_test_support::tester::NuTester;
+    use nu_utils::time::Instant;
     use std::{
         process::{Command, Stdio},
         sync::{Arc, Mutex},
-        time::Instant,
     };
 
     // Use the real waiter, including in tests: the command must never reap.

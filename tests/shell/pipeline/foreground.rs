@@ -73,14 +73,22 @@ fn with_nu_exit<T>(
     let (value, status) = if let Some(timeout) = exit_timeout {
         // The final output can precede process exit. Closing the master here
         // would hang up Nu even after a successful interaction.
+        let phase = if result.is_ok() {
+            "exit"
+        } else {
+            "interaction"
+        };
         match result.and_then(|value| Ok((value, wait_for_exit(&mut child, timeout)?))) {
             Ok(done) => done,
             Err(error) => {
                 drop(terminal);
                 // Nu may already be exiting on hangup. Always try to reap it.
-                let _ = child.kill();
-                wait_for_exit(&mut child, timeout)?;
-                return Err(error);
+                let kill = child.kill();
+                let cleanup = wait_for_exit(&mut child, timeout);
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{phase}: {error}; cleanup: kill={kill:?}, wait={cleanup:?}"),
+                ));
             }
         }
     } else {
@@ -99,7 +107,7 @@ fn wait_for_exit(
     child: &mut std::process::Child,
     timeout: Duration,
 ) -> io::Result<std::process::ExitStatus> {
-    let start = std::time::Instant::now();
+    let start = nu_utils::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -135,7 +143,7 @@ fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
     })
 }
 
-fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<()> {
+fn read_until(output: &mut UnixStream, mut stop: impl FnMut(&str) -> bool) -> io::Result<()> {
     let mut buf = String::new();
     let mut chunk = [0u8; 4096];
 
@@ -181,17 +189,29 @@ fn late_joiner_keeps_terminal_without_extending_resume() -> Result {
         } | ignore
         print finished
     "#;
+    let mut returned = false;
+    let mut got_second = false;
+    let mut finished = false;
     with_nu_exit(
         &["-n", "-i", "-c", code],
         Some(Duration::from_secs(15)),
         |terminal, output| {
             read_until(output, |s| has_line(s, "returned"))?;
+            returned = true;
             terminal.write_all(b"second\n")?;
             read_until(output, |s| {
-                has_line(s, "got-second") && has_line(s, "finished")
+                got_second = has_line(s, "got-second");
+                finished = has_line(s, "finished");
+                got_second && finished
             })
         },
-    )?;
+    )
+    .map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("{err}; returned={returned}, got-second={got_second}, finished={finished}"),
+        )
+    })?;
     Ok(())
 }
 
