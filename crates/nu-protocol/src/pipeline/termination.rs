@@ -80,8 +80,15 @@ pub fn request_termination(signal: i32, interrupt: impl FnOnce()) -> bool {
             .compare_exchange(NONE, signal, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok();
     if requested {
+        // Set even if `interrupt` panics, or `take_termination` would wait forever.
+        struct SetInterrupted;
+        impl Drop for SetInterrupted {
+            fn drop(&mut self) {
+                INTERRUPTED.store(true, Ordering::SeqCst);
+            }
+        }
+        let _interrupted = SetInterrupted;
         interrupt();
-        INTERRUPTED.store(true, Ordering::SeqCst);
     }
     requested
 }

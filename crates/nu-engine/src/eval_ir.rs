@@ -572,9 +572,6 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                         Err(err) => Unwind::Error(err),
                     };
                 }
-                // The signal may have come only now. After this, the block counts as running, and
-                // another signal ends it.
-                drop(waiting);
                 if let Some(exit) = take_exit_of_signal(ctx, span) {
                     unwind = exit;
                 }
@@ -602,6 +599,12 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => None,
                 };
                 prepare_error_handler(ctx, handler, error);
+                // The signal may have come only now. After this, the block counts as running, and
+                // another signal ends it.
+                drop(waiting);
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
+                }
                 ctx.stack.error_handlers.push(TryHandler::RunningFinally);
                 ctx.finally_resumes.push(Some(unwind));
                 return Unwound::Branch(handler.handler_index);
