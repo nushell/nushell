@@ -925,24 +925,57 @@ fn glob_exports(
 /// Compares what two versions of a module export. Returns the names to point at the new version,
 /// which are the ones still showing the old one, and the ids of the exports the new one dropped,
 /// apart from any in `keep`.
-fn compare_exports<Id: Copy + PartialEq>(
+/// Above this many exports, index `new` and `keep` in hash collections to avoid
+/// quadratic linear scans when re-importing large modules.
+const EXPORT_HASH_THRESHOLD: usize = 32;
+
+fn compare_exports<Id: Copy + Eq + std::hash::Hash>(
     old: &[(Vec<u8>, Id)],
     new: &[(Vec<u8>, Id)],
     keep: &[(Vec<u8>, Id)],
     find: impl Fn(&[u8]) -> Option<Id>,
 ) -> (Vec<(Vec<u8>, Id)>, Vec<Id>) {
+    let new_by_name = (old.len() > EXPORT_HASH_THRESHOLD || new.len() > EXPORT_HASH_THRESHOLD)
+        .then(|| {
+            let mut map = std::collections::HashMap::with_capacity(new.len());
+            for (name, id) in new {
+                // Keep the first match to match `Iterator::find`.
+                map.entry(name.as_slice()).or_insert(*id);
+            }
+            map
+        });
+    let keep_ids =
+        (old.len() > EXPORT_HASH_THRESHOLD && keep.len() > EXPORT_HASH_THRESHOLD).then(|| {
+            let mut set = std::collections::HashSet::with_capacity(keep.len());
+            for (_, id) in keep {
+                set.insert(*id);
+            }
+            set
+        });
+
     let mut kept = vec![];
     let mut dropped = vec![];
 
     for (name, old_id) in old {
-        match new.iter().find(|(new_name, _)| new_name == name) {
-            Some((_, new_id)) => {
-                if new_id != old_id && find(name) == Some(*old_id) {
-                    kept.push((name.clone(), *new_id));
+        let new_id = match &new_by_name {
+            Some(map) => map.get(name.as_slice()).copied(),
+            None => new
+                .iter()
+                .find(|(new_name, _)| new_name == name)
+                .map(|(_, id)| *id),
+        };
+        match new_id {
+            Some(new_id) => {
+                if new_id != *old_id && find(name) == Some(*old_id) {
+                    kept.push((name.clone(), new_id));
                 }
             }
             None => {
-                if !keep.iter().any(|(_, id)| id == old_id) {
+                let is_kept = match &keep_ids {
+                    Some(set) => set.contains(old_id),
+                    None => keep.iter().any(|(_, id)| id == old_id),
+                };
+                if !is_kept {
                     dropped.push(*old_id);
                 }
             }
@@ -2223,4 +2256,35 @@ pub fn parse_overlay_hide(working_set: &mut StateWorkingSet, call: Box<Call>) ->
     working_set.remove_overlay(overlay_name.as_bytes(), keep_custom);
 
     pipeline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_exports_wide_keeps_first_match_and_respects_keep_set() {
+        let old: Vec<(Vec<u8>, usize)> =
+            (0..40).map(|i| (format!("e{i}").into_bytes(), i)).collect();
+        let mut new: Vec<(Vec<u8>, usize)> = (0..35)
+            .map(|i| (format!("e{i}").into_bytes(), i + 100))
+            .collect();
+        // Duplicate `e0`: first match (100) must win, matching `Iterator::find`.
+        new.push((b"e0".to_vec(), 999));
+        // Keep ids 35..38 alive across the large `keep` path; 38 and 39 should drop.
+        let keep: Vec<(Vec<u8>, usize)> =
+            (0..38).map(|i| (format!("k{i}").into_bytes(), i)).collect();
+
+        let (kept, dropped) = compare_exports(&old, &new, &keep, |name| {
+            std::str::from_utf8(name)
+                .ok()
+                .and_then(|s| s.strip_prefix('e'))
+                .and_then(|n| n.parse().ok())
+        });
+
+        assert_eq!(kept.len(), 35);
+        assert_eq!(kept[0], (b"e0".to_vec(), 100));
+        assert_eq!(kept[34], (b"e34".to_vec(), 134));
+        assert_eq!(dropped, vec![38, 39]);
+    }
 }
