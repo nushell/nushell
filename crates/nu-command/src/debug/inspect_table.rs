@@ -203,6 +203,7 @@ mod util {
     use nu_engine::get_columns;
     use nu_protocol::Value;
     use nu_protocol::engine::EngineState;
+    use std::collections::HashMap;
 
     /// Try to build column names and a table grid.
     pub fn collect_input(
@@ -312,35 +313,23 @@ mod util {
             return vec![String::new(); headers.len()];
         };
 
-        if val.columns().eq(headers) {
-            val.values()
-                .map(|v| debug_string_without_formatting(engine_state, v))
-                .collect()
-        } else if val.len() > HASH_THRESHOLD {
-            // Overwrite earlier entries so repeated keys keep their last value,
-            // matching `Record::get`.
-            let by_name: std::collections::HashMap<&str, &Value> =
-                val.iter().map(|(k, v)| (k.as_str(), v)).collect();
-            headers
-                .iter()
-                .map(|col| {
-                    by_name
-                        .get(col.as_str())
-                        .copied()
-                        .map(|v| debug_string_without_formatting(engine_state, v))
-                        .unwrap_or_default()
-                })
-                .collect()
-        } else {
-            headers
-                .iter()
-                .map(|col| {
-                    val.get(col)
-                        .map(|v| debug_string_without_formatting(engine_state, v))
-                        .unwrap_or_default()
-                })
-                .collect()
-        }
+        let in_order = val.columns().eq(headers);
+        // The map keeps the last of a repeated key, like `Record::get`.
+        let by_name: Option<HashMap<&str, &Value>> = (!in_order && val.len() > HASH_THRESHOLD)
+            .then(|| val.iter().map(|(k, v)| (k.as_str(), v)).collect());
+        headers
+            .iter()
+            .enumerate()
+            .map(|(i, col)| {
+                let cell = match &by_name {
+                    _ if in_order => val.get_index(i).map(|(_, v)| v),
+                    Some(map) => map.get(col.as_str()).copied(),
+                    None => val.get(col),
+                };
+                cell.map(|v| debug_string_without_formatting(engine_state, v))
+                    .unwrap_or_default()
+            })
+            .collect()
     }
 
     #[cfg(test)]
