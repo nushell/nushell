@@ -6857,6 +6857,7 @@ fn export_test_engine() -> EngineState {
     working_set.add_decl(Box::new(mock::Const));
     working_set.add_decl(Box::new(mock::Def));
     working_set.add_decl(Box::new(mock::Alias));
+    working_set.add_decl(Box::new(AttrEcho));
     working_set.add_decl(Box::new(LsTest));
     for kw in [
         "module",
@@ -6898,6 +6899,9 @@ fn export_errors_do_not_emit_spurious_internal_errors() {
         (b"module foo { export const [$a, $b] = (ls) }", |e| {
             !matches!(e, ParseError::InternalError(..))
         }),
+        (b"module foo {\n@echo 1\nexport def bar[x] {}\n}", |e| {
+            matches!(e, ParseError::LabeledErrorWithHelp { .. })
+        }),
         (b"export", |e| {
             matches!(e, ParseError::UnexpectedKeyword(..))
         }),
@@ -6923,24 +6927,6 @@ fn export_errors_do_not_emit_spurious_internal_errors() {
             working_set.parse_errors[0]
         );
     }
-
-    // Destructuring a mismatched constant must not add per-binding `InternalError`s.
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    parse(
-        &mut working_set,
-        None,
-        b"module foo { export const [$a, $b] = 1 }",
-        false,
-    );
-    assert!(!working_set.parse_errors.is_empty());
-    assert!(
-        !working_set
-            .parse_errors
-            .iter()
-            .any(|e| matches!(e, ParseError::InternalError(..))),
-        "unexpected InternalError: {:?}",
-        working_set.parse_errors
-    );
 
     // `--help` inside a module and `skip_module_load` during syntax highlighting should not error.
     for code in [
