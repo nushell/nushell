@@ -4,9 +4,8 @@ use nu_engine::command_prelude::*;
 use nu_protocol::{FromValue, shell_error::generic::GenericError};
 
 use crate::completions::{
-    Buffer, CommandCompletion, CommandScope, Completer, CompletionEngine, DeclaredInputs,
-    DirectoryCompletion, EnvVarCompletion, FileCompletion, SemanticSuggestion, VariableCompletion,
-    flush_completion_warnings,
+    CommandScope, CompletionEngine, Context, DeclaredInputs, Loaded, SemanticSuggestion, Source,
+    ask, flush_completion_warnings,
 };
 
 #[derive(Debug, Clone, FromValue)]
@@ -97,6 +96,8 @@ Completions will be provided as if the cursor is placed at the end of the given 
 
 If no input is provided, the current commandline contents will be used instead.
 
+`debug complete` says why each completion is offered, how it ranked, and what was left out.
+
 With --input, the record a completer would receive at that position is returned instead of
 completions, which is the supported way to develop and test a completer from inside Nushell."
     }
@@ -118,6 +119,17 @@ completions, which is the supported way to develop and test a completer from ins
 
         let (buffer, cursor_position) =
             extract_input_buffer(&input, engine_state, head_span, source_span)?;
+        // The input and the repl state may both have the cursor inside of a character or past
+        // the end.
+        let cursor_position = buffer.floor_char_boundary(cursor_position.min(buffer.len()));
+        let loaded = Loaded::for_line(engine_state, stack, &buffer[..cursor_position]);
+        // Run by the line editor, as a binding runs it, it has the terminal.
+        let has_terminal = engine_state.is_interactive && !stack.suppress_stdin;
+        let completer = match has_terminal {
+            true => CompletionEngine::with_terminal(&loaded, stack),
+            false => CompletionEngine::new(&loaded, stack),
+        }
+        .patient();
 
         let is_detailed = call.has_flag(engine_state, stack, "detailed")?;
 
@@ -135,7 +147,7 @@ completions, which is the supported way to develop and test a completer from ins
                 }
             }
 
-            return Ok(CompletionEngine::new(engine_state, stack)
+            return Ok(completer
                 .completer_input_at(&buffer, cursor_position, DeclaredInputs::all())
                 .into_pipeline_data());
         }
@@ -160,9 +172,8 @@ completions, which is the supported way to develop and test a completer from ins
 
         // Interactive completers require the line editor's terminal.
         if completion_type.is_none()
-            && (!engine_state.is_interactive || stack.suppress_stdin)
-            && CompletionEngine::new(engine_state, stack)
-                .interactive_completer_at(&buffer, cursor_position)
+            && !has_terminal
+            && completer.interactive_completer_at(&buffer, cursor_position)
         {
             return Err(ShellError::Generic(
                 GenericError::new(
@@ -172,30 +183,30 @@ completions, which is the supported way to develop and test a completer from ins
                 )
                 .with_help(
                     "`@interactive` completers are run by the line editor, which is the only \
-                     thing that can hand one the terminal. \
-                     To inspect this completer from a script instead, \
-                     `commandline complete --input` returns the record it would receive \
-                     without running it.",
+                 thing that can hand one the terminal. \
+                 To inspect this completer from a script instead, \
+                 `commandline complete --input` returns the record it would receive \
+                 without running it.",
                 )
                 .with_code("nu::shell::interactive_completer_needs_a_terminal"),
             ));
         }
 
-        let completions = fetch_completions(
-            engine_state,
-            stack,
-            completion_type,
-            &buffer,
-            cursor_position,
-        );
+        let completions = match completion_type {
+            Some(only) => suggestions_of(&completer, only, &buffer, cursor_position),
+            None => completer.fetch_completions_at(&buffer, cursor_position),
+        };
 
         flush_completion_warnings(engine_state, stack);
 
         let result_values: Vec<Value> = completions
             .into_iter()
-            .map(|suggestion| match is_detailed {
-                true => suggestion.into_value(call_span),
-                false => Value::string(suggestion.suggestion.value, call_span),
+            .map(|suggestion| {
+                if is_detailed {
+                    suggestion.into_value(call_span)
+                } else {
+                    Value::string(suggestion.suggestion.value, call_span)
+                }
             })
             .collect();
 
@@ -217,49 +228,69 @@ completions, which is the supported way to develop and test a completer from ins
             },
             Example {
                 description: "List completions for flags for a command.",
-                example: "def cmd [--flag(-f): string] {}; 'cmd -' | commandline complete",
+                example: "def cmd [--flag(-f): string] {}; 'cmd --f' | commandline complete",
                 result: Some(Value::list(
-                    vec![
-                        Value::string("--flag", Span::test_data()),
-                        Value::string("-f", Span::test_data()),
-                    ],
+                    vec![Value::string("--flag", Span::test_data())],
                     Span::test_data(),
                 )),
             },
             Example {
-                description: "Complete filepath or glob arguments.",
-                example: "'./' | commandline complete --type path",
-                result: None,
+                description: "Complete a variable name.",
+                example: "let alpha = 1; '$al' | commandline complete",
+                result: Some(Value::test_list(vec![Value::test_string("$alpha")])),
             },
             Example {
-                description: "Extend builtin completions for the current commandline.",
-                example: "commandline complete | append 'foo'",
-                result: None,
+                description: "Complete paths in a directory made for the example, then remove it.",
+                example: "let d = (mktemp -d); touch ($d | path join a.txt); touch ($d | path join b.md); \
+                          let out = ($\"($d)/\" | commandline complete --type path | each { path basename }); \
+                          rm -r $d; $out",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("a.txt"),
+                    Value::test_string("b.md"),
+                ])),
+            },
+            Example {
+                description: "Add your own candidate after the built-in ones.",
+                example: "def my-task [] {}; 'my-' | commandline complete | append 'my-alias' | last",
+                result: Some(Value::test_string("my-alias")),
             },
             Example {
                 description: "Compose a built-in source inside a completer: the engine's \
-                              command names beside your own.",
-                example: "def comp [token: record] { [my-alias] ++ ($token.text | commandline complete --type command) }",
-                result: None,
+                              command names after your own. A completer that asks for the \
+                              token narrows its own list by it, as the source does.",
+                example: "def comp [token: record] { [stride my-alias] | where $it starts-with $token.text | append ($token.text | commandline complete --type command) }; \
+                          def cmd [x: string@comp] {}; \
+                          'cmd str|' | debug complete | get shown.value | first 2",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("stride"),
+                    Value::test_string("str"),
+                ])),
             },
             Example {
                 description: "Return `fallback: true` to add completions beside the built-in \
                               ones rather than replacing them.",
-                example: "def comp [token: record] { {completions: [my-preset], fallback: true} }",
-                result: None,
+                example: "def comp [token: record] { {completions: [my-preset], fallback: true} }; \
+                          def cmd [x: string@comp] {}; \
+                          'cmd |' | debug complete | get shown.value | first",
+                result: Some(Value::test_string("my-preset")),
             },
             Example {
                 description: "Inspect what a completer would be handed at the cursor, including \
                               the argument's declared shape.",
                 example: "'cd ma' | commandline complete --input | get place.shape",
-                result: None,
+                result: Some(Value::test_string("directory")),
+            },
+            Example {
+                description: "Get completions as records, the format custom completers return.",
+                example: "def my-bar [] {}; 'my-' | commandline complete --detailed | first | get value",
+                result: Some(Value::test_string("my-bar")),
             },
         ]
     }
 }
 
 /// Read the buffer and cursor position from a string input or, if none, the repl state.
-fn extract_input_buffer<'a>(
+pub(crate) fn extract_input_buffer<'a>(
     input: &'a PipelineData,
     engine_state: &EngineState,
     head_span: Span,
@@ -285,67 +316,35 @@ fn extract_input_buffer<'a>(
     }
 }
 
-/// Fetch completions for `buffer` at `cursor_position`, type-restricted (`--type`) or
-/// the default set for the whole line.
-fn fetch_completions(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-    completion_type: Option<CompletionType>,
-    buffer: &str,
-    cursor_position: usize,
-) -> Vec<SemanticSuggestion> {
-    let completer = CompletionEngine::new(engine_state, stack);
-
-    completion_type
-        .map(|parsed_type| {
-            generate_typed_suggestions(
-                engine_state,
-                &completer,
-                parsed_type,
-                buffer,
-                cursor_position,
-            )
-        })
-        .unwrap_or_else(|| completer.fetch_completions_at(buffer, cursor_position))
-}
-
-/// Completions restricted to a single [`CompletionType`] (directory/path/glob).
-fn generate_typed_suggestions(
-    engine_state: &EngineState,
+/// The suggestions of the one source that `completion_type` names, for the whole of `buffer`.
+fn suggestions_of(
     completer: &CompletionEngine,
     completion_type: CompletionType,
     buffer: &str,
     cursor_position: usize,
 ) -> Vec<SemanticSuggestion> {
-    let mut working_set = StateWorkingSet::new(engine_state);
+    let mut working_set = StateWorkingSet::for_editing(completer.engine_state);
     let buffer_bytes = buffer.as_bytes();
-
-    // Clamp `cursor_position` to a valid char boundary so the slice below is safe.
-    let cursor_position = buffer.floor_char_boundary(cursor_position.min(buffer.len()));
-
     let file_id = working_set.add_file("completer", buffer_bytes);
     let file_span = working_set.get_span_for_file(file_id);
 
-    let context = completer.context(
-        &working_set,
-        Buffer {
-            text: &buffer[..cursor_position],
-            offset: file_span.start,
-        },
-        file_span,
-        &buffer_bytes[..cursor_position],
-    );
+    let request = completer.request(&working_set, &buffer[..cursor_position], file_span.start);
+    let context = Context {
+        span: file_span,
+        prefix: &buffer_bytes[..cursor_position],
+        ..request.context()
+    };
 
-    // Explicit matching avoids boxing the source into a `dyn` trait object.
-    match completion_type {
-        CompletionType::Directory => DirectoryCompletion.fetch(&context).into_suggestions(),
-        CompletionType::Path | CompletionType::Glob => {
-            FileCompletion.fetch(&context).into_suggestions()
-        }
-        CompletionType::Command => CommandCompletion::new(CommandScope::All)
-            .fetch(&context)
-            .into_suggestions(),
-        CompletionType::Variable => VariableCompletion.fetch(&context).into_suggestions(),
-        CompletionType::EnvVar => EnvVarCompletion.fetch(&context).into_suggestions(),
-    }
+    let source = || match completion_type {
+        CompletionType::Directory => Source::Paths { directories: true },
+        CompletionType::Path | CompletionType::Glob => Source::Paths { directories: false },
+        CompletionType::Command => Source::Commands {
+            scope: CommandScope::All,
+            quoted: false,
+            parents: &[],
+        },
+        CompletionType::Variable => Source::Variables,
+        CompletionType::EnvVar => Source::EnvVars,
+    };
+    completer.settled(|| ask([source()], &context)).1
 }

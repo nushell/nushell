@@ -1,7 +1,23 @@
+use crate::completions::Late;
+use nu_protocol::engine::EngineState;
 use reedline::{
     Completer, Editor, InputMode, Menu, MenuEvent, MenuPlacement, MenuSettings, Painter, Suggestion,
 };
 use std::sync::Arc;
+
+/// What a menu's name ends in when it is the twin of the menu that a binding opens with
+/// `refresh: true`: see [`refreshing_menu`].
+const REFRESHING: &str = " (refresh)";
+
+/// The twin of the menu `name`, which has completion fetch again what it kept as it opens.
+pub(crate) fn refreshing_menu(name: &str) -> String {
+    format!("{name}{REFRESHING}")
+}
+
+/// The menu that `name` is the refreshing twin of, if it is one.
+pub(crate) fn refreshed_menu(name: &str) -> Option<&str> {
+    name.strip_suffix(REFRESHING)
+}
 
 /// Shared command line for menu source.
 ///
@@ -94,6 +110,11 @@ pub struct SourcedMenu<M> {
     /// A sourced list gets its first rows during the update before painting.
     /// Until then, keep it active without showing its marker or cached rows.
     awaiting_list_answer: bool,
+    /// The engine whose kept completions are fetched again whenever the menu opens: see
+    /// [`refreshing_menu`].
+    refresh: Option<Arc<EngineState>>,
+    /// Says that a preview the menu went on without is made.
+    late: Option<Late>,
 }
 
 impl<M> SourcedMenu<M> {
@@ -104,6 +125,8 @@ impl<M> SourcedMenu<M> {
             mode,
             answered: false,
             awaiting_list_answer: false,
+            refresh: None,
+            late: None,
         }
     }
 
@@ -115,7 +138,37 @@ impl<M> SourcedMenu<M> {
             mode: SourceMode::Live,
             answered: false,
             awaiting_list_answer: false,
+            refresh: None,
+            late: None,
         }
+    }
+
+    /// Have what `engine_state`'s completion kept fetched again whenever the menu opens, if it
+    /// is a [`refreshing_menu`].
+    pub(crate) fn refreshing_twin(mut self, engine_state: &Arc<EngineState>) -> Self
+    where
+        M: Menu,
+    {
+        self.refresh = refreshed_menu(self.menu.name()).map(|_| Arc::clone(engine_state));
+        self
+    }
+
+    /// Have the menu ask again for the preview that `late` says is made.
+    pub(crate) fn told_by(mut self, late: Late) -> Self {
+        self.late = Some(late);
+        self
+    }
+
+    /// Whether the menu goes by the input it was given last: where the line was when it opened,
+    /// or a `!3` that selects a row.
+    fn needs_input(&self, editor: &Editor) -> bool
+    where
+        M: Menu,
+    {
+        let selects =
+            |after: &str| after.is_empty() || after.starts_with(|c: char| c.is_ascii_digit());
+        self.menu.settings().effective_input_mode() == InputMode::Diff
+            || editor.get_buffer().split('!').skip(1).any(selects)
     }
 
     fn record(&self, editor: &Editor) {
@@ -159,6 +212,10 @@ impl<M: Menu> Menu for SourcedMenu<M> {
         self.menu.is_active()
     }
 
+    fn is_visible(&self) -> bool {
+        !self.awaiting_list_answer && self.menu.is_visible()
+    }
+
     fn set_active(&mut self, active: bool) {
         self.menu.set_active(active);
     }
@@ -180,6 +237,9 @@ impl<M: Menu> Menu for SourcedMenu<M> {
             MenuEvent::Activate(_) => {
                 self.answered = false;
                 self.awaiting_list_answer = matches!(self.mode, SourceMode::List { .. });
+                if let Some(engine_state) = &self.refresh {
+                    crate::completions::refresh_kept(engine_state);
+                }
             }
             MenuEvent::Deactivate => self.awaiting_list_answer = false,
             _ => {}
@@ -246,6 +306,13 @@ impl<M: Menu> Menu for SourcedMenu<M> {
         painter: &Painter,
     ) {
         self.record(editor);
+        if let Some(late) = &self.late
+            && !self.needs_input(editor)
+            && late.take()
+        {
+            // This is how a menu is made to forget its preview.
+            self.menu.clear_input();
+        }
         self.menu.update_working_details(editor, completer, painter);
         self.awaiting_list_answer = false;
         self.abandon_if_empty();
@@ -304,6 +371,14 @@ impl<M: Menu> Menu for SourcedMenu<M> {
 
     fn set_selection(&mut self, index: usize) {
         self.menu.set_selection(index);
+    }
+
+    fn can_accept_selection(&self) -> bool {
+        self.menu.can_accept_selection()
+    }
+
+    fn selected_description(&self) -> Option<&str> {
+        self.menu.selected_description()
     }
 }
 

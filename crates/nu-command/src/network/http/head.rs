@@ -126,6 +126,11 @@ impl Command for HttpHead {
                 example: "http head --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
                 result: None,
             },
+            Example {
+                description: "Read the status of a HEAD request, which is otherwise discarded.",
+                example: "http head --full https://www.example.com | get status",
+                result: None,
+            },
         ]
     }
 }

@@ -17,6 +17,10 @@ impl Command for FromJson {
         "from json"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn description(&self) -> &str {
         "Convert JSON text into structured data."
     }

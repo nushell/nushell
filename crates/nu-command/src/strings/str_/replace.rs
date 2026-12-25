@@ -56,6 +56,10 @@ impl Command for StrReplace {
         "str replace"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str replace")
             .input_output_types(vec![

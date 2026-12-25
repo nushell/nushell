@@ -121,6 +121,11 @@ in no particular order, regardless of the specified timeout parameter.
                 description: "Receive a message from a newly-spawned job.",
                 result: None,
             },
+            Example {
+                description: "Receive only a message tagged 7.",
+                example: "job spawn { sleep 100ms; 'hi' | job send 0 --tag 7 }; job recv --tag 7",
+                result: None,
+            },
         ]
     }
 }

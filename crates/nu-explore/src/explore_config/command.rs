@@ -242,6 +242,11 @@ TUI Keybindings:
                 example: "explore config --use-example-data",
                 result: None,
             },
+            Example {
+                description: "Print the example configuration as a tree instead of opening the TUI",
+                example: "explore config --use-example-data --tree",
+                result: None,
+            },
         ]
     }
 }

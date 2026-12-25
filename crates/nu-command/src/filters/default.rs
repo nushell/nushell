@@ -9,8 +9,13 @@ impl Command for Default {
         "default"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("default")
+            .follows(Follows::Fill)
             // TODO: Give more specific type signature?
             .input_output_types(vec![(Type::Any, Type::Any)])
             .required(
@@ -96,9 +101,10 @@ impl Command for Default {
                         "a" => Value::test_int(1),
                         "b" => Value::test_int(2),
                     }),
+                    // A column a record lacks is added after those it has.
                     Value::test_record(record! {
-                        "a" => Value::test_string("N/A"),
                         "b" => Value::test_int(1),
+                        "a" => Value::test_string("N/A"),
                     }),
                 ])),
             },
@@ -140,8 +146,8 @@ impl Command for Default {
                         "b" => Value::test_int(2),
                     }),
                     Value::test_record(record! {
-                        "a" => Value::test_int(2),
                         "b" => Value::test_int(1),
+                        "a" => Value::test_int(2),
                     }),
                 ])),
             },

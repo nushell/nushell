@@ -836,8 +836,8 @@ fn parse_call_missing_short_flag_arg_in_batch_points_at_the_flag() {
 }
 
 /// A known external's program reads the rest of `-j8` as the value of `-j`, so the word goes to
-/// it as written, and the next word stays an argument of its own. The word is a flag word, so
-/// the `int` rest parameter doesn't reject it.
+/// Every argument of a known external (including short flags with attached values) is parsed as
+/// a verbatim external argument (`Argument::Unknown`), matching `^cmd`.
 #[rstest]
 #[case::value_flag("-Zscript")]
 #[case::after_a_switch("-vj8")]
@@ -858,19 +858,15 @@ fn extern_forwards_a_short_flag_with_an_attached_value(#[case] word: &str) {
     let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
         panic!("expected a call");
     };
-    let [Argument::Unknown(flags), Argument::Positional(next)] = call.arguments.as_slice() else {
+    let [Argument::Unknown(flags), Argument::Unknown(next)] = call.arguments.as_slice() else {
         panic!("expected the word and `1`, got {:?}", call.arguments);
     };
-    assert!(
-        matches!(&flags.expr, Expr::String(s) if s == word),
-        "{:?}",
-        flags.expr
-    );
+    assert_eq!(working_set.get_span_contents(flags.span), word.as_bytes());
     assert_eq!(working_set.get_span_contents(next.span), b"1");
 }
 
-/// An attached value is checked against the flag's type, as `-j abc` is, even though the word
-/// goes to the program as written.
+/// Under `extern --strict`, an attached value is checked against the flag's type even though the
+/// word goes to the program verbatim as written.
 #[test]
 fn extern_checks_the_type_of_an_attached_value() {
     let engine_state = engine_with_def_and_extern();
@@ -878,7 +874,7 @@ fn extern_checks_the_type_of_an_attached_value() {
     parse(
         &mut working_set,
         None,
-        b"extern cmd [--jobs(-j): int, --verbose(-v), ...rest]; cmd -vjabc",
+        b"extern --strict cmd [--jobs(-j): int, --verbose(-v), ...rest]; cmd -vjabc",
         false,
     );
 
@@ -888,31 +884,7 @@ fn extern_checks_the_type_of_an_attached_value() {
     assert_eq!(working_set.get_span_contents(err.span()), b"abc");
 }
 
-/// An unknown flag makes `extern --strict` drop the attached value, so the flags before it cover
-/// the rest of the word and completion still sees all of it (#12925).
-#[test]
-fn extern_strict_flag_spans_cover_a_dropped_attached_value() {
-    let engine_state = engine_with_def_and_extern();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    let block = parse(
-        &mut working_set,
-        None,
-        b"extern --strict cmd [--jobs(-j): int, --verbose(-v)]; cmd -vzj8",
-        false,
-    );
-
-    let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
-        panic!("expected a call");
-    };
-    let spans: Vec<_> = call
-        .named_iter()
-        .map(|(long, _, _)| working_set.get_span_contents(long.span))
-        .collect();
-    assert_eq!(spans, [b"-vzj8"]);
-}
-
-/// `-inf` with a value flag `-i` is that flag and its value, as the program reads it, even where
-/// a number could go.
+/// `-inf` with a value flag `-i` is forwarded verbatim as `-inf`.
 #[test]
 fn extern_forwards_an_attached_value_that_spells_a_number() {
     let engine_state = engine_with_def_and_extern();
@@ -938,7 +910,8 @@ fn extern_forwards_an_attached_value_that_spells_a_number() {
     assert_eq!(working_set.get_span_contents(word.span), b"-inf");
 }
 
-/// `-1e5` starts with `1`, which isn't a flag, so it stays a number even though `-e` takes a value.
+/// `-1e5` starts with `1`, which isn't a flag, so it is forwarded verbatim and accepted under
+/// `extern --strict` even though `-e` takes a value.
 #[test]
 fn extern_number_with_a_value_flag_letter_stays_a_number() {
     let engine_state = engine_with_def_and_extern();
@@ -946,7 +919,7 @@ fn extern_number_with_a_value_flag_letter_stays_a_number() {
     let block = parse(
         &mut working_set,
         None,
-        b"extern cmd [-e: string, n: number]; cmd -1e5",
+        b"extern --strict cmd [-e: string, n: number]; cmd -1e5",
         false,
     );
 
@@ -958,10 +931,10 @@ fn extern_number_with_a_value_flag_letter_stays_a_number() {
     let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
         panic!("expected a call");
     };
-    let [Argument::Positional(n)] = call.arguments.as_slice() else {
+    let [Argument::Unknown(n)] = call.arguments.as_slice() else {
         panic!("expected only `n`, got {:?}", call.arguments);
     };
-    assert_eq!(n.expr, Expr::Float(-1e5));
+    assert_eq!(working_set.get_span_contents(n.span), b"-1e5");
 }
 
 /// A value that starts with `$` or `(` reads differently inside the word than on its own, so it
@@ -3365,6 +3338,7 @@ mod mock {
         fn signature(&self) -> nu_protocol::Signature {
             Signature::build("extern")
                 .input_output_types(vec![(Type::Nothing, Type::Nothing)])
+                .switch("strict", "Strict flag checking.", None)
                 .required("def_name", SyntaxShape::String, "Definition name.")
                 .required("params", SyntaxShape::ExternalSignature, "Parameters.")
                 .category(Category::Core)
@@ -5481,6 +5455,29 @@ fn unary_not_accepts_if_and_match_operand() {
         expr.expr
     );
 }
+/// `|` between a `type`'s alternatives is a part of the one statement, in its place.
+#[test]
+fn type_alternatives_are_one_command_in_source_order() {
+    let engine_state = EngineState::new();
+    let working_set = StateWorkingSet::new(&engine_state);
+    let source = b"type x = a | b c\n  | d";
+    let (tokens, _) = lex(source, 0, &[], &[], false);
+    let (block, error) = lite_parse(&tokens, &working_set);
+    assert!(error.is_none());
+    let [pipeline] = block.block.as_slice() else {
+        panic!("expected one pipeline, got {block:?}");
+    };
+    let [command] = pipeline.commands.as_slice() else {
+        panic!("expected one command, got {pipeline:?}");
+    };
+    let parts: Vec<_> = command
+        .parts
+        .iter()
+        .map(|span| String::from_utf8_lossy(&source[span.start..span.end]).into_owned())
+        .collect();
+    assert_eq!(parts, ["type", "x", "=", "a", "|", "b", "c", "|", "d"]);
+    assert!(command.pipe.is_none());
+}
 
 #[test]
 fn unclosed_nested_closure_signatures_do_not_blow_up() {
@@ -6241,6 +6238,24 @@ fn oneof_else_and_match_bodies_type_check_pipeline_input() {
     }
 }
 
+/// Right before the `(` of an interpolation, the cursor is in the subexpression, however long the
+/// text before it is.
+#[test]
+fn path_at_takes_the_later_of_two_touching_expressions() {
+    for source in [r#"$"ab($x)""#, r#"$"abcdefgh($x)""#] {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), true);
+        let at = source.find('(').expect("the source has a subexpression");
+        let path = nu_protocol::ast::path_at(&block, &working_set, at);
+        assert!(
+            path.iter()
+                .any(|(_, expr)| matches!(expr.expr, Expr::Subexpression(_))),
+            "{source}: {path:?}"
+        );
+    }
+}
+
 #[test]
 fn block_captures_have_no_duplicate_vars() {
     use std::collections::HashSet;
@@ -6639,6 +6654,32 @@ fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
         "unexpected parse errors: {:?}",
         working_set.parse_errors
     );
+}
+
+/// A chain of `let`s, each holding the last, is read one after another: typing the end of it takes
+/// no more stack than one `let` does, and what the first holds isn't known at the end either.
+#[test]
+fn a_chain_of_lets_is_read_one_after_another() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Let));
+    let lets: String = (1..2000)
+        .map(|i| format!("let v{i} = $v{}\n", i - 1))
+        .collect();
+    let source = format!("let v0 = $env.X\n{lets}$v1999");
+    let block = parse(&mut working_set, None, source.as_bytes(), true);
+    assert!(working_set.parse_errors.is_empty());
+    let delta = working_set.render();
+    engine_state.merge_delta(delta).expect("the delta merges");
+    let typed = std::thread::scope(|scope| {
+        let reading = std::thread::Builder::new().stack_size(256 * 1024);
+        let reading = reading.spawn_scoped(scope, || {
+            let working_set = StateWorkingSet::new(&engine_state);
+            flow::Flow::new(&working_set).flowing_into(&block.pipelines, 1)
+        });
+        reading.expect("a thread").join().expect("no overflow")
+    });
+    assert_eq!(typed, Some(Type::Any));
 }
 
 #[test]

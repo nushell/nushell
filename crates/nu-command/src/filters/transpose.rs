@@ -19,6 +19,10 @@ impl Command for Transpose {
         "transpose"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("transpose")
             .input_output_types(vec![
@@ -125,6 +129,20 @@ impl Command for Transpose {
                 result: Some(Value::test_record(record! {
                     "c1" =>  Value::test_int(1),
                     "c2" =>  Value::test_int(2),
+                })),
+            },
+            Example {
+                description: "Use the first column as headers and keep the last value for repeated fields.",
+                example: "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-last",
+                result: Some(Value::test_record(
+                    record! { "1" => Value::test_string("y") },
+                )),
+            },
+            Example {
+                description: "Use the first column as headers and keep every value for repeated fields.",
+                example: "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-all",
+                result: Some(Value::test_record(record! {
+                    "1" => Value::test_list(vec![Value::test_string("x"), Value::test_string("y")]),
                 })),
             },
         ]

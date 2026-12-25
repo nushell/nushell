@@ -29,6 +29,26 @@ impl Command for FromMsgpackz {
         "This is the format used by the plugin registry file ($nu.plugin-path)."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Decode a record encoded by `to msgpackz`.",
+                example: "{a: 1, b: [2 3]} | to msgpackz | from msgpackz",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                    "b" => Value::test_list(vec![Value::test_int(2), Value::test_int(3)]),
+                })),
+            },
+            Example {
+                description: "Read a compressed MessagePack stream as a list of objects.",
+                example: "{a: 1} | to msgpackz | from msgpackz --objects",
+                result: Some(Value::test_list(vec![Value::test_record(
+                    record! { "a" => Value::test_int(1) },
+                )])),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

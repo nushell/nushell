@@ -84,7 +84,7 @@ N:Foo
 FN:Bar
 EMAIL:foo@bar.com
 END:VCARD' | from vcf",
-        description: "Converts ics formatted string to table",
+        description: "Converts vcf formatted string to table",
         result: Some(Value::test_list(vec![Value::test_record(record! {
             "properties" => Value::test_list(
                 vec![

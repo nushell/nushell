@@ -13,6 +13,10 @@ impl Command for Length {
         "length"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn description(&self) -> &str {
         "Count the number of items in an input list or range, rows in a table, or bytes in binary data."
     }

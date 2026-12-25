@@ -19,13 +19,26 @@ impl Command for Which {
     fn signature(&self) -> Signature {
         Signature::build("which")
             .input_output_types(vec![(Type::Nothing, Type::table())])
+            // An alias also has a `definition`.
+            .columns(
+                None,
+                [
+                    ("command", Type::String),
+                    ("path", Type::String),
+                    ("type", Type::String),
+                ],
+            )
+            .column_values(
+                "type",
+                &[
+                    "external", "built-in", "custom", "alias", "keyword", "plugin",
+                ],
+            )
             .allow_variants_without_examples(true)
             .param(Parameter::Rest(
                 PositionalArg::new("applications", SyntaxShape::String)
                     .desc("Application(s).")
-                    .completion(Completion::Builtin(BuiltinCompletion::Command {
-                        internal_only: false,
-                    })),
+                    .completion(Completion::commands(CommandNames::All)),
             ))
             .switch("all", "List all executables.", Some('a'))
             .category(Category::System)

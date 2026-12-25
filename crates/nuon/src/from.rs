@@ -401,11 +401,9 @@ fn convert_to_value_inner(
             expr.span,
             "row conditions not supported in nuon",
         )),
-        Expr::Signature(..) => Err(truncated_nuon_error(
-            original_text,
-            expr.span,
-            "signatures not supported in nuon",
-        )),
+        Expr::Signature(..) | Expr::ExternSignature(..) | Expr::TypeAlias(..) => Err(
+            truncated_nuon_error(original_text, expr.span, "signatures not supported in nuon"),
+        ),
         Expr::String(s) | Expr::RawString(s) => Ok(Value::string(s.clone(), span)),
         Expr::StringInterpolation(..) => Err(truncated_nuon_error(
             original_text,

@@ -10,8 +10,13 @@ impl Command for Find {
         "find"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .follows(Follows::Items)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

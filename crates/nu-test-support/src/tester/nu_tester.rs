@@ -6,8 +6,10 @@ use std::{
 };
 
 use nu_cmd_base::hook::eval_repl_hooks;
+use nu_parser::flow::{Flow, row_of};
 use nu_protocol::{
-    Config, FromValue, IntoValue, PipelineData, PipelineExecutionData, Span, Value,
+    CollectionColumns, CompareTypes, Config, Example, FromValue, IntoValue, PipelineData,
+    PipelineExecutionData, Record, Span, Type, Value,
     ast::Block,
     debugger::WithoutDebug,
     engine::{Command, EngineState, Stack, StateDelta, StateWorkingSet},
@@ -587,52 +589,121 @@ impl NuTester {
         Ok(value)
     }
 
+    /// Run Nushell code that completion types from the facts its commands declare (`follows`,
+    /// `columns`, `input_output_types`), and fail when the value is not of that type.
+    #[track_caller]
+    pub fn run_as_typed(&mut self, code: impl AsRef<str>) -> Result<Value> {
+        let location = TestLocation(Location::caller());
+        let (delta, block) = self.clone().parse_and_compile(&code)?;
+        let mut parsed = self.engine_state.clone();
+        parsed.merge_delta(delta)?;
+        let working_set = StateWorkingSet::new(&parsed);
+        let ty = block.pipelines.last().and_then(|last| {
+            Flow::new(&working_set).flowing_into(&block.pipelines, last.elements.len())
+        });
+        let got = self.run(code)?;
+        match ty {
+            Some(ty) if !is_typed_as(&got, &ty) => Err(TestError {
+                location,
+                kind: TestErrorKind::UnexpectedType { ty, got },
+            }),
+            _ => Ok(got),
+        }
+    }
+
     /// Test examples of a command.
     #[track_caller]
     pub fn examples(&mut self, command: impl Command + 'static) -> Result {
+        self.examples_of(&command, |_| false)
+    }
+
+    /// Test the examples of a command that an engine state holds, but those `skip` leaves out. One
+    /// that shows a result must give it, with the columns of each record in the order shown. One
+    /// that shows none is parsed and compiled only.
+    #[track_caller]
+    pub fn examples_of(
+        &mut self,
+        command: &dyn Command,
+        mut skip: impl FnMut(&Example) -> bool,
+    ) -> Result {
         let location = TestLocation(Location::caller());
         for example in command.examples() {
-            match example.result {
-                None => self
-                    .parse_and_compile(example.example)
-                    .map(|_| ())
-                    .map_err(|err| TestError {
-                        location,
-                        kind: TestErrorKind::ExampleFailed {
-                            command: command.name().to_string(),
-                            description: example.description.to_string(),
-                            code: example.example.to_string(),
-                            err: Box::new(err.kind),
-                        },
-                    })?,
-                Some(expected) => {
-                    let got = self.clone().run(example.example)?;
-                    if got != expected {
-                        return Err(TestError {
-                            location,
-                            kind: TestErrorKind::ExampleFailed {
-                                command: command.name().to_string(),
-                                description: example.description.to_string(),
-                                code: example.example.to_string(),
-                                err: Box::new(TestErrorKind::UnexpectedValue { expected, got }),
-                            },
-                        });
-                    }
-                }
+            if skip(&example) {
+                continue;
             }
+            let outcome = match example.result {
+                None => self.parse_and_compile(example.example).map(drop),
+                Some(expected) => (self.clone().run_as_typed(example.example)).and_then(|got| {
+                    match got == expected && in_same_order(&got, &expected) {
+                        true => Ok(()),
+                        false => Err(TestError {
+                            location,
+                            kind: TestErrorKind::UnexpectedValue { expected, got },
+                        }),
+                    }
+                }),
+            };
+            outcome.map_err(|err| TestError {
+                location,
+                kind: TestErrorKind::ExampleFailed {
+                    command: command.name().to_string(),
+                    description: example.description.to_string(),
+                    code: example.example.to_string(),
+                    err: Box::new(err.kind),
+                },
+            })?;
         }
 
         Ok(())
     }
 }
 
+/// Whether the records in `a` and `b`, which are equal, have their columns in the same order: a
+/// record equals another with the same columns in any order.
+fn in_same_order(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Record { val: a, .. }, Value::Record { val: b, .. }) => {
+            a.columns().eq(b.columns())
+                && a.values().zip(b.values()).all(|(a, b)| in_same_order(a, b))
+        }
+        (Value::List { vals: a, .. }, Value::List { vals: b, .. }) => {
+            a.iter().zip(b).all(|(a, b)| in_same_order(a, b))
+        }
+        _ => true,
+    }
+}
+
+/// Whether `value` has the columns that `ty` lists, no fewer and no more, and is of its type
+/// otherwise. A table has the columns that every row has: a row may have another, as an alias
+/// that `which` lists has a `definition`, if there is one without. A null is of any type, as in
+/// completion, and columns go by name, as completion offers them.
+fn is_typed_as(value: &Value, ty: &Type) -> bool {
+    let has = |val: &Record, columns: &CollectionColumns<Type>| {
+        (columns.iter()).all(|(name, ty)| val.get(name).is_some_and(|cell| is_typed_as(cell, ty)))
+    };
+    match (ty, value) {
+        (Type::Any, _) | (_, Value::Nothing { .. }) => true,
+        (Type::List(_) | Type::Table(_), Value::List { vals, .. }) => {
+            let ty = row_of(ty);
+            let exact = |row: &Value| is_typed_as(row, &ty);
+            vals.iter().all(|row| match (&ty, row) {
+                (Type::Record(columns), Value::Record { val, .. }) => has(val, columns),
+                _ => exact(row),
+            }) && (vals.is_empty() || vals.iter().any(exact))
+        }
+        (Type::Record(columns), Value::Record { val, .. }) => {
+            columns.is_empty() || columns.len() == val.len() && has(val, columns)
+        }
+        (Type::OneOf(types), value) => types.iter().any(|ty| is_typed_as(value, ty)),
+        (ty, value) => value.get_type().is_subtype_of(ty),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use nu_protocol::{test_list, test_record};
     use std::env;
-
-    use nu_protocol::Value;
-
-    use super::test;
 
     #[test]
     fn inherit_rust_toolchain_env_preserves_path() {
@@ -649,5 +720,42 @@ mod tests {
 
         assert_eq!(path.first(), Some(&Value::test_string(marker)));
         assert!(path.ends_with(&inherited));
+    }
+
+    #[test]
+    fn an_example_shows_the_columns_of_its_records_in_order() -> Result {
+        for (shown, holds) in [("{b: 2, a: 1}", true), ("{a: 1, b: 2}", false)] {
+            let mut tester = test();
+            tester.run::<()>(format!(
+                "@example '' {{ {{b: 2, a: 1}} }} --result {shown}\ndef f [] {{}}"
+            ))?;
+            let engine = tester.engine_state.clone();
+            let f = engine.find_decl(b"f", &[]).expect("`f` is defined");
+            let shows = tester.examples_of(engine.get_decl(f), |_| false);
+            assert_eq!(shows.is_ok(), holds, "{shown}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_row_of_a_list_is_of_its_type() {
+        assert!(is_typed_as(&test_list![1, 2], &Type::list(Type::Int)));
+        assert!(!is_typed_as(&test_list![1, "a"], &Type::list(Type::Int)));
+    }
+
+    #[test]
+    fn a_table_has_the_columns_that_every_row_has() {
+        let (a, ab) = (
+            test_record! { "a" => 1 },
+            test_record! { "a" => 1, "b" => 2 },
+        );
+        let table = Type::Table([("a", Type::Int)].into());
+        for (rows, holds) in [
+            (test_list![a.clone(), ab.clone()], true),
+            (test_list![ab.clone(), ab], false),
+            (test_list![a, test_record! { "b" => 2 }], false),
+        ] {
+            assert_eq!(is_typed_as(&rows, &table), holds, "{rows:?}");
+        }
     }
 }

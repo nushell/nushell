@@ -17,6 +17,10 @@ impl Command for PathParse {
         "path parse"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("path parse")
             .input_output_types(vec![

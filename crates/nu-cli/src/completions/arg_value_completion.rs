@@ -1,23 +1,17 @@
-use super::completer::touches;
-use crate::{
-    FileCompletion,
-    completions::{
-        Completer, Context, DirectoryCompletion, ExportableCompletion, Fetched, SemanticSuggestion,
-        completion_options::NuMatcher, to_reedline_span,
-    },
+use crate::completions::{
+    Candidates, Context, SemanticSuggestion, Source, SpanClamp, to_reedline_span, usage::Used,
 };
 use nu_parser::parse_module_file_or_dir;
 use nu_protocol::{
-    DynamicCompletionCallRef, Span, SyntaxShape,
+    DynamicCompletionCallRef, ModuleId, Span, SyntaxShape,
     ast::{Argument, Call, Expr, Expression, ListItem},
     engine::{ArgType, StateWorkingSet},
 };
 
-pub struct ArgValueCompletion<'a> {
+/// The argument of a call that is being completed.
+pub(crate) struct ArgValueCompletion<'a> {
     pub call: &'a Call,
     pub arg_type: ArgType<'a>,
-    /// Whether to fall back to file completion when no source matches.
-    pub need_fallback: bool,
     /// Index into `call.arguments`, or `.len()` for a trailing slot with no argument.
     pub arg_idx: usize,
     /// The `SyntaxShape` this argument is declared with in the command's signature, if
@@ -28,30 +22,40 @@ pub struct ArgValueCompletion<'a> {
     pub cursor: usize,
 }
 
-impl<'a> Completer for ArgValueCompletion<'a> {
-    fn fetch(&mut self, context: &Context) -> Fetched {
-        if let Some(fetched_completion) = self.try_fetch_dynamic_completion(context) {
-            return fetched_completion;
-        }
-
-        let prefix_string = context.prefix_str();
-
-        let completion_context = Context {
-            prefix: prefix_string.as_ref().as_bytes(),
-            ..*context
-        };
-
-        // Command-specific completions are dispatched earlier via `BuiltinCompletion`;
-        // here we handle only the generic argument-value fallbacks.
-        self.fetch_fallback_completion(self.arg_expr(), &completion_context)
+/// Adds to `found` the words that a value of `shape` may begin with, where that is a keyword and
+/// what follows it.
+pub(crate) fn keywords_of<'s>(shape: &'s SyntaxShape, found: &mut Vec<&'s [u8]>) {
+    match shape {
+        SyntaxShape::Keyword(word, _) => found.push(word),
+        SyntaxShape::OneOf(shapes) => (shapes.iter()).for_each(|shape| keywords_of(shape, found)),
+        _ => {}
     }
 }
 
 impl<'a> ArgValueCompletion<'a> {
-    fn try_fetch_dynamic_completion(&self, context: &Context) -> Option<Fetched> {
+    /// The positional words of the call before this argument, as one text, and where the first
+    /// starts: `str` in `help str jo`. `None` when there are none.
+    pub(crate) fn earlier_words(
+        &self,
+        working_set: &'a StateWorkingSet,
+    ) -> Option<(&'a str, usize)> {
+        let mut earlier =
+            (self.call.arguments.iter().take(self.arg_idx)).filter_map(|argument| match argument {
+                Argument::Positional(expr) | Argument::Unknown(expr) => Some(expr.span),
+                _ => None,
+            });
+        let first = earlier.next()?;
+        let last = earlier.next_back().unwrap_or(first);
+        let text = working_set.get_span_contents(Span::new(first.start, last.end));
+        Some((std::str::from_utf8(text).ok()?, first.start))
+    }
+
+    /// What a plugin offers for the argument, or `None` where the command has no completion
+    /// of its own (or it failed) and the type's fallback applies.
+    pub(crate) fn dynamic(&self, context: &Context) -> Option<Candidates> {
         let working_set = context.working_set;
         let declaration = working_set.get_decl(self.call.decl_id);
-        let mut stack = context.stack.to_owned();
+        let mut stack = context.stack.as_ref().clone();
 
         let dynamic_completion_call = DynamicCompletionCallRef {
             call: self.call,
@@ -71,27 +75,30 @@ impl<'a> ArgValueCompletion<'a> {
 
         match completion_result {
             Ok(Some(items)) => {
-                let prefix = context.prefix_str();
-                let mut matcher = NuMatcher::new(prefix.as_ref(), context.options, true);
-
+                let mut candidates = Candidates {
+                    used: Some(Used::Argument),
+                    ..Candidates::default()
+                };
+                let clamp = SpanClamp::within(context.buffer);
                 for suggestion_item in items {
-                    // The span is untrusted user/plugin input; fall back to the argument's
-                    // own span unless it is well-formed and within the working set.
-                    let result_span = suggestion_item
-                        .span
-                        .filter(|span| span.start >= context.offset && span.end >= span.start)
-                        .unwrap_or(context.span);
-                    let suggestion = SemanticSuggestion::from_dynamic_suggestion(
+                    // The span is what a user or a plugin says: it is clamped to the buffer, and
+                    // one that is not on the line, or ends before it starts, is the argument's.
+                    let said = (suggestion_item.span)
+                        .and_then(|span| span.within_text(context.offset))
+                        .filter(|said| said.start <= said.end);
+                    let replaced = match said {
+                        Some(said) => {
+                            reedline::Span::new(clamp.apply(said.start), clamp.apply(said.end))
+                        }
+                        None => to_reedline_span(context.span, context.offset),
+                    };
+                    candidates.push(SemanticSuggestion::from_dynamic_suggestion(
                         suggestion_item,
-                        to_reedline_span(result_span, context.offset),
+                        replaced,
                         None,
-                    );
-                    matcher.add_semantic_suggestion(suggestion);
+                    ));
                 }
-
-                // Plugins may read state outside the shell (files, processes, services),
-                // which the shared completion cache cannot track.
-                Some(Fetched::answering(matcher.suggestion_results()).without_cache())
+                Some(candidates)
             }
             Ok(None) => None, // fallback to type based completion, file completion, etc.
             Err(error) => {
@@ -105,6 +112,57 @@ impl<'a> ArgValueCompletion<'a> {
         }
     }
 
+    /// Whether the argument names columns of the rows piped in: a cell path, or a condition on a
+    /// row.
+    pub(crate) fn names_columns(&self) -> bool {
+        fn names(shape: &SyntaxShape) -> bool {
+            match shape {
+                SyntaxShape::CellPath | SyntaxShape::RowCondition => true,
+                SyntaxShape::OneOf(shapes) => shapes.iter().any(names),
+                SyntaxShape::List(shape) | SyntaxShape::Keyword(_, shape) => names(shape),
+                _ => false,
+            }
+        }
+        self.declared_shape.as_ref().is_some_and(names)
+    }
+
+    /// The words the argument may begin with when its type is a keyword and what follows it, as
+    /// `else` begins what follows the block of an `if`. None once the argument has its word or
+    /// the argument before it still waits for what follows its own, and never a word that an
+    /// earlier argument of the call has: `try {} catch {} ` is left `finally`.
+    pub(crate) fn keywords(&self) -> Vec<String> {
+        let keyword = |argument: &'a Argument| match argument.expr() {
+            Some(Expression {
+                expr: Expr::Keyword(keyword),
+                ..
+            }) => Some(&**keyword),
+            _ => None,
+        };
+        let earlier = || {
+            self.call
+                .arguments
+                .iter()
+                .take(self.arg_idx)
+                .filter_map(keyword)
+        };
+        let has_its_word = (self.call.arguments.get(self.arg_idx).and_then(keyword))
+            .is_some_and(|written| written.span.end < self.cursor);
+        // The parser gives a keyword that nothing follows the keyword itself as its value.
+        let follows_a_word = (earlier().next_back())
+            .is_some_and(|last| last.expr.span == last.span && last.span.end < self.cursor);
+        if has_its_word || follows_a_word {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        if let Some(shape) = &self.declared_shape {
+            keywords_of(shape, &mut found);
+        }
+        found.retain(|word| !earlier().any(|written| &*written.keyword == *word));
+        (found.into_iter())
+            .filter_map(|word| String::from_utf8(word.to_vec()).ok())
+            .collect()
+    }
+
     /// The parsed expression of the argument being completed, if any.
     fn arg_expr(&self) -> Option<&Expr> {
         self.call
@@ -114,46 +172,54 @@ impl<'a> ArgValueCompletion<'a> {
             .map(|expression_wrapper| &expression_wrapper.expr)
     }
 
-    pub(crate) fn complete_module_exports(
-        &self,
-        completion_context: &Context,
-        working_set: &StateWorkingSet,
-    ) -> Fetched {
-        let expression = self.arg_expr();
+    /// The files or directories that the argument's type calls for, which follow what the
+    /// command offers. A parsed path or glob decides at once. Otherwise the declared type does,
+    /// even once the slot holds text (issue #18862): a path, directory or glob type, or a
+    /// `oneof` holding one, wants paths. So does an untyped argument when `untyped_may_be_path`,
+    /// since it may be one. Any other type, `string` included, never lists the directory.
+    pub(crate) fn path_source(&self, untyped_may_be_path: bool) -> Option<Source<'static>> {
+        match self.arg_expr() {
+            Some(Expr::Directory(_, _)) => return Some(Source::Paths { directories: true }),
+            Some(Expr::Filepath(_, _) | Expr::GlobPattern(_, _)) => {
+                return Some(Source::Paths { directories: false });
+            }
+            _ => {}
+        }
+        match self.declared_shape.as_ref() {
+            None | Some(SyntaxShape::Any) => {
+                untyped_may_be_path.then_some(Source::Paths { directories: false })
+            }
+            Some(shape) => paths_for(shape),
+        }
+    }
+
+    /// The exports of the module the call imports from, for the item the cursor is in.
+    pub(crate) fn module_exports(&self, context: &Context<'a>) -> Source<'a> {
+        let working_set = context.working_set;
         let Some((module_name, span)) = self.find_module_name_and_span() else {
-            return Fetched::answering(vec![]);
+            return Source::Nothing;
         };
-
-        let Some((module_id, temp_working_set)) =
-            self.resolve_module(working_set, module_name, span)
+        let Some((module, module_set)) = Self::resolve_module(working_set, module_name, span)
         else {
-            return Fetched::answering(vec![]);
+            return Source::Nothing;
         };
 
-        let mut exportable_completion = ExportableCompletion {
-            module_id,
-            temp_working_set,
-        };
-
-        // Reaching this may have parsed the module off disk, so cache the result.
-        let fetched_result = match expression {
+        let at = match self.arg_expr() {
             // `[a, b<tab>]`: complete against the bracketed import list.
             Some(Expr::FullCellPath(full_cell_path)) => match &full_cell_path.head.expr {
-                Expr::List(items) => self.complete_on_list_items(
-                    items,
-                    completion_context,
-                    &mut exportable_completion,
-                ),
-                _ => Fetched::answering(vec![]),
+                Expr::List(items) => Some(self.list_item(items, context)),
+                _ => return Source::Nothing,
             },
             // No expression at all or any other scalar shape (`Expr::String`, plus `Expr::Nothing`
             // for the `null` keyword): search exports by the raw prefix text.
-            _ => exportable_completion.fetch(completion_context),
+            _ => None,
         };
 
-        // Reaching here may have parsed a module off disk, so the answer is worth keeping
-        // even where the source that gave it was cheap.
-        fetched_result.worth_keeping()
+        Source::Exports {
+            module,
+            module_set: module_set.map(Box::new),
+            at,
+        }
     }
 
     fn find_module_name_and_span(&self) -> Option<(&[u8], Span)> {
@@ -178,12 +244,12 @@ impl<'a> ArgValueCompletion<'a> {
         }
     }
 
+    /// The module, and the working set that holds it when it is a file the line does not load.
     fn resolve_module<'set>(
-        &self,
         working_set: &'set StateWorkingSet,
         module_name: &[u8],
         span: Span,
-    ) -> Option<(nu_protocol::ModuleId, Option<StateWorkingSet<'set>>)> {
+    ) -> Option<(ModuleId, Option<StateWorkingSet<'set>>)> {
         if let Some(module_id) = working_set.find_module(module_name) {
             return Some((module_id, None));
         }
@@ -194,93 +260,37 @@ impl<'a> ArgValueCompletion<'a> {
         Some((module_id, Some(temp_working_set)))
     }
 
-    fn complete_on_list_items(
-        &self,
-        items: &[ListItem],
-        completion_context: &Context,
-        exportable_completion: &mut ExportableCompletion,
-    ) -> Fetched {
-        let cursor_position = self.cursor;
-
+    /// The span and typed text of the item of `items` the cursor is in.
+    fn list_item(&self, items: &[ListItem], context: &Context<'a>) -> (Span, &'a [u8]) {
         let item_span = items
             .iter()
             .map(|item| item.expr().span)
-            .find(|item_span| touches(*item_span, cursor_position))
-            .unwrap_or(Span::point(cursor_position));
+            .find(|item_span| item_span.touches(self.cursor))
+            .unwrap_or(Span::point(self.cursor));
 
-        // The member's typed text is the tail of `completion_context.prefix`, from
-        // the member's start onward; the cursor-sliced buffer already ends it.
-        let relative_offset = item_span
-            .start
-            .saturating_sub(completion_context.span.start);
-        let sliced_prefix = completion_context
-            .prefix
-            .get(relative_offset..)
-            .unwrap_or_default();
-
-        let new_span = Span::new(
-            item_span.start,
-            completion_context.span.end.min(item_span.end),
-        );
-
-        let item_context = Context {
-            span: new_span,
-            prefix: sliced_prefix,
-            ..*completion_context
-        };
-
-        exportable_completion.fetch(&item_context)
-    }
-
-    fn fetch_fallback_completion(
-        &self,
-        expression: Option<&Expr>,
-        completion_context: &Context,
-    ) -> Fetched {
-        let complete_file = || FileCompletion.fetch(completion_context);
-
-        // Prefer the parsed argument's shape. When the slot is still empty (`cd <tab>`)
-        // there is no parsed expression, so fall back to the shape the signature declares
-        // for this argument; otherwise a typed positional/flag would lose its type-specific
-        // completion and dump every path instead (issue #18862). If the typed text parsed as
-        // another expression, the declared shape still tells us whether paths make sense.
-        let shape = match expression {
-            Some(Expr::Directory(_, _)) => Some(&SyntaxShape::Directory),
-            Some(Expr::Filepath(_, _)) => Some(&SyntaxShape::Filepath),
-            Some(Expr::GlobPattern(_, _)) => Some(&SyntaxShape::GlobPattern),
-            _ => self.declared_shape.as_ref(),
-        };
-
-        match shape {
-            Some(SyntaxShape::Directory) => DirectoryCompletion.fetch(completion_context),
-            Some(SyntaxShape::Filepath | SyntaxShape::GlobPattern) => complete_file(),
-            // Don't offer paths for arguments that cannot accept a string or path (#13627).
-            Some(shape) if !shape_allows_path_fallback(shape) => Fetched::answering(vec![]),
-            // fallback to file completion if necessary
-            _ if self.need_fallback => complete_file(),
-            _ => Fetched::answering(vec![]),
-        }
+        // The member's typed text is the tail of `context.prefix`, from the member's start
+        // onward; the cursor-sliced buffer already ends it.
+        let relative_offset = item_span.start.saturating_sub(context.span.start);
+        (
+            Span::new(item_span.start, context.span.end.min(item_span.end)),
+            context.prefix.get(relative_offset..).unwrap_or_default(),
+        )
     }
 }
 
-/// Whether an argument with this shape may fall back to path completion.
-///
-/// Shapes for numbers, booleans, closures, and other structured values can never be
-/// fulfilled by a path, so their default completion should stay empty.
-fn shape_allows_path_fallback(shape: &SyntaxShape) -> bool {
+/// The paths a value of `shape` may name: directories for a directory, any path for a file
+/// path, a glob or an argument of an external program, and the widest of those a `oneof` allows.
+fn paths_for(shape: &SyntaxShape) -> Option<Source<'static>> {
     match shape {
-        SyntaxShape::Any
-        | SyntaxShape::Directory
-        | SyntaxShape::Error
-        | SyntaxShape::Expression
-        | SyntaxShape::ExternalArgument
-        | SyntaxShape::Filepath
-        | SyntaxShape::FullCellPath
-        | SyntaxShape::GlobPattern
-        | SyntaxShape::MathExpression
-        | SyntaxShape::RowCondition
-        | SyntaxShape::String => true,
-        SyntaxShape::OneOf(shapes) => shapes.iter().any(shape_allows_path_fallback),
-        _ => false,
+        SyntaxShape::Directory => Some(Source::Paths { directories: true }),
+        // What a `def --wrapped` passes on to the program it wraps is anything a program takes.
+        SyntaxShape::Filepath | SyntaxShape::GlobPattern | SyntaxShape::ExternalArgument => {
+            Some(Source::Paths { directories: false })
+        }
+        SyntaxShape::OneOf(shapes) => shapes
+            .iter()
+            .filter_map(paths_for)
+            .min_by_key(|source| matches!(source, Source::Paths { directories: true })),
+        _ => None,
     }
 }

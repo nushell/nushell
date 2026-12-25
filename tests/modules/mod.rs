@@ -1171,6 +1171,23 @@ fn deleted_type_alias_goes_away_on_reload(playground: Playground) -> Result {
 }
 
 #[test]
+fn deleted_declared_extern_goes_away_on_reload(playground: Playground) -> Result {
+    playground.file(
+        "spam.nu",
+        "export extern bat [--[no-]color]\nexport extern cat [--[no-]color]",
+    )?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("use spam.nu *")?;
+    // The commands whose declared externs completion reads.
+    let declared = "[bat cat] | where {|c| ($'($c) --' | debug complete | get declared) != null } | str join ','";
+    tester.run(declared).expect_value_eq("bat,cat")?;
+    let () = tester.run(r#""export extern bat [--[no-]color]" | save -f spam.nu"#)?;
+    let () = tester.run("use spam.nu *")?;
+    tester.run(declared).expect_value_eq("bat")
+}
+
+#[test]
 fn reload_keeps_a_command_redefined_since_the_import(playground: Playground) -> Result {
     playground.file(
         "spam.nu",
@@ -2272,10 +2289,18 @@ fn module_file_scope_type_alias(playground: Playground) -> Result {
         "tyhide.nu",
         "export def go [] { hide myint; def inner [x: myint] { $x }; inner 1 }",
     )?;
-    let result: CompleteResult = test()
-        .cwd(playground.path())
-        .run("nu -n --no-history -c 'type myint = int; use tyhide.nu; tyhide go' | complete")?;
-    assert_contains("nu::parser::unknown_type", &result.stderr);
+    // A `type` that the module declares and hides is not the importer's either.
+    playground.file(
+        "tyown.nu",
+        "type myint = int; export def go [] { hide myint; def inner [x: myint] { $x }; inner 1 }",
+    )?;
+    for module in ["tyhide", "tyown"] {
+        let code = format!("type myint = int; use {module}.nu; {module} go");
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run_with_data("let code; nu -n --no-history -c $code | complete", code)?;
+        assert_contains("nu::parser::unknown_type", &result.stderr);
+    }
     Ok(())
 }
 
