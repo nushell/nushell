@@ -60,6 +60,11 @@ impl Command for FromOds {
                 example: "open --raw test.ods | from ods --sheets [Spreadsheet1] --noheaders",
                 result: None,
             },
+            Example {
+                description: "Start reading at row 2 and report whole-number floats as integers.",
+                example: "open --raw sample_data.ods | from ods --sheets [SalesOrders] --first-row 2 --prefer-integers",
+                result: None,
+            },
         ]
     }
 }

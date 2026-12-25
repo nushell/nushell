@@ -279,6 +279,74 @@ impl Type {
     pub fn follow_cell_path<'a>(&'a self, path_members: &'a [PathMember]) -> Option<Cow<'a, Self>> {
         follow_cell_path_recursive(Cow::Borrowed(self), &mut path_members.iter())
     }
+
+    /// Column/field names directly owned by this type (for `Record`, `Table`, `List<Record>`,
+    /// or `OneOf` whose members share/expose fields).
+    pub fn own_columns(&self) -> Vec<(String, Type)> {
+        match self {
+            Type::Record(cols) | Type::Table(cols) => cols.iter().cloned().collect(),
+            Type::List(inner) => match inner.as_ref() {
+                Type::Record(cols) => cols.iter().cloned().collect(),
+                _ => Vec::new(),
+            },
+            Type::OneOf(members) => {
+                let mut seen = Vec::new();
+                for member in members.iter() {
+                    for (name, ty) in member.own_columns() {
+                        if let Some((_, existing)) = seen
+                            .iter_mut()
+                            .find(|(n, _): &&mut (String, Type)| *n == name)
+                        {
+                            *existing = existing.clone().union(ty);
+                        } else {
+                            seen.push((name, ty));
+                        }
+                    }
+                }
+                seen
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The most records, tables and lists [`Self::with_cell_path`] goes through: what is set
+    /// deeper is `any`, so that what a line writes, however long its paths, is typed no deeper.
+    pub const CELL_PATH_DEPTH: usize = 32;
+
+    /// This type with the column at `path` set to `value`, as `insert`, `update` and `upsert`
+    /// give it. `None` when that isn't known: when the path goes through a column whose type is
+    /// no record, table or list of records.
+    pub fn with_cell_path(&self, path: &[PathMember], value: Type) -> Option<Type> {
+        self.set_within(path, value, Self::CELL_PATH_DEPTH)
+    }
+
+    /// [`Self::with_cell_path`], through no more than `depth` records, tables and lists.
+    fn set_within(&self, path: &[PathMember], value: Type, depth: usize) -> Option<Type> {
+        let Some((first, rest)) = path.split_first() else {
+            return Some(value);
+        };
+        let PathMember::String { val, .. } = first else {
+            return None;
+        };
+        let Some(depth) = depth.checked_sub(1) else {
+            return Some(Type::Any);
+        };
+        let patch = |cols: &CollectionColumns<Type>| {
+            let mut out: Vec<(String, Type)> = cols.iter().cloned().collect();
+            let set = |column: &Type| column.set_within(rest, value.clone(), depth);
+            match out.iter_mut().find(|(name, _)| name == val) {
+                Some((_, existing)) => *existing = set(existing)?,
+                None => out.push((val.clone(), set(&Type::record())?)),
+            }
+            Some(CollectionColumns::from(out))
+        };
+        match self {
+            Type::Record(cols) => patch(cols).map(Type::Record),
+            Type::Table(cols) => patch(cols).map(Type::Table),
+            Type::List(inner) => inner.set_within(path, value, depth).map(Type::list),
+            _ => None,
+        }
+    }
 }
 
 impl CompareTypes for Type {
@@ -461,6 +529,69 @@ where
 mod tests {
     use super::*;
     use strum::IntoEnumIterator;
+
+    mod with_cell_path {
+        use super::*;
+        use crate::{ast::PathMember, casing::Casing};
+
+        fn path(names: &[&str]) -> Vec<PathMember> {
+            names
+                .iter()
+                .map(|name| PathMember::test_string(*name, false, Casing::Sensitive))
+                .collect()
+        }
+
+        fn record(columns: &[(&str, Type)]) -> Type {
+            Type::Record(
+                columns
+                    .iter()
+                    .map(|(n, t)| ((*n).into(), t.clone()))
+                    .collect(),
+            )
+        }
+
+        #[test]
+        fn sets_a_nested_column() {
+            let ty = record(&[("a", record(&[("c", Type::Int)]))]);
+            let set = ty.with_cell_path(&path(&["a", "b"]), Type::String);
+            let a = record(&[("c", Type::Int), ("b", Type::String)]);
+            assert_eq!(set, Some(record(&[("a", a)])));
+        }
+
+        #[test]
+        fn adds_the_records_a_new_path_goes_through() {
+            let set = Type::list(record(&[])).with_cell_path(&path(&["a", "b"]), Type::Int);
+            let a = record(&[("b", Type::Int)]);
+            assert_eq!(set, Some(Type::list(record(&[("a", a)]))));
+        }
+
+        /// However long a path is, what it sets is typed no deeper than the depth kept, so that
+        /// the type is made, shown and dropped in a small stack.
+        #[test]
+        fn a_long_path_sets_any_past_the_depth_kept() {
+            let long = path(&vec!["a"; 100_000]);
+            let typed = std::thread::Builder::new()
+                // As much as Windows gives a thread, and far less than a type 100 000 deep needs.
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    let set = Type::record().with_cell_path(&long, Type::Int);
+                    set.map(|ty| ty.to_string())
+                });
+            let shown = typed.expect("a thread").join().expect("no overflow");
+            let shown = shown.expect("a record");
+            assert_eq!(shown.matches("record<").count(), Type::CELL_PATH_DEPTH);
+            assert!(shown.contains("a: any>"), "{shown}");
+        }
+
+        #[test]
+        fn knows_nothing_through_a_column_that_is_no_record() {
+            let either = Type::one_of([record(&[("c", Type::Int)]), Type::Nothing]);
+            for column in [Type::Any, either] {
+                let ty = record(&[("a", column)]);
+                assert_eq!(ty.with_cell_path(&path(&["a", "b"]), Type::String), None);
+            }
+        }
+    }
 
     mod subtype_relation {
         use super::*;

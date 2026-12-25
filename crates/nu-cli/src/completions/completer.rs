@@ -11,8 +11,8 @@ use crossterm::event::{
 use lru::LruCache;
 use nu_parser::{parse, parse_shorter_head_reading};
 use nu_protocol::{
-    BlockId, BuiltinCompletion, CommandWideCompleter, Completion, Config, DeclId, Flag, Record,
-    Signature, Span, SuggestionKind, SyntaxShape, Value,
+    BlockId, BuiltinCompletion, CommandNames, CommandWideCompleter, Completion, Config, DeclId,
+    Flag, NuFile, Record, Signature, Span, SuggestionKind, SyntaxShape, Value,
     ast::{
         Argument, AttributeBlock, Block, Call, Expr, Expression, ExternalArgument, FlagRef,
         FullCellPath, PipelineRedirection, RedirectionTarget, Traverse,
@@ -2321,6 +2321,8 @@ impl<'engine> CompletionEngine<'engine> {
                     }
                 }
                 Completion::List(list) => StaticCompletion::new(list).fetch(context),
+                // Written only in an `extern` or a `type`, which this completer does not read.
+                Completion::Table(_) | Completion::Delegation(_) => Fetched::declining(),
             };
             if results.absorb(attempt) {
                 return results;
@@ -2348,15 +2350,17 @@ impl<'engine> CompletionEngine<'engine> {
         context: &Context,
     ) -> Fetched {
         match kind {
-            BuiltinCompletion::NuFile { std_virtual_path } => {
-                DotNuCompletion { std_virtual_path }.fetch(context)
+            BuiltinCompletion::NuFile(file) => DotNuCompletion {
+                std_virtual_path: file == NuFile::Module,
             }
+            .fetch(context),
             BuiltinCompletion::ModuleExports => {
                 arg_value.complete_module_exports(context, context.working_set)
             }
             BuiltinCompletion::EnvVar => EnvVarCompletion.fetch(context),
             BuiltinCompletion::Overlay => OverlayCompletion.fetch(context),
-            BuiltinCompletion::Command { internal_only } => {
+            BuiltinCompletion::Command(names) => {
+                let internal_only = names == CommandNames::Internal;
                 if internal_only {
                     // For commands like `help` where multiple positional rest arguments form
                     // a single command path (e.g. `help str join`), complete words after the
@@ -2411,6 +2415,10 @@ impl<'engine> CompletionEngine<'engine> {
                     CommandScope::All
                 };
                 CommandCompletion::quoted(scope).fetch(context)
+            }
+            // What the shape of the argument offers is offered.
+            BuiltinCompletion::Path(_) | BuiltinCompletion::Column | BuiltinCompletion::Process => {
+                Fetched::declining()
             }
         }
     }

@@ -826,6 +826,11 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
                 example: "ls | input list --fuzzy --multi",
                 result: None,
             },
+            Example {
+                description: "Match the filter text against each column independently.",
+                example: "[[first last]; [Ada Lovelace] [Alan Turing]] | input list --per-column 'Pick a person'",
+                result: None,
+            },
         ]
     }
 }

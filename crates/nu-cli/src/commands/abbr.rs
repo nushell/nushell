@@ -39,4 +39,19 @@ impl Command for Abbreviations {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "See the abbreviation subcommands.",
+                example: "abbr",
+                result: None,
+            },
+            Example {
+                description: "Look up an abbreviation defined in the config.",
+                example: r#"$env.config.abbreviations = {gco: "git checkout"}; abbr list | where name == gco | get expansion | first"#,
+                result: Some(Value::test_string("git checkout")),
+            },
+        ]
+    }
 }

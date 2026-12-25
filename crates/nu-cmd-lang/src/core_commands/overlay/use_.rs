@@ -30,9 +30,7 @@ impl Command for OverlayUse {
                     SyntaxShape::OneOf(vec![SyntaxShape::String, SyntaxShape::Nothing]),
                 )
                 .desc("Module name to use overlay for (`null` for no-op).")
-                .completion(Completion::Builtin(BuiltinCompletion::NuFile {
-                    std_virtual_path: true,
-                })),
+                .completion(Completion::nu_file(NuFile::Module)),
             ))
             .optional(
                 "as",
@@ -195,7 +193,7 @@ This command is a parser keyword. For details, check:
             },
             Example {
                 description: "Create an overlay with a prefix.",
-                example: r#"'export def foo { "foo" }'
+                example: r#"module spam { export def foo [] { "foo" } }
     overlay use --prefix spam
     spam foo"#,
                 result: None,

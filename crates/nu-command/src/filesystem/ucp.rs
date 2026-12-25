@@ -69,7 +69,15 @@ impl Command for UCp {
             )
             .switch("debug", "Explain how a file is copied. Implies -v.", None)
             .switch("all", "Let glob patterns match hidden names (those starting with '.') at any depth.", Some('a'))
-            .rest("paths", SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]), "Copy SRC file/s to DEST.")
+            .param(
+                PositionalArg::new(
+                    "paths",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("Copy SRC file/s to DEST.")
+                .completion(Completion::path(PathArg::SourcesThenTarget))
+                .rest(),
+            )
             .allow_variants_without_examples(true)
             .category(Category::FileSystem)
     }
@@ -129,6 +137,11 @@ impl Command for UCp {
             Example {
                 description: "Copy file to a directory three levels above its current location.",
                 example: "cp myfile ....",
+                result: None,
+            },
+            Example {
+                description: "Copy a file only when the destination does not exist yet.",
+                example: "cp --no-clobber myfile dir_b",
                 result: None,
             },
         ]

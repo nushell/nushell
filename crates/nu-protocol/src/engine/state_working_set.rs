@@ -1,12 +1,13 @@
 use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ReportMode, ResolvedImportPattern, ResolvedSpan, Signature, Span,
-    SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    ParseError, ParseWarning, ReportMode, ResolvedImportPattern, ResolvedSpan, RoutePart,
+    Signature, Span, SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId,
+    VirtualPathId,
     ast::Block,
     engine::{
-        BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME,
-        EngineState, OverlayFrame, ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath,
-        Visibility, VisibilityStack, description::build_desc, engine_state::FileHint,
+        BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME, Declared,
+        EngineState, OverlayFrame, Pending, ScopeBindings, ScopeFrame, StateDelta, Variable,
+        VirtualPath, Visibility, VisibilityStack, description::build_desc, engine_state::FileHint,
         signature_cache::SignatureCache,
     },
     parser_path::ParserPath,
@@ -158,14 +159,7 @@ impl CustomTypeNames {
     fn add_shape(&mut self, shape: &SyntaxShape) {
         match shape {
             SyntaxShape::Custom(name) => self.add_name(name),
-            SyntaxShape::List(item) | SyntaxShape::Keyword(_, item) => self.add_shape(item),
-            SyntaxShape::OneOf(shapes) | SyntaxShape::Closure(Some(shapes)) => {
-                shapes.iter().for_each(|shape| self.add_shape(shape))
-            }
-            SyntaxShape::Record(columns) | SyntaxShape::Table(columns) => {
-                columns.iter().for_each(|(_, shape)| self.add_shape(shape))
-            }
-            _ => {}
+            _ => shape.visit_children(|child| self.add_shape(child)),
         }
     }
 
@@ -319,18 +313,45 @@ impl<'a> StateWorkingSet<'a> {
         let decl_id = self.num_decls() - 1;
         let decl_id = DeclId::new(decl_id);
 
-        self.last_overlay_mut().insert_decl(name, decl_id);
+        self.insert_decl(name, decl_id);
 
         decl_id
     }
 
     pub fn use_decls(&mut self, decls: Vec<(Vec<u8>, DeclId)>) {
-        let overlay_frame = self.last_overlay_mut();
-
         for (name, decl_id) in decls {
-            overlay_frame.insert_decl(name, decl_id);
-            overlay_frame.visibility.use_decl_id(&decl_id);
+            self.insert_decl(name, decl_id)
+                .visibility
+                .use_decl_id(&decl_id);
         }
+    }
+
+    /// Bind `name` to `decl_id` in the active overlay and return that overlay.
+    ///
+    /// An extern is indexed there (see [`OverlayFrame::index_extern`]) under the first word of
+    /// `name`, `myps` for `use ps.nu as myps`, and under the program it declares where that is
+    /// another word. So a module `use`d without `*` (`find-completions find`) completes `^find`,
+    /// and `find` stays the command it was. A module's `main` declares the command it is bound as.
+    fn insert_decl(&mut self, name: Vec<u8>, decl_id: DeclId) -> &mut OverlayFrame {
+        let declared = self.get_decl(decl_id).as_extern();
+        let program = match declared.and_then(|declared| declared.route.first()) {
+            Some(RoutePart::Word(program)) => Some(program.item.as_bytes().to_vec()),
+            _ => None,
+        };
+        let overlay_frame = self.last_overlay_mut();
+        if let Some(program) = program {
+            let mut words = name.split(u8::is_ascii_whitespace);
+            let head = words
+                .find(|word| !word.is_empty())
+                .unwrap_or(&name)
+                .to_vec();
+            if program != head && program != b"main" {
+                overlay_frame.index_extern(program, name.clone(), decl_id);
+            }
+            overlay_frame.index_extern(head, name.clone(), decl_id);
+        }
+        overlay_frame.insert_decl(name, decl_id);
+        overlay_frame
     }
 
     pub fn use_modules(&mut self, modules: Vec<(Vec<u8>, ModuleId)>) {
@@ -405,15 +426,10 @@ impl<'a> StateWorkingSet<'a> {
     pub fn merge_predecl(&mut self, name: &[u8]) -> Option<DeclId> {
         self.move_one_predecl_to_overlay(name);
 
-        let overlay_frame = self.last_overlay_mut();
+        let decl_id = self.last_overlay_mut().predecls.remove(name)?;
+        self.insert_decl(name.into(), decl_id);
 
-        if let Some(decl_id) = overlay_frame.predecls.remove(name) {
-            overlay_frame.insert_decl(name.into(), decl_id);
-
-            return Some(decl_id);
-        }
-
-        None
+        Some(decl_id)
     }
 
     /// Drop the predeclaration of `name` without defining it, wherever [`Self::merge_predecl`]
@@ -620,29 +636,86 @@ impl<'a> StateWorkingSet<'a> {
         type_alias_id
     }
 
-    /// Record that the block being parsed has a `type` statement for `name` at `span`.
+    /// Reserve a [`TypeAliasId`] for a `type` statement in the block being parsed before its
+    /// statement runs, without exposing it in the overlay yet.
     ///
-    /// The record lasts as long as the scope frame and is only used to report a use before the
-    /// definition (see [`Self::find_type_predecls`]).
-    pub fn add_type_predecl(&mut self, name: Vec<u8>, span: Span) {
-        self.delta
-            .last_scope_frame_mut()
-            .type_predecls
-            .entry(name)
-            .or_default()
-            .push(span);
+    /// Sequence types may resolve it via [`Self::find_type_predecls`]; [`Self::finish_type_alias`]
+    /// fills in its final shape and exposes it in the overlay when the statement is parsed.
+    pub fn add_type_predecl(&mut self, name: Vec<u8>, span: Span) -> TypeAliasId {
+        let alias = TypeAlias::new(
+            String::from_utf8_lossy(&name).into_owned(),
+            SyntaxShape::Any,
+            span,
+        );
+        self.delta.type_aliases.push(alias);
+        let id = TypeAliasId::new(self.num_type_aliases() - 1);
+        let frame = self.delta.last_scope_frame_mut();
+        (frame.type_predecls.entry(name).or_default()).push((id, span));
+        self.expect(Declared::Type(id), span);
+        id
     }
 
-    /// Spans of the `type` statements recorded for `name` by [`Self::add_type_predecl`] in every
-    /// enclosing scope, innermost first.
-    pub fn find_type_predecls<'b>(&'b self, name: &'b [u8]) -> impl Iterator<Item = Span> + 'b {
-        self.delta
-            .scope
-            .iter()
-            .rev()
-            .filter_map(move |scope_frame| scope_frame.type_predecls.get(name))
-            .flatten()
-            .copied()
+    /// Predeclared `type` statements for `name` that have not yet finished parsing, innermost
+    /// scope first.
+    pub fn find_type_predecls<'b>(
+        &'b self,
+        name: &'b [u8],
+    ) -> impl Iterator<Item = (TypeAliasId, Span)> + 'b {
+        self.delta.scope.iter().rev().flat_map(move |frame| {
+            let declared = frame.type_predecls.get(name).into_iter().flatten().copied();
+            declared.filter(|(id, _)| frame.is_unread(Declared::Type(*id)))
+        })
+    }
+
+    /// Note that the statement at `statement` of the current block, not parsed yet, declares
+    /// `declared`.
+    pub fn expect(&mut self, declared: Declared, statement: Span) {
+        let frame = self.delta.last_scope_frame_mut();
+        frame.unread.push((declared, statement));
+    }
+
+    /// Note the statement at `statement` of the current block as parsed, and give what it was
+    /// [expected](Self::expect) to declare.
+    pub fn finish_statement(&mut self, statement: Span) -> Option<Declared> {
+        let unread = &mut self.delta.last_scope_frame_mut().unread;
+        let at = unread.iter().position(|(_, span)| *span == statement)?;
+        Some(unread.swap_remove(at).0)
+    }
+
+    /// The innermost frame whose block has still to parse a statement that declares `declared`.
+    pub fn frame_expecting(&self, declared: Declared) -> Option<usize> {
+        (self.delta.scope.iter()).rposition(|frame| frame.is_unread(declared))
+    }
+
+    /// Leave `pending` to be checked once the block of the frame at `frame` is parsed, or the
+    /// current block when `frame` is `None`.
+    pub fn defer(&mut self, frame: Option<usize>, pending: Pending) {
+        let current = self.delta.scope.len().saturating_sub(1);
+        if let Some(frame) = self.delta.scope.get_mut(frame.unwrap_or(current)) {
+            frame.pending.push(pending);
+        }
+    }
+
+    /// Fill in the `type` alias the statement at `statement_span` of the current block was
+    /// predeclared as, and expose it in the active overlay as `name`, or define a new alias if
+    /// none was predeclared.
+    pub fn finish_type_alias(
+        &mut self,
+        name: Vec<u8>,
+        statement_span: Span,
+        alias: TypeAlias,
+    ) -> TypeAliasId {
+        let Some(Declared::Type(id)) = self.finish_statement(statement_span) else {
+            return self.add_type_alias(alias);
+        };
+        *self.get_type_alias_mut(id) = alias;
+        self.last_overlay_mut().type_aliases.insert(name, id);
+        id
+    }
+
+    /// Take what the current block left to check.
+    pub fn take_pending(&mut self) -> Vec<Pending> {
+        std::mem::take(&mut self.delta.last_scope_frame_mut().pending)
     }
 
     pub fn get_module_comments(&self, module_id: ModuleId) -> Option<&[Span]> {
@@ -767,6 +840,19 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn exit_scope(&mut self) {
         self.delta.exit_scope();
+    }
+
+    /// The predeclaration of `name` made by the block being parsed, not by an enclosing one.
+    pub fn find_predecl_in_current_scope(&self, name: &[u8]) -> Option<DeclId> {
+        self.delta.scope.last()?.predecls.get(name).copied()
+    }
+
+    /// The declaration of `name` that the block being parsed has defined so far, in its active
+    /// overlay; a declaration of an enclosing block or an earlier parse does not count.
+    pub fn find_decl_in_current_scope(&self, name: &[u8]) -> Option<DeclId> {
+        let scope_frame = self.delta.scope.last()?;
+        let overlay_id = scope_frame.active_overlays.last()?;
+        scope_frame.overlays.get(overlay_id.get())?.1.get_decl(name)
     }
 
     /// Find the [`DeclId`](crate::DeclId) corresponding to a predeclaration with `name`.
@@ -1039,8 +1125,9 @@ impl<'a> StateWorkingSet<'a> {
     /// Compatibility lookup for a type not defined by the module or session.
     pub fn importer_type_alias(&mut self, name: &[u8], span: Span) -> Option<TypeAliasId> {
         self.importer_scopes.last()?;
-        // Signature predeclaration runs before the module's type statements.
-        if self.find_type_predecls(name).next().is_some() {
+        // Signature predeclaration runs before the module's type statements, and a `type` the
+        // module hides is still its own.
+        if (self.delta.scope.iter()).any(|frame| frame.type_predecls.contains_key(name)) {
             return None;
         }
         let id = self.lookup_type_alias(name, self.module_and_importer_frames(), false)?;
@@ -1107,6 +1194,19 @@ impl<'a> StateWorkingSet<'a> {
         }
         self.custom_types.scanned = num_decls;
         self.custom_types.names.contains(name)
+    }
+
+    /// The type alias `type_alias_id` defined in this working set, to fill in the definition of
+    /// an alias declared ahead of its statement.
+    pub fn get_type_alias_mut(&mut self, type_alias_id: TypeAliasId) -> &mut TypeAlias {
+        let num_permanent_type_aliases = self.permanent_state.num_type_aliases();
+        if type_alias_id.get() < num_permanent_type_aliases {
+            panic!("internal error: can only mutate type aliases in working set")
+        }
+        self.delta
+            .type_aliases
+            .get_mut(type_alias_id.get() - num_permanent_type_aliases)
+            .expect("internal error: missing type alias")
     }
 
     pub fn get_type_alias(&self, type_alias_id: TypeAliasId) -> &TypeAlias {
@@ -1522,15 +1622,12 @@ impl<'a> StateWorkingSet<'a> {
         if self.get_decl(decl_id).block_id().is_none() {
             return self.get_signature_shared(decl_id);
         }
+        let build = || Arc::new(self.get_decl(decl_id).signature());
         if decl_id.get() >= self.permanent_state.num_decls() {
-            return Arc::new(self.get_decl(decl_id).signature());
+            return build();
         }
         let mut cache = SignatureCache::lock(&self.permanent_state.signature_cache.declared);
-        Arc::clone(
-            cache
-                .entry(decl_id)
-                .or_insert_with(|| Arc::new(self.get_decl(decl_id).signature())),
-        )
+        Arc::clone(cache.entry(decl_id).or_insert_with(build))
     }
 
     /// The output type of a call to `decl_id` whose pipeline input is `input_type`, as the parser
@@ -1602,6 +1699,46 @@ impl<'a> StateWorkingSet<'a> {
         }
 
         self.permanent_state.traverse_commands(f);
+    }
+
+    /// All visible `KnownExternal` declarations in the active overlays whose family head is
+    /// `head` (respecting `hide`, `overlay hide`, `use ... as`, and shadowing by a `def`, which
+    /// [`Self::find_decl`] resolves), and those that the blocks being parsed have still to
+    /// declare, which are no `KnownExternal`s yet.
+    pub fn extern_family<'s>(&'s self, head: &[u8]) -> Vec<(&'s [u8], DeclId)> {
+        let mut removed_overlays = Vec::new();
+        let mut seen: HashSet<&[u8]> = HashSet::new();
+        // An extern bound under two names (`git`, and `git-completions git`) is found once.
+        let mut found: HashSet<DeclId> = HashSet::new();
+        let mut out = Vec::new();
+
+        let frames = (self.delta.scope.iter().rev()).chain([&*self.permanent_state.scope]);
+        for scope_frame in frames {
+            for overlay in scope_frame.active_overlays(&mut removed_overlays).rev() {
+                for (name, _) in overlay.extern_families.get(head).into_iter().flatten() {
+                    if seen.insert(name)
+                        && let Some(decl_id) = self.find_decl(name)
+                        && self.get_decl(decl_id).as_extern().is_some()
+                        && found.insert(decl_id)
+                    {
+                        out.push((name.as_slice(), decl_id));
+                    }
+                }
+            }
+        }
+        for (declared, _) in self.delta.scope.iter().flat_map(|frame| &frame.unread) {
+            if let Declared::Extern(decl_id) = *declared
+                && let name = self.get_decl(decl_id).name().as_bytes()
+                && name.split(|b| *b == b' ').next() == Some(head)
+                && self.find_decl(name) == Some(decl_id)
+                && found.insert(decl_id)
+            {
+                out.push((name, decl_id));
+            }
+        }
+
+        out.sort_unstable();
+        out
     }
 
     pub fn find_commands_by_predicate(
@@ -2369,6 +2506,92 @@ mod tests {
             assert!(!working_set.find_custom_type(b"matrix"), "{command_type}");
             assert!(!working_set.find_custom_type(b"vector"), "{command_type}");
         }
+    }
+
+    /// An extern bound under its own name, as the parser's `KnownExternal` is.
+    #[derive(Clone)]
+    struct Extern(Arc<crate::ExternDecl>);
+
+    impl Command for Extern {
+        fn name(&self) -> &str {
+            &self.0.name
+        }
+
+        fn signature(&self) -> Signature {
+            Signature::new(self.name())
+        }
+
+        fn description(&self) -> &str {
+            "An extern."
+        }
+
+        fn run(
+            &self,
+            _: &EngineState,
+            _: &mut crate::engine::Stack,
+            _: &crate::engine::Call,
+            _: crate::PipelineData,
+        ) -> Result<crate::PipelineData, crate::ShellError> {
+            unreachable!("only parsed")
+        }
+
+        fn as_extern(&self) -> Option<&Arc<crate::ExternDecl>> {
+            Some(&self.0)
+        }
+    }
+
+    /// An extern bound under its module's name, as `use find-completions.nu` without `*` binds
+    /// `extern find`, is in the family of the program it declares as well, and is found once
+    /// however many names it is bound under. A module's `main` declares no program of its own.
+    #[test]
+    fn an_extern_is_in_the_family_of_the_program_it_declares() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let word = |item: &str| {
+            crate::RoutePart::Word(crate::Spanned {
+                item: item.into(),
+                span: Span::unknown(),
+            })
+        };
+        let declare = |bound: &str, program: &str| {
+            let decl = crate::ExternDecl {
+                name: bound.into(),
+                route: vec![word(program)],
+                ..Default::default()
+            };
+            Box::new(Extern(Arc::new(decl)))
+        };
+        let find = working_set.add_decl(declare("find-completions find", "find"));
+        working_set.add_decl(declare("ps", "main"));
+
+        let bound: &[u8] = b"find-completions find";
+        assert_eq!(working_set.extern_family(b"find"), [(bound, find)]);
+        assert_eq!(
+            working_set.extern_family(b"find-completions"),
+            [(bound, find)]
+        );
+        working_set.use_decls(vec![(b"find".to_vec(), find)]);
+        assert_eq!(working_set.extern_family(b"find").len(), 1);
+        assert_eq!(working_set.extern_family(b"main"), []);
+        assert_eq!(working_set.extern_family(b"ps").len(), 1);
+    }
+
+    /// An extern that the block being parsed declares further on is in its family already, until
+    /// what declares it turns out to declare none.
+    #[test]
+    fn an_extern_still_to_be_declared_is_in_its_family() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_predecl(Signature::new("git log").predeclare());
+        let log = working_set.find_decl(b"git log").unwrap();
+        let statement = Span::new(0, 1);
+        working_set.expect(Declared::Extern(log), statement);
+
+        let name: &[u8] = b"git log";
+        assert_eq!(working_set.extern_family(b"git"), [(name, log)]);
+        assert_eq!(working_set.extern_family(b"log"), []);
+        working_set.finish_statement(statement);
+        assert_eq!(working_set.extern_family(b"git"), []);
     }
 
     #[test]

@@ -81,6 +81,11 @@ impl Command for ToCsv {
                 example: r#"[[foo]; ['say "hi"']] | to csv --escape '\'"#,
                 result: Some(Value::test_string("foo\n\"say \\\"hi\\\"\"\n")),
             },
+            Example {
+                description: "Omit the column names from the first row.",
+                example: "[[foo bar]; [1 2]] | to csv --noheaders",
+                result: Some(Value::test_string("1,2\n")),
+            },
         ]
     }
 

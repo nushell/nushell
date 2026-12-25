@@ -13,6 +13,7 @@ impl Command for ChunkBy {
 
     fn signature(&self) -> Signature {
         Signature::build("chunk-by")
+            .hands_rows()
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

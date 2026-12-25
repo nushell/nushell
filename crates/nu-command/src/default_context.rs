@@ -593,3 +593,192 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
 
     engine_state
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_engine::get_columns;
+    use nu_protocol::{CompareTypes, DeclId, Example, ShellError, Span, Type, engine::Command};
+    use nu_test_support::prelude::*;
+
+    /// The examples that can't give here what they say, by their command and how their
+    /// description begins, each with why.
+    const UNRUN_EXAMPLES: &[(&str, &str, &str)] = &[
+        (
+            "attr deprecated",
+            "Add a deprecation warning with",
+            "shows the message",
+        ),
+        (
+            "debug profile",
+            "Profile config evaluation",
+            "sources `$nu.config-path`, a directory here",
+        ),
+        (
+            "debug profile",
+            "Keep the full source of every instruction",
+            "sources `$nu.config-path`, a directory here",
+        ),
+        ("def", "Define a custom wrapper", "runs the program `echo`"),
+        (
+            "is-terminal",
+            "Return \"terminal attached\"",
+            "depends on the terminal",
+        ),
+        ("mktemp", "Make a temporary", "gives a random name"),
+        ("mv", "Move a file and show", "needs the file"),
+        (
+            "overlay hide",
+            "Hide an overlay created from a file",
+            "needs the file to parse",
+        ),
+        (
+            "overlay hide",
+            "Hide the last activated",
+            "needs an overlay before it",
+        ),
+        (
+            "overlay use",
+            "Create an overlay from a file",
+            "needs the file to parse",
+        ),
+        ("path self", "Get the", "needs a file to be in"),
+        (
+            "query db",
+            "Execute a SQL query, selecting a declared JSON",
+            "shares `stor`",
+        ),
+        (
+            "query db",
+            "Execute a SQL query selecting a sub-field",
+            "shares `stor`",
+        ),
+        ("run", "", "needs the script"),
+        ("source", "Includes foo.nu", "needs the file"),
+        (
+            "source-env",
+            "Sources the environment from foo.nu",
+            "needs the file",
+        ),
+        (
+            "table",
+            "Render data in table view",
+            "shows its input, not how it is drawn",
+        ),
+        ("unlet", "Attempting to delete", "shows an error"),
+        ("watch", "Note:", "shows a pattern, not code"),
+    ];
+
+    /// Commands that give columns once an index is there, or a key is pressed.
+    const NEEDS_SETUP: &[&str] = &["idx files", "idx watch", "input listen"];
+
+    /// Runs `test` on every command and reports all that fail.
+    fn each_command(mut test: impl FnMut(&dyn Command) -> Result) {
+        let engine = add_shell_command_context(nu_cmd_lang::create_default_context());
+        let failed: Vec<_> = (0..engine.num_decls())
+            .filter_map(|id| test(engine.get_decl(DeclId::new(id))).err())
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Runs the examples of every command.
+    #[test]
+    fn examples_give_what_they_say() {
+        let written = tempfile::tempdir().expect("a directory for what examples write");
+        let mut tester = test().cwd(written.path());
+        let mut used = [0; UNRUN_EXAMPLES.len()];
+        each_command(|command| {
+            let left_out = |example: &Example| {
+                let at = (UNRUN_EXAMPLES.iter()).position(|(name, described, _)| {
+                    *name == command.name() && example.description.starts_with(described)
+                });
+                at.inspect(|&at| used[at] += 1).is_some()
+            };
+            tester.examples_of(command, left_out)
+        });
+        let unused = UNRUN_EXAMPLES
+            .iter()
+            .zip(used)
+            .filter(|(_, used)| *used == 0);
+        let unused: Vec<_> = unused.map(|(example, _)| example).collect();
+        assert!(unused.is_empty(), "these name no example: {unused:?}");
+    }
+
+    /// The columns of `ls`, `sys cpu` and the like, whose output no example can pin down.
+    #[test]
+    fn commands_give_the_columns_they_declare() {
+        each_command(|command| {
+            let signature = command.signature();
+            let outputs: Vec<&Type> = (signature.input_output_types.iter())
+                .filter(|(input, _)| *input == Type::Nothing)
+                .map(|(_, output)| output)
+                .collect();
+            let gives_columns = !outputs.is_empty()
+                && (!signature.columns.is_empty()
+                    || outputs
+                        .iter()
+                        .all(|output| !output.own_columns().is_empty()));
+            if !gives_columns
+                || !signature.required_positional.is_empty()
+                || NEEDS_SETUP.contains(&command.name())
+            {
+                return Ok(());
+            }
+            let mut switches = vec![None];
+            switches.extend(
+                signature
+                    .columns
+                    .iter()
+                    .map(|column| column.flag.as_deref()),
+            );
+            switches.dedup();
+            switches.into_iter().try_for_each(|switch| {
+                let call = match switch {
+                    Some(switch) => format!("{} --{switch}", command.name()),
+                    None => command.name().to_string(),
+                };
+                // An alias, for `which` and `scope aliases` to tell of.
+                let mut tester = test();
+                let () = tester.run("alias shorthand = ls")?;
+                let given: Value = tester.run(&call)?;
+                // The columns it declares, or else the output its `input_output_types` give.
+                let declared = if signature.columns.is_empty() {
+                    match outputs.as_slice() {
+                        [output] => (*output).clone(),
+                        outputs => Type::one_of(outputs.iter().map(|ty| (*ty).clone())),
+                    }
+                } else {
+                    let columns = (signature.columns.iter())
+                        .filter(|column| [None, switch].contains(&column.flag.as_deref()))
+                        .map(|column| (column.name.clone(), column.ty.clone()));
+                    let of = match given {
+                        Value::Record { .. } => Type::Record,
+                        _ => Type::Table,
+                    };
+                    of(columns.collect::<Vec<_>>().into())
+                };
+                // The parser lets nothing read a column that `input_output_types` leaves out.
+                let rows = given.as_list().unwrap_or(std::slice::from_ref(&given));
+                let mut left_out = get_columns(rows);
+                left_out.retain(|given| {
+                    signature.columns.is_empty()
+                        && declared.own_columns().iter().all(|(name, _)| name != given)
+                });
+                if !left_out.is_empty() || !given.is_subtype_of(&declared) {
+                    return Err(ShellError::TypeMismatch {
+                        err_message: format!(
+                            "`{call}` gives {}, not the {declared} it declares, which leaves out \
+                             {left_out:?}",
+                            given.get_type()
+                        ),
+                        span: Span::test_data(),
+                    }
+                    .into());
+                }
+                // The parser goes by `input_output_types` alone: one variable holds the output
+                // with the switch and without it.
+                tester.run(format!("mut held = {}; $held = {call}", command.name()))
+            })
+        });
+    }
+}

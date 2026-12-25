@@ -119,6 +119,16 @@ See also: `plugin use`
                 description: "Get process information for running plugins.",
                 result: None,
             },
+            Example {
+                example: "plugin list --registry",
+                description: "List only the plugins recorded in the plugin registry file.",
+                result: None,
+            },
+            Example {
+                example: "plugin list --engine",
+                description: "List only the plugins that are loaded into the engine.",
+                result: None,
+            },
         ]
     }
 
