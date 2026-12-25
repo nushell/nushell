@@ -319,19 +319,19 @@ fn value_to_string(
                 if indent.is_some_and(|i| !i.is_empty()) {
                     // Recompute headers without idt prefix for proper alignment
                     let col_names: Vec<String> = get_columns(vals)
-                        .iter()
+                        .into_iter()
                         .map(|s| {
-                            if needs_quoting(s) {
-                                escape_quote_string(s)
+                            if needs_quoting(&s) {
+                                escape_quote_string(&s)
                             } else {
-                                s.clone()
+                                s
                             }
                         })
                         .collect();
 
                     // Pre-render all cell values for column width computation
                     let num_cols = col_names.len();
-                    let mut all_rows: Vec<Vec<String>> = Vec::new();
+                    let mut all_rows: Vec<Vec<String>> = Vec::with_capacity(vals.len());
                     for val in vals {
                         let Value::Record { val, .. } = val else {
                             continue;
