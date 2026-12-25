@@ -170,6 +170,8 @@ fn has_line(text: &str, expected: &str) -> bool {
 #[test]
 #[deps(NU)]
 fn late_joiner_keeps_terminal_without_extending_resume() -> Result {
+    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
+
     // The joiner releases the leader, but receives input only after
     // unfreeze returns. Neither a timer nor competing reads decide order.
     let code = r#"
@@ -198,6 +200,13 @@ fn late_joiner_keeps_terminal_without_extending_resume() -> Result {
         |terminal, output| {
             read_until(output, |s| has_line(s, "returned"))?;
             returned = true;
+            // Darwin drains the controlling terminal on session leader exit.
+            // We read output from the socket, so no one consumes PTY echo.
+            let mut attrs = tcgetattr(&*terminal)?;
+            attrs
+                .local_flags
+                .remove(LocalFlags::ECHO | LocalFlags::ECHONL);
+            tcsetattr(&*terminal, SetArg::TCSANOW, &attrs)?;
             terminal.write_all(b"second\n")?;
             read_until(output, |s| {
                 got_second = has_line(s, "got-second");
