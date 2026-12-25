@@ -268,6 +268,17 @@ fn flatten_expression_into(
     expr: &Expression,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    // Reading an expression takes more stack than parsing some that nest (`not not ...`) does.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        flatten_expression_into_inner(working_set, expr, output)
+    })
+}
+
+fn flatten_expression_into_inner(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+    output: &mut Vec<(Span, FlatShape)>,
+) {
     match &expr.expr {
         Expr::AttributeBlock(ab) => {
             let start = output.len();
