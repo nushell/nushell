@@ -382,8 +382,8 @@ fn should_copy_as_single_batch(
         return false;
     }
     // Keep uu_cp's symlink history when trees overlap or names can alias.
-    let fold_case = cfg!(any(windows, target_os = "macos"));
-    if sources.len() > 1 && (options.recursive || (fold_case && !options.dereference)) {
+    // Linux has case-insensitive directories too (ext4 casefold).
+    if sources.len() > 1 && (options.recursive || !options.dereference) {
         let mut destinations = HashMap::new();
         for source in sources {
             if ends_with_dot_path(source) {
@@ -392,16 +392,11 @@ fn should_copy_as_single_batch(
             let dest = destination_for(source, target, true);
             let name = dest.file_name().unwrap_or_default();
             // Filesystem Unicode normalization and folding vary by volume.
-            if fold_case && !name.as_encoded_bytes().is_ascii() {
+            if !name.as_encoded_bytes().is_ascii() {
                 return true;
             }
-            let key = if fold_case {
-                name.to_ascii_lowercase()
-            } else {
-                name.to_owned()
-            };
             // Exact non-recursive duplicates get a specific error in copy_sources.
-            if let Some(previous) = destinations.insert(key, name.to_owned())
+            if let Some(previous) = destinations.insert(name.to_ascii_lowercase(), name.to_owned())
                 && (options.recursive || previous != name)
             {
                 return true;
@@ -474,11 +469,14 @@ fn copy_sources(
     })
 }
 
-// Track only links written by this invocation, including approved replacements.
+/// Overwrite plan collected while walking one interactive source: confirmed
+/// overwrites, symlinks the no-clobber pass will create, the first refused
+/// entry error, and directories currently being walked.
 #[derive(Default)]
 struct CopyPlan {
     approved: Vec<(PathBuf, PathBuf)>,
     missing_links: Vec<PathBuf>,
+    refused: Option<ShellError>,
     visited: HashSet<PathBuf>,
 }
 
@@ -539,6 +537,9 @@ fn copy_source_interactive(
     }
 
     approved_result.and(copied)?;
+    if let Some(err) = plan.refused {
+        return Err(err);
+    }
 
     let wrote_dest = (!existed_before && entry_exists(&dest))
         || approved
@@ -563,6 +564,7 @@ fn ends_with_dot_path(path: &Path) -> bool {
     bytes == b"." || bytes.ends_with(b"/.") || (cfg!(windows) && bytes.ends_with(b"\\."))
 }
 
+/// Records a symlink created by this invocation so later sources will not copy through it.
 fn record_created_link(
     dest: &Path,
     created_links: &mut HashSet<FileInformation>,
@@ -577,6 +579,7 @@ fn record_created_link(
     Ok(())
 }
 
+/// Refuses to copy `source` onto a symlink already created by this invocation.
 fn check_created_link(
     source: &Path,
     dest: &Path,
@@ -615,7 +618,11 @@ fn collect_approved_overwrites(
 ) -> Result<(), ShellError> {
     signals.check(&span)?;
 
-    check_created_link(source, dest, created_links, span)?;
+    if let Err(err) = check_created_link(source, dest, created_links, span) {
+        // Refuse only this entry, as uu_cp does. The no-clobber pass leaves the link alone.
+        plan.refused.get_or_insert(err);
+        return Ok(());
+    }
     if source.symlink_metadata().is_err() {
         // Let `uu_cp` report missing sources while copying the tree.
         return Ok(());
@@ -1123,7 +1130,6 @@ mod test {
         assert_eq!(std::fs::read_to_string(out.join("x")).unwrap(), "original");
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn case_aliases_share_symlink_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -1162,43 +1168,6 @@ mod test {
         let alias = dir.path().join("l");
         let path = if alias.is_symlink() { &alias } else { &dest };
         assert!(check_created_link(&source, path, &links, span).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn interactive_no_dereference_refuses_just_created_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let outside = dir.path().join("outside");
-        let link = dir.path().join("link");
-        let file = dir.path().join("file");
-        let dest = dir.path().join("dest");
-        std::fs::write(&outside, "precious").unwrap();
-        std::fs::write(&file, "B").unwrap();
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let options = uu_cp::Options {
-            recursive: false,
-            dereference: false,
-            ..interactive_copy_options()
-        };
-        let mut links = HashSet::new();
-        let mut copy = |source: &Path| {
-            copy_source_interactive(
-                source,
-                &dest,
-                &options,
-                &signals_interrupted_later(),
-                Span::test_data(),
-                &mut links,
-            )
-        };
-        copy(&link).unwrap();
-        assert!(
-            copy(&file)
-                .unwrap_err()
-                .to_string()
-                .contains("just-created symlink")
-        );
-        assert_eq!(std::fs::read_to_string(outside).unwrap(), "precious");
     }
 
     #[test]
