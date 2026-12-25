@@ -4,7 +4,12 @@ use nu_protocol::{
     ByteStream, ByteStreamType, Config, PipelineData, ShellError, Signals, Span, Spanned, Value,
     shell_error::generic::GenericError, shell_error::io::IoError,
 };
-use std::{borrow::Cow, collections::HashMap, iter, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    iter,
+    sync::Arc,
+};
 
 fn make_csv_error(error: csv::Error, format_name: &str, head: Span) -> ShellError {
     if let csv::ErrorKind::Io(error) = error.kind() {
@@ -388,6 +393,7 @@ pub fn to_delimited_data(
 
     let mut iter = input.into_iter();
     let mut detected_columns: Option<Vec<String>> = None;
+    let mut detected_column_set: Option<HashSet<String>> = None;
     let mut first_row_processed = false;
     let mut header_written = noheaders;
 
@@ -457,9 +463,11 @@ pub fn to_delimited_data(
                         // without explicit columns. Missing columns are intentionally allowed
                         // and filled with empty strings by write_csv_row, matching the
                         // explicit-columns behavior.
-                        if !explicit_columns {
+                        if !explicit_columns && !record.columns().eq(cols) {
+                            let known_cols = detected_column_set
+                                .get_or_insert_with(|| cols.iter().cloned().collect());
                             for col in record.columns() {
-                                if !cols.iter().any(|c| c.as_str() == col) {
+                                if !known_cols.contains(col) {
                                     return Err(make_schema_drift_error(format_name, col, head));
                                 }
                             }
