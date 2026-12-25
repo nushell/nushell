@@ -337,13 +337,6 @@ const CLI_FLAGS: &[CliFlag] = &[
         "nu --log-exclude nu_cli",
     ),
     CliFlag::switch(
-        "trace",
-        None,
-        "print every statement of a script or command (with `-c`) to stderr before it runs",
-        CliCategory::Startup,
-        "nu --trace script.nu",
-    ),
-    CliFlag::switch(
         "stdin",
         None,
         "redirect standard input to a command (with `-c`) or a script file",
@@ -503,7 +496,6 @@ struct CliValues {
     config_file: Option<Spanned<String>>,
     env_file: Option<Spanned<String>>,
     config_home: Option<Spanned<String>>,
-    trace: Option<Spanned<String>>,
     log_level: Option<Spanned<String>>,
     log_target: Option<Spanned<String>>,
     log_file: Option<Spanned<String>>,
@@ -765,7 +757,6 @@ fn parse_cli_args_with_command_line(
                 let value = parse_string_value(&mut parser, "config-home")?;
                 cli.config_home = Some(spanned_value(value));
             }
-            Long("trace") => cli.trace = Some(spanned_true()),
             Long("log-level") => {
                 let value = parse_validated_option(
                     &mut parser,
@@ -950,7 +941,6 @@ fn parse_cli_args_with_command_line(
             config_file: cli.config_file,
             env_file: cli.env_file,
             config_home: cli.config_home,
-            trace: cli.trace,
             log_level: cli.log_level,
             log_target: cli.log_target,
             log_file: cli.log_file,
@@ -1794,7 +1784,6 @@ pub(crate) struct NushellCliArgs {
     pub(crate) config_file: Option<Spanned<String>>,
     pub(crate) env_file: Option<Spanned<String>>,
     pub(crate) config_home: Option<Spanned<String>>,
-    pub(crate) trace: Option<Spanned<String>>,
     pub(crate) log_level: Option<Spanned<String>>,
     pub(crate) log_target: Option<Spanned<String>>,
     pub(crate) log_file: Option<Spanned<String>>,

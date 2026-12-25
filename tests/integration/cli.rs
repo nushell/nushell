@@ -1,6 +1,5 @@
 use assert_cmd::cargo_bin;
 use nu_test_support::prelude::*;
-use rstest::rstest;
 use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -2658,85 +2657,5 @@ fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
         "unexpected duplicate error in --as-module stderr: {module_stderr}"
     );
 
-    Ok(())
-}
-
-#[rstest]
-#[case::statements("let x = 'a b'; $x | str length", "+ let x = 'a b'\n+ $x | str length")]
-#[case::external_with_values(
-    "let x = 'a b'; ^cococo $x b (1 + 1)",
-    "+ let x = 'a b'\n+ ^cococo $x b (1 + 1)\n+   => ^cococo \"a b\" b 2"
-)]
-#[case::external_with_streams(
-    "^cococo a (^cococo b) ...(seq 1 2)",
-    "+ ^cococo a (^cococo b) ...(seq 1 2)\n+   => ^cococo b\n+   => ^cococo a b 1 2"
-)]
-#[case::external_gets_other_text_than_the_table_shows(
-    "let x = 1.0; ^cococo $x 2020-01-01 (\"~/x\")",
-    "+ let x = 1.0\n+ ^cococo $x 2020-01-01 (\"~/x\")\n+   => ^cococo 1 2020-01-01 \"~/x\""
-)]
-#[case::let_with_braces(
-    "let r = {a: 1}; let f = {|| 1 }",
-    "+ let r = {a: 1}\n+ let f = {|| 1 }"
-)]
-#[case::with_env(
-    "with-env {A: 1} { print a }",
-    "+ with-env {A: 1} { print a }\n+   print a"
-)]
-#[case::after_a_profile(
-    "debug profile { 1 } | ignore; print a",
-    "+ debug profile { 1 } | ignore\n+ print a"
-)]
-#[case::external_without_values("^cococo a", "+ ^cococo a")]
-#[case::loop_(
-    "for i in 1..2 { print $i }",
-    "+ for i in 1..2 { print $i }\n+   print $i\n+   print $i"
-)]
-#[case::only_the_branch_that_runs(
-    "if false { print a } else { print b }",
-    "+ if false { print a } else { print b }\n+   print b"
-)]
-#[case::catch(
-    "try { ^fail 1 } catch { print c }",
-    "+ try { ^fail 1 } catch { print c }\n+   ^fail 1\n+   print c"
-)]
-#[case::custom_command("def f [] { $in + 1 }; 5 | f", "+ 5 | f\n+   $in + 1")]
-#[case::closure(
-    "[1] | each {|x| $x } | length",
-    "+ [1] | each {|x| $x } | length\n+   $x"
-)]
-#[case::first_line_only("do {\n  1\n}", "+ do { …\n+   1")]
-#[case::not_the_standard_library("use std/assert; assert true", "+ assert true")]
-#[nu_test_support::test]
-#[deps(NU, TESTBIN_COCOCO, TESTBIN_FAIL)]
-fn trace_prints_statements(#[case] code: &str, #[case] expected: &str) -> Result {
-    let result: CompleteResult =
-        test().run_with_data("let code; nu -n --trace -c $code | complete", code)?;
-    assert_eq!(result.stderr.trim_end(), expected);
-    Ok(())
-}
-
-#[test]
-#[deps(NU)]
-fn trace_works_with_a_script_and_keeps_its_exit_code(playground: Playground) -> Result {
-    playground.file("script.nu", "def main [x] {\n  print $x\n  exit 3\n}")?;
-    let result: CompleteResult = test()
-        .cwd(playground.path())
-        .run("nu -n --trace script.nu hello | complete")?;
-    assert_eq!(result.stdout.trim_end(), "hello");
-    assert_contains("+   print $x\n+   exit 3", result.stderr);
-    assert_eq!(result.exit_code, 3);
-    Ok(())
-}
-
-#[test]
-#[deps(NU, TESTBIN_COCOCO)]
-fn trace_prints_the_value_of_let_with_a_redirection_once(playground: Playground) -> Result {
-    let code = "nu -n --trace -c 'let x = ^cococo a (1 + 1) e> err.txt' | complete | get stderr";
-    let trace: String = test().cwd(playground.path()).run(code)?;
-    assert_eq!(
-        trace.trim_end(),
-        "+ let x = ^cococo a (1 + 1) e> err.txt\n+   => ^cococo a 2"
-    );
     Ok(())
 }

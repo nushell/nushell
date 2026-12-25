@@ -10,17 +10,11 @@ use nu_config::ConfigFileKind;
 use nu_engine::exit::kill_jobs_and_exit;
 use nu_protocol::{
     PipelineData, ShellError,
-    debugger::Tracer,
     engine::{EngineState, Stack},
     report_shell_error,
 };
 use nu_utils::perf;
 use nu_utils::time::Instant;
-
-/// Print every statement from now on. The debugger is new, so its lock can't be poisoned.
-fn start_trace(engine_state: &EngineState) {
-    let _ = engine_state.activate_debugger(Box::new(Tracer::default()));
-}
 
 pub(crate) fn run_commands(
     engine_state: &mut EngineState,
@@ -113,10 +107,6 @@ pub(crate) fn run_commands(
 
     // Startup ends when the commands start running.
     engine_state.finish_startup();
-
-    if parsed_nu_cli_args.trace.is_some() {
-        start_trace(engine_state);
-    }
 
     let start_time = Instant::now();
     let result = evaluate_commands(
@@ -216,10 +206,6 @@ pub(crate) fn run_file(
         let mut config = engine_state.get_config().as_ref().clone();
         config.table.mode = mode;
         engine_state.set_config(config);
-    }
-
-    if parsed_nu_cli_args.trace.is_some() {
-        start_trace(engine_state);
     }
 
     let start_time = Instant::now();

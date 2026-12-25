@@ -1,8 +1,8 @@
+use super::util::run_with_debugger;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
-    debugger::{Debugger, DurationMode, Profiler, ProfilerOptions},
+    debugger::{DurationMode, Profiler, ProfilerOptions},
     engine::Closure,
-    shell_error::generic::GenericError,
 };
 
 #[derive(Clone)]
@@ -137,40 +137,15 @@ confusing the id/parent_id hierarchy."#
             call.span(),
         );
 
-        let lock_err = |_| {
-            ShellError::Generic(GenericError::new(
-                "Profiler Error",
-                "could not lock debugger, poisoned mutex",
-                call.head,
-            ))
-        };
-
-        // Check the closure before the profiler is installed, so a stale
-        // closure can't leave the job in debugging mode.
-        engine_state.get_closure_block(&closure, call.head)?;
-
-        // `nu --trace` is a debugger too, and goes on after the profile.
-        let was_debugging = engine_state.is_debugging();
-        let profiler: Box<dyn Debugger> = Box::new(profiler);
-        let ours: *const dyn Debugger = &*profiler;
-        let previous = engine_state.activate_debugger(profiler).map_err(lock_err)?;
-
-        let result = ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)
-            .and_then(|eval| eval.run_with_input(input))
-            // Collect the output
-            .map(|pipeline_data| {
-                let _ = pipeline_data.into_value(call.span());
-            });
-
-        // Stop profiling before returning any error, so a failed closure can't leave the job in
-        // debugging mode.
-        let debugger = engine_state.deactivate_debugger().map_err(lock_err)?;
-        // A profile that runs at the same time, as in `par-each`, can have replaced this one.
-        if was_debugging && std::ptr::addr_eq(&*debugger, ours) {
-            engine_state.activate_debugger(previous).map_err(lock_err)?;
-        }
-        result?;
-
+        let ((), debugger) =
+            run_with_debugger(engine_state, Box::new(profiler), call.head, || {
+                ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)?
+                    .run_with_input(input)
+                    // Collect the output
+                    .map(|pipeline_data| {
+                        let _ = pipeline_data.into_value(call.span());
+                    })
+            })?;
         Ok(debugger
             .report(engine_state, call.span())?
             .into_pipeline_data())

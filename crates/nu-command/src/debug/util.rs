@@ -1,4 +1,7 @@
-use nu_protocol::{DataSource, IntoValue, PipelineData, PipelineMetadata, Record, Span, Value};
+use nu_protocol::{
+    DataSource, IntoValue, PipelineData, PipelineMetadata, Record, ShellError, Span, Value,
+    debugger::Debugger, engine::EngineState, shell_error::generic::GenericError,
+};
 use std::path::PathBuf;
 
 pub fn extend_record_with_metadata(
@@ -93,4 +96,36 @@ pub fn build_metadata_record(pipeline: &PipelineData, head: Span) -> Record {
         record.insert("span", span.into_value(head));
     }
     extend_record_with_metadata(record, pipeline.metadata_ref(), head)
+}
+
+/// Run `f` with `debugger`, and return its result and the debugger.
+///
+/// Debugging also stops if `f` fails. A debugger that was active before goes on afterwards, for
+/// example with `debug profile` in `debug trace`.
+pub fn run_with_debugger<T>(
+    engine_state: &EngineState,
+    debugger: Box<dyn Debugger>,
+    head: Span,
+    f: impl FnOnce() -> Result<T, ShellError>,
+) -> Result<(T, Box<dyn Debugger>), ShellError> {
+    let lock_err = |_| {
+        ShellError::Generic(GenericError::new(
+            "Debugger Error",
+            "could not lock debugger, poisoned mutex",
+            head,
+        ))
+    };
+
+    let was_debugging = engine_state.is_debugging();
+    let ours: *const dyn Debugger = &*debugger;
+    let previous = engine_state.activate_debugger(debugger).map_err(lock_err)?;
+
+    let result = f();
+
+    let debugger = engine_state.deactivate_debugger().map_err(lock_err)?;
+    // A debugger that runs at the same time, as in `par-each`, can have replaced this one.
+    if was_debugging && std::ptr::addr_eq(&*debugger, ours) {
+        engine_state.activate_debugger(previous).map_err(lock_err)?;
+    }
+    Ok((result?, debugger))
 }

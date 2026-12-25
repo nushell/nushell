@@ -1,4 +1,4 @@
-//! Prints the statements of a script as they run, like `set -x` in Bash. Used by `nu --trace`.
+//! Prints the statements of a script as they run, like `set -x` in Bash. Used by `debug trace`.
 
 use crate::{
     PipelineExecutionData, ShellError, Span, Value,
