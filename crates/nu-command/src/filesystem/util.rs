@@ -206,10 +206,10 @@ mod tests {
         #[cfg(windows)]
         {
             assert_eq!(
-                collapse_repeated_separators(r"\server\share\b.txt"),
-                r"\server\share.txt"
+                collapse_repeated_separators(r"\\server\\share\\b.txt"),
+                r"\\server\share\b.txt"
             );
-            assert_eq!(collapse_repeated_separators(r"C:\b"), r"C:");
+            assert_eq!(collapse_repeated_separators(r"C:\a\\b"), r"C:\a\b");
         }
     }
 }
