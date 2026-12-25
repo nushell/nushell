@@ -101,16 +101,29 @@ pub fn get_values<'a>(
     head: Span,
     input_span: Span,
 ) -> Result<Vec<Value>, ShellError> {
-    let mut output: IndexMap<String, Vec<Value>> = IndexMap::new();
+    let mut output: IndexMap<&'a str, Vec<Value>> = IndexMap::new();
 
     for item in input {
         match item {
             Value::Record { val, .. } => {
+                // `output` keys are unique, so an equal column sequence guarantees
+                // one-to-one positional alignment with no duplicate keys in `val`.
+                if !output.is_empty()
+                    && output.keys().copied().eq(val.columns().map(String::as_str))
+                {
+                    for (vec, v) in output.values_mut().zip(val.values()) {
+                        vec.push(v.clone());
+                    }
+                    continue;
+                }
+                if output.is_empty() {
+                    output.reserve(val.len());
+                }
                 for (k, v) in &**val {
-                    if let Some(vec) = output.get_mut(k) {
+                    if let Some(vec) = output.get_mut(k.as_str()) {
                         vec.push(v.clone());
                     } else {
-                        output.insert(k.clone(), vec![v.clone()]);
+                        output.insert(k.as_str(), vec![v.clone()]);
                     }
                 }
             }
