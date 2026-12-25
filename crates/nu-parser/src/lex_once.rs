@@ -15,13 +15,14 @@
 //! nest too, so it neither records nor jumps.
 
 use crate::lex::{
-    LexMode, LexState, NoBrackets, RecordBrackets, Token, lex_in_mode, lex_n_tokens_with, lex_with,
+    Brackets, LexMode, LexState, NoBrackets, RecordBrackets, Token, lex_in_mode, lex_n_tokens_with,
+    lex_with,
 };
 use nu_protocol::{
     ParseError, Span,
     engine::{BracketTable, StateWorkingSet},
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// The sizes of files that get a bracket table; other files are lexed by scanning every group.
 /// Below the minimum, recording and looking up a table costs more than the
@@ -224,6 +225,115 @@ pub(crate) fn find_bracket_table<'a>(
         .iter()
         .rev()
         .find(|table| table.covered_span.contains_span(span))
+}
+
+/// Fast O(1) check when a [`BracketTable`] is available for whether `span` is a single
+/// `{ ... }` group with nothing glued before `{` or after `}`.
+pub(crate) fn is_known_single_brace_group(working_set: &StateWorkingSet, span: Span) -> bool {
+    let input = working_set.get_span_contents(span);
+    input.starts_with(b"{")
+        && input.ends_with(b"}")
+        && span.end > span.start + 1
+        && find_bracket_table(working_set, span)
+            .is_some_and(|table| table.close_of(span.start) == Some(span.end - 1))
+}
+
+/// Collects top-level `{ ... }` spans in O(top-level parts) by jumping over balanced groups
+/// with a pre-recorded [`BracketTable`].
+#[derive(Clone, Copy)]
+struct TableTopLevelBraces<'a> {
+    table: &'a BracketTable,
+    input: &'a [u8],
+    span: Span,
+    braces: &'a RefCell<Vec<Span>>,
+}
+
+impl Brackets for TableTopLevelBraces<'_> {
+    const JUMPS: bool = true;
+
+    #[inline]
+    fn close_of(self, open: usize) -> Option<usize> {
+        let close = self.table.close_of(open)?;
+        if close < self.span.end
+            && let Some(rel) = open.checked_sub(self.span.start)
+            && self.input.get(rel) == Some(&b'{')
+        {
+            self.braces.borrow_mut().push(Span::new(open, close + 1));
+        }
+        Some(close)
+    }
+}
+
+/// Collects top-level `{ ... }` spans without a [`BracketTable`] by scanning the token once
+/// and keeping only maximal `{ ... }` pairs not nested inside any outer delimiter.
+#[derive(Clone, Copy)]
+struct ScanTopLevelBraces<'a> {
+    input: &'a [u8],
+    span: Span,
+    braces: &'a RefCell<Vec<Span>>,
+}
+
+impl Brackets for ScanTopLevelBraces<'_> {
+    #[inline]
+    fn record(self, open: usize, close: usize) {
+        let mut braces = self.braces.borrow_mut();
+        while braces.last().is_some_and(|last| last.start > open) {
+            braces.pop();
+        }
+        if close < self.span.end
+            && let Some(rel) = open.checked_sub(self.span.start)
+            && self.input.get(rel) == Some(&b'{')
+        {
+            braces.push(Span::new(open, close + 1));
+        }
+    }
+}
+
+/// Return the top-level balanced `{ ... }` spans inside a single token `span`, in source order.
+///
+/// Braces inside quotes, raw strings, comments, `(...)`, `[...]`, or nested `{...}` are ignored.
+/// Returns an empty `Vec` if `span` contains any lex error (such as an unclosed delimiter or
+/// quote), so missing-space heuristics never mask genuine syntax or REPL-continuation errors.
+pub(crate) fn top_level_braces(working_set: &StateWorkingSet, span: Span) -> Vec<Span> {
+    let input = working_set.get_span_contents(span);
+    if !input.contains(&b'{') {
+        return Vec::new();
+    }
+
+    if let Some(table) = find_bracket_table(working_set, span) {
+        if input.starts_with(b"{")
+            && input.ends_with(b"}")
+            && span.end > span.start + 1
+            && table.close_of(span.start) == Some(span.end - 1)
+        {
+            return vec![span];
+        }
+
+        let braces = RefCell::new(Vec::new());
+        let collector = TableTopLevelBraces {
+            table,
+            input,
+            span,
+            braces: &braces,
+        };
+        let (_, err) = lex_with(input, span.start, &[], &[], false, collector);
+        if err.is_some() {
+            return Vec::new();
+        }
+        return braces.into_inner();
+    }
+
+    let braces = RefCell::new(Vec::new());
+    let collector = ScanTopLevelBraces {
+        input,
+        span,
+        braces: &braces,
+    };
+    let (_, err) = lex_with(input, span.start, &[], &[], false, collector);
+    if err.is_some() {
+        return Vec::new();
+    }
+    braces.into_inner()
 }
 
 #[cfg(test)]
@@ -503,5 +613,49 @@ mod tests {
             tokens.first().map(|token| token.span),
             Some(Span::new(two_span.start + BOM.len(), two_span.end))
         );
+    }
+
+    #[test]
+    fn top_level_braces_matches_with_and_without_bracket_table() {
+        let cases: &[(&str, &[&str])] = &[
+            (r#"true{ "t" }else{ "f" }"#, &[r#"{ "t" }"#, r#"{ "f" }"#]),
+            (r#"{a: true}.a{ "t" }"#, &["{a: true}", r#"{ "t" }"#]),
+            (r#"({a: 1}){ "t" }"#, &[r#"{ "t" }"#]),
+            (r#"[{a: 1} {b: 2}]{ "t" }"#, &[r#"{ "t" }"#]),
+            (r#"$"({1})"{ "t" }"#, &[r#"{ "t" }"#]),
+            (r#"r#'{'#{ "t" }"#, &[r#"{ "t" }"#]),
+            ("{ { 1 } }", &["{ { 1 } }"]),
+            ("({a: 1})", &[]),
+            ("true{ 1", &[]),
+            ("(a{ 1 }", &[]),
+        ];
+
+        let padding = format!("# {}\n", "x".repeat(1100));
+        for &(sample, expected) in cases {
+            // Without BracketTable (small file)
+            let engine = nu_protocol::engine::EngineState::new();
+            let mut small_ws = StateWorkingSet::new(&engine);
+            let small_file = small_ws.add_file("small.nu", sample.as_bytes());
+            let small_span = small_ws.get_span_for_file(small_file);
+            let small_slices: Vec<&str> = top_level_braces(&small_ws, small_span)
+                .into_iter()
+                .map(|s| std::str::from_utf8(small_ws.get_span_contents(s)).expect("utf8"))
+                .collect();
+            assert_eq!(small_slices, expected, "scan path failed for `{sample}`");
+
+            // With BracketTable (>= 1 KiB file)
+            let mut large_ws = StateWorkingSet::new(&engine);
+            let large_src = format!("{padding}{sample}");
+            let large_file = large_ws.add_file("large.nu", large_src.as_bytes());
+            let large_file_span = large_ws.get_span_for_file(large_file);
+            let _ = lex_file(&mut large_ws, large_file_span, b"", b"", false);
+            assert!(!large_ws.bracket_tables.is_empty());
+            let sample_span = Span::new(large_file_span.start + padding.len(), large_file_span.end);
+            let large_slices: Vec<&str> = top_level_braces(&large_ws, sample_span)
+                .into_iter()
+                .map(|s| std::str::from_utf8(large_ws.get_span_contents(s)).expect("utf8"))
+                .collect();
+            assert_eq!(large_slices, expected, "table path failed for `{sample}`");
+        }
     }
 }
