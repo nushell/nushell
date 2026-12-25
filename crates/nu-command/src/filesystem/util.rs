@@ -147,22 +147,10 @@ pub fn is_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir())
 }
 
-/// Returns whether `source` and `dest` refer to the exact same directory entry
-/// without following symlinks.
-#[cfg(unix)]
+/// Returns whether `source` and `dest` refer to the same directory entry
+/// without following symlinks (comparing non-followed entry identity).
 pub fn is_same_entry(source: &Path, dest: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (source.symlink_metadata(), dest.symlink_metadata()) {
-        (Ok(source), Ok(dest)) => (source.dev(), source.ino()) == (dest.dev(), dest.ino()),
-        _ => source == dest,
-    }
-}
-
-/// Returns whether `source` and `dest` refer to the exact same directory entry
-/// without following symlinks.
-#[cfg(not(unix))]
-pub fn is_same_entry(source: &Path, dest: &Path) -> bool {
-    source == dest
+    source == dest || uucore::fs::paths_refer_to_same_file(source, dest, false)
 }
 
 /// Returns whether `source` and `dest` refer to the same file.
@@ -283,9 +271,10 @@ fn confirm_from_reader(
     if bytes_read == 0 {
         return Ok(PromptOutcome::No);
     }
-    match line.trim_start().as_bytes().first() {
-        Some(b'y' | b'Y') => Ok(PromptOutcome::Yes),
-        _ => Ok(PromptOutcome::No),
+    if matches!(line.chars().next(), Some('y' | 'Y')) {
+        Ok(PromptOutcome::Yes)
+    } else {
+        Ok(PromptOutcome::No)
     }
 }
 
@@ -445,7 +434,9 @@ mod tests {
         for (input, expected) in [
             ("y\n", PromptOutcome::Yes),
             ("yes\n", PromptOutcome::Yes),
-            ("  Y\r\n", PromptOutcome::Yes),
+            ("Y\r\n", PromptOutcome::Yes),
+            ("  y\n", PromptOutcome::No),
+            ("  Y\r\n", PromptOutcome::No),
             ("n\n", PromptOutcome::No),
             ("no\n", PromptOutcome::No),
             ("\n", PromptOutcome::No),
@@ -499,6 +490,34 @@ mod tests {
         let other = dir.path().join("other.txt");
         std::fs::write(&other, "other").expect("write other");
         assert!(!is_same_file(&source, &other));
+    }
+
+    #[test]
+    fn same_entry_compares_non_followed_identity() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "hello").expect("write target");
+        let link1 = dir.path().join("Link");
+        let link2 = dir.path().join("other-link");
+
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target, &link1).is_ok()
+            && std::os::unix::fs::symlink(&target, &link2).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&target, &link1).is_ok()
+            && std::os::windows::fs::symlink_file(&target, &link2).is_ok();
+        if !created {
+            return;
+        }
+
+        assert!(is_same_entry(&link1, &link1));
+        assert!(!is_same_entry(&link1, &link2));
+        assert!(!is_same_entry(&link1, &target));
+
+        let alias = dir.path().join("link");
+        if alias.is_symlink() {
+            assert!(is_same_entry(&link1, &alias));
+        }
     }
 
     #[test]

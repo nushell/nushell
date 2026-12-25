@@ -490,6 +490,18 @@ fn move_sources(
 
     let interactive = matches!(options.overwrite, uu_mv::OverwriteMode::Interactive);
     let target_is_dir = !exact && target_path.is_dir();
+
+    if interactive && sources_may_share_hard_links(source_files, target_path) {
+        return move_sources_interactive_batch(
+            source_files,
+            target_path,
+            target_is_dir,
+            options,
+            signals,
+            span,
+        );
+    }
+
     let mut seen_sources = HashSet::new();
     let mut written_destinations = HashSet::new();
     let mut declined = HashSet::new();
@@ -499,13 +511,7 @@ fn move_sources(
             return Ok(());
         }
 
-        let dest = if target_is_dir {
-            source
-                .file_name()
-                .map_or_else(|| target_path.to_path_buf(), |name| target_path.join(name))
-        } else {
-            target_path.to_path_buf()
-        };
+        let dest = destination_for(source, target_path, target_is_dir);
 
         if target_is_dir && written_destinations.contains(&dest) {
             return Err(ShellError::Generic(GenericError::new(
@@ -543,6 +549,87 @@ fn move_sources(
         Ok(())
     })?;
 
+    Ok(declined)
+}
+
+/// Computes the destination path for moving `source` to `target_path`.
+fn destination_for(source: &Path, target_path: &Path, target_is_dir: bool) -> PathBuf {
+    if target_is_dir {
+        source
+            .file_name()
+            .map_or_else(|| target_path.to_path_buf(), |name| target_path.join(name))
+    } else {
+        target_path.to_path_buf()
+    }
+}
+
+/// Runs the [`Signals`]-aware interactive prompt pass across `source_files` and
+/// moves all accepted sources in a single `uu_mv` batch so cross-device hard
+/// links between sources are preserved.
+fn move_sources_interactive_batch(
+    source_files: &[PathBuf],
+    target_path: &Path,
+    target_is_dir: bool,
+    options: &uu_mv::Options,
+    signals: &Signals,
+    span: Span,
+) -> Result<HashSet<PathBuf>, ShellError> {
+    let mut seen_sources = HashSet::new();
+    let mut written_destinations = HashSet::new();
+    let mut declined = HashSet::new();
+    let mut accepted = Vec::new();
+
+    let prompt_result = run_interruptible(source_files, signals, span, |source| {
+        if !seen_sources.insert(source.clone()) {
+            return Ok(());
+        }
+
+        let dest = destination_for(source, target_path, target_is_dir);
+        if target_is_dir && written_destinations.contains(&dest) {
+            return Err(ShellError::Generic(GenericError::new(
+                format!(
+                    "will not overwrite just-created '{}' with '{}'",
+                    dest.display(),
+                    source.display()
+                ),
+                "will not overwrite just-created file",
+                span,
+            )));
+        }
+
+        let existed = entry_exists(&dest);
+        let will_prompt =
+            should_prompt_for_overwrite(source, &dest, target_is_dir, &options.update);
+        if will_prompt && !confirm_overwrite(&dest, signals, span)? {
+            declined.insert(source.clone());
+            return Ok(());
+        }
+
+        accepted.push(source.clone());
+        if target_is_dir && source.symlink_metadata().is_ok() && (!existed || will_prompt) {
+            written_destinations.insert(dest);
+        }
+        Ok(())
+    });
+    if let Err(err @ ShellError::Interrupted { .. }) = prompt_result {
+        return Err(err);
+    }
+    signals.check(&span)?;
+
+    let batch_result = if accepted.is_empty() {
+        Ok(())
+    } else {
+        let mut force_options = options.clone();
+        force_options.overwrite = uu_mv::OverwriteMode::Force;
+        if target_is_dir {
+            force_options.target_dir = Some(target_path.to_path_buf().into_os_string());
+            let files: Vec<OsString> = accepted.into_iter().map(PathBuf::into_os_string).collect();
+            run_mv(&files, &force_options)
+        } else {
+            move_batch(&accepted, target_path, &force_options)
+        }
+    };
+    prompt_result.and(batch_result)?;
     Ok(declined)
 }
 
@@ -631,11 +718,24 @@ fn should_prompt_for_overwrite(
         // On Windows, `uu_mv` asks before replacing a hard link to the source.
         source == dest || (cfg!(unix) && is_same_file(source, dest))
     };
-    if same || (is_directory(dest) && !source_metadata.is_dir()) {
+    let file_over_dir = if target_is_dir {
+        is_directory(dest) && !source_metadata.is_dir()
+    } else {
+        dest.is_dir() && !source.is_dir()
+    };
+    if same || file_over_dir {
         return false;
     }
-    if update == &UpdateMode::IfOlder && !is_newer(source, dest) {
-        return false;
+    if update == &UpdateMode::IfOlder && dest.exists() {
+        let Ok(source_time) = source.metadata().and_then(|metadata| metadata.modified()) else {
+            return false;
+        };
+        let Ok(dest_time) = dest.metadata().and_then(|metadata| metadata.modified()) else {
+            return false;
+        };
+        if source_time <= dest_time {
+            return false;
+        }
     }
     true
 }
@@ -1087,5 +1187,108 @@ mod tests {
         assert!(result.is_ok());
         assert!(source.exists());
         assert!(target.join("item").is_dir());
+    }
+
+    #[test]
+    fn update_prompt_is_skipped_for_dangling_symlink_source() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let dangling = dir.path().join("dangling_src");
+        if crate::filesystem::util::create_dangling_symlink(&dangling).is_err() {
+            return;
+        }
+        let dest = dir.path().join("existing_dst");
+        std::fs::write(&dest, "old").expect("write dest");
+
+        assert!(!should_prompt_for_overwrite(
+            &dangling,
+            &dest,
+            false,
+            &UpdateMode::IfOlder
+        ));
+    }
+
+    #[test]
+    fn exact_prompt_is_skipped_for_file_over_symlink_to_dir() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("file.txt");
+        let real_dir = dir.path().join("real_dir");
+        let out_dir = dir.path().join("out");
+        let link_to_dir = out_dir.join("file.txt");
+        std::fs::write(&file, "hello").expect("write file");
+        std::fs::create_dir(&real_dir).expect("create real_dir");
+        std::fs::create_dir(&out_dir).expect("create out_dir");
+
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&real_dir, &link_to_dir).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_dir(&real_dir, &link_to_dir).is_ok()
+            || std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_to_dir)
+                .arg(&real_dir)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+        if !created {
+            return;
+        }
+
+        // Two-path / `--exact` mode: `uu_mv` rejects non-dir over symlink-to-dir without prompting.
+        assert!(!should_prompt_for_overwrite(
+            &file,
+            &link_to_dir,
+            false,
+            &UpdateMode::All
+        ));
+        // Moving into a directory prompts and replaces a symlink-to-dir entry inside it.
+        assert!(should_prompt_for_overwrite(
+            &file,
+            &link_to_dir,
+            true,
+            &UpdateMode::All
+        ));
+    }
+
+    #[test]
+    fn interactive_batch_move_moves_accepted_sources_and_rejects_collisions() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let src_a = dir.path().join("a").join("x.txt");
+        let src_b = dir.path().join("b").join("x.txt");
+        let src_c = dir.path().join("c").join("y.txt");
+        let target = dir.path().join("out");
+        std::fs::create_dir_all(src_a.parent().expect("parent")).expect("create a");
+        std::fs::create_dir_all(src_b.parent().expect("parent")).expect("create b");
+        std::fs::create_dir_all(src_c.parent().expect("parent")).expect("create c");
+        std::fs::create_dir_all(&target).expect("create target");
+        std::fs::write(&src_a, "from-a").expect("write a");
+        std::fs::write(&src_b, "from-b").expect("write b");
+        std::fs::write(&src_c, "from-c").expect("write c");
+
+        let result = move_sources_interactive_batch(
+            &[src_a.clone(), src_a.clone(), src_b.clone(), src_c.clone()],
+            &target,
+            true,
+            &interactive_move_options(),
+            &Signals::empty(),
+            Span::test_data(),
+        );
+
+        let err = result.expect_err("duplicate destination must fail");
+        assert!(
+            err.to_string().contains("will not overwrite just-created"),
+            "unexpected error: {err}"
+        );
+        assert!(!src_a.exists());
+        assert!(src_b.exists());
+        assert!(!src_c.exists());
+        assert_eq!(
+            std::fs::read_to_string(target.join("x.txt")).expect("read x"),
+            "from-a"
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("y.txt")).expect("read y"),
+            "from-c"
+        );
     }
 }
