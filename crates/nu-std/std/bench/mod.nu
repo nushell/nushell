@@ -32,6 +32,10 @@ export def main [
 ] {
     let $num_commands = ($commands | length)
     let $total_rounds = $rounds * $num_commands
+    # the OSC 9;4 progress indicator belongs to the terminal it is drawn on, not to the
+    # report, so it goes to stderr and only when stderr is a terminal. otherwise a
+    # redirected `bench` output starts with escape codes and cannot be parsed.
+    let $progress_codes = (is-terminal --stderr)
     if $setup != null { do $setup | ignore }
 
     let results = (
@@ -52,7 +56,7 @@ export def main [
 
             let times: list<duration> = (
                 seq 1 $rounds | each {|i|
-                    if $i mod 10 == 0 { print -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
+                    if $progress_codes and $i mod 10 == 0 { print -n -e $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
                     if $progress { print -n $"Benchmark($bench_num): ($i) / ($rounds)\r" }
 
                     if $prepare != null { $idx | do $prepare $idx | ignore }
@@ -76,7 +80,7 @@ export def main [
     )
 
     if $cleanup != null { do $cleanup | ignore }
-    print -n $'(ansi osc)9;4;0(ansi st)'
+    if $progress_codes { print -n -e $'(ansi osc)9;4;0(ansi st)' }
 
     # One benchmark
     if $num_commands == 1 {
