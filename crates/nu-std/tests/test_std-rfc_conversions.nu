@@ -109,3 +109,24 @@ def name-values--missing-keyname [] {
 
   assert equal $actual $expected
 }
+
+@test
+def columns-into-table--empty [] {
+  assert equal (
+    [] | columns-into-table
+  ) (
+    []
+  )
+
+  assert equal (
+    [] | table-into-columns | columns-into-table
+  ) (
+    []
+  )
+
+  assert equal (
+    {} | record-into-columns | columns-into-table
+  ) (
+    []
+  )
+}
