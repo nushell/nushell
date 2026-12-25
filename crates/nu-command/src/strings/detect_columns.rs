@@ -152,6 +152,30 @@ none             8150224         4   8150220   1% /mnt/c' | detect columns --gue
                     "col2" => Value::test_string("b"),
                 })])),
             },
+            Example {
+                description: "Guess column widths without headers, filling short rows with empty strings",
+                example: "
+'a   b   c
+d   e   f
+g   h' | detect columns --guess --no-headers",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "column0" => Value::test_string("a"),
+                        "column1" => Value::test_string("b"),
+                        "column2" => Value::test_string("c"),
+                    }),
+                    Value::test_record(record! {
+                        "column0" => Value::test_string("d"),
+                        "column1" => Value::test_string("e"),
+                        "column2" => Value::test_string("f"),
+                    }),
+                    Value::test_record(record! {
+                        "column0" => Value::test_string("g"),
+                        "column1" => Value::test_string("h"),
+                        "column2" => Value::test_string(""),
+                    }),
+                ])),
+            },
         ]
     }
 
