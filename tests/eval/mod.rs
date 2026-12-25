@@ -478,3 +478,30 @@ fn early_return_in_module_export_env_does_not_abort_caller(playground: Playgroun
         .run("def foo [] { use mod.nu *; hi }; foo")
         .expect_value_eq("hi")
 }
+
+/// `$in` is the same everywhere in the body of a command, also in the blocks of `if`, `for` and so
+/// on. Closures and later elements of a pipeline have their own.
+#[rstest]
+#[case::if_("let x = 1; if true { $in }", ["a", "b"])]
+#[case::else_("let x = 1; if false { } else if true { $in }", ["a", "b"])]
+#[case::match_("let x = 1; match 1 { _ => { $in } }", ["a", "b"])]
+#[case::try_("let x = 1; try { $in }", ["a", "b"])]
+#[case::nested("let x = 1; if true { let y = 1; if true { $in } }", ["a", "b"])]
+#[case::used_before("let x = $in; if true { $in }", ["a", "b"])]
+#[case::used_after("if true { print -n ($in | length) }; $in", ["a", "b"])]
+#[case::let_("let x = 1; let y = if true { $in }; $y", ["a", "b"])]
+#[case::assignment("mut x = []; $x = if true { $in }; $x", ["a", "b"])]
+#[case::in_a_list("[...(if true { $in })]", ["a", "b"])]
+#[case::for_("mut x = []; for i in 1..2 { $x ++= [($in | get ($i - 1))] }; $x", ["a", "b"])]
+#[case::while_("mut x = []; while ($x | length) < 2 { $x ++= [($in | get ($x | length))] }; $x", ["a", "b"])]
+#[case::loop_("loop { return $in }", ["a", "b"])]
+#[case::nested_loops("for i in [1] { for j in [1] { return $in } }", ["a", "b"])]
+#[case::closure("[c d] | each { let x = 1; if true { $in } }", ["c", "d"])]
+#[case::own_input("let x = 1; [c d] | if true { $in }", ["c", "d"])]
+#[case::own_input_in_a_list("let x = 1; [c d] | [...(if true { $in })]", ["c", "d"])]
+#[nu_test_support::test]
+fn in_is_the_same_in_nested_blocks(#[case] body: &str, #[case] expected: [&str; 2]) -> Result {
+    test()
+        .run(format!("def f [] {{ {body} }}; [a b] | f"))
+        .expect_value_eq(expected)
+}

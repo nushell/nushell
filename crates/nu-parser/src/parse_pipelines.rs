@@ -11,8 +11,8 @@ use crate::{
     parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
     parse_keywords::parse_def_predecl,
     parser::{
-        parse_builtin_commands, parse_expression, parse_value, wrap_element_with_collect,
-        wrap_expr_with_collect,
+        parse_builtin_commands, parse_expression, parse_value, unbind_in_variable_of_nested_blocks,
+        wrap_element_with_collect, wrap_expr_with_collect,
     },
     type_check,
 };
@@ -158,6 +158,7 @@ pub fn parse_pipeline(
                 let element = parse_pipeline_element(working_set, element, &current_pipeline_type);
                 // the output becomes the input for the next pipeline element
                 current_pipeline_type = element.expr.ty.clone();
+                unbind_in_variable_of_nested_blocks(working_set, &element.expr, true);
 
                 // Handle $in for pipeline elements beyond the first one
                 if element.has_in_variable(working_set) {
@@ -267,6 +268,24 @@ fn ignores_input(expr: &Expr) -> bool {
     }
 }
 
+/// Whether the block has to bind `$in`, because the first element of a pipeline uses it.
+///
+/// This also counts the blocks of `if`, `for` and so on that don't get the input of this block. See
+/// [`unbind_in_variable_of_nested_blocks`].
+fn bind_in_variable_here(working_set: &mut StateWorkingSet, block: &Block) -> bool {
+    let first_elements = || block.pipelines.iter().flat_map(|p| p.elements.first());
+
+    for element in first_elements().skip(1) {
+        unbind_in_variable_of_nested_blocks(working_set, &element.expr, false);
+    }
+    // Only the first pipeline gets the input, and only as long as `$in` doesn't take it.
+    let uses_in = first_elements().any(|element| element.has_in_variable(working_set));
+    if let Some(element) = first_elements().next() {
+        unbind_in_variable_of_nested_blocks(working_set, &element.expr, !uses_in);
+    }
+    uses_in || first_elements().any(|element| element.has_in_variable(working_set))
+}
+
 pub fn parse_block(
     working_set: &mut StateWorkingSet,
     tokens: &[Token],
@@ -318,13 +337,7 @@ pub fn parse_block(
 
     // If this is not a subexpression and there are any pipelines where the first element has $in,
     // we can wrap the whole block in collect so that they all reference the same $in
-    if !is_subexpression
-        && block
-            .pipelines
-            .iter()
-            .flat_map(|pipeline| pipeline.elements.first())
-            .any(|element| element.has_in_variable(working_set))
-    {
+    if !is_subexpression && bind_in_variable_here(working_set, &block) {
         // Move the block out to prepare it to become a subexpression
         let inner_block = std::mem::take(&mut block);
         block.span = inner_block.span;
