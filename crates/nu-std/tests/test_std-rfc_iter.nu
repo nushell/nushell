@@ -223,6 +223,20 @@ def "two list prod with input" [] {
 }
 
 @test
+def "range prod with input" [] {
+    let got = 1..2 | prod {right: [a, b]}
+    let expected = [
+        [in, right];
+        [1, a]
+        [1, b]
+        [2, a]
+        [2, b]
+    ]
+
+    assert equal $got $expected
+}
+
+@test
 def "multi list prod with input" [] {
     let got = [1, 2] | prod {lower: [a, b], upper: [A, B]}
     let expected = [
