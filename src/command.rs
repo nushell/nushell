@@ -1824,10 +1824,11 @@ pub(crate) struct NushellCliArgs {
 
 impl NushellCliArgs {
     /// Without a terminal, Nu runs the script that comes from stdin, like other shells do. `-i` and
-    /// `-e` ask for a prompt, so they still need a terminal.
+    /// `-e` ask for a prompt, and `--stdin` is for data, so they still need a terminal.
     pub(crate) fn runs_stdin(&self) -> bool {
         self.interactive_shell.is_none()
             && self.execute.is_none()
+            && self.redirect_stdin.is_none()
             && !std::io::stdin().is_terminal()
     }
 

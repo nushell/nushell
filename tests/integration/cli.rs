@@ -2705,6 +2705,30 @@ fn script_from_stdin_reports_errors(playground: Playground) -> Result {
     let output = pipe_into_nu(playground.path(), &["-n"], "print before\nlet = 1")?;
     assert_eq!(output.stdout, "");
     assert_eq!(output.exit_code, 1);
+
+    // `--stdin` is for the data of `-c` or a script file, so it must not run as code.
+    let output = pipe_into_nu(playground.path(), &["-n", "--stdin"], "print before")?;
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.exit_code, 1);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_in_a_login_shell_keeps_experimental_options(playground: Playground) -> Result {
+    let script = "debug experimental-options | where identifier == dc-glob | get 0.enabled";
+    for (args, enabled) in [(&["--login"][..], "true"), (&[], "false")] {
+        let code = format!(
+            "let script; $script
+            | NU_EXPERIMENTAL_OPTIONS=dc-glob nu --no-std-lib --config-home . {}
+            | str trim",
+            args.join(" ")
+        );
+        let () = test()
+            .cwd(playground.path())
+            .run_with_data(code, script)
+            .expect_value_eq(enabled)?;
+    }
     Ok(())
 }
 

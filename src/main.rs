@@ -111,20 +111,6 @@ impl miette::Diagnostic for Panic {
     }
 }
 
-fn read_stdin_script() -> Result<Vec<u8>, ShellError> {
-    let mut script = Vec::new();
-    std::io::stdin()
-        .lock()
-        .read_to_end(&mut script)
-        .map_err(|err| {
-            nu_protocol::shell_error::io::IoError::new_internal(
-                err,
-                "Could not read the script from stdin",
-            )
-        })?;
-    Ok(script)
-}
-
 fn main() -> Result<()> {
     // `$nu.startup-time` runs from here to the moment the shell is ready: the first prompt in the
     // REPL, the start of evaluation for `-c` and script runs, or the start of serving for the
@@ -184,17 +170,26 @@ fn main() -> Result<()> {
     let mut run_mode = parsed.run_mode();
     // Read this before Nu starts to handle Ctrl+C, so that Ctrl+C can end a wait for the input.
     if run_mode.is_repl() && parsed.nu.runs_stdin() {
-        run_mode = RunMode::StdinScript(read_stdin_script().unwrap_or_else(|err| {
-            report_shell_error(None, &engine_state, &err);
+        let mut script = Vec::new();
+        if let Err(err) = std::io::stdin().read_to_end(&mut script) {
+            let err = nu_protocol::shell_error::io::IoError::new_internal(
+                err,
+                "Could not read the script from stdin",
+            );
+            report_shell_error(None, &engine_state, &err.into());
             std::process::exit(1)
-        }));
+        }
+        run_mode = RunMode::StdinScript(script);
     }
     let is_repl = run_mode.is_repl();
     let parsed_nu_cli_args = parsed.nu;
     let script_name = parsed.script_name;
     let args_to_script = parsed.args_to_script;
 
-    let has_script = !script_name.is_empty() || matches!(run_mode, RunMode::StdinScript(_));
+    // A login shell loads the config for a script from stdin, so it keeps the options too, like `-c`.
+    let has_script = !script_name.is_empty()
+        || (matches!(run_mode, RunMode::StdinScript(_))
+            && parsed_nu_cli_args.login_shell.is_none());
     experimental_options::load(&engine_state, &parsed_nu_cli_args, has_script);
 
     let mut engine_state = command_context::add_command_context(engine_state);
