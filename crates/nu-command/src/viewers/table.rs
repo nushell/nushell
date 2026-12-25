@@ -1032,6 +1032,10 @@ impl Iterator for PagingTableCreator {
                 // Increase elements_displayed by one so on next iteration next branch of this
                 // if else triggers and terminates stream
                 self.elements_displayed = 1;
+                // An interrupted stream may end without an error, but it isn't an empty list.
+                if signals.interrupted() {
+                    return Some(Err(ShellError::Interrupted { span: self.head }));
+                }
                 let result = create_empty_placeholder(
                     "list",
                     self.table_config.width,

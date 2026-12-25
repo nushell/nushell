@@ -89,12 +89,13 @@ impl PagedStream {
         self.shared.changed.notify_all();
 
         while !state.ended && state.rows.len() < size {
-            if signals.interrupted() {
-                return self.end_after_interrupt(state, span);
-            }
             let left = deadline.saturating_duration_since(Instant::now());
+            // The page is due, and the thread waits until it is taken.
             if left.is_zero() && !state.rows.is_empty() {
                 break;
+            }
+            if signals.interrupted() {
+                return self.end_after_interrupt(state, span);
             }
             let timeout = if left.is_zero() {
                 INTERRUPT_CHECK_INTERVAL
@@ -273,6 +274,22 @@ mod tests {
             matches!(&page[..], [Value::Error { error, .. }] if error.is_interrupt()),
             "{page:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn shows_a_due_page_at_once_after_an_interrupt() -> io::Result<()> {
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let flag = interrupted.clone();
+        let slow = (1..).map(move |i| {
+            thread::sleep(SHORT * 2);
+            flag.store(true, Ordering::SeqCst);
+            Value::test_int(i)
+        });
+        let mut stream = PagedStream::spawn(Box::new(slow))?;
+        let signals = Signals::new(interrupted);
+        let page = stream.next_page(1000, SHORT, &signals, Span::test_data());
+        assert_eq!(page, (rows([1]), false));
         Ok(())
     }
 
