@@ -294,6 +294,9 @@ impl<'a> StateWorkingSet<'a> {
         let mut names: HashSet<&[u8]> = self.permanent_state.active_overlay_names(&[]).collect();
 
         for scope_frame in self.delta.scope.iter().rev() {
+            if scope_frame.active_overlays.is_empty() {
+                continue;
+            }
             for overlay_id in scope_frame.active_overlays.iter().rev() {
                 let (overlay_name, _) = scope_frame
                     .overlays
@@ -301,7 +304,9 @@ impl<'a> StateWorkingSet<'a> {
                     .expect("internal error: missing overlay");
 
                 names.insert(overlay_name);
-                names.retain(|n| !scope_frame.removed_overlays.iter().any(|m| n == m));
+            }
+            for removed in &scope_frame.removed_overlays {
+                names.remove(removed.as_slice());
             }
         }
 
