@@ -1026,8 +1026,8 @@ impl Iterator for PagingTableCreator {
         self.reached_end = self.reached_end || end;
 
         if batch.is_empty() {
-            // If this iterator has not displayed a single entry and reached its end (no more elements
-            // or interrupted by ctrl+c) display as "empty list"
+            // If this iterator has not displayed a single entry and reached its end, display
+            // "empty list", or the error if Ctrl+C ended the stream
             return if self.elements_displayed == 0 && self.reached_end {
                 // Increase elements_displayed by one so on next iteration next branch of this
                 // if else triggers and terminates stream
