@@ -533,7 +533,8 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
         }
         PipelineData::ListStream(stream, metadata) => {
             input.data = PipelineData::empty();
-            handle_row_stream(input, stream, metadata, true)
+            // Without threads, a page waits for its next row.
+            handle_row_stream(input, stream, metadata, cfg!(not(target_family = "wasm")))
         }
         PipelineData::Value(Value::Record { val, .. }, metadata) => {
             input.data = PipelineData::empty();

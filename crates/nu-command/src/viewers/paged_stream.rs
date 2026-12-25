@@ -34,6 +34,9 @@ struct State {
     rows: Vec<Value>,
     /// How many rows to collect. The thread waits once it has that many.
     wanted: usize,
+    /// When the page is due. Once it has a row then, the thread doesn't start the next one, so the
+    /// page is shown before anything else runs.
+    deadline: Option<Instant>,
     /// The stream has ended
     ended: bool,
     /// Nobody wants more rows
@@ -82,6 +85,7 @@ impl PagedStream {
         let deadline = Instant::now() + batch_duration;
         let mut state = self.shared.lock();
         state.wanted = size;
+        state.deadline = Some(deadline);
         self.shared.changed.notify_all();
 
         while !state.ended && state.rows.len() < size {
@@ -138,7 +142,9 @@ impl Drop for PagedStream {
 fn collect_rows(mut stream: ValueIterator, shared: &Shared) {
     loop {
         let mut state = shared.lock();
-        while state.rows.len() >= state.wanted {
+        while state.rows.len() >= state.wanted
+            || (!state.rows.is_empty() && state.deadline.is_some_and(|due| due <= Instant::now()))
+        {
             if state.closed {
                 return;
             }
@@ -236,6 +242,23 @@ mod tests {
         assert_eq!(page, (rows([1, 2, 3]), false));
         thread::sleep(SHORT);
         assert_eq!(started.load(Ordering::SeqCst), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn does_not_start_a_row_once_the_page_is_due() -> io::Result<()> {
+        let started = Arc::new(AtomicUsize::new(0));
+        let counter = started.clone();
+        let slow = (1..).map(move |i| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(SHORT * 2);
+            Value::test_int(i)
+        });
+        let mut stream = PagedStream::spawn(Box::new(slow))?;
+        let page = stream.next_page(1000, SHORT, &Signals::empty(), Span::test_data());
+        assert_eq!(page, (rows([1]), false));
+        thread::sleep(SHORT);
+        assert_eq!(started.load(Ordering::SeqCst), 1);
         Ok(())
     }
 
