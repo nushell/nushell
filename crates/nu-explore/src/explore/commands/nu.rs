@@ -1,6 +1,6 @@
 use super::super::{
     config::ExploreConfig,
-    nu_common::{NuText, run_command_with_value},
+    nu_common::{NuText, record_cells, run_command_with_value},
     pager::{
         Frame, Transition, ViewInfo,
         report::{Report, Severity},
@@ -16,7 +16,6 @@ use nu_protocol::{
     engine::{EngineState, Stack},
 };
 use ratatui::layout::Rect;
-use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 
@@ -287,28 +286,13 @@ where
     let _ = sender.send(StreamMessage::Done);
 }
 
-/// Out-of-order records wider than this use a `HashMap`; narrower ones use `Record::get`.
-const HASH_THRESHOLD: usize = 32;
-
 /// Convert a Value to a row based on deduplicated `cols`.
 fn value_to_row(cols: &[String], value: &Value) -> Vec<Value> {
     if cols.is_empty() {
         vec![value.clone()]
     } else if let Value::Record { val, .. } = value {
-        let in_order = val.columns().eq(cols);
-        // The map keeps the last of a repeated key, matching `Record::get`.
-        let by_name: Option<HashMap<&str, &Value>> = (!in_order && val.len() > HASH_THRESHOLD)
-            .then(|| val.iter().map(|(k, v)| (k.as_str(), v)).collect());
-        cols.iter()
-            .enumerate()
-            .map(|(i, col)| {
-                let cell = match &by_name {
-                    _ if in_order => val.get_index(i).map(|(_, v)| v),
-                    Some(map) => map.get(col.as_str()).copied(),
-                    None => val.get(col),
-                };
-                cell.cloned().unwrap_or_default()
-            })
+        record_cells(cols, val)
+            .map(|cell| cell.cloned().unwrap_or_default())
             .collect()
     } else {
         // Non-record value in a list - put it in the first column
@@ -712,24 +696,5 @@ mod test {
         let status = info.status.expect("status to be set");
         assert!(matches!(status.level, Severity::Err));
         assert_eq!(status.message, "stream failed");
-    }
-
-    #[test]
-    fn value_to_row_wide_reordered_keeps_last_duplicate_key_and_missing_cells() {
-        use nu_protocol::Record;
-
-        let cols: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
-        let mut rec = Record::with_capacity(41);
-        rec.push("c1", Value::test_int(100));
-        for (i, c) in cols.iter().enumerate().skip(2).rev() {
-            rec.push(c.clone(), Value::test_int(i as i64 * 10));
-        }
-        rec.push("c1", Value::test_int(999));
-
-        let row = value_to_row(&cols, &Value::test_record(rec));
-        assert_eq!(row[0], Value::default());
-        assert_eq!(row[1], Value::test_int(999));
-        assert_eq!(row[2], Value::test_int(20));
-        assert_eq!(row[39], Value::test_int(390));
     }
 }
