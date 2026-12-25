@@ -213,10 +213,6 @@ fn namespace_declarations(node: &roxmltree::Node) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Attributes of `node` as a record. With `--namespaces` the `xmlns`
-/// declarations come first and attribute names keep their prefix. Without it
-/// the output is the plain local names of the base command, and no namespace
-/// information is read.
 /// Builds a standard XML node record with `tag`, `attributes`, and `content` fields.
 fn xml_node_record(tag: Value, attributes: Value, content: Value, span: Span) -> Value {
     let mut node = Record::with_capacity(3);
@@ -226,6 +222,10 @@ fn xml_node_record(tag: Value, attributes: Value, content: Value, span: Span) ->
     Value::record(node, span)
 }
 
+/// Attributes of `node` as a record. With `--namespaces` the `xmlns`
+/// declarations come first and attribute names keep their prefix. Without it
+/// the output is the plain local names of the base command, and no namespace
+/// information is read.
 fn from_attributes_to_value(node: &roxmltree::Node, info: &ParsingInfo) -> Value {
     let attrs = node.attributes();
     let ns_decls = if info.namespaces {
