@@ -1,3 +1,4 @@
+use nu_experimental::PIPE_FAIL;
 use nu_protocol::ParseError;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
@@ -251,6 +252,18 @@ fn source_respects_early_return() -> Result {
         .cwd("tests/fixtures/formats")
         .run("source early_return.nu")?;
     Ok(())
+}
+
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn source_checks_pipefail_on_earlier_externals(playground: Playground) -> Result {
+    playground.file("spam.nu", "fail | relay")?;
+
+    test()
+        .cwd(playground.path())
+        .run("source spam.nu; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }
 
 #[test]
