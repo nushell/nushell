@@ -158,6 +158,20 @@ fn where_gt_null() -> Result {
         .expect_value_eq("[[foo]; [123]]")
 }
 
+#[rstest::rstest]
+#[case::semver("'1.2.3' | into semver")]
+#[case::matrix("[[1 2] [3 4]] | into matrix")]
+fn custom_value_next_to_null(#[case] value: &str) -> Result {
+    test()
+        .run(format!("[null ({value})] | where $it != null | length"))
+        .expect_value_eq(1)?;
+    // As for built-in types, ordering against null gives null, and null sorts last.
+    let code = format!("let v = {value}; [($v == null) ($v < null) ([null $v] | sort | last)]");
+    test()
+        .run(code)
+        .expect_value_eq(test_value!([false, (), ()]))
+}
+
 #[test]
 fn has_operator() -> Result {
     let code = r#"
