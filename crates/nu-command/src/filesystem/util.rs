@@ -117,46 +117,28 @@ fn get_interactive_confirmation(prompt: String) -> Result<Answer, Box<dyn Error>
     }
 }
 
+/// Collapse each run of separators into one. Exactly two leading separators stay, since they
+/// start a UNC path (`//server/share`, `\\server\share`).
 fn collapse_runs(pattern: &str, is_sep: fn(char) -> bool) -> Cow<'_, str> {
     let mut chars = pattern.chars();
-    let (c0, c1, c2) = (chars.next(), chars.next(), chars.next());
-    // Preserve a leading two-separator UNC prefix (e.g. `//server/share` or `\server\share`),
-    // while collapsing three or more leading separators.
-    let keep_unc =
-        matches!((c0, c1), (Some(a), Some(b)) if is_sep(a) && is_sep(b)) && !c2.is_some_and(is_sep);
-    let prefix_len = if keep_unc {
-        c0.map_or(0, char::len_utf8) + c1.map_or(0, char::len_utf8)
-    } else {
-        0
-    };
-
-    let rest = &pattern[prefix_len..];
+    let keep_unc = matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(a), Some(b), c) if is_sep(a) && is_sep(b) && !c.is_some_and(is_sep)
+    );
     let mut prev_sep = false;
-    let mut has_dup = false;
-    for ch in rest.chars() {
-        let sep = is_sep(ch);
-        if sep && prev_sep {
-            has_dup = true;
-            break;
-        }
-        prev_sep = sep;
-    }
-    if !has_dup {
-        return Cow::Borrowed(pattern);
-    }
-
     let mut out = String::with_capacity(pattern.len());
-    out.push_str(&pattern[..prefix_len]);
-    let mut prev_sep = false;
-    for ch in rest.chars() {
+    for (i, ch) in pattern.chars().enumerate() {
         let sep = is_sep(ch);
-        if sep && prev_sep {
-            continue;
+        if !(sep && prev_sep) || (keep_unc && i == 1) {
+            out.push(ch);
         }
-        out.push(ch);
         prev_sep = sep;
     }
-    Cow::Owned(out)
+    if out.len() == pattern.len() {
+        Cow::Borrowed(pattern)
+    } else {
+        Cow::Owned(out)
+    }
 }
 
 /// Collapse consecutive `/` characters while keeping a leading `//` UNC prefix intact.
