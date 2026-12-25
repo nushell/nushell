@@ -468,16 +468,25 @@ fn insert_cell<'v>(
     }
 }
 
+/// Records wider than this get a map when their columns are out of order;
+/// narrower ones are searched with `Record::get`.
 const HASH_THRESHOLD: usize = 32;
 
+/// How `list_layout` finds a row's value for each header. Built once per row
+/// so the column-major loop doesn't search the record for every cell.
 enum RowLookup<'v> {
+    /// The record's columns are the headers in order, so header `col` is at index `col`.
     InOrder(&'v Record),
+    /// A wide record in another order, indexed by column name (last value wins on duplicates).
     Map(HashMap<&'v str, &'v Value>),
+    /// A narrow record in another order, searched with `Record::get`.
     Linear(&'v Record),
+    /// Not a record, so the whole value fills the cell.
     Scalar(&'v Value),
 }
 
 impl<'v> RowLookup<'v> {
+    /// Builds the lookup strategy for `item` against deduplicated table `headers`.
     fn new(item: &'v Value, headers: &[String]) -> Self {
         match item {
             Value::Record { val, .. } => {
@@ -497,6 +506,7 @@ impl<'v> RowLookup<'v> {
     }
 }
 
+/// Builds the cell under `header` in one row, or returns the missing-value sign.
 fn build_cell_with_lookup<'v>(
     lookup: &RowLookup<'v>,
     col: usize,
@@ -631,35 +641,10 @@ fn cfg_expand_next_level(mut cfg: Cfg<'_>, span: Span) -> Cfg<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use nu_color_config::StyleComputer;
     use nu_protocol::engine::{EngineState, Stack};
-    use nu_protocol::{Config, Record, Signals, Span, TableIndexMode, TableMode, Value};
+    use nu_protocol::{Signals, TableIndexMode, TableMode};
 
     use super::*;
-
-    fn test_opts<'a>(
-        engine_state: &'a EngineState,
-        stack: &'a Stack,
-        config: &'a Config,
-        signals: &'a Signals,
-        width: usize,
-    ) -> TableOpts<'a> {
-        let style_computer = StyleComputer::new(engine_state, stack, HashMap::new());
-        TableOpts::new(
-            config,
-            style_computer,
-            signals,
-            Span::test_data(),
-            width,
-            TableMode::Basic,
-            0,
-            false,
-            false,
-            vec![],
-        )
-    }
 
     #[test]
     fn wide_reordered_row_keeps_last_duplicate_key_and_missing_cells() {
@@ -669,7 +654,18 @@ mod tests {
         config.table.index_mode = TableIndexMode::Never;
         config.table.missing_value_symbol = "MISSING".into();
         let signals = Signals::empty();
-        let opts = test_opts(&engine_state, &stack, &config, &signals, 1000);
+        let opts = TableOpts::new(
+            &config,
+            StyleComputer::new(&engine_state, &stack, HashMap::new()),
+            &signals,
+            Span::test_data(),
+            1000,
+            TableMode::Basic,
+            0,
+            false,
+            false,
+            vec![],
+        );
         let cfg = Cfg::new(opts, ExpandedTable::new(None, false, String::new()), false);
 
         let cols: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
@@ -680,8 +676,8 @@ mod tests {
 
         let mut second = Record::new();
         second.push("c1", Value::test_int(100));
-        for c in cols.iter().skip(2).rev() {
-            second.push(c.clone(), Value::test_int(7));
+        for (i, c) in cols.iter().enumerate().skip(2).rev() {
+            second.push(c.clone(), Value::test_int(i as i64 * 10));
         }
         second.push("c1", Value::test_int(999));
 
@@ -690,7 +686,7 @@ mod tests {
         let records = layout.out.table.get_records_mut();
         assert_eq!(records[2][0].as_ref(), "MISSING");
         assert_eq!(records[2][1].as_ref(), "999");
-        assert_eq!(records[2][2].as_ref(), "7");
-        assert_eq!(records[2][39].as_ref(), "7");
+        assert_eq!(records[2][2].as_ref(), "20");
+        assert_eq!(records[2][39].as_ref(), "390");
     }
 }
