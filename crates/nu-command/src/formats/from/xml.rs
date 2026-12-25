@@ -217,14 +217,31 @@ fn namespace_declarations(node: &roxmltree::Node) -> Vec<(String, String)> {
 /// declarations come first and attribute names keep their prefix. Without it
 /// the output is the plain local names of the base command, and no namespace
 /// information is read.
+/// Builds a standard XML node record with `tag`, `attributes`, and `content` fields.
+fn xml_node_record(tag: Value, attributes: Value, content: Value, span: Span) -> Value {
+    let mut node = Record::with_capacity(3);
+    node.push(COLUMN_TAG_NAME, tag);
+    node.push(COLUMN_ATTRS_NAME, attributes);
+    node.push(COLUMN_CONTENT_NAME, content);
+    Value::record(node, span)
+}
+
 fn from_attributes_to_value(node: &roxmltree::Node, info: &ParsingInfo) -> Value {
-    let mut collected = IndexMap::new();
-    if info.namespaces {
-        for (key, uri) in namespace_declarations(node) {
-            collected.insert(key, Value::string(uri, info.span));
-        }
+    let attrs = node.attributes();
+    let ns_decls = if info.namespaces {
+        namespace_declarations(node)
+    } else {
+        Vec::new()
+    };
+    if ns_decls.is_empty() && attrs.len() == 0 {
+        return Value::record(Record::new(), info.span);
     }
-    for a in node.attributes() {
+
+    let mut collected = IndexMap::with_capacity(ns_decls.len() + attrs.len());
+    for (key, uri) in ns_decls {
+        collected.insert(key, Value::string(uri, info.span));
+    }
+    for a in attrs {
         let name = if info.namespaces {
             attribute_name(node, &a)
         } else {
@@ -237,8 +254,6 @@ fn from_attributes_to_value(node: &roxmltree::Node, info: &ParsingInfo) -> Value
 
 fn element_to_value(n: &roxmltree::Node, info: &ParsingInfo) -> Value {
     let span = info.span;
-    let mut node = IndexMap::new();
-
     let name = n.tag_name();
     let tag = if info.namespaces {
         element_name(n)
@@ -255,11 +270,7 @@ fn element_to_value(n: &roxmltree::Node, info: &ParsingInfo) -> Value {
 
     let attributes = from_attributes_to_value(n, info);
 
-    node.insert(String::from(COLUMN_TAG_NAME), tag);
-    node.insert(String::from(COLUMN_ATTRS_NAME), attributes);
-    node.insert(String::from(COLUMN_CONTENT_NAME), content);
-
-    Value::record(node.into_iter().collect(), span)
+    xml_node_record(tag, attributes, content, span)
 }
 
 fn text_to_value(n: &roxmltree::Node, info: &ParsingInfo) -> Option<Value> {
@@ -269,14 +280,13 @@ fn text_to_value(n: &roxmltree::Node, info: &ParsingInfo) -> Option<Value> {
     if text.is_empty() {
         None
     } else {
-        let mut node = IndexMap::new();
         let content = Value::string(String::from(text), span);
-
-        node.insert(String::from(COLUMN_TAG_NAME), Value::nothing(span));
-        node.insert(String::from(COLUMN_ATTRS_NAME), Value::nothing(span));
-        node.insert(String::from(COLUMN_CONTENT_NAME), content);
-
-        Some(Value::record(node.into_iter().collect(), span))
+        Some(xml_node_record(
+            Value::nothing(span),
+            Value::nothing(span),
+            content,
+            span,
+        ))
     }
 }
 
@@ -286,15 +296,13 @@ fn comment_to_value(n: &roxmltree::Node, info: &ParsingInfo) -> Option<Value> {
         let text = n
             .text()
             .expect("Non-comment node supplied to comment_to_value");
-
-        let mut node = IndexMap::new();
         let content = Value::string(String::from(text), span);
-
-        node.insert(String::from(COLUMN_TAG_NAME), Value::string("!", span));
-        node.insert(String::from(COLUMN_ATTRS_NAME), Value::nothing(span));
-        node.insert(String::from(COLUMN_CONTENT_NAME), content);
-
-        Some(Value::record(node.into_iter().collect(), span))
+        Some(xml_node_record(
+            Value::string("!", span),
+            Value::nothing(span),
+            content,
+            span,
+        ))
     } else {
         None
     }
@@ -304,20 +312,12 @@ fn processing_instruction_to_value(n: &roxmltree::Node, info: &ParsingInfo) -> O
     if info.keep_processing_instructions {
         let span = info.span;
         let pi = n.pi()?;
-
-        let mut node = IndexMap::new();
         // Add '?' before target to differentiate tags from pi targets
-        let tag = format!("?{}", pi.target);
-        let tag = Value::string(tag, span);
+        let tag = Value::string(format!("?{}", pi.target), span);
         let content = pi
             .value
             .map_or_else(|| Value::nothing(span), |x| Value::string(x, span));
-
-        node.insert(String::from(COLUMN_TAG_NAME), tag);
-        node.insert(String::from(COLUMN_ATTRS_NAME), Value::nothing(span));
-        node.insert(String::from(COLUMN_CONTENT_NAME), content);
-
-        Some(Value::record(node.into_iter().collect(), span))
+        Some(xml_node_record(tag, Value::nothing(span), content, span))
     } else {
         None
     }
