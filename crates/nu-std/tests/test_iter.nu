@@ -58,6 +58,16 @@ def iter_scan [] {
 }
 
 @test
+def iter_scan_ranges_and_null_fold [] {
+    assert equal (1..3 | iter scan {|x, acc| $x + $acc}) [1 3 6]
+    assert equal (1..3 | iter scan --fold null {|x, acc| $x}) [null 1 2 3]
+    assert equal ([1 2 3] | iter scan --fold null {|x, acc| $x}) [null 1 2 3]
+    assert equal ([1 2 3] | iter scan -f null {|x, acc| $x}) [null 1 2 3]
+    assert equal ([] | iter scan {|x, acc| $x + $acc}) []
+    assert equal ([1] | iter scan {|x, acc| $x + $acc}) [1]
+}
+
+@test
 def iter_filter_map [] {
     let res = ([2 5 "4" 7] | iter filter-map {|it| $it ** 2})
     assert equal $res [4 25 49]
