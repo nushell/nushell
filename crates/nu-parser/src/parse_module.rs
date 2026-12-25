@@ -925,57 +925,32 @@ fn glob_exports(
 /// Compares what two versions of a module export. Returns the names to point at the new version,
 /// which are the ones still showing the old one, and the ids of the exports the new one dropped,
 /// apart from any in `keep`.
-/// Above this many exports, index `new` and `keep` in hash collections to avoid
-/// quadratic linear scans when re-importing large modules.
-const EXPORT_HASH_THRESHOLD: usize = 32;
-
 fn compare_exports<Id: Copy + Eq + std::hash::Hash>(
     old: &[(Vec<u8>, Id)],
     new: &[(Vec<u8>, Id)],
     keep: &[(Vec<u8>, Id)],
     find: impl Fn(&[u8]) -> Option<Id>,
 ) -> (Vec<(Vec<u8>, Id)>, Vec<Id>) {
-    let new_by_name = (old.len() > EXPORT_HASH_THRESHOLD || new.len() > EXPORT_HASH_THRESHOLD)
-        .then(|| {
-            let mut map = std::collections::HashMap::with_capacity(new.len());
-            for (name, id) in new {
-                // Keep the first match to match `Iterator::find`.
-                map.entry(name.as_slice()).or_insert(*id);
-            }
-            map
-        });
-    let keep_ids =
-        (old.len() > EXPORT_HASH_THRESHOLD && keep.len() > EXPORT_HASH_THRESHOLD).then(|| {
-            let mut set = std::collections::HashSet::with_capacity(keep.len());
-            for (_, id) in keep {
-                set.insert(*id);
-            }
-            set
-        });
+    // Built in reverse so a name listed twice keeps its first id, as `Iterator::find` did.
+    let new_by_name: std::collections::HashMap<&[u8], Id> = new
+        .iter()
+        .rev()
+        .map(|(name, id)| (name.as_slice(), *id))
+        .collect();
+    let keep_ids: HashSet<Id> = keep.iter().map(|(_, id)| *id).collect();
 
     let mut kept = vec![];
     let mut dropped = vec![];
 
     for (name, old_id) in old {
-        let new_id = match &new_by_name {
-            Some(map) => map.get(name.as_slice()).copied(),
-            None => new
-                .iter()
-                .find(|(new_name, _)| new_name == name)
-                .map(|(_, id)| *id),
-        };
-        match new_id {
-            Some(new_id) => {
+        match new_by_name.get(name.as_slice()) {
+            Some(&new_id) => {
                 if new_id != *old_id && find(name) == Some(*old_id) {
                     kept.push((name.clone(), new_id));
                 }
             }
             None => {
-                let is_kept = match &keep_ids {
-                    Some(set) => set.contains(old_id),
-                    None => keep.iter().any(|(_, id)| id == old_id),
-                };
-                if !is_kept {
+                if !keep_ids.contains(old_id) {
                     dropped.push(*old_id);
                 }
             }
