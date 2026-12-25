@@ -26,28 +26,29 @@ fn configure_batch_duration() -> Result {
     let actual: String = test()
         .run(r#"1..=6 | each {|i| sleep 1sec; $i | into string | $"after ($in) sec"} | table"#)?;
     assert_eq!(actual, expected_default);
-    let expected_two_sec = indoc! {"
-        ╭───┬─────────────╮
-        │ 0 │ after 1 sec │
-        │ 1 │ after 2 sec │
-        ╰───┴─────────────╯
-        ╭───┬─────────────╮
-        │ 2 │ after 3 sec │
-        │ 3 │ after 4 sec │
-        ╰───┴─────────────╯
-        ╭───┬─────────────╮
-        │ 4 │ after 5 sec │
-        │ 5 │ after 6 sec │
-        ╰───┴─────────────╯
+    let expected_pairs = indoc! {"
+        ╭───┬────────╮
+        │ 0 │ item 1 │
+        │ 1 │ item 2 │
+        ╰───┴────────╯
+        ╭───┬────────╮
+        │ 2 │ item 3 │
+        │ 3 │ item 4 │
+        ╰───┴────────╯
+        ╭───┬────────╮
+        │ 4 │ item 5 │
+        │ 5 │ item 6 │
+        ╰───┴────────╯
     "};
+    // Two items come every second. Each page has time for one pair, but not for the next.
     let actual: String = test().run(
         r#"
-        $env.config.table.batch_duration = 2sec
-        1..=6 | each {|i| sleep 1sec; $i | into string | $"after ($in) sec"}
+        $env.config.table.batch_duration = 1300ms
+        1..=6 | each {|i| if $i mod 2 == 1 { sleep 1sec }; $"item ($i)"}
         | table
     "#,
     )?;
-    assert_eq!(actual, expected_two_sec);
+    assert_eq!(actual, expected_pairs);
     Ok(())
 }
 
@@ -156,4 +157,15 @@ fn metadata_path_columns_multiple_with_icons() -> Result {
             ]),
         )
         .expect_value_eq(expected)
+}
+
+/// A page is shown after `batch_duration`, even if the next row takes longer (#8016).
+#[test]
+fn shows_rows_of_a_slow_stream_on_time() -> Result {
+    let code = "
+        $env.config.table.batch_duration = 50ms
+        $env.config.table.index_mode = 'never'
+        1..3 | each {|i| if $i == 3 { sleep 1sec }; $i } | table | lines | where $it =~ '╭' | length
+    ";
+    test().run(code).expect_value_eq(2)
 }
