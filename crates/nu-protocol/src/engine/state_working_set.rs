@@ -294,6 +294,8 @@ impl<'a> StateWorkingSet<'a> {
         let mut names: HashSet<&[u8]> = self.permanent_state.active_overlay_names(&[]).collect();
 
         for scope_frame in self.delta.scope.iter().rev() {
+            // Skipping the frame also skips its emoved_overlays, so an overlay hidden in a
+            // block frame with no overlays of its own stays in this set.
             if scope_frame.active_overlays.is_empty() {
                 continue;
             }
