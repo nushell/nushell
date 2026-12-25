@@ -309,13 +309,14 @@ If you create a custom command with this name, that will be used instead."
             }
             #[cfg(unix)]
             {
-                ForegroundChild::spawn(
+                ForegroundChild::spawn_external(
                     command,
                     // `suppress_stdin` children are already detached; do not also take
                     // the foreground pgrp from the completion thread.
                     engine_state.is_interactive && !stack.suppress_stdin,
                     engine_state.is_background_job(),
                     &engine_state.pipeline_externals_state,
+                    engine_state.current_thread_job().is_none() && !engine_state.is_mcp,
                 )
             }
         };
@@ -352,6 +353,8 @@ If you create a custom command with this name, that will be used instead."
         if let Some(data) = data_to_copy_into_stdin {
             let mut stdin = child.as_mut().stdin.take().expect("stdin is piped");
             let running = engine_state.routed_running_job();
+            #[cfg(unix)]
+            let startup_owner = engine_state.current_thread_job().cloned();
             let engine_state = engine_state.clone();
             let stack = stack.clone();
             let failure = Arc::new(OnceLock::new());
@@ -368,6 +371,20 @@ If you create a custom command with this name, that will be used instead."
                     }
                 })
                 .map_err(|err| {
+                    #[cfg(unix)]
+                    {
+                        if let Some(owner) = startup_owner {
+                            owner.remove_pid(child.pid());
+                        }
+                        if let Err(cleanup) = child.abort_start() {
+                            return IoError::new_with_additional_context(
+                                cleanup,
+                                call.head,
+                                None,
+                                "could not reap child after stdin worker failure",
+                            );
+                        }
+                    }
                     IoError::new_with_additional_context(
                         err,
                         call.head,

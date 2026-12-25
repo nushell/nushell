@@ -278,14 +278,152 @@ pub struct ChildProcess {
 /// A wrapper for a closure that runs once the shell finishes waiting on the process.
 #[derive(derive_more::Debug)]
 #[debug("<wait_callback>")]
-pub struct PostWaitCallback(pub Box<dyn FnOnce(ForegroundWaitStatus) + Send>);
+pub struct PostWaitCallback {
+    once: Option<Box<dyn FnOnce(ForegroundWaitStatus) + Send>>,
+    #[cfg(unix)]
+    control: Option<JobControl>,
+}
+
+#[cfg(unix)]
+struct JobControl {
+    jobs: Arc<Mutex<crate::engine::Jobs>>,
+    owner: Option<crate::engine::ThreadJob>,
+    description: Option<String>,
+    announce: Option<Box<dyn FnOnce(crate::JobId) + Send>>,
+}
+
+#[cfg(unix)]
+impl JobControl {
+    fn lost_child(err: &io::Error) -> bool {
+        err.raw_os_error() == Some(nix::errno::Errno::ECHILD as i32)
+    }
+
+    /// Wait outside the table, then atomically consume and publish the event.
+    /// The pipeline gets one result, but its waiter survives every stop.
+    fn monitor(
+        mut self,
+        mut child: ForegroundChild,
+        sender: mpsc::Sender<io::Result<ExitStatus>>,
+        exited: &AtomicBool,
+    ) {
+        let pid = child.pid();
+        let mut sender = Some(sender);
+        let mut id = None;
+        let mut delay = std::time::Duration::ZERO;
+        loop {
+            // On an unexpected observation error, retain ownership and use
+            // nonblocking waitpid as a fallback. Back off outside the lock
+            // even if waitid permanently rejects the requested flags.
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+            let change = child.await_change();
+            let observation_failed = change.is_err();
+            let mut jobs = self.jobs.lock().expect("jobs lock is poisoned!");
+            // A joiner pins this PID until its child has joined or failed.
+            // Never wait for spawn under Jobs. Re-read the claim on retry.
+            let anchor = jobs.leader_anchor(pid);
+            let mut admission = match anchor.as_ref().map(|a| a.try_lock()) {
+                Some(Ok(lock)) => Some(lock),
+                Some(Err(std::sync::TryLockError::Poisoned(err))) => Some(err.into_inner()),
+                Some(Err(std::sync::TryLockError::WouldBlock)) => {
+                    drop(jobs);
+                    if let Some(anchor) = &anchor {
+                        drop(anchor.lock().unwrap_or_else(|e| e.into_inner()));
+                    }
+                    continue;
+                }
+                None => None,
+            };
+            let status = match change {
+                Err(err) if Self::lost_child(&err) => Err(err),
+                _ => child.consume_change(),
+            };
+            if let Some(open) = admission.as_mut()
+                && (matches!(status, Ok(Some(Some(_))))
+                    || matches!(&status, Err(err) if Self::lost_child(err)))
+            {
+                **open = false;
+            }
+            drop(admission);
+            if observation_failed || status.is_err() {
+                delay = (delay * 2).clamp(
+                    std::time::Duration::from_millis(10),
+                    std::time::Duration::from_millis(500),
+                );
+            } else {
+                delay = std::time::Duration::ZERO;
+            }
+            let result = match status {
+                Ok(None) => continue,
+                Ok(Some(None)) => {
+                    if let Some(id) = id {
+                        jobs.continued(id, pid);
+                    }
+                    continue;
+                }
+                Ok(Some(Some(ForegroundWaitStatus::Frozen(unfreeze)))) => {
+                    match id {
+                        None => {
+                            id = Some(jobs.add_job(Job::Frozen(FrozenJob {
+                                unfreeze,
+                                description: self.description.take(),
+                            })))
+                        }
+                        Some(id) => jobs.refrozen(id),
+                    }
+                    jobs.stopped(pid);
+                    if let Some(owner) = self.owner.take() {
+                        owner.remove_pid(pid);
+                    }
+                    drop(jobs);
+                    // The first spawn can hold the foreground lock through fork.
+                    // Return the lease before waking the pipeline, outside Jobs.
+                    child.release_pipeline();
+                    if let Some(sender) = sender.take() {
+                        if let (Some(announce), Some(id)) = (self.announce.take(), id) {
+                            announce(id);
+                        }
+                        let _ = sender.send(Ok(ExitStatus::Exited(0)));
+                    }
+                    continue;
+                }
+                Ok(Some(Some(ForegroundWaitStatus::Finished(status)))) => {
+                    // OpenPipeInterrupt needs actual exit, not the synthetic
+                    // pipeline result delivered on the first stop.
+                    exited.store(true, Ordering::Release);
+                    jobs.reaped(id, pid, status);
+                    Ok(status)
+                }
+                Err(err) if Self::lost_child(&err) => {
+                    jobs.lose_wait(id, pid);
+                    Err(err)
+                }
+                Err(_) => continue,
+            };
+            if let Some(owner) = self.owner.take() {
+                owner.remove_pid(pid);
+            }
+            drop(jobs);
+            drop(child);
+            if let Some(sender) = sender {
+                let _ = sender.send(result);
+            }
+            return;
+        }
+    }
+}
 
 impl PostWaitCallback {
     pub fn new<F>(f: F) -> Self
     where
         F: FnOnce(ForegroundWaitStatus) + Send + 'static,
     {
-        PostWaitCallback(Box::new(f))
+        Self {
+            once: Some(Box::new(f)),
+            #[cfg(unix)]
+            control: None,
+        }
     }
 
     /// Creates a PostWaitCallback that creates a frozen job in the job table
@@ -307,6 +445,31 @@ impl PostWaitCallback {
             .routes_output_to_job_output()
             .then(|| Arc::clone(&engine_state.job_output));
 
+        #[cfg(unix)]
+        {
+            let announce = move |job_id: crate::JobId| {
+                let mut writer =
+                    JobOutputWriter::new(job_output.as_deref(), std::io::stdout(), |s| {
+                        s.is_terminal() && std::io::stderr().is_terminal()
+                    });
+                let _ = writer.write_all(format!("\nJob {} is frozen\n", job_id.get()).as_bytes());
+                let _ = writer.flush();
+            };
+            Self {
+                once: None,
+                control: Some(JobControl {
+                    jobs,
+                    owner: child_pid.and(this_job),
+                    description,
+                    announce: if is_interactive {
+                        Some(Box::new(announce))
+                    } else {
+                        None
+                    },
+                }),
+            }
+        }
+        #[cfg(not(unix))]
         PostWaitCallback::new(move |status| {
             if let (Some(this_job), Some(child_pid)) = (this_job, child_pid) {
                 this_job.remove_pid(child_pid);
@@ -362,9 +525,28 @@ impl ChildProcess {
         let exited = Arc::new(AtomicBool::new(false));
         let set_exited = exited.clone();
 
-        thread::Builder::new()
+        // Keep ownership on the creator's side if the waiter cannot start.
+        #[cfg(unix)]
+        let (transfer, receive) = mpsc::channel::<ForegroundChild>();
+        #[cfg(unix)]
+        let rollback = callback
+            .as_ref()
+            .and_then(|cb| cb.control.as_ref())
+            .map(|ctl| (ctl.jobs.clone(), ctl.owner.clone()));
+        let started = thread::Builder::new()
             .name("exit status waiter".into())
             .spawn(move || {
+                #[cfg(unix)]
+                let Ok(mut child) = receive.recv() else {
+                    return;
+                };
+                #[cfg(unix)]
+                let mut callback = callback;
+                #[cfg(unix)]
+                if let Some(control) = callback.as_mut().and_then(|cb| cb.control.take()) {
+                    control.monitor(child, exit_status_sender, &set_exited);
+                    return;
+                }
                 let matched = match child.wait() {
                     // there are two possible outcomes when we `wait` for a process to finish:
                     // 1. the process finishes as usual
@@ -376,11 +558,14 @@ impl ChildProcess {
                     Ok(wait_status) => {
                         let next = match &wait_status {
                             ForegroundWaitStatus::Frozen(_) => ExitStatus::Exited(0),
-                            ForegroundWaitStatus::Finished(exit_status) => *exit_status,
+                            ForegroundWaitStatus::Finished(exit_status) => {
+                                set_exited.store(true, Ordering::Release);
+                                *exit_status
+                            }
                         };
 
-                        if let Some(callback) = callback {
-                            (callback.0)(wait_status);
+                        if let Some(callback) = callback.and_then(|cb| cb.once) {
+                            callback(wait_status);
                         }
 
                         Ok(next)
@@ -391,17 +576,43 @@ impl ChildProcess {
                 // Drop `ForegroundChild` before signaling exit so the terminal is already
                 // back with Nu when a waiter unblocks.
                 drop(child);
-                set_exited.store(true, Ordering::Release);
-                exit_status_sender.send(matched)
-            })
-            .map_err(|err| {
-                IoError::new_with_additional_context(
-                    err,
-                    span,
-                    None,
-                    "Could now spawn exit status waiter",
-                )
-            })?;
+                let _ = exit_status_sender.send(matched);
+            });
+        #[cfg(unix)]
+        let started = match started {
+            Ok(_) => {
+                if let Some((jobs, _)) = &rollback {
+                    jobs.lock()
+                        .expect("jobs lock is poisoned!")
+                        .track(child.wait_handle());
+                }
+                transfer.send(child).map_err(|err| {
+                    (
+                        err.0,
+                        io::Error::other("waiter ended before child transfer"),
+                    )
+                })
+            }
+            Err(err) => Err((child, err)),
+        }
+        .map_err(|(mut child, err)| {
+            if let Some((jobs, owner)) = rollback {
+                let mut jobs = jobs.lock().expect("jobs lock is poisoned!");
+                jobs.lose_wait(None, pid);
+                if let Some(owner) = owner {
+                    owner.remove_pid(pid);
+                }
+            }
+            child.abort_start().err().unwrap_or(err)
+        });
+        started.map_err(|err| {
+            IoError::new_with_additional_context(
+                err,
+                span,
+                None,
+                "Could not spawn exit status waiter",
+            )
+        })?;
 
         let mut this = Self::from_raw(stdout, stderr, Some(exit_status), span);
         this.pid = Some(pid);
@@ -737,6 +948,59 @@ pub struct ProcessOutput {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(unix)]
+    #[test]
+    fn pipeline_stop_is_not_exit_for_pipe_interrupts() {
+        use std::{process::Command, time::Duration};
+
+        let engine = EngineState::new();
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -STOP $$; exit 0"]);
+        let child = ForegroundChild::spawn(command, false, true, &Arc::default()).unwrap();
+        let pid = child.pid();
+        let callback = PostWaitCallback::for_job_control(&engine, Some(pid), None);
+        let process =
+            ChildProcess::new(child, None, false, Span::test_data(), Some(callback)).unwrap();
+        let exited = process.exited.clone();
+        process.wait().unwrap();
+        let stopped = exited.load(Ordering::Acquire);
+        let jobs = engine.jobs.lock().unwrap();
+        let id = jobs.most_recent_frozen_job_id().unwrap();
+        let removed = jobs.job_removed();
+        drop(jobs);
+        assert!(
+            Command::new("kill")
+                .args(["-CONT", &pid.to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (jobs, _) = removed
+            .wait_timeout_while(
+                engine.jobs.lock().unwrap(),
+                Duration::from_secs(5),
+                |jobs| jobs.lookup(id).is_some(),
+            )
+            .unwrap();
+        assert!(jobs.lookup(id).is_none());
+        assert!(!stopped);
+        assert!(exited.load(Ordering::Acquire));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_errors_do_not_imply_exit() {
+        use nix::errno::Errno;
+        for code in [Errno::EINTR, Errno::EAGAIN, Errno::EIO, Errno::EINVAL] {
+            assert!(!JobControl::lost_child(&io::Error::from_raw_os_error(
+                code as i32
+            )));
+        }
+        assert!(JobControl::lost_child(&io::Error::from_raw_os_error(
+            Errno::ECHILD as i32
+        )));
+    }
 
     /// A pipe holding `bytes`, with the write end closed.
     fn pipe_with(bytes: &[u8]) -> PipeReader {
