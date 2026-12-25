@@ -178,6 +178,40 @@ fn unfrozen_job_gets_its_terminal_modes_back() -> Result {
     Ok(())
 }
 
+/// A job that stops in the background never had the terminal, so the modes at that time aren't its
+/// own but those of the prompt.
+#[test]
+#[deps(NU)]
+fn job_frozen_in_the_background_does_not_get_the_modes_of_the_prompt() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let dir = tempfile::tempdir()?;
+    let modes_file = dir.path().join("modes");
+    let path = modes_file.to_str().expect("tempdir path should be UTF-8");
+    let job = format!(
+        "job spawn {{ ^sh -c 'sleep 0.3; kill -TSTP $$; stty -a < /dev/tty > {path}' }} | ignore\r"
+    );
+
+    with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(job.as_bytes())?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            // It has to stop while the prompt is waiting for input.
+            std::thread::sleep(Duration::from_secs(1));
+            terminal.write_all(b"job unfreeze; exit\r")?;
+            io::copy(output, &mut io::sink())
+        },
+    )?;
+
+    let modes = std::fs::read_to_string(&modes_file)?;
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert!(modes.contains(&"icanon"), "{modes:?}");
+    assert!(modes.contains(&"isig"), "{modes:?}");
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn ctrl_c_interrupts_both_external_commands() -> Result {

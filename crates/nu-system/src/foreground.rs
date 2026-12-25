@@ -250,7 +250,7 @@ impl ForegroundChild {
         {
             let child_pid = Pid::from_raw(self.inner.id() as i32);
 
-            unix_wait(child_pid).inspect(|result| {
+            unix_wait(child_pid, self.interactive).inspect(|result| {
                 if let (true, ForegroundWaitStatus::Frozen(_)) = (self.interactive, result) {
                     child_pgroup::reset();
                 }
@@ -266,7 +266,7 @@ impl ForegroundChild {
 }
 
 #[cfg(unix)]
-fn unix_wait(child_pid: Pid) -> std::io::Result<ForegroundWaitStatus> {
+fn unix_wait(child_pid: Pid, foreground: bool) -> std::io::Result<ForegroundWaitStatus> {
     use ForegroundWaitStatus::*;
 
     // the child may be stopped multiple times, we loop until it exits
@@ -288,8 +288,11 @@ fn unix_wait(child_pid: Pid) -> std::io::Result<ForegroundWaitStatus> {
             Ok(wait::WaitStatus::Stopped(_, _)) => {
                 return Ok(Frozen(UnfreezeHandle {
                     child_pid,
+                    // Only a process that had the terminal has set its modes.
                     // SAFETY: the file descriptor is only used for this call.
-                    terminal_modes: tcgetattr(unsafe { stdin_fd() }).ok(),
+                    terminal_modes: foreground
+                        .then(|| tcgetattr(unsafe { stdin_fd() }).ok())
+                        .flatten(),
                 }));
             }
             Ok(_) => {
@@ -327,9 +330,8 @@ impl UnfreezeHandle {
     ) -> io::Result<ForegroundWaitStatus> {
         // bring child's process group back into foreground and continue it
 
-        if pipeline_state.is_some()
-            && let Some(modes) = &self.terminal_modes
-        {
+        let foreground = pipeline_state.is_some();
+        if foreground && let Some(modes) = &self.terminal_modes {
             // SAFETY: the file descriptor is only used for this call.
             let _ = tcsetattr(unsafe { stdin_fd() }, SetArg::TCSANOW, modes);
         }
@@ -345,7 +347,7 @@ impl UnfreezeHandle {
 
         let child_pid = self.child_pid;
 
-        unix_wait(child_pid)
+        unix_wait(child_pid, foreground)
     }
 
     pub fn pid(&self) -> u32 {
