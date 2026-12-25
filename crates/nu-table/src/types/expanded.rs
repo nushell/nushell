@@ -336,7 +336,7 @@ fn list_layout<'v>(
             cfg.opts.signals.check(&cfg.opts.span)?;
             cfg.check_row(item)?;
 
-            let index = get_table_row_index(item, cfg.opts.config, row, cfg.opts.index_offset);
+            let index = get_table_row_index(item, row, &cfg.opts);
             table.insert((row + first_row, 0), index);
         }
     }
@@ -576,6 +576,7 @@ impl Cfg<'_> {
 fn cfg_expand_next_level(mut cfg: Cfg<'_>, span: Span) -> Cfg<'_> {
     cfg.opts.span = span;
     cfg.opts.index_offset = 0;
+    cfg.opts.omitted_rows = None;
     cfg.opts.width_priority_columns.clear();
     cfg.raise_row_errors = false;
     if let Some(deep) = cfg.format.expand_limit.as_mut() {

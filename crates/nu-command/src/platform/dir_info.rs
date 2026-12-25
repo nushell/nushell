@@ -220,30 +220,26 @@ impl DirInfo {
     fn add_dir(
         mut self,
         path: impl Into<PathBuf>,
-        mut depth: Option<u64>,
+        depth: Option<u64>,
         params: &DirBuilder,
         span: Span,
         signals: &Signals,
         seen: &mut SeenSet,
     ) -> Result<Self, ShellError> {
-        if let Some(current) = depth {
-            if let Some(new) = current.checked_sub(1) {
-                depth = Some(new);
-            } else {
-                return Ok(self);
-            }
-        }
-
         // Prune before opening the directory or counting any of its contents.
         let path = path.into();
         if params.is_excluded(&path) {
             return Ok(self);
         }
 
-        let d = DirInfo::new(path, params, depth, span, signals, seen)?;
+        // The depth only limits which directories are listed, the sizes cover the whole tree.
+        let child_depth = depth.map(|depth| depth.saturating_sub(1));
+        let d = DirInfo::new(path, params, child_depth, span, signals, seen)?;
         self.size += d.size;
         self.blocks += d.blocks;
-        self.dirs.push(d);
+        if depth != Some(0) {
+            self.dirs.push(d);
+        }
         Ok(self)
     }
 

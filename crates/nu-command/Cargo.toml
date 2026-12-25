@@ -24,6 +24,7 @@ harness = false
 workspace = true
 
 [dependencies]
+ron = { workspace = true }
 ansiopt = { workspace = true, features = ["render"] }
 nu-ansi-term.workspace = true
 nu-cmd-base.workspace = true
@@ -34,6 +35,7 @@ nu-glob.workspace = true
 nu-json = { workspace = true, features = ["nu-protocol", "preserve_order"] }
 nu-parser.workspace = true
 ndarray = { workspace = true }
+same-file = { workspace = true }
 semver = { workspace = true }
 typetag = "0.2"
 nu-path.workspace = true
@@ -174,6 +176,7 @@ workspace = true
 [target.'cfg(windows)'.dependencies.windows]
 features = [
 	"Win32_Foundation",
+	"Win32_Globalization",
 	"Win32_Networking_WinSock",
 	"Win32_NetworkManagement_IpHelper",
 	"Win32_Security",

@@ -77,6 +77,18 @@ pub(crate) fn compile_call(
         let resolved_help_decl = Some(call.decl_id);
 
         let decl_name = decl.name();
+        // A command can be in scope by several names (`use spam; use spam prefix`), so the name
+        // it was called by comes first. An alias is called by a name that isn't the command's.
+        let name_in_scope = || {
+            let called_by = working_set.get_span_contents(call.head);
+            let name = if working_set.find_decl(called_by) == Some(call.decl_id) {
+                Some(called_by)
+            } else {
+                working_set.find_decl_name(call.decl_id)
+            };
+            name.and_then(|name| std::str::from_utf8(name).ok())
+                .unwrap_or(decl_name) // fall back to decl's name
+        };
         // Prefer the overlay-visible name (e.g. "spam prefix" for module-qualified lookups).
         // However, if the block's own signature name was rewritten (e.g. "main" → "script.nu"
         // for script files), the overlay may contain *multiple* keys for the same DeclId,
@@ -88,16 +100,10 @@ pub(crate) fn compile_call(
                 // Block signature was intentionally rewritten; use the canonical block name.
                 block_sig_name
             } else {
-                working_set
-                    .find_decl_name(call.decl_id) // check for name in scope
-                    .and_then(|name| std::str::from_utf8(name).ok())
-                    .unwrap_or(decl_name)
+                name_in_scope()
             }
         } else {
-            working_set
-                .find_decl_name(call.decl_id) // check for name in scope
-                .and_then(|name| std::str::from_utf8(name).ok())
-                .unwrap_or(decl_name) // fall back to decl's name
+            name_in_scope()
         };
         return compile_help(
             working_set,
@@ -248,13 +254,16 @@ pub(crate) fn compile_call(
     // it.
     enum CompiledArg<'a> {
         Positional(RegId, Span),
-        Named(FlagRef<'a>, Option<RegId>, Span),
+        Named(FlagRef<'a>, Option<RegId>, Span, bool),
         Spread(RegId, Span),
     }
 
     let mut compiled_args = vec![];
+    // Collect any earlier argument that may still hold a lazy stream or running child process
+    // before evaluating a later argument, so call arguments run strictly left-to-right (#17478).
+    let last_expr_arg = call.arguments.iter().rposition(|arg| arg.expr().is_some());
 
-    for arg in &call.arguments {
+    for (idx, arg) in call.arguments.iter().enumerate() {
         let arg_reg = arg
             .expr()
             .map(|expr| {
@@ -282,6 +291,11 @@ pub(crate) fn compile_call(
                     arg_reg,
                 )?;
 
+                if last_expr_arg.is_some_and(|last| idx < last) && may_be_lazy_arg(expr) {
+                    builder
+                        .push(Instruction::Collect { src_dst: arg_reg }.into_spanned(arg.span()))?;
+                }
+
                 Ok(arg_reg)
             })
             .transpose()?;
@@ -290,11 +304,20 @@ pub(crate) fn compile_call(
             Argument::Positional(_) | Argument::Unknown(_) => compiled_args.push(
                 CompiledArg::Positional(arg_reg.expect("expr() None in non-Named"), arg.span()),
             ),
-            Argument::Named((long, short, _)) => compiled_args.push(CompiledArg::Named(
-                FlagRef::from_named(long, short.as_ref()),
-                arg_reg,
-                arg.span(),
-            )),
+            Argument::Named((long, short, expr)) => {
+                let attached = expr.as_ref().is_some_and(|expr| {
+                    working_set.get_span_contents(long.span).starts_with(b"--")
+                        && expr.span.start == long.span.end + 1
+                        && working_set.get_span_contents(Span::new(long.span.end, expr.span.start))
+                            == b"="
+                });
+                compiled_args.push(CompiledArg::Named(
+                    FlagRef::from_named(long, short.as_ref()),
+                    arg_reg,
+                    arg.span(),
+                    attached,
+                ));
+            }
             Argument::Spread(_) => compiled_args.push(CompiledArg::Spread(
                 arg_reg.expect("expr() None in non-Named"),
                 arg.span(),
@@ -309,11 +332,12 @@ pub(crate) fn compile_call(
                 builder.push(Instruction::PushPositional { src: reg }.into_spanned(span))?;
             }
             // The long/short × with-value/bare grid, spelled out once.
-            CompiledArg::Named(flag, reg, span) => {
+            CompiledArg::Named(flag, reg, span, attached) => {
                 let instruction = match (flag, reg) {
                     (FlagRef::Long(name), Some(src)) => Instruction::PushNamed {
                         name: builder.data(name)?,
                         src,
+                        attached,
                     },
                     (FlagRef::Long(name), None) => Instruction::PushFlag {
                         name: builder.data(name)?,
@@ -526,4 +550,35 @@ pub(crate) fn compile_unlet(
     // Load empty value as the result
     builder.load_empty(io_reg)?;
     Ok(())
+}
+
+/// Whether evaluating `expr` as a call argument can leave a lazy stream or unwaited child process
+/// in its destination register.
+fn may_be_lazy_arg(expr: &Expression) -> bool {
+    match &expr.expr {
+        Expr::Bool(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::ValueWithUnit(..)
+        | Expr::DateTime(_)
+        | Expr::String(_)
+        | Expr::RawString(_)
+        | Expr::Binary(_)
+        | Expr::GlobPattern(..)
+        | Expr::Filepath(..)
+        | Expr::Directory(..)
+        | Expr::Nothing
+        | Expr::Closure(_)
+        | Expr::Block(_)
+        | Expr::Keyword(_)
+        | Expr::List(_)
+        | Expr::Record(_)
+        | Expr::Table(_)
+        | Expr::StringInterpolation(_)
+        | Expr::GlobInterpolation(..)
+        | Expr::CellPath(_) => false,
+        // Variables always hold collected values (even `$in` when passed as a call arg).
+        _ if expr.as_bare_var().is_some() => false,
+        _ => true,
+    }
 }

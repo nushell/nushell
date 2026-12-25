@@ -18,7 +18,22 @@ fn system_locale_from_os() -> Option<String> {
     LOCALE.get_or_init(sys_locale::get_locale).clone()
 }
 
+/// The number format of the system locale.
+///
+/// Commands such as `into int` ask for it once per value, and finding the [`Locale`] for a name
+/// compares it with hundreds of names. So this is also done only once per process, except in debug
+/// builds, where tests can change the locale.
 pub fn get_system_locale() -> Locale {
+    #[cfg(not(debug_assertions))]
+    {
+        static LOCALE: OnceLock<Locale> = OnceLock::new();
+        *LOCALE.get_or_init(find_system_locale)
+    }
+    #[cfg(debug_assertions)]
+    find_system_locale()
+}
+
+fn find_system_locale() -> Locale {
     let locale_string = get_system_locale_string().unwrap_or_else(|| String::from("en-US"));
     // Since get_locale() and Locale::from_name() don't always return the same items
     // we need to try and parse it to match. For instance, a valid locale is de_DE

@@ -393,7 +393,7 @@ fn does_not_error_when_some_file_is_moving_into_itself(playground: Playground) -
 
 #[test]
 #[deps(NU)]
-fn mv_ignores_ansi(playground: Playground) -> Result {
+fn mv_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("test.txt")?;
 
     let code = "ls | find test | mv $in.0.name success.txt; ls | $in.0.name";
@@ -412,7 +412,8 @@ fn mv_directory_with_same_name(playground: Playground) -> Result {
     let cwd = playground.path().join("testdir");
     let code = "mv testdir ..";
     let result: CompleteResult = test().cwd(&cwd).run_with_data(RUNNER, code)?;
-    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_ne!(result.exit_code, 0);
+    assert_contains("Not all files were moved", &result.stderr);
 
     assert!(cwd.join("testdir").exists());
     Ok(())
@@ -829,5 +830,128 @@ fn mv_exact_verbose_reports_target_as_destination(playground: Playground) -> Res
 
     assert!(!playground.path().join("foo").exists());
     assert!(playground.path().join("bar/a.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mv_into_read_only_directory_errors(playground: Playground) -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    playground.empty_file("a.txt")?;
+    playground.dir("bar")?;
+    let bar = playground.path().join("bar");
+    fs::set_permissions(&bar, fs::Permissions::from_mode(0o555))?;
+    // root can write to read-only directories
+    let is_root = fs::File::create(bar.join("probe")).is_ok();
+
+    let result = test().cwd(playground.path()).run::<()>("mv a.txt bar");
+    fs::set_permissions(&bar, fs::Permissions::from_mode(0o755))?;
+
+    assert_eq!(result.is_ok(), is_root);
+    assert_eq!(playground.path().join("a.txt").exists(), !is_root);
+    Ok(())
+}
+
+#[test]
+fn mv_into_directory_moves_the_rest_before_it_errors(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("foo/x.txt")?;
+    playground.empty_file("z.txt")?;
+    playground.empty_file("bar/foo/y.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("mv a.txt foo z.txt bar")
+        .expect_error()?;
+    assert_contains("Not all files were moved", err.to_string());
+
+    assert!(playground.path().join("bar/a.txt").exists());
+    assert!(playground.path().join("bar/z.txt").exists());
+    assert!(playground.path().join("foo/x.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_update_into_directory_leaves_newer_files_without_error(playground: Playground) -> Result {
+    let code = "
+        mkdir bar
+        'new' | save a.txt
+        'old' | save bar/a.txt
+        'old' | save b.txt
+        'new' | save bar/b.txt
+        touch -t 2020-01-01T00:00:00 bar/a.txt b.txt
+        mv --update a.txt b.txt bar
+    ";
+    let () = test().cwd(playground.path()).run(code)?;
+
+    // `a.txt` is newer than `bar/a.txt`, `b.txt` is older than `bar/b.txt`
+    assert!(!playground.path().join("a.txt").exists());
+
+    assert_eq!(
+        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
+        "new"
+    );
+    assert!(playground.path().join("b.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_errors_are_not_mixed_up_between_threads(playground: Playground) -> Result {
+    // Every second move fails
+    let code = "
+        for i in 0..39 {
+            mkdir $'src($i)/foo' $'dst($i)'
+            touch $'src($i)/foo/x'
+            if $i mod 2 == 0 { mkdir $'dst($i)/foo/y' }
+        }
+        0..39 | par-each --keep-order { |i|
+            try { mv $'src($i)/foo' $'dst($i)'; false } catch { true }
+        } | enumerate | all { |it| $it.item == ($it.index mod 2 == 0) }
+    ";
+
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(true)
+}
+
+#[test]
+fn mv_no_clobber_in_parallel_does_not_error(playground: Playground) -> Result {
+    let code = "
+        mkdir bar
+        for i in 0..99 { mkdir $'src($i)'; touch $'src($i)/x' }
+        0..99 | par-each { |i| mv --no-clobber $'src($i)/x' bar } | ignore
+        ls bar | length
+    ";
+
+    test().cwd(playground.path()).run(code).expect_value_eq(1)
+}
+
+// On a case-insensitive file system, the glob matches the target with a different case.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn mv_glob_that_matches_the_target_in_another_case(playground: Playground) -> Result {
+    playground.dir("dir")?;
+    playground.empty_file("a.txt")?;
+
+    let () = test().cwd(playground.path()).run("mv * Dir")?;
+
+    assert!(playground.path().join("dir/a.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mv_symlink_to_the_target_errors_when_not_moved(playground: Playground) -> Result {
+    playground.dir("bar/link")?;
+    playground.empty_file("bar/link/x")?;
+    std::os::unix::fs::symlink("bar", playground.path().join("link"))?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("mv link bar")
+        .expect_error()?;
+    assert_contains("Not all files were moved", err.to_string());
     Ok(())
 }

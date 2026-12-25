@@ -10,7 +10,7 @@ impl Command for Return {
     }
 
     fn description(&self) -> &str {
-        "Return early from a custom command."
+        "Return early from a custom command or closure."
     }
 
     fn signature(&self) -> nu_protocol::Signature {
@@ -26,7 +26,10 @@ impl Command for Return {
 
     fn extra_description(&self) -> &str {
         "This command is a parser keyword. For details, check:
-  https://www.nushell.sh/book/thinking_in_nu.html"
+  https://www.nushell.sh/book/thinking_in_nu.html
+
+  Inside a closure passed to a command such as `each` or `where`, `return`
+  exits only that closure, not an enclosing custom command."
     }
 
     fn command_type(&self) -> CommandType {

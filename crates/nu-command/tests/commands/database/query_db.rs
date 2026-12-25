@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use indoc::indoc;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 use rusqlite::Connection;
 
 #[track_caller]
@@ -457,4 +458,88 @@ fn sqlite_select_required_column_is_missing() -> Result {
         .expect_shell_error()?;
     assert!(matches!(err, ShellError::CantFindColumn { col_name, .. } if col_name == "missing"));
     Ok(())
+}
+
+#[rstest]
+#[case::read_table("open test.db | get test_db | length")]
+#[case::query("open test.db | query db 'SELECT * FROM test_db'")]
+#[case::schema("open test.db | schema")]
+#[case::query_opened_outside("$db | query db 'SELECT * FROM test_db'")]
+#[case::schema_opened_outside("$db | schema")]
+#[case::write("[[name]; [a]] | into sqlite test.db --table-name test_db")]
+#[nu_test_support::test]
+fn waiting_for_a_locked_database_can_be_interrupted(
+    #[case] command: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    let lock = Connection::open(database_init(playground.path())).expect("failed to open db");
+    lock.execute_batch("BEGIN EXCLUSIVE")
+        .expect("failed to lock db");
+
+    let code = format!(
+        "
+            let db = open test.db
+            let job = job spawn {{
+                'started' | job send 0
+                try {{ {command} | ignore }} finally {{ 'ended' | job send 0 }}
+            }}
+            let started = job recv --timeout 10sec
+            sleep 200ms
+            let still_waiting = $job in (job list | get id)
+            job kill $job
+            [$started $still_waiting (job recv --timeout 10sec)]
+        "
+    );
+
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(("started", true, "ended"))
+}
+
+/// Two tables that share all their column names, with one author who has no books.
+fn library_init(dir: impl AsRef<Path>) {
+    Connection::open(dir.as_ref().join("test.db"))
+        .expect("failed to open db")
+        .execute_batch(indoc! {"
+            CREATE TABLE authors (id INTEGER, name TEXT, info JSON);
+            CREATE TABLE books (id INTEGER, name TEXT, info JSON, author INTEGER);
+            INSERT INTO authors VALUES (1, 'Ursula', '{\"born\": 1929}'), (2, 'Nobody', NULL);
+            INSERT INTO books VALUES (10, 'The Dispossessed', '{\"pages\": 341}', 1);
+        "})
+        .expect("failed to create tables");
+}
+
+#[test]
+fn join_keeps_columns_that_share_a_name(playground: Playground) -> Result {
+    library_init(playground.path());
+    test()
+        .cwd(playground.path())
+        .run(
+            "
+                open test.db
+                | query db 'SELECT * FROM authors LEFT JOIN books ON books.author = authors.id ORDER BY authors.id'
+            ",
+        )
+        .expect_value_eq([
+            test_record! {
+                "id" => 1,
+                "name" => "Ursula",
+                // The declared JSON type still applies to both columns.
+                "info" => test_record! { "born" => 1929 },
+                "id_1" => 10,
+                "name_1" => "The Dispossessed",
+                "info_1" => test_record! { "pages" => 341 },
+                "author" => 1,
+            },
+            test_record! {
+                "id" => 2,
+                "name" => "Nobody",
+                "info" => (),
+                "id_1" => (),
+                "name_1" => (),
+                "info_1" => (),
+                "author" => (),
+            },
+        ])
 }

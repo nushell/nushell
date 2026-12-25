@@ -125,7 +125,7 @@ impl PluginCommand for SelectorAlpha {
                 polars sort-by no1 "t or f"|
                 polars collect
                 "#,
-                description: r#"Select all columns *except* for those with alphabetic names."#,
+                description: "Select all columns *except* for those with alphabetic names.",
                 result: Some(
                     NuDataFrame::from(
                         df!(
@@ -151,7 +151,7 @@ impl PluginCommand for SelectorAlpha {
                 polars sort-by no1 |
                 polars collect
                 "#,
-                description: r#"Select all columns *except* for those with alphabetic names and do not have spaces."#,
+                description: "Select all columns *except* for those with alphabetic names and do not have spaces.",
                 result: Some(
                     NuDataFrame::from(
                         df!(

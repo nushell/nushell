@@ -1,7 +1,8 @@
 #![allow(unused_assignments)]
 use super::chained_error::ChainedError;
 use crate::{
-    ConfigError, FromValue, LabeledError, ParseError, Span, Spanned, Type, Value,
+    ConfigError, ErrorSource as ErrorSourceMetadata, FromValue, LabeledError, ParseError, Span,
+    Spanned, Type, Value,
     ast::Operator,
     engine::{Stack, StateWorkingSet},
     format_cli_error, record,
@@ -1171,6 +1172,8 @@ pub enum ShellError {
     OutsideSource {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         url: String,
         #[help]
@@ -1189,6 +1192,8 @@ pub enum ShellError {
     OutsideSourceNoUrl {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         #[help]
         help: Option<String>,
@@ -1575,6 +1580,8 @@ impl ShellError {
             | Self::CoreDumped { signal, span, .. } => (-signal, span),
             // Reports as the closure's error, so it carries that error's exit code too.
             Self::EvalBlockWithInput(ref err) => return err.error.external_exit_code(),
+            // The first source is the error that was chained, any others are related to it.
+            Self::ChainedError(ref err) => return err.sources.first()?.external_exit_code(),
             _ => return None,
         };
         Some(Spanned { item, span })
@@ -1593,6 +1600,17 @@ impl ShellError {
     /// Whether this is `exit` asking to end the script, rather than something that went wrong.
     pub fn is_exit(&self) -> bool {
         matches!(self, Self::Exit { .. })
+    }
+
+    /// Whether a `try` that hands its output on as a stream swallows this error when it comes up
+    /// later, while the stream is read.
+    ///
+    /// `exit`, `break` and `continue` always go through a `try`. Ctrl-C has to stop the commands
+    /// that read the stream too, so it isn't swallowed either.
+    pub(crate) fn ends_try_stream(&self) -> bool {
+        !(self.is_exit()
+            || self.is_interrupt()
+            || matches!(self, Self::Break { .. } | Self::Continue { .. }))
     }
 
     pub fn exit_code(&self) -> Option<i32> {
@@ -1617,7 +1635,7 @@ impl ShellError {
             "debug" => Value::string(format!("{self:?}"), span),
             "raw" => Value::error(self.clone(), span),
             "rendered" => Value::string(format_cli_error(Some(stack), working_set, &self, Some("nu::shell::error")), span),
-            "details" => LabeledError::from(self).into_value(span, working_set),
+            "details" => LabeledError::from_shell_error(&self).into_value(span, working_set),
         };
 
         if let Some(code) = exit_code {
@@ -1640,7 +1658,15 @@ impl ShellError {
     }
 
     /// Convert self error to a [`ShellError::ChainedError`] variant.
+    ///
+    /// `exit` and interrupts are returned as they are, like
+    /// [`EvalBlockWithInputError::wrap`](eval_block_with_input::EvalBlockWithInputError::wrap)
+    /// does. The code that handles them (`catch`, `finally`, the REPL, `nu -c`) matches the bare
+    /// variant.
     pub fn into_chained(self, span: Span) -> Self {
+        if self.is_exit() || self.is_interrupt() {
+            return self;
+        }
         Self::ChainedError(match self {
             Self::ChainedError(inner) => ChainedError::new_chained(inner, span),
             other => {
@@ -1733,7 +1759,7 @@ impl Serialize for ShellError {
     where
         S: serde::Serializer,
     {
-        LabeledError::from_diagnostic(self).serialize(serializer)
+        LabeledError::from_shell_error(self).serialize(serializer)
     }
 }
 
@@ -1862,5 +1888,15 @@ mod test {
                 "This implementation is defined in the test module to ensure no other implementation exists."
             )
         }
+    }
+
+    #[test]
+    fn into_chained_preserves_interrupt() {
+        let span = Span::test_data();
+        let interrupt = ShellError::Interrupted { span };
+        assert!(matches!(
+            interrupt.into_chained(span),
+            ShellError::Interrupted { .. }
+        ));
     }
 }

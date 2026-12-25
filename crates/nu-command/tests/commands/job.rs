@@ -144,6 +144,17 @@ mod unfreeze {
         assert!(!jobs.has_thread_jobs());
         Ok(())
     }
+
+    #[test]
+    #[cfg_attr(ci, serial)]
+    fn job_wait_on_frozen_job_errors() -> Result {
+        let mut tester = test();
+        let _frozen = FrozenProcess::new(&mut tester, 1)?;
+
+        tester
+            .run("job wait 1")
+            .expect_error_code_eq("nu::shell::job::already_frozen")
+    }
 }
 
 #[rstest]
@@ -965,6 +976,50 @@ fn killing_job_kills_pids() -> Result {
     test().run(code).expect_value_eq(true)
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::single("^sh -c $script")]
+#[case::pipeline("^sh -c $script | ^cat")]
+#[nu_test_support::test]
+#[cfg_attr(ci, serial)]
+fn killing_job_kills_processes_started_by_externals(#[case] external: &str) -> Result {
+    // `sh` writes the PID of the `sleep` it starts to a file, then waits for it.
+    let code = r#"
+        let file = mktemp --tmpdir
+        let script = $"sleep 30 & echo $! > '($file)'; wait"
+        let job = job spawn { EXTERNAL }
+
+        mut pid = -1
+        for _ in 0..50 {
+            let content = open --raw $file | str trim
+            if ($content | is-not-empty) {
+                $pid = $content | into int
+                break
+            }
+            sleep 20ms
+        }
+        rm $file
+        let pid = $pid
+        let was_running = ps | where pid == $pid | is-not-empty
+
+        job kill $job
+
+        mut is_running = true
+        for _ in 0..50 {
+            $is_running = ps | where pid == $pid and status != "Zombie" | is-not-empty
+            if not $is_running { break }
+            sleep 20ms
+        }
+        [$was_running $is_running]
+    "#
+    .replace("EXTERNAL", external);
+
+    test()
+        .inherit_path()
+        .run(code)
+        .expect_value_eq([true, false])
+}
+
 #[test]
 #[serial]
 #[deps(NU)]
@@ -1144,4 +1199,109 @@ fn job_describe_modifies_described_job_description() -> Result {
     ";
 
     test().run(code).expect_value_eq("beep")
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
+fn job_wait_blocks_until_job_finishes() -> Result {
+    let code = "
+        let id = job spawn { sleep 300ms; 'done' | job send 0 }
+        job wait $id
+        [(job recv --timeout 0sec) (job list | is-empty)]
+    ";
+
+    test().run(code).expect_value_eq(("done", true))
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
+fn job_wait_returns_nothing() -> Result {
+    let code = "job wait (job spawn { 'unused' }) | describe";
+
+    test().run(code).expect_value_eq("nothing")
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
+fn job_wait_on_finished_job_returns_immediately() -> Result {
+    let code = "
+        let id = job spawn { }
+        job wait $id
+        job wait $id
+        job list | is-empty
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
+fn job_wait_ends_when_job_fails() -> Result {
+    let code = "
+        let id = job spawn { sleep 100ms; error make { msg: 'failed' } }
+        job wait $id
+        job list | is-empty
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
+fn job_wait_ends_when_job_is_killed() -> Result {
+    let code = "
+        let id = job spawn { job recv }
+        let waiter = job spawn { job wait $id; 'waited' | job send 0 }
+        sleep 200ms
+        job kill $id
+        job recv --timeout 10sec
+    ";
+
+    test().run(code).expect_value_eq("waited")
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
+fn killing_a_waiting_job_interrupts_job_wait() -> Result {
+    let code = "
+        let id = job spawn { job recv }
+        let waiter = job spawn {
+            try { job wait $id } finally { 'interrupted' | job send 0 }
+        }
+        sleep 200ms
+        job kill $waiter
+        let message = job recv --timeout 10sec
+        let still_running = $id in (job list | get id)
+        job kill $id
+        [$message $still_running]
+    ";
+
+    test().run(code).expect_value_eq(("interrupted", true))
+}
+
+#[rstest]
+#[case::never_spawned("job wait 1")]
+#[case::not_spawned_yet("job wait (job spawn { }); job wait 2")]
+#[nu_test_support::test]
+#[cfg_attr(ci, serial)]
+fn job_wait_on_unknown_job_errors(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::job::not_found")
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
+fn job_wait_on_itself_errors() -> Result {
+    let code = "
+        job spawn { try { job wait (job id) } catch { |err| $err.details.code | job send 0 } }
+        job recv --timeout 10sec
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq("nu::shell::job::wait_for_self")?;
+    test()
+        .run("job wait 0")
+        .expect_error_code_eq("nu::shell::job::wait_for_self")
 }

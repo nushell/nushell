@@ -387,6 +387,7 @@ impl CallBuilder {
                 short,
                 span,
                 val,
+                attached: false,
             },
         )
     }

@@ -1,5 +1,5 @@
 use super::super::{
-    nu_common::{self, collect_input},
+    nu_common::{self, collect_input, has_simple_value},
     views::{Preview, ViewConfig},
 };
 use super::ViewCommand;
@@ -62,15 +62,41 @@ fn convert_value_to_string(
     let (cols, vals) = collect_input(value.clone())?;
 
     let has_no_head = cols.is_empty() || (cols.len() == 1 && cols[0].is_empty());
-    let has_single_value = vals.len() == 1 && vals[0].len() == 1;
     let config = stack.get_config(engine_state);
-    if !has_no_head && has_single_value {
-        Ok(vals[0][0].to_abbreviated_string(&config))
+    if !has_no_head && let Some(value) = has_simple_value(&vals) {
+        Ok(value.to_abbreviated_string(&config))
     } else {
         let style_computer = StyleComputer::from_config(engine_state, stack);
         let table =
             nu_common::try_build_table(value, engine_state.signals(), &config, style_computer);
 
         Ok(table)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::record;
+
+    #[test]
+    fn a_single_nested_value_is_expanded() -> Result<()> {
+        let nested = Value::test_record(record! {
+            "outer" => Value::test_record(record! { "inner" => Value::test_string("text") }),
+        });
+        let text = convert_value_to_string(nested, &EngineState::new(), &mut Stack::new())?;
+
+        assert!(text.contains("inner"), "{text}");
+        assert!(text.contains("text"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_simple_value_is_shown_as_is() -> Result<()> {
+        let value = Value::test_record(record! { "a" => Value::test_int(5) });
+        let text = convert_value_to_string(value, &EngineState::new(), &mut Stack::new())?;
+
+        assert_eq!(text, "5");
+        Ok(())
     }
 }

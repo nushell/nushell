@@ -129,6 +129,9 @@ pub fn parse_list_expression(
     span: Span,
     element_shape: &SyntaxShape,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     parse_list_expression_lexed(working_set, span, ListItems::Values(element_shape), None)
 }
 
@@ -311,6 +314,9 @@ pub(crate) fn parse_table_expression(
     span: Span,
     list_element_shape: &SyntaxShape,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
     let inner_span = {
         let start = if bytes.starts_with(b"[") {
@@ -584,6 +590,9 @@ pub fn parse_match_block_expression(
     span: Span,
     input_type: Option<&Type>,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     let mut start = span.start;
@@ -951,6 +960,10 @@ pub fn parse_closure_expression(
         input_type,
     );
     output.parameter_patterns = parameter_patterns;
+    // The compiler looks at the parameters.
+    if let Some(signature) = signature {
+        output.signature = signature.0;
+    }
 
     // NOTE: closures need to be compiled eagerly due to these reasons:
     //  - their `Block`s (which contains their `IrBlock`) are stored in the working_set
@@ -965,10 +978,6 @@ pub fn parse_closure_expression(
     // compiling it here too would only be thrown away.
     if working_set.parse_errors.is_empty() && working_set.def_body_span != Some(span) {
         compile_block(working_set, &mut output);
-    }
-
-    if let Some(signature) = signature {
-        output.signature = signature.0;
     }
 
     output.span = Some(span);
@@ -1841,12 +1850,27 @@ pub(crate) fn parse_env_shorthand(
         let rhs_starts_with_dollar = name[point..].starts_with(b"$");
         let rhs_is_interpolation =
             name[point..].starts_with(b"$\"") || name[point..].starts_with(b"$'");
+        // `{x}` would be a closure under `Any`, so `{` only takes a record.
+        let rhs_shape = match name[point..].first() {
+            Some(b'(' | b'[') => Some(SyntaxShape::Any),
+            Some(b'{') => Some(SyntaxShape::Record(std::iter::empty().collect())),
+            _ => None,
+        };
         let starting_error_count = working_set.parse_errors.len();
 
         let rhs = if spans[pos].start + point < spans[pos].end {
             let rhs_span = Span::new(spans[pos].start + point, spans[pos].end);
             if rhs_starts_with_dollar {
                 parse_dollar_expr(working_set, rhs_span, &SyntaxShape::Any, None)
+            } else if let Some(shape) = &rhs_shape {
+                let value = parse_value(working_set, rhs_span, shape, None);
+                if working_set.parse_errors.len() > starting_error_count {
+                    // Not a complete value (`[a-z]*`, `{a}b`): keep it as text, as before.
+                    working_set.parse_errors.truncate(starting_error_count);
+                    parse_string_strict(working_set, rhs_span)
+                } else {
+                    value
+                }
             } else {
                 parse_string_strict(working_set, rhs_span)
             }
@@ -2212,6 +2236,9 @@ fn record_key_position_help(found: &[u8]) -> String {
 }
 
 pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     let mut start = span.start;

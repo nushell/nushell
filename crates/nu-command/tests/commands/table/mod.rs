@@ -8,6 +8,7 @@ mod indexes;
 mod large_outputs;
 mod padding;
 mod path_rendering;
+mod search_highlight;
 mod streams_metadata;
 mod themes;
 mod width_priority;

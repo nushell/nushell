@@ -412,15 +412,61 @@ fn help_modules_main_2() -> Result {
         .expect_value_eq("spam")
 }
 
-#[test]
-fn help_shows_module_qualified_usage() -> Result {
+/// `<cmd> --help` and `help <cmd>` show the same usage line for a module's commands.
+#[rstest]
+#[case::main("spam", "> spam <x>")]
+#[case::command("spam prefix", "> spam prefix <p>")]
+#[case::main_subcommand("spam main sub", "> spam main sub")]
+fn help_flag_shows_module_qualified_usage(#[case] command: &str, #[case] usage: &str) -> Result {
     let mut tester = test();
-    let () = tester.run("module spam { export def prefix [p:string] { $p } }")?;
+    let () = tester.run(
+        r#"module spam {
+            export def main [x: int] { $x }
+            export def prefix [p: string] { $p }
+            export def "main sub" [] {}
+        }"#,
+    )?;
     let () = tester.run("use spam")?;
-    let outcome: String = tester.run("help spam prefix")?;
+    let from_flag: String = tester.run(format!("{command} --help | ansi strip"))?;
+    let from_help: String = tester.run(format!("help {command} | ansi strip"))?;
 
-    // Usage line should show the module-qualified command name
-    assert_contains("> spam prefix", &outcome);
+    assert_contains(usage, &from_flag);
+    assert_eq!(from_flag, from_help);
+    Ok(())
+}
+
+/// A command in scope by two names shows the one it is called by.
+#[rstest]
+#[case::qualified("spam prefix")]
+#[case::plain("prefix")]
+fn help_flag_shows_the_name_the_command_is_called_by(#[case] command: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run("module spam { export def prefix [p: string] { $p } }")?;
+    let () = tester.run("use spam; use spam prefix")?;
+    let help: String = tester.run(format!("{command} --help | ansi strip"))?;
+    assert_contains(format!("  > {command} <p>"), &help);
+    Ok(())
+}
+
+/// Only the usage line shows the called name, not a `> name` in the description.
+#[rstest]
+#[case::name_only("> prefix foo")]
+#[case::like_the_usage_line("> prefix <p>")]
+fn help_keeps_the_command_name_in_the_description(#[case] line: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run(format!(
+        "module spam {{
+            # Run it as:
+            # {line}
+            export def prefix [p: string] {{}}
+        }}"
+    ))?;
+    let () = tester.run("use spam")?;
+    for help_command in ["spam prefix --help", "help spam prefix"] {
+        let help: String = tester.run(format!("{help_command} | ansi strip"))?;
+        assert_contains(format!("Run it as:\n{line}\n"), &help);
+        assert_contains("Usage:\n  > spam prefix <p>", &help);
+    }
     Ok(())
 }
 
@@ -1032,5 +1078,21 @@ fn table_still_shows_relative_dates() -> Result {
     let outcome: String = test().run("[2025-03-29T12:33:00-04:00] | table | ansi strip")?;
     assert_contains("ago", &outcome);
     assert_contains_not("2025", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::same_name(r#"alias open = open --raw; help commands "open foo""#)]
+#[case::growing_name(r#"alias str = str trim; help commands "str foo""#)]
+fn help_commands_alias_resolution_terminates(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(err, ShellError::CommandNotFound { .. }));
+    Ok(())
+}
+
+#[test]
+fn help_commands_resolves_alias_subcommand() -> Result {
+    let text: String = test().run(r#"alias st = str; help commands "st trim" | ansi strip"#)?;
+    assert_contains("st trim", &text);
     Ok(())
 }

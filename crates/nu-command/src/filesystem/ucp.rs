@@ -87,6 +87,11 @@ impl Command for UCp {
                 result: None,
             },
             Example {
+                description: "Recursively copy the contents of dir_a into an existing dir_b.",
+                example: "cp -r dir_a/. dir_b",
+                result: None,
+            },
+            Example {
                 description: "Recursively copy dir_a to dir_b, and print the feedbacks.",
                 example: "cp -r -v dir_a dir_b",
                 result: None,
@@ -214,9 +219,7 @@ impl Command for UCp {
             )));
         }
         let target = paths.pop().expect("Should not be reached?");
-        let target_path = PathBuf::from(&nu_utils::strip_ansi_string_unlikely(
-            target.item.to_string(),
-        ));
+        let target_path = PathBuf::from(target.item.as_ref());
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
         let target_path = nu_path::expand_path_with(target_path, &cwd, target.item.is_expand());
         // A trailing separator means "copy into this directory". Reject that before
@@ -253,8 +256,7 @@ impl Command for UCp {
             };
             Some(glob_options)
         };
-        for mut p in paths {
-            p.item = p.item.strip_ansi_string_unlikely();
+        for p in paths {
             let exp_files: Vec<Result<PathBuf, ShellError>> = nu_engine::glob_from(
                 &p,
                 &cwd,
@@ -271,9 +273,15 @@ impl Command for UCp {
                     PathBuf::from(p.item.to_string()),
                 )));
             };
+            let copy_contents = ends_with_dot_component(p.item.as_ref());
             let mut app_vals: Vec<PathBuf> = Vec::new();
             for v in exp_files {
-                let path = v?;
+                let mut path = v?;
+                // Expanding the path removed the `.` or resolved the `..`. `uu_cp` needs a dot
+                // at the end to copy the contents of the directory instead of the directory.
+                if copy_contents && path.is_dir() {
+                    path.push(".");
+                }
                 if !recursive && source_path_is_dir(&path, dereference) {
                     return Err(ShellError::Generic(
                         GenericError::new(
@@ -390,6 +398,17 @@ fn not_a_directory(span: Span) -> ShellError {
         "is not a directory",
         span,
     ))
+}
+
+/// Checks whether the last component of a source is made of dots only, like `.` in `dir/.`.
+/// `...` and longer stand for `../..`, quoted or not.
+fn ends_with_dot_component(source: &str) -> bool {
+    let name = source
+        .trim_end_matches(std::path::is_separator)
+        .rsplit(std::path::is_separator)
+        .next()
+        .unwrap_or_default();
+    !name.is_empty() && name.chars().all(|c| c == '.')
 }
 
 fn source_path_is_dir(path: &Path, follow_symlink: bool) -> bool {

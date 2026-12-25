@@ -37,11 +37,6 @@ pub trait EnvAccess {
     /// Windows ProgramData folder. Unused on other OSes.
     #[cfg(windows)]
     fn program_data_dir(&self) -> Option<PathBuf>;
-
-    /// UTF-8 convenience wrapper around [`Self::var_os`].
-    fn var(&self, name: &str) -> Option<String> {
-        self.var_os(name).and_then(|value| value.into_string().ok())
-    }
 }
 
 /// Reads from the real process environment and `dirs` crate fallbacks.

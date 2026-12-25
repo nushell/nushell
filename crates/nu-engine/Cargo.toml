@@ -24,6 +24,7 @@ nu-glob.workspace = true
 nu-utils.workspace = true
 fancy-regex = { workspace = true }
 log = { workspace = true }
+stacker = { workspace = true }
 
 [features]
 default = ["os"]
