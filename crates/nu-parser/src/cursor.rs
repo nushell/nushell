@@ -441,14 +441,17 @@ pub fn reread_open_groups(
     let at = snap_to_char_boundary(working_set, file_span, at);
     let written = Span::new(file_span.start, at);
     let groups = ending(working_set.get_span_contents(written), written.start).groups;
+    let mut read = readings_at(working_set, block, at);
     let mut reread: Option<Block> = None;
-    let mut rereads = 0;
+    let mut parses = 0;
     for open in groups {
-        if rereads == REREADS
-            || reads_group(working_set, reread.as_ref().unwrap_or(block), open, at)
-        {
+        if reads_group(&read, open) {
             continue;
         }
+        if parses == REREADS {
+            break;
+        }
+        parses += 1;
         let group = parse_value(working_set, Span::new(open, at), &SyntaxShape::Any, None);
         // Data is read better where it is, as the argument it is: the keys of a record depend on
         // what the record is given to. The groups in it are still read, each as its own. A group
@@ -456,12 +459,13 @@ pub fn reread_open_groups(
         if is_data(&group) || matches!(group.expr, Expr::Garbage) {
             continue;
         }
-        reread = Some(Block {
+        let group = Block {
             span: Some(group.span),
             pipelines: vec![Pipeline::from_vec(vec![group])],
             ..Block::new()
-        });
-        rereads += 1;
+        };
+        read = readings_at(working_set, &group, at);
+        reread = Some(group);
     }
     reread
 }
@@ -474,31 +478,27 @@ fn is_data(group: &Expression) -> bool {
     }
 }
 
-/// How many groups [`reread_open_groups`] parses again. Each is a parse of the rest of the text,
-/// and each needs its own unfinished keyword around it.
+/// How many groups [`reread_open_groups`] parses at most. Each is a parse of the rest of the text.
 const REREADS: usize = 8;
 
-/// Whether `block` read the group opened at `open` for what it is: as code, or as part of
-/// something that is not code (a signature, a bare word).
-fn reads_group(working_set: &StateWorkingSet, block: &Block, open: usize, at: usize) -> bool {
-    let path = path_at(block, working_set, at);
-    // Each expression on the path is inside the one before it, and all of them reach the cursor.
-    let around = path.partition_point(|(_, expr)| expr.span.start <= open);
-    let Some((_, around)) = around
-        .checked_sub(1)
-        .and_then(|innermost| path.get(innermost))
-    else {
-        return false;
-    };
-    match &around.expr {
-        // What holds code: the group when it starts where the group does, and otherwise something
-        // around the group none of whose parts is the group.
+/// What an expression around the cursor made of its text.
+enum Reading {
+    /// Code, whose group opens where the expression starts.
+    Code,
+    /// A text whose groups are each an expression of their own, or that was given up on.
+    Parts,
+    /// Something whose groups are not code: a signature, a bare word.
+    Whole,
+}
+
+/// Where each expression of `block` that reaches `at` starts, outermost first, and its reading.
+fn readings_at(working_set: &StateWorkingSet, block: &Block, at: usize) -> Vec<(usize, Reading)> {
+    let reading = |expr: &Expression| match &expr.expr {
         Expr::Block(_)
         | Expr::Closure(_)
         | Expr::Subexpression(_)
         | Expr::MatchBlock(_)
-        | Expr::RowCondition(_) => around.span.start == open,
-        // Given up on, or again something around the group none of whose parts is the group.
+        | Expr::RowCondition(_) => Reading::Code,
         Expr::Garbage
         | Expr::Call(_)
         | Expr::ExternalCall(..)
@@ -506,8 +506,22 @@ fn reads_group(working_set: &StateWorkingSet, block: &Block, open: usize, at: us
         | Expr::BinaryOp(..)
         | Expr::UnaryNot(_)
         | Expr::Collect(..)
-        | Expr::AttributeBlock(_) => false,
-        _ => true,
+        | Expr::AttributeBlock(_) => Reading::Parts,
+        _ => Reading::Whole,
+    };
+    (path_at(block, working_set, at).iter())
+        .map(|(_, expr)| (expr.span.start, reading(expr)))
+        .collect()
+}
+
+/// Whether the group opened at `open` was read for what it is, by the innermost of the
+/// expressions in `read` that starts no later.
+fn reads_group(read: &[(usize, Reading)], open: usize) -> bool {
+    let around = read.partition_point(|(start, _)| *start <= open);
+    match read[..around].last() {
+        Some((start, Reading::Code)) => *start == open,
+        Some((_, Reading::Whole)) => true,
+        Some((_, Reading::Parts)) | None => false,
     }
 }
 
