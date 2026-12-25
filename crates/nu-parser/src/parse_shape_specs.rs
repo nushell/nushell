@@ -53,6 +53,9 @@ pub fn parse_shape_name(
     bytes: &[u8],
     span: Span,
 ) -> SyntaxShape {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return SyntaxShape::Any;
+    };
     match bytes {
         b"any" => SyntaxShape::Any,
         b"binary" => SyntaxShape::Binary,

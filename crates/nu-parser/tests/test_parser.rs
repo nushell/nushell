@@ -6613,6 +6613,152 @@ fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
     );
 }
 
+#[test]
+fn deeply_nested_input_returns_parse_error_instead_of_overflowing() {
+    // Run on a 2 MiB stack so every case hits the stack red zone quickly in both
+    // debug and release builds, and verifies smaller worker stacks stay safe too.
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let mut engine_state = EngineState::new();
+            let mut setup = StateWorkingSet::new(&engine_state);
+            setup.add_decl(Box::new(IfMocked));
+            setup.add_decl(Box::new(Let));
+            setup.add_decl(Box::new(Def));
+            setup.add_decl(Box::new(Where));
+            setup.add_decl(Box::new(MatchMocked));
+            #[derive(Clone)]
+            struct ModuleMocked;
+            impl Command for ModuleMocked {
+                fn name(&self) -> &str {
+                    "module"
+                }
+                fn description(&self) -> &str {
+                    ""
+                }
+                fn signature(&self) -> Signature {
+                    Signature::build("module")
+                        .required("module_name", SyntaxShape::String, "")
+                        .required("block", SyntaxShape::Block, "")
+                }
+                fn run(
+                    &self,
+                    _: &EngineState,
+                    _: &mut Stack,
+                    _: &nu_protocol::engine::Call,
+                    _: nu_protocol::PipelineData,
+                ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+                    Ok(nu_protocol::PipelineData::empty())
+                }
+            }
+            setup.add_decl(Box::new(ModuleMocked));
+            setup.add_decl(Box::new(TryMocked));
+            let _ = engine_state.merge_delta(setup.render());
+
+            let depth = 5000;
+            let cases = [
+                ("unclosed brace", "{".repeat(depth)),
+                ("unclosed bracket", "[".repeat(depth)),
+                ("unclosed paren", "(".repeat(depth)),
+                (
+                    "nested if/else",
+                    format!(
+                        "{}1{}",
+                        "if true { 1 } else { ".repeat(depth),
+                        "}".repeat(depth)
+                    ),
+                ),
+                ("flat else if", "if true { 1 } else ".repeat(depth)),
+                ("chained bare if", "if ".repeat(depth)),
+                (
+                    "nested try/catch",
+                    format!(
+                        "{}1{}",
+                        "try { 1 } catch { ".repeat(depth),
+                        "}".repeat(depth)
+                    ),
+                ),
+                ("nested closure default", "{ |x = ".repeat(depth)),
+                ("nested module", "module a { ".repeat(depth)),
+                ("nested match", "match 1 { _ => {\n".repeat(depth)),
+                ("nested let", "let x = ".repeat(depth)),
+                (
+                    "nested list pattern",
+                    format!("let {} = 1", "[".repeat(depth)),
+                ),
+                (
+                    "nested record pattern",
+                    format!("let {} = 1", "{a: ".repeat(depth)),
+                ),
+                (
+                    "nested type annotation",
+                    format!(
+                        "def f [x: {}{}] {{}}",
+                        "list<".repeat(depth),
+                        "int".to_string() + &">".repeat(depth)
+                    ),
+                ),
+                (
+                    "nested row condition",
+                    "where {|x| ".repeat(depth) + "true" + &"}".repeat(depth),
+                ),
+                (
+                    "nested paren range",
+                    format!("{}1{}", "(".repeat(depth), ")..2".repeat(depth)),
+                ),
+                (
+                    "closed parens",
+                    format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
+                ),
+            ];
+
+            for (label, source) in cases {
+                let mut working_set = StateWorkingSet::new(&engine_state);
+                parse(&mut working_set, None, source.as_bytes(), false);
+                assert!(
+                    working_set
+                        .parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::NestingTooDeep(_))),
+                    "{label}: expected NestingTooDeep error, got {:?}",
+                    working_set.parse_errors.last()
+                );
+            }
+
+            // Subsequent normal parses on the same thread still succeed cleanly.
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, b"[1, {a: [2, 3]}]", false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "unexpected parse errors after deep input: {:?}",
+                working_set.parse_errors
+            );
+        })
+        .expect("spawn test thread")
+        .join()
+        .expect("test thread panicked");
+}
+
+#[test]
+fn deeply_nested_valid_lists_parse_above_old_fixed_limit() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let engine_state = EngineState::new();
+            let deep = format!("{}1{}", "[".repeat(160), "]".repeat(160));
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, deep.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "expected no errors for 160 nested lists on 8 MiB stack, got {:?}",
+                working_set.parse_errors
+            );
+        })
+        .expect("spawn test thread")
+        .join()
+        .expect("test thread panicked");
+}
+
 #[rstest]
 #[case::leading_pipe(b"| describe", 0, 1)]
 #[case::empty_middle_pipe(b"ls | | length", 5, 6)]

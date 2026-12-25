@@ -4990,6 +4990,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "same-file",
  "scopeguard",
  "semver",
  "serde",
@@ -5086,6 +5087,7 @@ dependencies = [
  "nu-test-support",
  "nu-utils",
  "rstest",
+ "stacker",
 ]
 
 [[package]]
@@ -5246,6 +5248,7 @@ dependencies = [
  "nu-utils",
  "rstest",
  "rustc-hash",
+ "stacker",
 ]
 
 [[package]]
@@ -5801,6 +5804,7 @@ dependencies = [
  "nu-parser",
  "nu-protocol",
  "nu-utils",
+ "stacker",
  "unicode-width 0.2.2",
 ]
 
