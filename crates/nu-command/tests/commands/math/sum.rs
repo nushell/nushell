@@ -273,3 +273,14 @@ fn overflow_error_is_consistent_between_list_and_table() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn sum_wide_table_repeated_columns_are_summed_once() -> Result {
+    // More than 32 columns takes the `HashSet` path of `reduce_table_columns`.
+    let code = "
+        let cols = 0..<40 | each {|i| $'c($i)' }
+        let row = $cols | wrap k | insert v 1 | transpose -r -d
+        [$row $row] | math sum ...$cols c0 c39 | columns | length
+    ";
+    test().run(code).expect_value_eq(40)
+}
