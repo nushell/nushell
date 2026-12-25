@@ -290,6 +290,9 @@ fn parse_pattern_in(
     span: Span,
     ctx: PatternContext,
 ) -> MatchPattern {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     // `$x?`, `{...}?`, `[...]?` and `_?`: a field or item that may be missing. A bare word like

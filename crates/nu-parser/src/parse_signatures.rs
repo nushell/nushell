@@ -515,6 +515,13 @@ pub fn parse_row_condition(working_set: &mut StateWorkingSet, spans: &[Span]) ->
             // Successfully parsed a closure
             return Expression::new(working_set, Expr::RowCondition(block_id), span, Type::Bool);
         }
+        // Avoid exponential re-parsing when the closure attempt already hit the nesting limit.
+        if working_set.parse_errors[err_count..]
+            .iter()
+            .any(|err| matches!(err, ParseError::NestingTooDeep(_)))
+        {
+            return expression;
+        }
         // Couldn't parse a closure, roll back the errors and try parsing it as a row condition
         working_set.parse_errors.truncate(err_count);
     }
@@ -662,6 +669,9 @@ fn parse_signature_inner(
     is_external: bool,
     mut patterns: Option<&mut Vec<(VarId, MatchPattern)>>,
 ) -> Box<Signature> {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return Box::new(Signature::new(""));
+    };
     enum ParseMode {
         Arg,
         AfterCommaArg,
