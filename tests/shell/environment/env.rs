@@ -29,6 +29,8 @@ fn env_shorthand_with_expressions() -> Result {
     test().run("A=(1 + 2) $env.A").expect_value_eq(3)?;
     test().run("A=[1 2] $env.A | length").expect_value_eq(2)?;
     test().run("A={a: 1} $env.A.a").expect_value_eq(1)?;
+    test().run("A=[a-z]* $env.A").expect_value_eq("[a-z]*")?;
+    test().run("A={x} $env.A").expect_value_eq("{x}")?;
     Ok(())
 }
 
