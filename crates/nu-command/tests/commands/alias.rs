@@ -296,6 +296,10 @@ fn alias_applies_environment_shorthand_to_external() -> Result {
 #[case::overlay_use("alias ou = FOO=1 overlay use spam")]
 #[case::overlay_hide("alias oh = FOO=1 overlay hide spam")]
 #[case::overlay_new("alias on = FOO=1 overlay new spam")]
+#[case::overlay_use_through_alias("alias ou = overlay use; alias g = FOO=1 ou")]
+#[case::overlay_use_through_alias_prefix("alias o = overlay; alias g = FOO=1 o use spam")]
+#[case::overlay_hide_through_alias("alias oh = overlay hide; alias g = FOO=1 oh")]
+#[case::overlay_new_through_alias("alias on = overlay new; alias g = FOO=1 on")]
 fn alias_rejects_environment_shorthand_for_overlay(#[case] code: &str) -> Result {
     let err = test().run(code).expect_parse_error()?;
     assert_matches!(err, ParseError::IncorrectValue(..));

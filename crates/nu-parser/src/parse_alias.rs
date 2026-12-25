@@ -220,22 +220,6 @@ pub fn parse_alias(
             };
             let first_bytes = working_set.get_span_contents(command_spans[0]);
 
-            let is_overlay_statement = first_bytes == b"overlay"
-                && command_spans.get(1).is_some_and(|span| {
-                    matches!(
-                        working_set.get_span_contents(*span),
-                        b"use" | b"hide" | b"new"
-                    )
-                });
-            if is_overlay_statement && !env_vars.is_empty() {
-                working_set.error(ParseError::IncorrectValue(
-                    "environment shorthand".into(),
-                    Span::concat(&replacement_spans[..env_len]),
-                    "Environment shorthands cannot be used in aliases of `overlay use`, `overlay hide` or `overlay new` because overlays are handled when the alias body is parsed".into(),
-                ));
-                return garbage_pipeline(working_set, replacement_spans);
-            }
-
             if first_bytes != b"if"
                 && first_bytes != b"match"
                 && is_math_expression_like(working_set, command_spans[0])
@@ -274,6 +258,23 @@ pub fn parse_alias(
             }
 
             working_set.search_predecls = true;
+
+            // `resolved_name` follows alias chains, so `alias g = FOO=1 ou` is caught when `ou`
+            // is an alias of `overlay use`.
+            if !env_vars.is_empty()
+                && matches!(
+                    resolved_name.as_slice(),
+                    b"overlay use" | b"overlay hide" | b"overlay new"
+                )
+            {
+                working_set.parse_errors.truncate(starting_error_count);
+                working_set.error(ParseError::IncorrectValue(
+                    "environment shorthand".into(),
+                    Span::concat(&replacement_spans[..env_len]),
+                    "Environment shorthands cannot be used in aliases of `overlay use`, `overlay hide` or `overlay new` because overlays are handled when the alias body is parsed".into(),
+                ));
+                return garbage_pipeline(working_set, replacement_spans);
+            }
 
             if starting_error_count != working_set.parse_errors.len()
                 && let Some(e) = working_set.parse_errors.get(starting_error_count)
