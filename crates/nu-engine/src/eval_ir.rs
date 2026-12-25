@@ -2421,12 +2421,18 @@ fn gather_arguments(
         );
     }
 
+    // Defaults pushed below never match a later flag, so only the variables bound so far need
+    // checking, and each default can be pushed without `add_var`'s scan.
+    let bound = callee_stack.vars.len();
     for named_arg in &block.signature.named {
         if let Some(var_id) = named_arg.var_id {
             // For named arguments, we do this check by looking to see if the variable was set yet on
             // the stack. This assumes that the stack's variables was previously empty, but that's a
             // fair assumption for a brand new callee stack.
-            if !callee_stack.vars.iter().any(|(id, _)| *id == var_id) {
+            if !callee_stack.vars[..bound]
+                .iter()
+                .any(|(id, _)| *id == var_id)
+            {
                 let val = if named_arg.arg.is_none() {
                     Value::bool(false, call_head)
                 } else if let Some(value) = &named_arg.default_value {
@@ -2434,7 +2440,7 @@ fn gather_arguments(
                 } else {
                     Value::nothing(call_head)
                 };
-                callee_stack.add_var(var_id, val);
+                callee_stack.vars.push((var_id, val));
             }
         }
     }
