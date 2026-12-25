@@ -376,6 +376,21 @@ pub fn discover_captures_in_expr(
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
     output: &mut CaptureList,
 ) -> Result<(), ParseError> {
+    // Capture discovery walks the parsed AST recursively with large debug frames
+    // (~35 KiB each), so deep lists/expressions that parsed within the stack red
+    // zone can still overflow here on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        discover_captures_in_expr_inner(working_set, expr, seen, seen_blocks, output)
+    })
+}
+
+fn discover_captures_in_expr_inner(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+    seen: &mut SeenVars,
+    seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
+    output: &mut CaptureList,
+) -> Result<(), ParseError> {
     match &expr.expr {
         Expr::AttributeBlock(ab) => {
             discover_captures_in_expr(working_set, &ab.item, seen, seen_blocks, output)?;
@@ -929,6 +944,18 @@ fn capture_binding_is_current(working_set: &StateWorkingSet, var_id: VarId, span
 }
 
 fn parse_with_block_cache(
+    working_set: &mut StateWorkingSet,
+    fname: Option<&str>,
+    contents: &[u8],
+    scoped: bool,
+    use_block_cache: bool,
+) -> Arc<Block> {
+    crate::parse_helpers::with_parse_stack(|| {
+        parse_with_block_cache_inner(working_set, fname, contents, scoped, use_block_cache)
+    })
+}
+
+fn parse_with_block_cache_inner(
     working_set: &mut StateWorkingSet,
     fname: Option<&str>,
     contents: &[u8],

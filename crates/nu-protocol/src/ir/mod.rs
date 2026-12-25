@@ -125,6 +125,9 @@ pub enum Instruction {
     /// Because it collects to a value, nushell will ignore the errors in the stream.
     /// It's important when the stream is from an external command
     Collect { src_dst: RegId },
+    /// Collect a stream in a register to a value, then check the exit statuses of the externals
+    /// earlier in the pipeline if pipefail is enabled. Emitted for the explicit `collect` command.
+    CheckedCollect { src_dst: RegId },
     /// Collect a stream in a register to a value.
     /// But it's different from `Collect` in that if there is an error in the stream, it will be
     /// returned as an error instead of being ignored.
@@ -382,6 +385,7 @@ impl Instruction {
             Instruction::Move { dst, .. } => Some(dst),
             Instruction::Clone { dst, .. } => Some(dst),
             Instruction::Collect { src_dst } => Some(src_dst),
+            Instruction::CheckedCollect { src_dst } => Some(src_dst),
             Instruction::TryCollect { src_dst } => Some(src_dst),
             Instruction::Span { src_dst } => Some(src_dst),
             Instruction::Drop { .. } => None,

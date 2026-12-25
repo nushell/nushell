@@ -6497,6 +6497,52 @@ fn def_signature_missing_space_before_block(#[case] source: &str, #[case] block_
 }
 
 #[rstest]
+#[case::bracket("def f []:\n  nothing -> string { 'hi' }", 8)]
+#[case::paren("extern f (x):", 12)]
+fn signature_dangling_type_colon(#[case] source: &str, #[case] colon: usize) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        matches!(
+            working_set.parse_errors.first(),
+            Some(ParseError::Expected("a type after ':'", span))
+                if *span == Span::new(colon, colon + 1)
+        ),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn signature_dangling_type_colon_requires_the_signature_closer() {
+    // The `]` belongs to the nested list; the signature itself is still unclosed,
+    // so this must not be mistaken for a valid signature followed by a dangling `:`.
+    let source = "def f [x = [1 2]:";
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|error| matches!(error, ParseError::Unclosed(..))),
+        "expected an unclosed-delimiter error for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    assert!(
+        !working_set
+            .parse_errors
+            .iter()
+            .any(|error| matches!(error, ParseError::Expected("a type after ':'", _))),
+        "must not treat the nested list closer as the signature closer for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
 #[case::parameter(
     b"def foo [bar-bar: string] { }",
     "`-` is not allowed in a variable name",
@@ -6628,6 +6674,152 @@ fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
     );
 }
 
+#[test]
+fn deeply_nested_input_returns_parse_error_instead_of_overflowing() {
+    // Run on a 2 MiB stack so every case hits the stack red zone quickly in both
+    // debug and release builds, and verifies smaller worker stacks stay safe too.
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let mut engine_state = EngineState::new();
+            let mut setup = StateWorkingSet::new(&engine_state);
+            setup.add_decl(Box::new(IfMocked));
+            setup.add_decl(Box::new(Let));
+            setup.add_decl(Box::new(Def));
+            setup.add_decl(Box::new(Where));
+            setup.add_decl(Box::new(MatchMocked));
+            #[derive(Clone)]
+            struct ModuleMocked;
+            impl Command for ModuleMocked {
+                fn name(&self) -> &str {
+                    "module"
+                }
+                fn description(&self) -> &str {
+                    ""
+                }
+                fn signature(&self) -> Signature {
+                    Signature::build("module")
+                        .required("module_name", SyntaxShape::String, "")
+                        .required("block", SyntaxShape::Block, "")
+                }
+                fn run(
+                    &self,
+                    _: &EngineState,
+                    _: &mut Stack,
+                    _: &nu_protocol::engine::Call,
+                    _: nu_protocol::PipelineData,
+                ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+                    Ok(nu_protocol::PipelineData::empty())
+                }
+            }
+            setup.add_decl(Box::new(ModuleMocked));
+            setup.add_decl(Box::new(TryMocked));
+            let _ = engine_state.merge_delta(setup.render());
+
+            let depth = 5000;
+            let cases = [
+                ("unclosed brace", "{".repeat(depth)),
+                ("unclosed bracket", "[".repeat(depth)),
+                ("unclosed paren", "(".repeat(depth)),
+                (
+                    "nested if/else",
+                    format!(
+                        "{}1{}",
+                        "if true { 1 } else { ".repeat(depth),
+                        "}".repeat(depth)
+                    ),
+                ),
+                ("flat else if", "if true { 1 } else ".repeat(depth)),
+                ("chained bare if", "if ".repeat(depth)),
+                (
+                    "nested try/catch",
+                    format!(
+                        "{}1{}",
+                        "try { 1 } catch { ".repeat(depth),
+                        "}".repeat(depth)
+                    ),
+                ),
+                ("nested closure default", "{ |x = ".repeat(depth)),
+                ("nested module", "module a { ".repeat(depth)),
+                ("nested match", "match 1 { _ => {\n".repeat(depth)),
+                ("nested let", "let x = ".repeat(depth)),
+                (
+                    "nested list pattern",
+                    format!("let {} = 1", "[".repeat(depth)),
+                ),
+                (
+                    "nested record pattern",
+                    format!("let {} = 1", "{a: ".repeat(depth)),
+                ),
+                (
+                    "nested type annotation",
+                    format!(
+                        "def f [x: {}{}] {{}}",
+                        "list<".repeat(depth),
+                        "int".to_string() + &">".repeat(depth)
+                    ),
+                ),
+                (
+                    "nested row condition",
+                    "where {|x| ".repeat(depth) + "true" + &"}".repeat(depth),
+                ),
+                (
+                    "nested paren range",
+                    format!("{}1{}", "(".repeat(depth), ")..2".repeat(depth)),
+                ),
+                (
+                    "closed parens",
+                    format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
+                ),
+            ];
+
+            for (label, source) in cases {
+                let mut working_set = StateWorkingSet::new(&engine_state);
+                parse(&mut working_set, None, source.as_bytes(), false);
+                assert!(
+                    working_set
+                        .parse_errors
+                        .iter()
+                        .any(|err| matches!(err, ParseError::NestingTooDeep(_))),
+                    "{label}: expected NestingTooDeep error, got {:?}",
+                    working_set.parse_errors.last()
+                );
+            }
+
+            // Subsequent normal parses on the same thread still succeed cleanly.
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, b"[1, {a: [2, 3]}]", false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "unexpected parse errors after deep input: {:?}",
+                working_set.parse_errors
+            );
+        })
+        .expect("spawn test thread")
+        .join()
+        .expect("test thread panicked");
+}
+
+#[test]
+fn deeply_nested_valid_lists_parse_above_old_fixed_limit() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let engine_state = EngineState::new();
+            let deep = format!("{}1{}", "[".repeat(160), "]".repeat(160));
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            parse(&mut working_set, None, deep.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "expected no errors for 160 nested lists on 8 MiB stack, got {:?}",
+                working_set.parse_errors
+            );
+        })
+        .expect("spawn test thread")
+        .join()
+        .expect("test thread panicked");
+}
+
 #[rstest]
 #[case::leading_pipe(b"| describe", 0, 1)]
 #[case::empty_middle_pipe(b"ls | | length", 5, 6)]
@@ -6723,4 +6915,191 @@ fn def_does_not_build_all_signatures(#[case] code: &str) {
         working_set.parse_errors
     );
     assert_eq!(count.load(Ordering::Relaxed), 0);
+}
+
+fn export_test_engine() -> EngineState {
+    use nu_protocol::{Category, PipelineData, ShellError, engine::Call};
+
+    #[derive(Clone)]
+    struct SimpleKeyword(&'static str);
+
+    impl Command for SimpleKeyword {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn description(&self) -> &str {
+            "Mock keyword command."
+        }
+
+        fn signature(&self) -> Signature {
+            match self.0 {
+                "module" => Signature::build("module")
+                    .input_output_types(vec![(Type::Nothing, Type::Nothing)])
+                    .required("module", SyntaxShape::String, "Module name or path.")
+                    .optional("block", SyntaxShape::Block, "Module body.")
+                    .category(Category::Core),
+                name => Signature::build(name)
+                    .input_output_types(vec![(Type::Nothing, Type::Nothing)])
+                    .category(Category::Core),
+            }
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+    }
+
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(mock::Const));
+    working_set.add_decl(Box::new(mock::Def));
+    working_set.add_decl(Box::new(mock::Alias));
+    working_set.add_decl(Box::new(AttrEcho));
+    working_set.add_decl(Box::new(LsTest));
+    for kw in [
+        "module",
+        "export",
+        "export def",
+        "export alias",
+        "export module",
+        "export const",
+    ] {
+        working_set.add_decl(Box::new(SimpleKeyword(kw)));
+    }
+    engine_state
+        .merge_delta(working_set.render())
+        .expect("merging mock export commands");
+    engine_state
+}
+
+#[test]
+fn export_errors_do_not_emit_spurious_internal_errors() {
+    let engine_state = export_test_engine();
+
+    type ErrorCheck = fn(&ParseError) -> bool;
+    let single_error_cases: &[(&[u8], ErrorCheck)] = &[
+        (b"module foo { export module missing }", |e| {
+            matches!(e, ParseError::ModuleNotFound(..))
+        }),
+        (b"module foo { export module foo {} }", |e| {
+            matches!(e, ParseError::NamedAsModule(..))
+        }),
+        (b"module foo { export module bar 123 }", |e| {
+            matches!(e, ParseError::Expected("block", _))
+        }),
+        (b"module foo { export alias 123 = ls }", |e| {
+            matches!(e, ParseError::AliasNotValid(_))
+        }),
+        (b"module foo { export const x = (ls) }", |e| {
+            !matches!(e, ParseError::InternalError(..))
+        }),
+        (b"module foo { export const [$a, $b] = (ls) }", |e| {
+            !matches!(e, ParseError::InternalError(..))
+        }),
+        (b"module foo {\n@echo 1\nexport def bar[x] {}\n}", |e| {
+            matches!(e, ParseError::LabeledErrorWithHelp { .. })
+        }),
+        (b"export", |e| {
+            matches!(e, ParseError::UnexpectedKeyword(..))
+        }),
+        (b"export alias 123 = ls", |e| {
+            matches!(e, ParseError::AliasNotValid(_))
+        }),
+    ];
+
+    for (code, check) in single_error_cases {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        parse(&mut working_set, None, code, false);
+        assert_eq!(
+            working_set.parse_errors.len(),
+            1,
+            "expected 1 error for {:?}, got: {:?}",
+            String::from_utf8_lossy(code),
+            working_set.parse_errors
+        );
+        assert!(
+            check(&working_set.parse_errors[0]),
+            "unexpected error for {:?}: {:?}",
+            String::from_utf8_lossy(code),
+            working_set.parse_errors[0]
+        );
+    }
+
+    // `--help` inside a module and `skip_module_load` during syntax highlighting should not error.
+    for code in [
+        b"module foo { export module --help }".as_slice(),
+        b"module foo { export alias --help }".as_slice(),
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        parse(&mut working_set, None, code, false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "expected no errors for {:?}, got: {:?}",
+            String::from_utf8_lossy(code),
+            working_set.parse_errors
+        );
+    }
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.skip_module_load = true;
+    parse(
+        &mut working_set,
+        None,
+        b"module foo { export module missing }",
+        false,
+    );
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "expected no errors when skip_module_load is true, got: {:?}",
+        working_set.parse_errors
+    );
+
+    // Failed `export alias` must not export an existing command of the same name.
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(
+        &mut working_set,
+        None,
+        b"module foo { def x [] {}; export alias x = 1 + 2 }",
+        false,
+    );
+    assert_eq!(
+        working_set.parse_errors.len(),
+        1,
+        "unexpected errors: {:?}",
+        working_set.parse_errors
+    );
+    let mod_id = working_set.find_module(b"foo").expect("module foo exists");
+    assert!(
+        !working_set
+            .get_module(mod_id)
+            .decls
+            .contains_key(b"x".as_slice()),
+        "failed export alias should not export private def `x`"
+    );
+
+    // Valid module exports still register submodules, aliases, and constants.
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(
+        &mut working_set,
+        None,
+        b"module foo { export module bar { export def baz [] { 1 } }; export alias hi = ls; export const X = 42 }",
+        false,
+    );
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected errors: {:?}",
+        working_set.parse_errors
+    );
+    let mod_id = working_set.find_module(b"foo").expect("module foo exists");
+    let module = working_set.get_module(mod_id);
+    assert!(module.submodules.contains_key(b"bar".as_slice()));
+    assert!(module.decls.contains_key(b"hi".as_slice()));
+    assert!(module.constants.contains_key(b"X".as_slice()));
 }

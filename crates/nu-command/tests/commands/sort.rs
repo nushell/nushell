@@ -135,6 +135,15 @@ fn sort_records_with_prefix_columns() -> Result {
 }
 
 #[test]
+fn sort_records_without_shared_columns() -> Result {
+    let code = "[{b: 1} {a: 2} {} {a: 1}] | sort | each { to nuon }";
+
+    test()
+        .run(code)
+        .expect_value_eq(["{}", "{a: 1}", "{a: 2}", "{b: 1}"])
+}
+
+#[test]
 fn sort_by_records_with_prefix_columns() -> Result {
     let code = "
         1..7

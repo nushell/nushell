@@ -1172,6 +1172,11 @@ pub fn parse_multispan_value(
         SyntaxShape::MathExpression => {
             trace!("parsing: math expression");
 
+            let span = Span::concat(&spans[*spans_idx..]);
+            let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+                *spans_idx = spans.len().saturating_sub(1);
+                return garbage(working_set, span);
+            };
             let arg = crate::parser::parse_math_expression(
                 working_set,
                 &spans[*spans_idx..],
@@ -1194,6 +1199,11 @@ pub fn parse_multispan_value(
         SyntaxShape::Expression => {
             trace!("parsing: expression");
 
+            let span = Span::concat(&spans[*spans_idx..]);
+            let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+                *spans_idx = spans.len().saturating_sub(1);
+                return garbage(working_set, span);
+            };
             // is it subexpression?
             // Not sure, but let's make it not, so the behavior is the same as previous version of nushell.
             let arg =
