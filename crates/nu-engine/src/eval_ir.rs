@@ -496,11 +496,8 @@ enum Unwound {
 /// that block was going to resume, so e.g. `return` inside `finally` wins over the error that
 /// led there.
 fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: Span) -> Unwound {
-    // A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the
-    // interrupt that came with it must not reach the `finally` blocks.
-    if let Some(code) = nu_protocol::take_termination() {
-        ctx.engine_state.signals().reset();
-        unwind = Unwind::Error(ShellError::Exit { code, abort: false }.into_spanned(span));
+    if let Some(exit) = take_exit_of_signal(ctx, span) {
+        unwind = exit;
     }
 
     loop {
@@ -549,6 +546,9 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                         Ok(data) => Unwind::Return(data),
                         Err(err) => Unwind::Error(err),
                     };
+                    if let Some(exit) = take_exit_of_signal(ctx, span) {
+                        unwind = exit;
+                    }
                 }
                 match unwind {
                     // `exit` is not something `catch` can handle; only `finally` runs for it.
@@ -563,7 +563,7 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => {}
                 }
             }
-            TryHandler::Finally(handler, _) => {
+            TryHandler::Finally(handler, waiting) => {
                 // `finally` must not start until the value being returned has been fully
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
@@ -571,6 +571,12 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                         Ok(data) => Unwind::Return(data),
                         Err(err) => Unwind::Error(err),
                     };
+                }
+                // The signal may have come only now. After this, the block counts as running, and
+                // another signal ends it.
+                drop(waiting);
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
                 }
                 // An external that handles Ctrl-C itself, like `ssh`, can fail because of it
                 // while the interrupt is still pending. The interrupt wins over that failure, as
@@ -613,6 +619,16 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
             }
         }
     }
+}
+
+/// A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the interrupt
+/// that came with it must not reach the `finally` blocks.
+fn take_exit_of_signal(ctx: &EvalContext<'_>, span: Span) -> Option<Unwind> {
+    let code = nu_protocol::take_termination()?;
+    ctx.engine_state.signals().reset();
+    Some(Unwind::Error(
+        ShellError::Exit { code, abort: false }.into_spanned(span),
+    ))
 }
 
 /// Collect a value that is being returned from a `try`, like `try-collect` does at the end of the
@@ -1569,11 +1585,14 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::BeginFinally => {
             // Fall-through entry into a `finally` block: swap the handler for a running marker
-            // with nothing to resume afterwards. Unwinding entries do this swap themselves.
+            // with nothing to resume afterwards, unless a signal has come since the last check.
+            // Unwinding entries do this swap themselves.
             match ctx.stack.error_handlers.pop(ctx.error_handler_base) {
-                Some(TryHandler::Finally(..)) => {
+                Some(TryHandler::Finally(_, waiting)) => {
+                    drop(waiting);
                     ctx.stack.error_handlers.push(TryHandler::RunningFinally);
-                    ctx.finally_resumes.push(None);
+                    let exit = take_exit_of_signal(ctx, *span);
+                    ctx.finally_resumes.push(exit);
                     Ok(Continue)
                 }
                 handler => Err(ShellError::IrEvalError {

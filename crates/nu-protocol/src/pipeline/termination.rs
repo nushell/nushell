@@ -7,7 +7,7 @@
 use std::{
     sync::{
         OnceLock,
-        atomic::{AtomicI32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
     },
     thread::ThreadId,
 };
@@ -19,6 +19,9 @@ static WAITING_FINALLY: AtomicUsize = AtomicUsize::new(0);
 static SIGNAL: AtomicI32 = AtomicI32::new(NONE);
 const NONE: i32 = 0;
 const TAKEN: i32 = -1;
+
+/// Whether the interrupt that comes with [`SIGNAL`] has been triggered.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// The thread that runs the script.
 static SCRIPT_THREAD: OnceLock<ThreadId> = OnceLock::new();
@@ -65,16 +68,22 @@ pub fn set_script_thread() {
     let _ = SCRIPT_THREAD.set(std::thread::current().id());
 }
 
-/// Ask the script to run its `finally` blocks and end because of `signal`.
+/// Ask the script to run its `finally` blocks and end because of `signal`. `interrupt` has to
+/// trigger the interrupt that makes it stop what it is doing.
 ///
 /// Returns `false` if there is nothing to wait for: no `finally` block has to run, or an earlier
 /// signal already ends the script. The process should then end right away.
 #[must_use]
-pub fn request_termination(signal: i32) -> bool {
-    WAITING_FINALLY.load(Ordering::SeqCst) > 0
+pub fn request_termination(signal: i32, interrupt: impl FnOnce()) -> bool {
+    let requested = WAITING_FINALLY.load(Ordering::SeqCst) > 0
         && SIGNAL
             .compare_exchange(NONE, signal, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+            .is_ok();
+    if requested {
+        interrupt();
+        INTERRUPTED.store(true, Ordering::SeqCst);
+    }
+    requested
 }
 
 /// Whether the script still has to be ended by the current thread.
@@ -90,8 +99,17 @@ pub(crate) fn termination_requested() -> bool {
 
 /// The exit code to end the script with, if the current thread has to. Gives it only once, so
 /// that the `finally` blocks can handle their own errors.
+///
+/// The interrupt has been triggered when this returns, so the caller can reset it. Otherwise it
+/// could still come later, and stop a `finally` block.
 pub fn take_termination() -> Option<i32> {
-    termination_requested().then(|| 128 + SIGNAL.swap(TAKEN, Ordering::SeqCst))
+    if !termination_requested() {
+        return None;
+    }
+    while !INTERRUPTED.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    Some(128 + SIGNAL.swap(TAKEN, Ordering::SeqCst))
 }
 
 /// Whether a signal has to end the script, but the script thread hasn't noticed yet.
