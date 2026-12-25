@@ -806,10 +806,13 @@ fn strict_call_errors(
     let Some(frame) = sight.waits_for() else {
         return Ok(errors);
     };
-    // Which of its words are handed on as a command is known once what hands them on is declared.
-    for word in words.iter().filter_map(|word| word.text) {
-        if !sight.externs(word).is_empty() {
-            sight.aliases(word);
+    // Which command its words are handed on to is known once what hands them on is declared: one
+    // of the words, or one that the declaration names, which the blocks left by then may declare.
+    let named = (working_set.names_declared_within(frame))
+        .filter_map(|name| std::str::from_utf8(name).ok()?.split(' ').next());
+    for head in words.iter().filter_map(|word| word.text).chain(named) {
+        if !sight.externs(head).is_empty() {
+            sight.aliases(head);
         }
     }
     Err((frame, sight.names.into_inner()))

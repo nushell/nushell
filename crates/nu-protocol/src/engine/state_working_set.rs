@@ -713,6 +713,18 @@ impl<'a> StateWorkingSet<'a> {
         id
     }
 
+    /// The names of the commands that the blocks inside that of the frame at `frame` declare, or
+    /// have still to.
+    pub fn names_declared_within(&self, frame: usize) -> impl Iterator<Item = &[u8]> {
+        let frames = self.delta.scope.iter().skip(frame + 1);
+        let declared = frames.flat_map(|frame| {
+            let overlays = frame.overlays.iter().map(|(_, overlay)| overlay);
+            let in_overlays = overlays.flat_map(|overlay| [&overlay.predecls, &overlay.decls]);
+            std::iter::once(&frame.predecls).chain(in_overlays)
+        });
+        declared.flat_map(|names| names.keys().map(Vec::as_slice))
+    }
+
     /// Take what the current block left to check.
     pub fn take_pending(&mut self) -> Vec<Pending> {
         std::mem::take(&mut self.delta.last_scope_frame_mut().pending)
