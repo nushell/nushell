@@ -1,7 +1,8 @@
 use crate::completions::Late;
 use nu_protocol::engine::EngineState;
 use reedline::{
-    Completer, Editor, InputMode, Menu, MenuEvent, MenuPlacement, MenuSettings, Painter, Suggestion,
+    Completer, CompletionResult, Editor, InputMode, Menu, MenuEvent, MenuPlacement, MenuSettings,
+    Painter, Suggestion,
 };
 use std::sync::Arc;
 
@@ -96,6 +97,33 @@ impl SourceMode {
     }
 }
 
+/// What a menu has heard since it was last activated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    /// No answer yet: the menu is neither drawn nor abandoned, whether or not it asked.
+    Nothing,
+    /// Answers with nothing in them.
+    Empty,
+    /// An answer with values. From here on an empty one means the typed text matches nothing,
+    /// and the menu stays open to refill as the text changes (#19096).
+    Values,
+}
+
+/// A menu's completer, noting whether it answers. Reedline asks a menu to update without saying
+/// whether that had it ask, and a menu that asks for nothing holds no values either.
+struct Listening<'a> {
+    completer: &'a mut dyn Completer,
+    answered: bool,
+}
+
+impl Completer for Listening<'_> {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        let result = self.completer.complete(line, pos);
+        self.answered |= !matches!(result, CompletionResult::Pending);
+        result
+    }
+}
+
 /// Menu wrapper carrying the editor line to its source, and abandoning the menu when
 /// the first fresh answer after activation is empty, so a cancelled picker (fzf Esc /
 /// `input list` Esc) cannot leave an empty menu that relaunches on type.
@@ -103,13 +131,7 @@ pub struct SourcedMenu<M> {
     menu: M,
     line: Option<MenuLine>,
     mode: SourceMode,
-    /// Whether the menu has shown values since it was last activated. Once it has,
-    /// an empty answer means the typed text matches nothing, and the menu stays open
-    /// to refill as the text changes (#19096).
-    answered: bool,
-    /// A sourced list gets its first rows during the update before painting.
-    /// Until then, keep it active without showing its marker or cached rows.
-    awaiting_list_answer: bool,
+    heard: Heard,
     /// The engine whose kept completions are fetched again whenever the menu opens: see
     /// [`refreshing_menu`].
     refresh: Option<Arc<EngineState>>,
@@ -123,8 +145,7 @@ impl<M> SourcedMenu<M> {
             menu,
             line: Some(line),
             mode,
-            answered: false,
-            awaiting_list_answer: false,
+            heard: Heard::Nothing,
             refresh: None,
             late: None,
         }
@@ -136,8 +157,7 @@ impl<M> SourcedMenu<M> {
             menu,
             line: None,
             mode: SourceMode::Live,
-            answered: false,
-            awaiting_list_answer: false,
+            heard: Heard::Nothing,
             refresh: None,
             late: None,
         }
@@ -177,21 +197,34 @@ impl<M> SourcedMenu<M> {
         }
     }
 
-    /// Close when the first fresh answer is empty; provisional/awaiting emptiness is
-    /// still computing, and emptiness after values is a filter that matches nothing.
-    fn abandon_if_empty(&mut self)
+    /// Have the menu do what it may ask `completer` for, and close it when all it has heard is
+    /// empty: nothing it is still to be told more of, and no filter that has come to match nothing.
+    fn listen<R>(
+        &mut self,
+        completer: &mut dyn Completer,
+        ask: impl FnOnce(&mut M, &mut dyn Completer) -> R,
+    ) -> R
     where
         M: Menu,
     {
-        if !self.get_values().is_empty() {
-            self.answered = true;
-        } else if self.menu.is_active()
-            && !self.answered
+        let mut listening = Listening {
+            completer,
+            answered: false,
+        };
+        let asked = ask(&mut self.menu, &mut listening);
+        if listening.answered && self.heard != Heard::Values {
+            self.heard = match self.menu.get_values() {
+                [] => Heard::Empty,
+                _ => Heard::Values,
+            };
+        }
+        if self.heard == Heard::Empty
+            && self.menu.is_active()
             && !self.menu.results_are_provisional()
-            && !self.is_awaiting_first_answer()
         {
             self.menu.menu_event(MenuEvent::Deactivate);
         }
+        asked
     }
 }
 
@@ -213,7 +246,7 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     }
 
     fn is_visible(&self) -> bool {
-        !self.awaiting_list_answer && self.menu.is_visible()
+        self.heard != Heard::Nothing && self.menu.is_visible()
     }
 
     fn set_active(&mut self, active: bool) {
@@ -233,16 +266,11 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     }
 
     fn menu_event(&mut self, event: MenuEvent) {
-        match event {
-            MenuEvent::Activate(_) => {
-                self.answered = false;
-                self.awaiting_list_answer = matches!(self.mode, SourceMode::List { .. });
-                if let Some(engine_state) = &self.refresh {
-                    crate::completions::refresh_kept(engine_state);
-                }
+        if let MenuEvent::Activate(_) = event {
+            self.heard = Heard::Nothing;
+            if let Some(engine_state) = &self.refresh {
+                crate::completions::refresh_kept(engine_state);
             }
-            MenuEvent::Deactivate => self.awaiting_list_answer = false,
-            _ => {}
         }
         self.menu.menu_event(event);
     }
@@ -258,32 +286,25 @@ impl<M: Menu> Menu for SourcedMenu<M> {
         completer: &mut dyn Completer,
     ) -> bool {
         self.record(editor);
-        let spliced = self
-            .menu
-            .can_partially_complete(values_updated, editor, completer);
+        let spliced = self.listen(completer, |menu, completer| {
+            menu.can_partially_complete(values_updated, editor, completer)
+        });
         if spliced && self.mode.is_diff() && self.line.is_some() {
             // The splice ran past this wrapper, so a `Diff` source would answer
             // with pre-splice spans without a refresh (#19053); anything else
             // already saw the spliced buffer through the handed line.
             self.update_values(editor, completer);
-        } else {
-            if spliced {
-                self.record(editor);
-            }
-            // Reedline probes partial completion as a menu opens, and with quick
-            // completions off that probe is the first fetch: a cancelled picker
-            // answers empty here. Abandon now, before the prompt paints the menu
-            // indicator; a probe that fetched nothing is still awaiting its answer.
-            self.abandon_if_empty();
+        } else if spliced {
+            self.record(editor);
         }
         spliced
     }
 
     fn update_values(&mut self, editor: &mut Editor, completer: &mut dyn Completer) {
         self.record(editor);
-        self.menu.update_values(editor, completer);
-        self.awaiting_list_answer = false;
-        self.abandon_if_empty();
+        self.listen(completer, |menu, completer| {
+            menu.update_values(editor, completer)
+        });
     }
 
     fn reset_position(&mut self) {
@@ -292,11 +313,9 @@ impl<M: Menu> Menu for SourcedMenu<M> {
 
     fn reload(&mut self, updated: bool, editor: &mut Editor, completer: &mut dyn Completer) {
         self.record(editor);
-        self.menu.reload(updated, editor, completer);
-        if !updated {
-            self.awaiting_list_answer = false;
-        }
-        self.abandon_if_empty();
+        self.listen(completer, |menu, completer| {
+            menu.reload(updated, editor, completer)
+        });
     }
 
     fn update_working_details(
@@ -313,9 +332,9 @@ impl<M: Menu> Menu for SourcedMenu<M> {
             // This is how a menu is made to forget its preview.
             self.menu.clear_input();
         }
-        self.menu.update_working_details(editor, completer, painter);
-        self.awaiting_list_answer = false;
-        self.abandon_if_empty();
+        self.listen(completer, |menu, completer| {
+            menu.update_working_details(editor, completer, painter)
+        });
     }
 
     fn replace_in_buffer(&self, editor: &mut Editor) {
@@ -335,10 +354,9 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     }
 
     fn get_values(&self) -> &[Suggestion] {
-        if self.awaiting_list_answer {
-            &[]
-        } else {
-            self.menu.get_values()
+        match self.heard {
+            Heard::Nothing => &[],
+            Heard::Empty | Heard::Values => self.menu.get_values(),
         }
     }
 
@@ -347,7 +365,7 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     }
 
     fn is_awaiting_first_answer(&self) -> bool {
-        self.awaiting_list_answer || self.menu.is_awaiting_first_answer()
+        self.heard == Heard::Nothing || self.menu.is_awaiting_first_answer()
     }
 
     fn set_cursor_pos(&mut self, pos: (u16, u16)) {
@@ -386,7 +404,7 @@ impl<M: Menu> Menu for SourcedMenu<M> {
 mod tests {
     use super::*;
     use reedline::{
-        ColumnarMenu, CompletionResult, ListMenu, MenuBuilder, MenuEvent, UndoBehavior,
+        ColumnarMenu, DescriptionMenu, IdeMenu, ListMenu, MenuBuilder, MenuEvent, UndoBehavior,
     };
     use rstest::rstest;
 
@@ -460,58 +478,40 @@ mod tests {
         (editor, menu)
     }
 
+    /// Reedline probes a menu for a partial completion as it opens, and only some of them ask for
+    /// their values then. One that didn't has heard nothing: it is neither shown nor closed until
+    /// it has.
     #[rstest]
-    #[case::diff(InputMode::Diff)]
-    #[case::cursor_prefix(InputMode::CursorPrefix)]
-    #[case::full_buffer(InputMode::FullBuffer)]
-    fn a_list_waits_for_its_first_answer_on_each_activation(#[case] input_mode: InputMode) {
+    #[case::columnar(ColumnarMenu::default())]
+    #[case::description(DescriptionMenu::default())]
+    #[case::ide(IdeMenu::default())]
+    #[case::list(ListMenu::default())]
+    fn a_menu_waits_for_its_first_answer_on_each_activation(#[case] menu: impl Menu) {
         let mut editor = Editor::default();
         let mut completer = Recorder::default();
-        let mut menu = SourcedMenu::new(
-            ListMenu::default().with_input_mode(input_mode),
-            MenuLine::default(),
-            SourceMode::List {
-                input_mode,
-                suggested_span: true,
-            },
-        );
+        let mut menu = SourcedMenu::abandoning(menu);
 
         menu.menu_event(MenuEvent::Activate(false));
-        assert!(!menu.can_partially_complete(true, &mut editor, &mut completer));
-        assert!(
-            completer.seen.is_empty(),
-            "the opening probe must not fetch"
-        );
-        assert!(menu.is_active());
-        assert!(
-            !menu.is_visible(),
-            "hide the marker until the source answers"
-        );
+        menu.can_partially_complete(true, &mut editor, &mut completer);
+        assert!(completer.seen.is_empty(), "its values are said to be there");
+        assert!(menu.is_active() && !menu.is_visible());
         menu.update_values(&mut editor, &mut completer);
-        assert_eq!(completer.seen.len(), 1);
+        assert_eq!(menu.get_values().len(), 1);
         assert!(menu.is_visible());
 
         menu.menu_event(MenuEvent::Edit(false));
         menu.update_values(&mut editor, &mut Empty);
-        assert!(
-            menu.is_visible(),
-            "a later empty result keeps the list open"
-        );
+        assert!(menu.is_active(), "what is typed matches nothing for now");
         menu.update_values(&mut editor, &mut completer);
-        assert!(!menu.get_values().is_empty());
+        assert_eq!(menu.get_values().len(), 1);
 
         menu.menu_event(MenuEvent::Deactivate);
         menu.menu_event(MenuEvent::Activate(false));
-        assert!(
-            menu.get_values().is_empty(),
-            "hide rows from the last activation"
-        );
-        assert!(!menu.can_partially_complete(true, &mut editor, &mut Empty));
-        assert!(menu.is_active());
-        assert!(!menu.is_visible());
+        assert!(menu.get_values().is_empty(), "those are of the last time");
+        menu.can_partially_complete(true, &mut editor, &mut Empty);
+        assert!(menu.is_active() && !menu.is_visible());
         menu.update_values(&mut editor, &mut Empty);
-        assert!(!menu.is_active(), "a first empty answer closes the list");
-        assert!(!menu.is_visible());
+        assert!(!menu.is_active(), "a first empty answer closes it");
     }
 
     #[test]
@@ -570,28 +570,6 @@ mod tests {
         menu.update_values(&mut editor, &mut Recorder::default());
         assert!(menu.is_active());
         assert_eq!(menu.get_values().len(), 1);
-    }
-
-    /// Typing past all matches empties a menu that already showed values; it must stay
-    /// open and refill, since only a first empty answer is a cancelled picker (#19096).
-    #[test]
-    fn empty_after_values_stays_open_until_reactivated() {
-        let (mut editor, mut menu) = active_menu();
-        menu.update_values(&mut editor, &mut Recorder::default());
-        menu.menu_event(MenuEvent::Edit(false));
-        menu.update_values(&mut editor, &mut Empty);
-        assert!(menu.is_active(), "no match after values must stay open");
-
-        menu.menu_event(MenuEvent::Edit(false));
-        menu.update_values(&mut editor, &mut Recorder::default());
-        assert!(menu.is_active());
-        assert_eq!(menu.get_values().len(), 1, "matching again must refill");
-
-        // A new activation starts over: its first empty answer abandons again.
-        menu.menu_event(MenuEvent::Deactivate);
-        menu.menu_event(MenuEvent::Activate(false));
-        menu.update_values(&mut editor, &mut Empty);
-        assert!(!menu.is_active());
     }
 
     /// A partial splice must refresh a `Diff` source against the spliced line (#19053).
