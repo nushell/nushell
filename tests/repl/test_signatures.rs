@@ -476,18 +476,6 @@ fn closure_param_list_not_terminated(#[case] input: &str) -> TestResult {
     fail_test(input, "expected `|`")
 }
 
-// A trailing `:` after a closed signature starts an input/output type annotation.
-// When the type is missing (e.g. moved to the next line, outside the signature
-// token), point at the dangling colon instead of reporting a bogus unclosed `]`/`)`.
-#[rstest]
-#[case("def hello []:\n  nothing -> string { \"hi\" }")]
-#[case("def hello [x]:\n  int -> int { $x }")]
-#[case("extern foo ():")]
-#[case("extern foo (x):")]
-fn dangling_type_colon(#[case] input: &str) -> TestResult {
-    fail_test(input, "a type after ':'")
-}
-
 /// The rest parameter takes every remaining positional argument, so no positional parameter can
 /// follow it. Flags can.
 #[rstest]

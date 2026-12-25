@@ -6464,6 +6464,52 @@ fn def_signature_missing_space_before_block(#[case] source: &str, #[case] block_
 }
 
 #[rstest]
+#[case::bracket("def f []:\n  nothing -> string { 'hi' }", 8)]
+#[case::paren("extern f (x):", 12)]
+fn signature_dangling_type_colon(#[case] source: &str, #[case] colon: usize) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        matches!(
+            working_set.parse_errors.first(),
+            Some(ParseError::Expected("a type after ':'", span))
+                if *span == Span::new(colon, colon + 1)
+        ),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn signature_dangling_type_colon_requires_the_signature_closer() {
+    // The `]` belongs to the nested list; the signature itself is still unclosed,
+    // so this must not be mistaken for a valid signature followed by a dangling `:`.
+    let source = "def f [x = [1 2]:";
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|error| matches!(error, ParseError::Unclosed(..))),
+        "expected an unclosed-delimiter error for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    assert!(
+        !working_set
+            .parse_errors
+            .iter()
+            .any(|error| matches!(error, ParseError::Expected("a type after ':'", _))),
+        "must not treat the nested list closer as the signature closer for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
 #[case::parameter(
     b"def foo [bar-bar: string] { }",
     "`-` is not allowed in a variable name",
