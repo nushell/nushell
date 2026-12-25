@@ -1519,12 +1519,14 @@ pub fn parse_internal_call(
     let allow_null_flag_value = !is_known_external;
     let mut end_of_options = false;
 
-    let split_spans_storage =
-        if !is_known_external && matches!(arg_parsing_level, ArgumentParsingLevel::Full) {
-            split_missing_space_spans(working_set, &signature, spans)
-        } else {
-            None
-        };
+    let split_spans_storage = if !is_known_external
+        && !is_alias
+        && matches!(arg_parsing_level, ArgumentParsingLevel::Full)
+    {
+        split_missing_space_spans(working_set, &signature, spans)
+    } else {
+        None
+    };
     let spans: &[Span] = split_spans_storage.as_deref().unwrap_or(spans);
 
     if is_alias {
@@ -2774,16 +2776,6 @@ fn shape_is_block_literal(shape: &SyntaxShape) -> bool {
     )
 }
 
-fn shape_is_block_command_first_arg(shape: &SyntaxShape) -> bool {
-    matches!(
-        shape,
-        SyntaxShape::Block
-            | SyntaxShape::Closure(_)
-            | SyntaxShape::MatchBlock
-            | SyntaxShape::RowCondition
-    )
-}
-
 fn shape_takes_block_or_closure(shape: &SyntaxShape) -> bool {
     match shape {
         SyntaxShape::Block | SyntaxShape::Closure(_) | SyntaxShape::MatchBlock => true,
@@ -2844,11 +2836,9 @@ fn detect_missing_space_after_command(working_set: &mut StateWorkingSet, head_sp
         return false;
     };
     let signature = working_set.get_signature_shared(decl_id);
-    if !signature
-        .required_positional
-        .first()
-        .is_some_and(|arg| shape_is_block_command_first_arg(&arg.shape))
-    {
+    if !signature.required_positional.first().is_some_and(|arg| {
+        shape_is_block_literal(&arg.shape) || arg.shape == SyntaxShape::RowCondition
+    }) {
         return false;
     }
     let cmd_name = String::from_utf8_lossy(prefix);
@@ -3076,60 +3066,49 @@ fn split_missing_space_spans(
 
         let mut stop_after_token = false;
         if check_keywords {
+            // The clause keyword that `bytes` spells, if any.
+            let block_keyword = |bytes: &[u8]| {
+                block_keywords
+                    .iter()
+                    .map(|&(_, kw)| kw)
+                    .find(|&kw| kw == bytes)
+            };
             for j in start_j..braces.len() {
                 let brace = braces[j];
                 let gap_before = Span::new(cursor, brace.start);
-                if gap_before.start < gap_before.end {
-                    let kw_match = {
-                        let gap_bytes = working_set.get_span_contents(gap_before);
-                        block_keywords
-                            .iter()
-                            .find(|&&(_, kw)| kw == gap_bytes)
-                            .map(|&(_, kw)| kw)
-                    };
-                    if let Some(kw) = kw_match {
-                        let kw_name = String::from_utf8_lossy(kw);
-                        working_set.error(missing_space_error(
-                            format!("no space between `{kw_name}` and block"),
-                            format!("consider adding a space between `{kw_name}` and `{{ ... }}`"),
-                            Span::new(brace.start, brace.start + 1),
-                        ));
-                        token_pieces.push(gap_before);
-                        cursor = brace.start;
-                    }
+                if let Some(kw) = block_keyword(working_set.get_span_contents(gap_before)) {
+                    let kw_name = String::from_utf8_lossy(kw);
+                    working_set.error(missing_space_error(
+                        format!("no space between `{kw_name}` and block"),
+                        format!("consider adding a space between `{kw_name}` and `{{ ... }}`"),
+                        Span::new(brace.start, brace.start + 1),
+                    ));
+                    token_pieces.push(gap_before);
+                    cursor = brace.start;
                 }
 
                 let next_end = braces.get(j + 1).map_or(span.end, |next| next.start);
                 let gap_after = Span::new(brace.end, next_end);
-                if gap_after.start < gap_after.end {
-                    let kw_match = {
-                        let gap_bytes = working_set.get_span_contents(gap_after);
-                        block_keywords
-                            .iter()
-                            .find(|&&(_, kw)| kw == gap_bytes)
-                            .map(|&(_, kw)| kw)
-                    };
-                    if let Some(kw) = kw_match {
-                        let kw_name = String::from_utf8_lossy(kw);
-                        token_pieces.push(Span::new(cursor, brace.end));
-                        working_set.error(missing_space_error(
-                            format!("no space between block and `{kw_name}`"),
-                            format!("consider adding a space between `}}` and `{kw_name}`"),
-                            Span::new(gap_after.start, gap_after.start + 1),
-                        ));
-                        if j + 1 < braces.len() {
-                            cursor = gap_after.start;
-                        } else {
-                            token_pieces.push(gap_after);
-                            cursor = gap_after.end;
-                            if signature.name == "if"
-                                && kw == b"else"
-                                && spans.get(idx + 1).is_some_and(|&next| {
-                                    !working_set.get_span_contents(next).starts_with(b"{")
-                                })
-                            {
-                                stop_after_token = true;
-                            }
+                if let Some(kw) = block_keyword(working_set.get_span_contents(gap_after)) {
+                    let kw_name = String::from_utf8_lossy(kw);
+                    token_pieces.push(Span::new(cursor, brace.end));
+                    working_set.error(missing_space_error(
+                        format!("no space between block and `{kw_name}`"),
+                        format!("consider adding a space between `}}` and `{kw_name}`"),
+                        Span::new(gap_after.start, gap_after.start + 1),
+                    ));
+                    if j + 1 < braces.len() {
+                        cursor = gap_after.start;
+                    } else {
+                        token_pieces.push(gap_after);
+                        cursor = gap_after.end;
+                        if signature.name == "if"
+                            && kw == b"else"
+                            && spans.get(idx + 1).is_some_and(|&next| {
+                                !working_set.get_span_contents(next).starts_with(b"{")
+                            })
+                        {
+                            stop_after_token = true;
                         }
                     }
                 }

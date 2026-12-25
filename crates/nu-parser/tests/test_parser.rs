@@ -7182,6 +7182,7 @@ fn engine_for_missing_space_tests() -> EngineState {
 
     let mut engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Alias));
     working_set.add_decl(Box::new(Let));
     working_set.add_decl(Box::new(IfMocked));
     working_set.add_decl(Box::new(TryMocked));
@@ -7326,6 +7327,7 @@ fn missing_space_before_or_after_block_reports_helpful_error(
 #[case::normal_try_catch_finally(r#"try { 1 } catch { "e" } finally { "f" }"#)]
 #[case::closure_var_with_glob_flag("let cb = {|| 1 }; with-closure foo $cb --glob *.{rs,toml}")]
 #[case::closure_var_with_optional_brace_arg("let cb = {|| 1 }; with-closure foo $cb a{b}")]
+#[case::alias_with_closure_brace_arg("alias wc = with-closure foo {|| 1 }; wc a{b}")]
 #[case::non_block_keyword_not_split("use-as foo{1}as")]
 fn missing_space_detection_preserves_valid_code(#[case] source: &str) {
     let engine_state = engine_for_missing_space_tests();
