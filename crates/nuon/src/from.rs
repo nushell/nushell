@@ -218,6 +218,18 @@ fn convert_to_value(
     span: Span,
     original_text: &str,
 ) -> Result<Value, ShellError> {
+    // Deeply nested nuon data that parses within the stack guard can still
+    // overflow recursive conversion on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        convert_to_value_inner(expr, span, original_text)
+    })
+}
+
+fn convert_to_value_inner(
+    expr: Expression,
+    span: Span,
+    original_text: &str,
+) -> Result<Value, ShellError> {
     match expr.expr {
         Expr::AttributeBlock(..) => Err(truncated_nuon_error(
             original_text,
