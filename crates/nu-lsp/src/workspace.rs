@@ -486,7 +486,7 @@ impl LanguageServer {
         let text_documents = self.docs.clone();
         self.send_progress_begin(token.clone(), message)?;
 
-        std::thread::spawn(move || -> Result<()> {
+        let worker = move || -> Result<()> {
             let mut working_set = StateWorkingSet::for_editing(&engine_state);
             let mut scripts: HashSet<_> = match find_nu_scripts_in_folder(&workspace_uri) {
                 Ok(it) => it,
@@ -585,7 +585,12 @@ impl LanguageServer {
             data_sender
                 .send(InternalMessage::Finished(token))
                 .into_diagnostic()
-        });
+        };
+        std::thread::Builder::new()
+            .name("lsp workspace scanner".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(worker)
+            .into_diagnostic()?;
         Ok((cancel_sender, Arc::new(data_receiver)))
     }
 

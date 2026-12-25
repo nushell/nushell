@@ -7,6 +7,7 @@ use std::{borrow::Cow, collections::HashSet};
 
 use crate::{
     literal::{Quoted, bracket_end, closer, code},
+    parse_helpers::enter_parse_depth,
     parse_sequence::{Level, ends_word, is_name_byte, is_separator},
     parser::parse_value,
 };
@@ -382,28 +383,25 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
     }
 
     /// The most brackets (`( … )`, `[ … ]`, `< … >`) a declaration nests. No grammar is written
-    /// deeper, and reading one deeper would take as much stack as it nests.
+    /// deeper, and whatever reads what was declared takes as much stack as it nests.
     pub(crate) const MAX_NESTING: usize = 32;
 
     /// Read the brackets opened here with `read`, one level deeper. Brackets past
-    /// [`Self::MAX_NESTING`] are reported and skipped, whatever is inside them, and give the
-    /// span skipped.
+    /// [`Self::MAX_NESTING`], or past what the stack has room for, are reported and skipped,
+    /// whatever is inside them, and give the span skipped.
     pub(crate) fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> Result<T, Span> {
         let open = self.pos;
-        if self.depth == Self::MAX_NESTING {
+        let bracket = self.span(open, open + 1);
+        let room = if self.depth < Self::MAX_NESTING {
+            enter_parse_depth(self.working_set, bracket)
+        } else {
+            self.working_set.error(ParseError::NestingTooDeep(bracket));
+            None
+        };
+        let Some(_room) = room else {
             self.pos = self.closing(open).unwrap_or(self.src.len());
-            self.invalid(
-                "Nested too deep",
-                &format!(
-                    "more than {} brackets inside one another",
-                    Self::MAX_NESTING
-                ),
-                open,
-                self.pos,
-                "name an inner part with a `type` of its own",
-            );
             return Err(self.span(open, self.pos));
-        }
+        };
         self.depth += 1;
         let read = read(self);
         self.depth -= 1;

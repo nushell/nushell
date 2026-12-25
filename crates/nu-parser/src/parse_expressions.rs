@@ -136,6 +136,9 @@ pub fn parse_list_expression(
     span: Span,
     element_shape: &SyntaxShape,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     parse_list_expression_lexed(working_set, span, ListItems::Values(element_shape), None)
 }
 
@@ -318,6 +321,9 @@ pub(crate) fn parse_table_expression(
     span: Span,
     list_element_shape: &SyntaxShape,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
     let inner_span = {
         let start = if bytes.starts_with(b"[") {
@@ -591,6 +597,9 @@ pub fn parse_match_block_expression(
     span: Span,
     input_type: Option<&Type>,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     let mut start = span.start;
@@ -2213,6 +2222,9 @@ fn record_key_position_help(found: &[u8]) -> String {
 }
 
 pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     let mut start = span.start;

@@ -489,6 +489,14 @@ pub enum ParseError {
     #[diagnostic(code(nu::parser::non_utf8))]
     NonUtf8(#[label = "non-UTF8 string"] Span),
 
+    /// Input is nested deeper than the parser's recursion limit.
+    #[error("Nesting level too deep.")]
+    #[diagnostic(
+        code(nu::parser::nesting_too_deep),
+        help("Reduce the nesting depth of blocks, lists, records, types, patterns, or bindings.")
+    )]
+    NestingTooDeep(#[label("nested too deeply")] Span),
+
     #[error("The `{0}` command doesn't have flag `{1}`.")]
     #[diagnostic(code(nu::parser::unknown_flag), help("{3}"))]
     UnknownFlag(String, String, #[label = "unknown flag"] Span, String),
@@ -1142,6 +1150,7 @@ impl ParseError {
             ParseError::AttributeRequiresDefinition(s) => *s,
             ParseError::MissingSpaceBeforeBlock(s) => *s,
             ParseError::KeywordShadowModuleMain(_, s) => *s,
+            ParseError::NestingTooDeep(s) => *s,
         }
     }
 }
