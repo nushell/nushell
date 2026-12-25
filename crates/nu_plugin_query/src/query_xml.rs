@@ -4,8 +4,31 @@ use nu_protocol::{
     Category, Example, LabeledError, Record, Signature, Span, Spanned, SyntaxShape, Type, Value,
     record,
 };
+use std::collections::HashMap;
 use sxd_document::parser;
-use sxd_xpath::{Context, Factory};
+use sxd_xpath::{Context, Factory, nodeset::Node};
+
+/// Paths computed for the nodes of one query. sxd nodes hash and compare by document identity,
+/// which is stable while the document is alive.
+#[derive(Default)]
+struct NodePathCache<'a> {
+    #[allow(clippy::mutable_key_type)]
+    paths: HashMap<Node<'a>, String>,
+}
+
+impl<'a> NodePathCache<'a> {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&self, node: &Node<'a>) -> Option<&String> {
+        self.paths.get(node)
+    }
+
+    fn insert(&mut self, node: Node<'a>, path: String) {
+        self.paths.insert(node, path);
+    }
+}
 
 pub struct QueryXml;
 
@@ -184,8 +207,14 @@ pub fn execute_xpath_query(
         Ok(sxd_xpath::Value::String(s)) => Ok(Value::string(s, call.head)),
         Ok(sxd_xpath::Value::Nodeset(ns)) => {
             let mut records: Vec<Value> = vec![];
+            let mut path_cache = NodePathCache::new();
             for n in ns.document_order() {
-                records.push(node_to_record(n, &node_output_options, call.head));
+                records.push(node_to_record(
+                    n,
+                    &node_output_options,
+                    call.head,
+                    &mut path_cache,
+                ));
             }
             Ok(Value::list(records, call.head))
         }
@@ -195,13 +224,12 @@ pub fn execute_xpath_query(
     }
 }
 
-fn node_to_record(
-    n: sxd_xpath::nodeset::Node<'_>,
+fn node_to_record<'a>(
+    n: Node<'a>,
     options: &NodeOutputOptions,
     span: Span,
+    path_cache: &mut NodePathCache<'a>,
 ) -> Value {
-    use sxd_xpath::nodeset::Node;
-
     let mut record = record! {};
 
     if options.string_value {
@@ -251,78 +279,112 @@ fn node_to_record(
     }
 
     if options.path {
-        record.push("path", Value::string(node_path(n), span));
+        record.push("path", Value::string(node_path(n, path_cache), span));
     }
 
     Value::record(record, span)
 }
 
 /// Build a readable XPath-like path to a node, such as `/root/item[2]/@id` or
-/// `/root/item/text()`.
+/// `/root/p/text()[2]`.
 ///
-/// Element siblings with the same name get a positional predicate only when the name is not
-/// unique among them, so common paths stay short while repeated elements remain distinguishable.
-fn node_path(node: sxd_xpath::nodeset::Node<'_>) -> String {
-    use sxd_xpath::nodeset::Node;
+/// Siblings selected by the same node test get a positional predicate only when there is more
+/// than one of them, so common paths stay short while repeated nodes remain distinguishable.
+/// Computed paths are cached for the duration of one query so each parent's children are only
+/// scanned once.
+fn node_path<'a>(node: Node<'a>, cache: &mut NodePathCache<'a>) -> String {
+    if let Some(path) = cache.get(&node) {
+        return path.clone();
+    }
 
     let Some(parent) = node.parent() else {
+        cache.insert(node, "/".to_string());
         return "/".to_string();
     };
-    let parent_path = node_path(parent);
-    let segment = match node {
-        Node::Root(_) => return "/".to_string(),
-        Node::Element(_) => {
-            let name = node.prefixed_name().unwrap_or_default();
-            let same_name = node
-                .parent()
-                .map(|parent| {
-                    parent
-                        .children()
-                        .into_iter()
-                        .filter(|sibling| {
-                            matches!(sibling, Node::Element(_))
-                                && sibling.prefixed_name().is_some_and(|other| other == name)
-                        })
-                        .count()
-                })
-                .unwrap_or(1);
-            if same_name > 1 {
-                let index = node
-                    .preceding_siblings()
-                    .into_iter()
-                    .filter(|sibling| {
-                        matches!(sibling, Node::Element(_))
-                            && sibling.prefixed_name().is_some_and(|other| other == name)
-                    })
-                    .count()
-                    + 1;
-                format!("{name}[{index}]")
-            } else {
-                name
+
+    let parent_path = node_path(parent, cache);
+
+    match node {
+        Node::Root(_) => "/".to_string(),
+        Node::Element(_) | Node::Text(_) | Node::Comment(_) | Node::ProcessingInstruction(_) => {
+            cache_child_paths(parent, &parent_path, cache);
+            match cache.get(&node) {
+                Some(path) => path.clone(),
+                None => {
+                    let (_, segment) = node_test(node).expect("node kind was matched above");
+                    let path = join_path(&parent_path, &segment);
+                    cache.insert(node, path.clone());
+                    path
+                }
             }
         }
-        Node::Attribute(_) => format!("@{}", node.prefixed_name().unwrap_or_default()),
-        Node::Text(_) => "text()".to_string(),
-        Node::Comment(_) => "comment()".to_string(),
-        Node::ProcessingInstruction(_) => {
+        Node::Attribute(_) => {
+            let path = join_path(
+                &parent_path,
+                &format!("@{}", node.prefixed_name().unwrap_or_default()),
+            );
+            cache.insert(node, path.clone());
+            path
+        }
+        Node::Namespace(_) => {
+            let path = join_path(
+                &parent_path,
+                &format!("namespace::{}", node.prefixed_name().unwrap_or_default()),
+            );
+            cache.insert(node, path.clone());
+            path
+        }
+    }
+}
+
+fn join_path(parent: &str, segment: &str) -> String {
+    if parent == "/" {
+        format!("/{segment}")
+    } else {
+        format!("{parent}/{segment}")
+    }
+}
+
+fn cache_child_paths<'a>(parent: Node<'a>, parent_path: &str, cache: &mut NodePathCache<'a>) {
+    let mut counts: HashMap<(u8, String), usize> = HashMap::new();
+    let mut children = Vec::new();
+
+    for child in parent.children() {
+        let Some(test) = node_test(child) else {
+            continue;
+        };
+        *counts.entry(test.clone()).or_insert(0) += 1;
+        children.push((child, test));
+    }
+
+    let mut seen: HashMap<(u8, String), usize> = HashMap::new();
+    for (child, test) in children {
+        let index = seen.entry(test.clone()).or_insert(0);
+        *index += 1;
+        let segment = if counts[&test] > 1 {
+            format!("{}[{index}]", test.1)
+        } else {
+            test.1
+        };
+        cache.insert(child, join_path(parent_path, &segment));
+    }
+}
+
+/// Return a key identifying the node test used in a path, together with the segment base text.
+/// Elements are identified by their prefixed name; other node kinds use their XPath function form.
+fn node_test(node: Node<'_>) -> Option<(u8, String)> {
+    match node {
+        Node::Element(_) => Some((0, node.prefixed_name().unwrap_or_default())),
+        Node::Text(_) => Some((1, "text()".to_string())),
+        Node::Comment(_) => Some((2, "comment()".to_string())),
+        Node::ProcessingInstruction(_) => Some((
+            3,
             format!(
                 "processing-instruction('{}')",
                 node.prefixed_name().unwrap_or_default()
-            )
-        }
-        Node::Namespace(_) => {
-            let prefix = node.prefixed_name().unwrap_or_default();
-            if prefix.is_empty() {
-                "namespace::*".to_string()
-            } else {
-                format!("namespace::{prefix}")
-            }
-        }
-    };
-    if parent_path == "/" {
-        format!("/{segment}")
-    } else {
-        format!("{parent_path}/{segment}")
+            ),
+        )),
+        Node::Root(_) | Node::Attribute(_) | Node::Namespace(_) => None,
     }
 }
 
@@ -665,10 +727,10 @@ mod tests {
         };
 
         let text = Value::test_string(
-            r#"<?xml version="1.0" encoding="UTF-8"?><root><item id="a">one</item><item id="b">two</item><!--note--><?pi data?></root>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?><root><item id="a">one</item><item id="b">two</item><p>Hello <b>x</b> world</p><!--note--><!--note2--><?pi one?><?pi two?></root>"#,
         );
         let spanned_str: Spanned<String> = Spanned {
-            item: "//item | //@id | //text() | //comment() | //processing-instruction()"
+            item: "/ | //item | //p | //b | //@id | //text() | //comment() | //processing-instruction()"
                 .to_string(),
             span: Span::test_data(),
         };
@@ -676,69 +738,29 @@ mod tests {
         let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
 
         let expected = Value::test_list(vec![
+            Value::test_record(record! { "path" => Value::test_string("/") }),
             Value::test_record(record! { "path" => Value::test_string("/root/item[1]") }),
             Value::test_record(record! { "path" => Value::test_string("/root/item[1]/@id") }),
             Value::test_record(record! { "path" => Value::test_string("/root/item[1]/text()") }),
             Value::test_record(record! { "path" => Value::test_string("/root/item[2]") }),
             Value::test_record(record! { "path" => Value::test_string("/root/item[2]/@id") }),
             Value::test_record(record! { "path" => Value::test_string("/root/item[2]/text()") }),
-            Value::test_record(record! { "path" => Value::test_string("/root/comment()") }),
+            Value::test_record(record! { "path" => Value::test_string("/root/p") }),
+            Value::test_record(record! { "path" => Value::test_string("/root/p/text()[1]") }),
+            Value::test_record(record! { "path" => Value::test_string("/root/p/b") }),
+            Value::test_record(record! { "path" => Value::test_string("/root/p/b/text()") }),
+            Value::test_record(record! { "path" => Value::test_string("/root/p/text()[2]") }),
+            Value::test_record(record! { "path" => Value::test_string("/root/comment()[1]") }),
+            Value::test_record(record! { "path" => Value::test_string("/root/comment()[2]") }),
             Value::test_record(record! {
-                "path" => Value::test_string("/root/processing-instruction('pi')")
+                "path" => Value::test_string("/root/processing-instruction('pi')[1]")
+            }),
+            Value::test_record(record! {
+                "path" => Value::test_string("/root/processing-instruction('pi')[2]")
             }),
         ]);
 
         assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn output_path_has_root_and_unique_element_paths() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![(
-                "output-path".to_string().into_spanned(Span::test_data()),
-                Some(Value::test_bool(true)),
-            )],
-        };
-
-        let text = Value::test_string(
-            r#"<?xml version="1.0" encoding="UTF-8"?><root><unique>value</unique></root>"#,
-        );
-
-        let root = query(
-            &call,
-            &text,
-            Some(Spanned {
-                item: "/".to_string(),
-                span: Span::test_data(),
-            }),
-            None,
-        )
-        .expect("test should not fail");
-        assert_eq!(
-            root,
-            Value::test_list(vec![Value::test_record(record! {
-                "path" => Value::test_string("/"),
-            })])
-        );
-
-        let unique = query(
-            &call,
-            &text,
-            Some(Spanned {
-                item: "/root/unique".to_string(),
-                span: Span::test_data(),
-            }),
-            None,
-        )
-        .expect("test should not fail");
-        assert_eq!(
-            unique,
-            Value::test_list(vec![Value::test_record(record! {
-                "path" => Value::test_string("/root/unique"),
-            })])
-        );
     }
 
     #[test]
