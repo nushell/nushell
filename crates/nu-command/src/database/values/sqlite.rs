@@ -2,6 +2,7 @@ use super::definitions::{
     db_column::DbColumn, db_constraint::DbConstraint, db_foreignkey::DbForeignKey,
     db_index::DbIndex, db_table::DbTable,
 };
+use crate::formats::dedupe_headers;
 use nu_protocol::{
     CustomValue, IntoPipelineData, PipelineData, Record, ShellError, Signals, Span, Spanned, Value,
     ast, casing::Casing, engine::EngineState, shell_error::generic::GenericError,
@@ -776,9 +777,16 @@ fn prepared_statement_to_nu_list(
     signals: &Signals,
     column_adapters: Option<&BTreeMap<String, SQLiteColumnAdapter>>,
 ) -> Result<Value, SqliteOrShellError> {
+    // A query can return several columns under one name, for example `SELECT *` over a join.
+    // Rename the repeats, or the record would only give access to the last one.
+    let names = dedupe_headers(stmt.column_names().map(String::from).collect());
     let columns: Vec<TypedColumn> = stmt
         .columns()
-        .map(TypedColumn::from_rusqlite_column)
+        .zip(names)
+        .map(|(column, name)| TypedColumn {
+            name,
+            ..TypedColumn::from_rusqlite_column(column)
+        })
         .collect();
 
     fn collect_row_values(
