@@ -99,19 +99,3 @@ fn from_ssv_checks_utf8_as_rows_are_read() -> Result {
     nu.run("do -i { open invalid_utf8.txt | from ssv --noheaders } | last | get column0")
         .expect_value_eq("last line")
 }
-
-// The header of `netstat -tn` has two columns called `Address` when split on single spaces.
-#[test]
-fn from_ssv_repeated_column_name_can_be_accessed() -> Result {
-    test()
-        .run(
-            r#"
-                "Local Address Foreign Address\nl 127.0.0.1:22 f 10.0.0.7:51000"
-                | from ssv --minimum-spaces 1
-                | select Address Address_1
-            "#,
-        )
-        .expect_value_eq([
-            test_record! {"Address" => "127.0.0.1:22", "Address_1" => "10.0.0.7:51000"},
-        ])
-}

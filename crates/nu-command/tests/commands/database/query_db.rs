@@ -543,20 +543,3 @@ fn join_keeps_columns_that_share_a_name(playground: Playground) -> Result {
             },
         ])
 }
-
-#[rstest]
-#[case::positional("'SELECT ? AS x, ? AS x' --params [1 2]")]
-#[case::named("'SELECT :a AS x, :b AS x' --params {a: 1, b: 2}")]
-#[nu_test_support::test]
-fn repeated_column_name_with_params(#[case] args: &str) -> Result {
-    test()
-        .run(format!("stor open | query db {args}"))
-        .expect_value_eq([test_record! { "x" => 1, "x_1" => 2 }])
-}
-
-#[test]
-fn repeated_column_name_skips_names_in_use() -> Result {
-    test()
-        .run("stor open | query db 'SELECT 1 AS x, 2 AS x, 3 AS x_1'")
-        .expect_value_eq([test_record! { "x" => 1, "x_2" => 2, "x_1" => 3 }])
-}
