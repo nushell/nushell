@@ -1623,19 +1623,22 @@ impl<'a> Analyzer<'a> {
             b"let" | b"mut" | b"const" if !declared.contains(&b'=') => declared,
             b"def" => {
                 let parameters = &declared[declared.iter().position(|b| *b == b'[')?..];
-                let mut depth = 0usize;
+                // A colon in braces is that of a key in a record, the default of a parameter.
+                let (mut brackets, mut braces) = (0usize, 0usize);
                 walk_unquoted(parameters, |_, b| {
                     match b {
-                        b'[' => depth += 1,
-                        b']' => depth -= 1,
+                        b'[' => brackets += 1,
+                        b']' => brackets -= 1,
+                        b'{' => braces += 1,
+                        b'}' => braces = braces.saturating_sub(1),
                         _ => {}
                     }
-                    match depth {
+                    match brackets {
                         0 => ControlFlow::Break(()),
                         _ => ControlFlow::Continue(()),
                     }
                 });
-                (depth > 0).then_some(parameters)?
+                (brackets > 0 && braces == 0).then_some(parameters)?
             }
             _ => return None,
         };

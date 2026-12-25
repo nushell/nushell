@@ -56,9 +56,18 @@ fn a_new_line_in_parentheses_goes_on_with_the_command() {
 #[rstest]
 #[case::a_variable("let x: du⌶")]
 #[case::a_parameter("def f [x: du⌶")]
+#[case::a_parameter_after_a_record("def f [x = {a: 1}, y: du⌶")]
+#[case::a_field_of_a_record("def f [x: record<a: du⌶")]
 #[case::a_parameter_of_a_closure("do {|x: du⌶")]
 fn a_declaration_takes_a_type(#[case] line: &str) {
     Shell::new().at(line).ranks(&["duration"]);
+}
+
+/// After the colon in a record comes a value.
+#[test]
+fn a_key_of_a_default_takes_no_type() {
+    let line = "def f [--opts = {verbose: du⌶";
+    Shell::new().at(line).excludes(&["duration"]);
 }
 
 /// A comment is not code, and a `#` is not always a comment.
