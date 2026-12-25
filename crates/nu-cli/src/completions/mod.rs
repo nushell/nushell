@@ -52,7 +52,7 @@ pub use command_completions::CommandScope;
 pub(crate) use completer::Context;
 pub use completer::{CompletionEngine, NuCompleter};
 pub(crate) use completer::{TerminalTaken, block_is_interactive};
-pub(crate) use completion_options::{Candidates, Order};
+pub(crate) use completion_options::Candidates;
 pub use completion_options::{CompletionOptions, MatchAlgorithm};
 pub use custom_completions::DeclaredInputs;
 pub(crate) use custom_completions::{
@@ -62,6 +62,7 @@ pub(crate) use custom_completions::{
 pub use custom_completions::{completion_source_is_active, flush_completion_warnings};
 pub(crate) use data::evaluate_text;
 pub(crate) use examples::ExamplesCompleter;
+pub(crate) use nu_completion::Order;
 pub use nu_protocol::SuggestionKind;
 pub use on_demand::Loaded;
 pub use preview::preview_path;

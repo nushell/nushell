@@ -68,34 +68,6 @@ pub(crate) fn run_name(file: &str) -> &str {
     }
 }
 
-/// What of the declared externals can be run: a declaration says how a program is called, and not
-/// that it is there.
-pub(crate) struct Installed<'a> {
-    names: HashSet<&'a str>,
-    cwd: Option<PathBuf>,
-}
-
-impl<'a> Installed<'a> {
-    pub(crate) fn of(files: &'a PathEntries, context: &Context) -> Self {
-        let state = context.working_set.permanent_state;
-        Self {
-            names: files.iter().map(|(file, _)| run_name(file)).collect(),
-            cwd: state.cwd(Some(&context.stack)).ok().map(Into::into),
-        }
-    }
-
-    /// Whether the program that `command` is of, itself or as a subcommand, is there: on the
-    /// `PATH`, or where the path that names it says.
-    pub(crate) fn has(&self, command: &str) -> bool {
-        let program = command.split(' ').next().unwrap_or(command);
-        if program.contains(std::path::is_separator) {
-            let in_cwd = |cwd: &PathBuf| cwd.join(program).exists();
-            return self.cwd.as_ref().is_some_and(in_cwd);
-        }
-        self.names.contains(program)
-    }
-}
-
 pub(crate) fn is_executable_command(path: impl AsRef<std::path::Path>) -> bool {
     let path = path.as_ref();
 
@@ -169,7 +141,18 @@ fn visible_internals(
     // one the name calls: a later one of the same name is shadowed, and is not offered beside it.
     let mut named = HashSet::new();
     let files = executable_files(context);
-    let installed = LazyCell::new(|| Installed::of(&files, context));
+    let programs =
+        LazyCell::new(|| HashSet::<_>::from_iter(files.iter().map(|(file, _)| run_name(file))));
+    let cwd = LazyCell::new(|| working_set.permanent_state.cwd(Some(&context.stack)).ok());
+    // A declaration says how a program is called, and not that it is there: on the `PATH`, or
+    // where the path that names it says.
+    let installed = |command: &str| {
+        let program = command.split(' ').next().unwrap_or(command);
+        match program.contains(std::path::is_separator) {
+            true => (cwd.as_ref()).is_some_and(|cwd| cwd.join(program).exists()),
+            false => programs.contains(program),
+        }
+    };
     working_set.traverse_commands(|name_bytes, declaration_id| {
         let is_of = |command: &str| {
             (name_bytes.strip_prefix(command.as_bytes())).is_some_and(|rest| rest.starts_with(b" "))
@@ -198,7 +181,7 @@ fn visible_internals(
         };
         if let Some(target) = renamed(command).filter(called) {
             renames.push((name, target, matched));
-        } else if matched && (!command.is_known_external() || installed.has(&raw_name)) {
+        } else if matched && (!command.is_known_external() || installed(&raw_name)) {
             found.push((
                 name.clone(),
                 declared(name, working_set, declaration_id, span),
@@ -445,7 +428,7 @@ pub(crate) fn commands(
     }
     if candidates.items.is_empty()
         && !quoted
-        && let Some(split) = run_on(context)
+        && let Some(split) = run_on(context, scope)
     {
         candidates.push_as(context.prefix_str().into_owned(), split);
     }
@@ -454,8 +437,8 @@ pub(crate) fn commands(
 
 /// The command that the word typed begins with, and then its first argument, where the space
 /// between them was forgotten. A word that names something itself lacks no space, whether or not
-/// it can be run where it is.
-fn run_on(context: &Context) -> Option<SemanticSuggestion> {
+/// it can be run where it is or is of the `scope` asked for, as what is offered is.
+fn run_on(context: &Context, scope: CommandScope) -> Option<SemanticSuggestion> {
     let typed = context.prefix_str();
     // The words before the last are written as they are meant.
     let last = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
@@ -474,7 +457,10 @@ fn run_on(context: &Context) -> Option<SemanticSuggestion> {
     }
     let from = last + typed.get(last..)?.char_indices().nth(2)?.0;
     let mut ends = typed[from..].char_indices().rev().map(|(at, _)| from + at);
-    let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at])?)))?;
+    let of_scope = |kind: &SuggestionKind| {
+        scope.externals() || *kind != SuggestionKind::Command(CommandType::External, None)
+    };
+    let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at]).filter(of_scope)?)))?;
     let (name, rest) = typed.split_at(at);
     super::taking::space_between(&context.offer("", kind), name, rest, &typed)
 }

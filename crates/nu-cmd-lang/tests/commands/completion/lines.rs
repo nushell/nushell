@@ -1384,6 +1384,13 @@ fn a_strict_call_is_checked_against_the_externs_in_sight() {
              extern --strict late [--y]"
         )
     };
+    let wrapped = |call: &str| {
+        format!(
+            r#"extern --strict t [--b]; extern --strict "t sub" [--b]
+               def f [] {{ extern --strict t [--x]; alias "t s" = t sub; {call} }}
+               extern --strict wrap [...args: string@(argv-of t)]"#
+        )
+    };
     for (source, expected) in [
         (
             "def f [] { extern --strict t [--x]; t --x }; extern --strict t [--b]",
@@ -1427,6 +1434,10 @@ fn a_strict_call_is_checked_against_the_externs_in_sight() {
         (&handed("sudo t --b"), unknown),
         (&handed("sudo late --y"), &[]),
         (&handed("sudo late --b"), unknown),
+        (&wrapped("wrap --x"), &[]),
+        (&wrapped("wrap --b"), unknown),
+        (&wrapped("wrap s --b"), &[]),
+        (&wrapped("wrap s --x"), unknown),
     ] {
         let errors = parse_source(source).1;
         let codes = Vec::from_iter(errors.iter().map(|error| {

@@ -40,6 +40,18 @@ fn a_program_is_not_read_as_a_command_and_its_argument(#[case] line: &str) {
     }
 }
 
+/// A word is split at a program only where a program is offered: not in a value, and not once the
+/// shell is told not to look for any.
+#[test]
+fn a_word_is_split_at_a_program_where_one_is_offered() {
+    let shell = shell();
+    let (command, value) = ("cargobuild⌶", "$env.FOO = cargobuild⌶");
+    assert_eq!(repaired(command), "cargo build ⌶");
+    shell.at(value).offers(&[]);
+    let shell = shell.with_source("$env.config.completions.external.enable = false");
+    shell.at(command).offers(&[]);
+}
+
 /// A program whose name was mistyped is the one offer for the name, once its arguments are
 /// being typed.
 #[test]

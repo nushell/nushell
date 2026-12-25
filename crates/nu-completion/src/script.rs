@@ -204,6 +204,7 @@ pub fn tokens(script: &str) -> Vec<Token> {
         at: 0,
         depth: 0,
         heredoc: false,
+        ends: None,
     };
     lexer.collect()
 }
@@ -211,12 +212,21 @@ pub fn tokens(script: &str) -> Vec<Token> {
 /// How deep substitutions nest before the outer ones are taken for left open.
 const NESTED: usize = 16;
 
+/// What stands between two words and is nothing itself. A shell takes any other space, as one that
+/// does not break, for a letter.
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r')
+}
+
 struct Lexer<'s> {
     script: &'s str,
     at: usize,
     depth: usize,
     /// Whether a `<<` was read, so that what follows the line is text.
     heredoc: bool,
+    /// Where a substitution was last looked for, and where it ends. What ends a word there and what
+    /// begins the next token both ask, and to look reads all that is in it.
+    ends: Option<(usize, Option<usize>)>,
 }
 
 impl Iterator for Lexer<'_> {
@@ -233,7 +243,7 @@ impl Iterator for Lexer<'_> {
         let from = loop {
             let rest = self.script.get(self.at..)?;
             self.at += match rest.chars().next()? {
-                ' ' | '\t' | '\r' => 1,
+                blank if is_blank(blank) => 1,
                 '\\' if rest.starts_with("\\\n") => 2,
                 '#' => rest.find('\n').unwrap_or(rest.len()),
                 _ => break self.at,
@@ -265,7 +275,14 @@ impl Iterator for Lexer<'_> {
 
 impl Lexer<'_> {
     /// Where the `$(…)` or `` `…` `` that begins at `from` ends, if one does and is closed.
-    fn substitution_end(&self, from: usize) -> Option<usize> {
+    fn substitution_end(&mut self, from: usize) -> Option<usize> {
+        match self.ends {
+            Some((at, end)) if at == from => end,
+            _ => self.ends.insert((from, self.find_substitution_end(from))).1,
+        }
+    }
+
+    fn find_substitution_end(&self, from: usize) -> Option<usize> {
         let rest = &self.script[from..];
         if let Some(inner) = rest.strip_prefix('`') {
             return inner.find('`').map(|end| from + 1 + end + 1);
@@ -279,6 +296,7 @@ impl Lexer<'_> {
             at: inner,
             depth: self.depth + 1,
             heredoc: false,
+            ends: None,
             ..*self
         };
         for token in within {
@@ -338,7 +356,7 @@ impl Lexer<'_> {
                         false => mixed = true,
                     }
                 }
-                (Quoting::Bare, _) if c.is_whitespace() || "|&;<>()".contains(c) => break,
+                (Quoting::Bare, _) if is_blank(c) || "\n|&;<>()".contains(c) => break,
                 (Quoting::Bare, _) => {
                     mixed |= quoting != Quoting::Bare;
                     said.push(c);
@@ -742,6 +760,7 @@ mod tests {
             ("greet() { echo hi; }; greet you", "echo hi/greet you"),
             ("a 'left open", "a left open"),
             ("cost 5$ a#b", "cost 5$ a#b"),
+            ("ls\u{a0}a \u{3000}b\u{c}", "ls\u{a0}a \u{3000}b\u{c}"),
         ];
         for (script, expected) in cases {
             let tokens = tokens(script);
@@ -774,8 +793,9 @@ mod tests {
                 from = at.end;
             }
         }
-        let nested = "$(".repeat(5_000);
-        assert_eq!(tokens(&nested).len(), 5_000);
+        for (level, read) in [("$(", 1), ("a$(", 2), ("\"$(", 2)] {
+            assert_eq!(tokens(&level.repeat(5_000)).len(), read * 5_000, "{level}");
+        }
     }
 
     #[test]

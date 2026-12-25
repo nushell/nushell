@@ -806,7 +806,7 @@ pub(crate) fn suggestions_from_answer(
     let (mut deferred_cmds, mut deferred_paths, mut deferred_custom) =
         (Vec::new(), Vec::new(), Vec::new());
     let (mut pre_filtered, mut operators) = (Vec::new(), Vec::new());
-    type RankedGroup = (bool, Vec<(String, SemanticSuggestion)>);
+    type RankedGroup = (Order, Vec<(String, SemanticSuggestion)>);
     let mut grouped_ranked: BTreeMap<(usize, usize), RankedGroup> = BTreeMap::new();
     let mut seen_keys = HashSet::new();
 
@@ -852,7 +852,7 @@ pub(crate) fn suggestions_from_answer(
                             typed_range(sec, offer)
                         };
                         let group = grouped_ranked.entry((typed.start, typed.end)).or_default();
-                        group.0 |= sec.ordered;
+                        group.0 = group.0.max(sec.order);
                         group.1.push((match_text, item));
                     }
                 }
@@ -881,13 +881,9 @@ pub(crate) fn suggestions_from_answer(
     if !pre_filtered.is_empty() {
         out.extend(Candidates::kept(pre_filtered).suggestions(context));
     }
-    for ((start, end), (ordered, items)) in grouped_ranked {
+    for ((start, end), (order, items)) in grouped_ranked {
         let mut candidates = Candidates {
-            order: if ordered {
-                Order::RankedThenGiven
-            } else {
-                Order::Ranked
-            },
+            order,
             used: Some(Used::Argument),
             ..Candidates::default()
         };

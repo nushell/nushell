@@ -27,8 +27,8 @@ pub use refresh::{
 };
 pub use router::{
     ActiveSlot, Answer, Asked, At, Atom, Bound, CallHelp, Catalog, Declarations, Deferred, Files,
-    Freshness, Given, Note, Offer, Owner, Part, Provided, ReadingHelp, Router, Said, Section, Site,
-    SlotSummary, SyntaxOnlyCatalog, TypeDef, Verdict, World,
+    Freshness, Given, Note, Offer, Order, Owner, Part, Provided, ReadingHelp, Router, Said,
+    Section, Site, SlotSummary, SyntaxOnlyCatalog, TypeDef, Verdict, World,
 };
 pub use table::{Table, completions_of, offered};
 pub use values::{is_version_like, natural_version_cmp};
