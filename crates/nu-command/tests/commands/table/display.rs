@@ -1317,11 +1317,11 @@ fn table_scalar_applies_color_config() -> Result {
     assert_eq!(rendered, "\x1b[31mhello\x1b[0m");
 
     let rendered: String = test().run(
-        r#"
+        "
         $env.config.use_ansi_coloring = true
         $env.config.color_config.int = 'red'
         42 | table
-        "#,
+        ",
     )?;
     assert_eq!(rendered, "\x1b[31m42\x1b[0m");
 
