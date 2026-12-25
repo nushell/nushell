@@ -253,57 +253,35 @@ fn guess_width(
     if result.is_empty() {
         return Ok(Value::nothing(input_span).into_pipeline_data());
     }
-    if !args.noheader {
-        let columns = result[0].clone();
-        Ok(result
-            .into_iter()
-            .skip(1)
-            .map(move |s| {
-                let mut values: Vec<Value> = s
-                    .into_iter()
-                    .map(|v| Value::string(v, input_span))
-                    .collect();
-                // some rows may has less columns, fill it with ""
-                for _ in values.len()..columns.len() {
-                    values.push(Value::string("", input_span));
-                }
-                let record =
-                    Record::from_raw_cols_vals(columns.clone(), values, input_span, input_span);
-                match record {
-                    Ok(r) => match &args.range {
-                        Some(range) => merge_record(r, range, input_span),
-                        None => Value::record(r, input_span),
-                    },
-                    Err(e) => Value::error(e, input_span),
-                }
-            })
-            .into_pipeline_data(input_span, engine_state.signals().clone()))
+    let (columns, rows) = if !args.noheader {
+        let mut rows = result.into_iter();
+        let columns = rows.next().unwrap_or_default();
+        (columns, rows)
     } else {
         let length = result[0].len();
         let columns: Vec<String> = (0..length).map(|n| format!("column{n}")).collect();
-        Ok(result
-            .into_iter()
-            .map(move |s| {
-                let mut values: Vec<Value> = s
-                    .into_iter()
-                    .map(|v| Value::string(v, input_span))
-                    .collect();
-                // some rows may has less columns, fill it with ""
-                for _ in values.len()..columns.len() {
-                    values.push(Value::string("", input_span));
-                }
-                let record =
-                    Record::from_raw_cols_vals(columns.clone(), values, input_span, input_span);
-                match record {
-                    Ok(r) => match &args.range {
-                        Some(range) => merge_record(r, range, input_span),
-                        None => Value::record(r, input_span),
-                    },
-                    Err(e) => Value::error(e, input_span),
-                }
-            })
-            .into_pipeline_data(input_span, engine_state.signals().clone()))
-    }
+        (columns, result.into_iter())
+    };
+    Ok(rows
+        .map(move |s| {
+            let mut values = Vec::with_capacity(columns.len().max(s.len()));
+            values.extend(s.into_iter().map(|v| Value::string(v, input_span)));
+            // Some rows may have fewer columns; pad them with empty strings.
+            values.resize(
+                columns.len().max(values.len()),
+                Value::string("", input_span),
+            );
+            let record =
+                Record::from_raw_cols_vals(columns.clone(), values, input_span, input_span);
+            match record {
+                Ok(r) => match &args.range {
+                    Some(range) => merge_record(r, range, input_span),
+                    None => Value::record(r, input_span),
+                },
+                Err(e) => Value::error(e, input_span),
+            }
+        })
+        .into_pipeline_data(input_span, engine_state.signals().clone()))
 }
 
 /// Core function to detect columns from input data.
