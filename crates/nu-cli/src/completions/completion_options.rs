@@ -1,4 +1,4 @@
-use nu_completion::{is_version_like, natural_version_cmp};
+use nu_completion::{Order, is_version_like, natural_version_cmp};
 use nu_protocol::{CompletionAlgorithm, CompletionSort};
 use nu_utils::IgnoreCaseExt;
 use std::{
@@ -23,19 +23,6 @@ pub enum MatchAlgorithm {
 }
 
 type BoostFn<'a> = Box<dyn Fn(&str) -> Boost + 'a>;
-
-/// The order matches are offered in.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Order {
-    /// Best first; ties, and everything while nothing is typed, by name.
-    #[default]
-    Ranked,
-    /// Best first; ties, and everything while nothing is typed, as given: for a list with an
-    /// order of its own (units, months, operators).
-    RankedThenGiven,
-    /// As given.
-    Given,
-}
 
 /// Reads names for what was typed: whether one matches, where, and how well.
 pub(crate) struct NuMatcher<'a> {

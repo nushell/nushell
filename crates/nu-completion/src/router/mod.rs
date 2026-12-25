@@ -667,6 +667,19 @@ impl fmt::Display for Verdict {
     }
 }
 
+/// The order that what is offered is listed in, from the least its source says of it to the most.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Order {
+    /// Best first; ties, and everything while nothing is typed, by name.
+    #[default]
+    Ranked,
+    /// Best first; ties, and everything while nothing is typed, as given: for a list with an
+    /// order of its own (units, months, operators).
+    RankedThenGiven,
+    /// As given.
+    Given,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub owner: Owner,
@@ -678,7 +691,7 @@ pub struct Section {
     pub group_title: Option<String>,
     pub loading: bool,
     pub delegated: bool,
-    pub ordered: bool,
+    pub order: Order,
 }
 
 impl Section {
@@ -698,7 +711,7 @@ impl Section {
             group_title: None,
             loading: false,
             delegated: false,
-            ordered: false,
+            order: Order::default(),
         }
     }
 

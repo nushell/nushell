@@ -12,8 +12,8 @@ use crate::{
     },
     router::{
         Answering, Asked, Atom, Catalog, CommandBody, Deferred, Files, Freshness, Inherited,
-        LeafDomain, Note, Part, Section, TailDelegation, Verdict, Witness, World, base_domain,
-        call_cwd, command_delegation, event_value_text, leaf_domain, provider_name,
+        LeafDomain, Note, Order, Part, Section, TailDelegation, Verdict, Witness, World,
+        base_domain, call_cwd, command_delegation, event_value_text, leaf_domain, provider_name,
         provider_narrows, push_grouped_offer, push_offer, range_within, split_argv_spec,
         split_subword_argv, sub_range, tail_delegation, typed_prefix, unescape_double_quoted,
     },
@@ -1022,7 +1022,9 @@ impl Answering<'_> {
             LeafDomain::System { table, .. } => match self.reader.catalog.system(table, self.world)
             {
                 Some(items) => {
-                    section.ordered |= matches!(table, BuiltinTable::Users | BuiltinTable::Signals);
+                    if matches!(table, BuiltinTable::Users | BuiltinTable::Signals) {
+                        section.order = Order::RankedThenGiven;
+                    }
                     offer_words(cx, &mut section, &q, items, true);
                 }
                 None => section.verdict = Verdict::Opaque(format!("system-unavailable:{table}")),
@@ -1316,7 +1318,9 @@ impl Answering<'_> {
             || provider_narrows(self.reader.catalog, decl_id),
             |filter| !filter,
         );
-        section.ordered = said("sort") == Some(false);
+        if said("sort") == Some(false) {
+            section.order = Order::Given;
+        }
         let folds = said("case_sensitive") == Some(false);
         self.narrow_and_offer_table(
             cx,
@@ -1397,7 +1401,7 @@ impl Answering<'_> {
             }
         }
         if !narrows
-            && !section.ordered
+            && section.order == Order::Ranked
             && section.offers.len() > 1
             && (section.offers.iter())
                 .all(|o| is_version_like(&o.value) || o.value.parse::<u64>().is_ok())
@@ -1405,7 +1409,7 @@ impl Answering<'_> {
             section
                 .offers
                 .sort_by(|a, b| natural_version_cmp(&a.value, &b.value));
-            section.ordered = true;
+            section.order = Order::RankedThenGiven;
         }
         if section.offers.is_empty() {
             section.verdict = Verdict::Empty(if narrowed_away {

@@ -690,7 +690,7 @@ pub(super) fn merge_readings(answers: Vec<(Vec<Section>, bool)>, sections: &mut 
                     &o.verdict,
                     &o.group_title,
                     o.loading,
-                    o.ordered,
+                    o.order,
                 ) == (
                     &s.owner,
                     &s.replace,
@@ -698,7 +698,7 @@ pub(super) fn merge_readings(answers: Vec<(Vec<Section>, bool)>, sections: &mut 
                     &s.verdict,
                     &s.group_title,
                     s.loading,
-                    s.ordered,
+                    s.order,
                 )
             };
             if !sections.iter().any(same) {
