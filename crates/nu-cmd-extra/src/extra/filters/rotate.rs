@@ -222,7 +222,8 @@ pub fn rotate(
     // Cells grouped by column in first-seen order; the counter disambiguates repeated names in one row.
     let mut columns: IndexMap<(String, usize), Vec<Value>> =
         IndexMap::with_capacity(first_row_cols);
-    let mut seen: HashMap<String, usize> = HashMap::with_capacity(first_row_cols);
+    // Maps each column name to `(last_row, count)` so keys persist across rows without clearing or re-cloning.
+    let mut seen: HashMap<String, (usize, usize)> = HashMap::with_capacity(first_row_cols);
 
     for (row, rec) in records.into_iter().enumerate() {
         engine_state.signals().check(&call.head)?;
@@ -234,14 +235,19 @@ pub fn rotate(
             }
             continue;
         }
-        seen.clear();
         for (name, cell) in rec {
-            let nth = if let Some(count) = seen.get_mut(&name) {
-                let current = *count;
-                *count += 1;
-                current
+            let nth = if let Some((seen_row, count)) = seen.get_mut(&name) {
+                if *seen_row == row {
+                    let current = *count;
+                    *count += 1;
+                    current
+                } else {
+                    *seen_row = row;
+                    *count = 1;
+                    0
+                }
             } else {
-                seen.insert(name.clone(), 1);
+                seen.insert(name.clone(), (row, 1));
                 0
             };
             let cells = columns
