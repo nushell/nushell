@@ -629,6 +629,7 @@ fn move_sources_interactive_batch(
             move_batch(&accepted, target_path, &force_options)
         }
     };
+    signals.check(&span)?;
     prompt_result.and(batch_result)?;
     Ok(declined)
 }

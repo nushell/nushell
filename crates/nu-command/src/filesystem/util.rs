@@ -147,8 +147,10 @@ pub fn is_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir())
 }
 
-/// Returns whether `source` and `dest` refer to the same directory entry
-/// without following symlinks (comparing non-followed entry identity).
+/// Returns whether `source` and `dest` refer to the same underlying filesystem
+/// entry without following symlinks (`paths_refer_to_same_file(..., false)`),
+/// returning `true` for identical paths, case aliases, and hard links to the
+/// same inode.
 pub fn is_same_entry(source: &Path, dest: &Path) -> bool {
     source == dest || uucore::fs::paths_refer_to_same_file(source, dest, false)
 }

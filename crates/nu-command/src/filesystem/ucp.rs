@@ -572,19 +572,27 @@ fn execute_interactive_plan(
             refused.get_or_insert(err);
             return Ok(());
         }
-        let link_info = if preserve_links && !is_directory(dst) {
+        let is_dst_dir = is_directory(dst);
+        let link_info = if preserve_links && !is_dst_dir {
             FileInformation::from_path(src, options.dereference).ok()
         } else {
             None
         };
         if let Some(info) = link_info {
-            if let Some(existing) = copied_links.get(&info) {
-                link_entry_to_existing(existing, dst, src, options, true, false, span)?;
+            if let Some(existing) = copied_links.get(&info).cloned() {
+                if !is_same_entry(&existing, dst) {
+                    invalidate_copied_link(copied_links, dst);
+                    link_entry_to_existing(&existing, dst, src, options, true, false, span)?;
+                }
             } else {
+                invalidate_copied_link(copied_links, dst);
                 copy_approved_file(src, dst, options, span)?;
                 copied_links.insert(info, dst.to_path_buf());
             }
         } else {
+            if preserve_links && !is_dst_dir {
+                invalidate_copied_link(copied_links, dst);
+            }
             copy_approved_file(src, dst, options, span)?;
         }
         if dst == dest {
@@ -672,8 +680,11 @@ fn execute_interactive_plan(
                 if !entry_exists(dst) {
                     return Ok(());
                 }
-                if let Some(existing) = copied_links.get(info) {
-                    link_entry_to_existing(existing, dst, src, options, false, true, span)?;
+                if let Some(existing) = copied_links.get(info).cloned() {
+                    if !is_same_entry(&existing, dst) {
+                        invalidate_copied_link(copied_links, dst);
+                        link_entry_to_existing(&existing, dst, src, options, false, true, span)?;
+                    }
                 } else {
                     copied_links.insert(info.clone(), dst.clone());
                 }
@@ -694,6 +705,21 @@ fn execute_interactive_plan(
 
     let wrote_dest = (!existed_before && entry_exists(dest)) || wrote_approved_dest;
     Ok(wrote_dest)
+}
+
+/// Drops any cached hard-link representative referring to `dest`, so a later
+/// source with the old identity cannot link to overwritten contents.
+fn invalidate_copied_link(copied_links: &mut HashMap<FileInformation, PathBuf>, dest: &Path) {
+    if copied_links.is_empty() {
+        return;
+    }
+    let dest_info = FileInformation::from_path(dest, false).ok();
+    copied_links.retain(|_, cached| {
+        cached != dest
+            && dest_info.as_ref().is_none_or(|info| {
+                FileInformation::from_path(cached, false).ok().as_ref() != Some(info)
+            })
+    });
 }
 
 /// Hard-links `dest` to an already-copied destination `existing` when
@@ -2024,6 +2050,198 @@ mod test {
         );
         assert!(is_same_entry(&dst.join("src/a"), &dst.join("src/b")));
         assert!(is_same_entry(&dst.join("src/a"), &dst.join("src/sub/c")));
+    }
+
+    #[test]
+    fn interactive_preserve_links_invalidates_overwritten_representative() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+
+        let a_dir = root.join("A");
+        let b_dir = root.join("B");
+        let out = root.join("out");
+        std::fs::create_dir_all(&a_dir).expect("create A");
+        std::fs::create_dir_all(&b_dir).expect("create B");
+        std::fs::create_dir_all(&out).expect("create out");
+
+        let a_x = a_dir.join("x");
+        let b_x = b_dir.join("x");
+        let y = root.join("y");
+        let out_x = out.join("x");
+        let out_y = out.join("y");
+        std::fs::write(&a_x, "from-A").expect("write A/x");
+        if std::fs::hard_link(&a_x, &y).is_err() {
+            return;
+        }
+        std::fs::write(&b_x, "from-B").expect("write B/x");
+
+        let mut opts = interactive_copy_options();
+        opts.recursive = true;
+        opts.dereference = false;
+        opts.attributes.links = ATTR_SET;
+
+        let mut created_links = HashSet::new();
+        let mut copied_links = HashMap::new();
+        let info_a = FileInformation::from_path(&a_x, false).expect("A/x info");
+
+        // 1. Copy A/x -> out/x, caching info(A/x) -> out/x.
+        let plan_a = CopyPlan {
+            missing_hard_links: vec![(a_x.clone(), out_x.clone(), info_a.clone())],
+            needs_no_clobber: true,
+            ..CopyPlan::default()
+        };
+        execute_interactive_plan(
+            &a_dir.join("."),
+            &out,
+            &out,
+            true,
+            plan_a,
+            &opts,
+            &Signals::empty(),
+            Span::test_data(),
+            &mut created_links,
+            &mut copied_links,
+        )
+        .expect("copy A/x");
+        assert_eq!(
+            std::fs::read_to_string(&out_x).expect("read out/x"),
+            "from-A"
+        );
+
+        // 2. Approved overwrite B/x -> out/x must invalidate info(A/x) -> out/x.
+        let plan_b = CopyPlan {
+            approved: vec![(b_x.clone(), out_x.clone())],
+            has_handled_existing: true,
+            ..CopyPlan::default()
+        };
+        execute_interactive_plan(
+            &b_dir.join("."),
+            &out,
+            &out,
+            true,
+            plan_b,
+            &opts,
+            &Signals::empty(),
+            Span::test_data(),
+            &mut created_links,
+            &mut copied_links,
+        )
+        .expect("overwrite out/x with B/x");
+        assert_eq!(
+            std::fs::read_to_string(&out_x).expect("read out/x"),
+            "from-B"
+        );
+        assert!(!copied_links.contains_key(&info_a));
+
+        // 3. Copy y (hard-linked to A/x) -> out/y; it must retain A's content.
+        let plan_y = CopyPlan {
+            missing_hard_links: vec![(y.clone(), out_y.clone(), info_a.clone())],
+            needs_no_clobber: true,
+            ..CopyPlan::default()
+        };
+        execute_interactive_plan(
+            &y,
+            &out,
+            &out_y,
+            false,
+            plan_y,
+            &opts,
+            &Signals::empty(),
+            Span::test_data(),
+            &mut created_links,
+            &mut copied_links,
+        )
+        .expect("copy y");
+        assert_eq!(
+            std::fs::read_to_string(&out_x).expect("read out/x"),
+            "from-B"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out_y).expect("read out/y"),
+            "from-A"
+        );
+        assert!(!is_same_entry(&out_x, &out_y));
+
+        // Case 2: approved overwrite via link_entry_to_existing also invalidates.
+        let a2 = root.join("a2");
+        let y2 = root.join("y2");
+        let b2_z = root.join("b2_z");
+        let b2_x = root.join("b2_x");
+        let out_x2 = out.join("x2");
+        let out_z2 = out.join("z2");
+        let out_y2 = out.join("y2");
+        std::fs::write(&a2, "from-A2").expect("write a2");
+        std::fs::hard_link(&a2, &y2).expect("link y2");
+        std::fs::write(&b2_z, "from-B2").expect("write b2_z");
+        std::fs::hard_link(&b2_z, &b2_x).expect("link b2_x");
+
+        let info_a2 = FileInformation::from_path(&a2, false).expect("a2 info");
+        let info_b2 = FileInformation::from_path(&b2_z, false).expect("b2_z info");
+        copied_links.clear();
+        std::fs::copy(&a2, &out_x2).expect("seed out/x2");
+        std::fs::copy(&b2_z, &out_z2).expect("seed out/z2");
+        copied_links.insert(info_a2.clone(), out_x2.clone());
+        copied_links.insert(info_b2, out_z2.clone());
+
+        let plan_link_overwrite = CopyPlan {
+            approved: vec![(b2_x.clone(), out_x2.clone())],
+            has_handled_existing: true,
+            ..CopyPlan::default()
+        };
+        execute_interactive_plan(
+            &b2_x,
+            &out,
+            &out_x2,
+            true,
+            plan_link_overwrite,
+            &opts,
+            &Signals::empty(),
+            Span::test_data(),
+            &mut created_links,
+            &mut copied_links,
+        )
+        .expect("overwrite out/x2 via hard link");
+        assert!(!copied_links.contains_key(&info_a2));
+
+        let plan_y2 = CopyPlan {
+            missing_hard_links: vec![(y2.clone(), out_y2.clone(), info_a2)],
+            needs_no_clobber: true,
+            ..CopyPlan::default()
+        };
+        execute_interactive_plan(
+            &y2,
+            &out,
+            &out_y2,
+            false,
+            plan_y2,
+            &opts,
+            &Signals::empty(),
+            Span::test_data(),
+            &mut created_links,
+            &mut copied_links,
+        )
+        .expect("copy y2");
+        assert_eq!(
+            std::fs::read_to_string(&out_x2).expect("read out/x2"),
+            "from-B2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out_y2).expect("read out/y2"),
+            "from-A2"
+        );
+        assert!(!is_same_entry(&out_x2, &out_y2));
+
+        // Case 3: case-aliased path invalidates on case-insensitive filesystems.
+        let lower = out.join("casefile");
+        let upper = out.join("CASEFILE");
+        std::fs::write(&lower, "case").expect("write lower");
+        if is_same_entry(&lower, &upper) {
+            let info_case = FileInformation::from_path(&lower, false).expect("case info");
+            copied_links.clear();
+            copied_links.insert(info_case.clone(), lower);
+            invalidate_copied_link(&mut copied_links, &upper);
+            assert!(!copied_links.contains_key(&info_case));
+        }
     }
 
     #[test]
