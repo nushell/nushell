@@ -68,7 +68,18 @@ impl CommandScope {
 
     /// Whether a program is among them.
     pub fn externals(self) -> bool {
-        matches!(self, Self::All | Self::ExternalsOnly)
+        self.names(&CommandType::External, false)
+    }
+
+    /// Whether a command of the type `of` is among them. A program that no `extern` is `declared`
+    /// for is one of the type [`CommandType::External`].
+    pub fn names(self, of: &CommandType, declared: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::ExternalsOnly => *of == CommandType::External,
+            Self::BuiltinsOnly => *of == CommandType::Builtin,
+            Self::InternalsOnly => declared,
+        }
     }
 }
 

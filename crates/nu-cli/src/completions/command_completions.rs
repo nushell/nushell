@@ -443,24 +443,29 @@ fn run_on(context: &Context, scope: CommandScope) -> Option<SemanticSuggestion> 
     // The words before the last are written as they are meant.
     let last = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
     let files = executable_files(context);
-    let named = |name: &str| match context.working_set.find_decl(name.as_bytes()) {
-        Some(id) => {
+    // A name can be both of a command and of the program it wraps: a sigil says which is meant.
+    let named = |name: &str, wanted: &dyn Fn(&SuggestionKind) -> bool| {
+        let declared = context.working_set.find_decl(name.as_bytes()).map(|id| {
             let command_type = context.working_set.get_decl(id).command_type();
-            Some(SuggestionKind::Command(command_type, Some(id)))
-        }
-        None => (files.iter())
-            .any(|(file, _)| file == name || run_name(file) == name)
-            .then_some(SuggestionKind::Command(CommandType::External, None)),
+            SuggestionKind::Command(command_type, Some(id))
+        });
+        declared.filter(wanted).or_else(|| {
+            (files.iter())
+                .any(|(file, _)| file == name || run_name(file) == name)
+                .then_some(SuggestionKind::Command(CommandType::External, None))
+                .filter(wanted)
+        })
     };
-    if named(&typed).is_some() {
+    if named(&typed, &|_| true).is_some() {
         return None;
     }
     let from = last + typed.get(last..)?.char_indices().nth(2)?.0;
     let mut ends = typed[from..].char_indices().rev().map(|(at, _)| from + at);
-    let of_scope = |kind: &SuggestionKind| {
-        scope.externals() || *kind != SuggestionKind::Command(CommandType::External, None)
+    let of_scope = |kind: &SuggestionKind| match kind {
+        SuggestionKind::Command(of, declared) => scope.names(of, declared.is_some()),
+        _ => false,
     };
-    let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at]).filter(of_scope)?)))?;
+    let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at], &of_scope)?)))?;
     let (name, rest) = typed.split_at(at);
     super::taking::space_between(&context.offer("", kind), name, rest, &typed)
 }
