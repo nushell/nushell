@@ -150,3 +150,28 @@ fn sort_by_records_with_prefix_columns() -> Result {
         .run(code)
         .expect_value_eq(["{a: 2}", "{a: 3, b: 1}", "{a: 1, c: 1}"])
 }
+
+#[rstest::rstest]
+#[case::list("[$x]")]
+#[case::record("{a: $x}")]
+#[case::record_of_lists("{a: [$x]}")]
+fn sort_by_key_with_nan_inside(#[case] key: &str) -> Result {
+    let code = format!("[3.0 NaN 1.0 2.0] | sort-by {{|x| {key} }} | to nuon");
+
+    test().run(code).expect_value_eq("[1.0, 2.0, 3.0, NaN]")
+}
+
+#[test]
+fn sort_lists_with_nan_next_to_range() -> Result {
+    test()
+        .run("[[NaN] 1..2 [0.5]] | sort | to nuon")
+        .expect_value_eq("[[0.5], 1..2, [NaN]]")
+}
+
+#[test]
+fn sort_lists_with_semver_next_to_string() -> Result {
+    // A version has no order next to "latest", so the second items must not decide.
+    test()
+        .run("[[latest b] [('1.0.0' | into semver) a]] | sort | each { last } | to nuon")
+        .expect_value_eq("[b, a]")
+}

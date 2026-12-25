@@ -1,8 +1,11 @@
 use nu_engine::ClosureEval;
 use nu_protocol::shell_error::generic::GenericError;
-use nu_protocol::{PipelineData, Record, ShellError, Span, Value, ast::CellPath};
+use nu_protocol::{PipelineData, Record, ShellError, Signals, Span, Value, ast::CellPath};
 use nu_utils::IgnoreCaseExt;
-use std::{borrow::Cow, cmp::Ordering};
+use std::{
+    borrow::{Borrow, Cow},
+    cmp::Ordering,
+};
 
 /// A specification of sort order for `sort_by`.
 ///
@@ -336,17 +339,56 @@ pub fn compare_values(
             natural,
         ))
     } else {
-        match (left, right) {
-            (Value::Float { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
-                Ok(lhs.total_cmp(rhs))
+        Ok(sort_cmp(left, right).unwrap_or(Ordering::Equal))
+    }
+}
+
+/// `Value::partial_cmp`, but with a total order for floats, also inside lists and records.
+fn sort_cmp(left: &Value, right: &Value) -> Option<Ordering> {
+    match (left, right) {
+        (Value::Float { val: lhs, .. }, Value::Float { val: rhs, .. }) => Some(lhs.total_cmp(rhs)),
+        (Value::Int { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
+            Some((*lhs as f64).total_cmp(rhs))
+        }
+        (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
+            Some(lhs.total_cmp(&(*rhs as f64)))
+        }
+        (Value::List { vals: lhs, .. }, Value::List { vals: rhs, .. }) => {
+            compare_items(lhs.iter(), rhs.iter())
+        }
+        // A range compares as the list it counts through.
+        (Value::Range { val: lhs, .. }, Value::List { vals: rhs, .. }) => {
+            let items = lhs.into_range_iter(left.span(), Signals::empty());
+            compare_items(items, rhs.iter())
+        }
+        (Value::List { .. }, Value::Range { .. }) => sort_cmp(right, left).map(Ordering::reverse),
+        // Records compare by their sorted columns first, then by the values.
+        (Value::Record { val: lhs, .. }, Value::Record { val: rhs, .. }) => {
+            let mut lhs = lhs.clone().into_owned();
+            let mut rhs = rhs.clone().into_owned();
+            lhs.sort_cols();
+            rhs.sort_cols();
+            match lhs.columns().cmp(rhs.columns()) {
+                Ordering::Equal => compare_items(lhs.values(), rhs.values()),
+                ordering => Some(ordering),
             }
-            (Value::Int { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
-                Ok((*lhs as f64).total_cmp(rhs))
-            }
-            (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
-                Ok(lhs.total_cmp(&(*rhs as f64)))
-            }
-            _ => Ok(left.partial_cmp(right).unwrap_or(Ordering::Equal)),
+        }
+        _ => left.partial_cmp(right),
+    }
+}
+
+/// Compare two lists item by item, then by their length.
+fn compare_items(
+    mut left: impl Iterator<Item = impl Borrow<Value>>,
+    mut right: impl Iterator<Item = impl Borrow<Value>>,
+) -> Option<Ordering> {
+    loop {
+        match (left.next(), right.next()) {
+            (Some(left), Some(right)) => match sort_cmp(left.borrow(), right.borrow())? {
+                Ordering::Equal => {}
+                ordering => return Some(ordering),
+            },
+            (left, right) => return Some(left.is_some().cmp(&right.is_some())),
         }
     }
 }
