@@ -294,6 +294,11 @@ impl<'a> StateWorkingSet<'a> {
         let mut names: HashSet<&[u8]> = self.permanent_state.active_overlay_names(&[]).collect();
 
         for scope_frame in self.delta.scope.iter().rev() {
+            // Skipping the frame also skips its `removed_overlays`, so an overlay hidden in a
+            // block frame with no overlays of its own stays in this set.
+            if scope_frame.active_overlays.is_empty() {
+                continue;
+            }
             for overlay_id in scope_frame.active_overlays.iter().rev() {
                 let (overlay_name, _) = scope_frame
                     .overlays
@@ -301,7 +306,9 @@ impl<'a> StateWorkingSet<'a> {
                     .expect("internal error: missing overlay");
 
                 names.insert(overlay_name);
-                names.retain(|n| !scope_frame.removed_overlays.iter().any(|m| n == m));
+            }
+            for removed in &scope_frame.removed_overlays {
+                names.remove(removed.as_slice());
             }
         }
 
@@ -1084,9 +1091,8 @@ impl<'a> StateWorkingSet<'a> {
     ///
     /// Custom value types aren't registered separately, so this collects them from the
     /// declarations' signatures, reading each declaration once per working set. The parser calls
-    /// this for every name that is neither a built-in type nor a type alias, which during
-    /// predeclaration includes the words of command bodies, so scanning every declaration on each
-    /// call made parsing quadratic.
+    /// this for every name that is neither a built-in type nor a type alias, so scanning every
+    /// declaration on each call would make parsing quadratic.
     ///
     /// `def`, `extern` and `alias` declarations are skipped. Their input/output types only name
     /// custom types that this lookup already found, and a parameter's shape can come from the
