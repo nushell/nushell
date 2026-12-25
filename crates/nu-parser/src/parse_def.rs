@@ -11,6 +11,7 @@ use crate::{
         parse_full_signature, parse_internal_call, parse_string,
     },
     type_check::check_block_input_output,
+    type_check::type_compatible,
 };
 
 use itertools::Itertools;
@@ -288,7 +289,26 @@ pub fn parse_for(working_set: &mut StateWorkingSet, lite_command: &LiteCommand) 
     }
 
     if let (Some(var_id), Some(block_id)) = (var_decl.as_var(), block_expr.as_block()) {
-        working_set.set_variable_type(var_id, var_type.clone());
+        // Like for `let`, the type of an annotation is the type of the variable.
+        let var_type = match working_set.get_variable(var_id).ty.clone() {
+            Type::Any => {
+                working_set.set_variable_type(var_id, var_type.clone());
+                var_type
+            }
+            annotation => {
+                if !type_compatible(&annotation, &var_type) {
+                    let value_span = iteration_expr
+                        .as_keyword()
+                        .map_or(iteration_expr.span, |expr| expr.span);
+                    working_set.error(ParseError::TypeMismatch(
+                        annotation.clone(),
+                        var_type,
+                        value_span,
+                    ));
+                }
+                annotation
+            }
+        };
 
         let block = working_set.get_block_mut(block_id);
         block.signature.required_positional.insert(

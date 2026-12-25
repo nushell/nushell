@@ -34,9 +34,16 @@ struct State {
     rows: Vec<Value>,
     /// How many rows to collect. The thread waits once it has that many.
     wanted: usize,
+    /// How long the page may take
+    batch_duration: Duration,
     /// When the page is due. Once it has a row then, the thread doesn't start the next one, so the
     /// page is shown before anything else runs.
+    ///
+    /// Not set until the thread works on the page. A busy system can start or wake the thread late,
+    /// and the page would then be due with its first row.
     deadline: Option<Instant>,
+    /// The thread is waiting for the stream's next row
+    getting_row: bool,
     /// The stream has ended
     ended: bool,
     /// Nobody wants more rows
@@ -82,14 +89,17 @@ impl PagedStream {
         signals: &Signals,
         span: Span,
     ) -> (Vec<Value>, bool) {
-        let deadline = Instant::now() + batch_duration;
         let mut state = self.shared.lock();
         state.wanted = size;
-        state.deadline = Some(deadline);
+        state.batch_duration = batch_duration;
+        // The row the thread is already waiting for belongs to this page, so the time starts now.
+        state.deadline = state.getting_row.then(|| Instant::now() + batch_duration);
         self.shared.changed.notify_all();
 
         while !state.ended && state.rows.len() < size {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = state.deadline.map_or(INTERRUPT_CHECK_INTERVAL, |due| {
+                due.saturating_duration_since(Instant::now())
+            });
             // The page is due, and the thread waits until it is taken.
             if left.is_zero() && !state.rows.is_empty() {
                 break;
@@ -157,11 +167,17 @@ fn collect_rows(mut stream: ValueIterator, shared: &Shared) {
         if state.closed {
             return;
         }
+        if state.deadline.is_none() {
+            state.deadline = Some(Instant::now() + state.batch_duration);
+            shared.changed.notify_all();
+        }
+        state.getting_row = true;
         drop(state);
 
         let Some(row) = stream.next() else { return };
 
         let mut state = shared.lock();
+        state.getting_row = false;
         state.rows.push(row);
         // Wake the reader for the first row, which may be late, and for a full page.
         if state.rows.len() == 1 || state.rows.len() >= state.wanted {
@@ -224,6 +240,34 @@ mod tests {
         let (page, _) = stream.next_page(1000, SHORT, &Signals::empty(), Span::test_data());
         assert_eq!(page, rows([1]));
         Ok(())
+    }
+
+    #[test]
+    fn time_of_a_page_starts_when_the_thread_works_on_it() {
+        let shared = Arc::new(Shared::default());
+        let mut stream = PagedStream {
+            shared: shared.clone(),
+        };
+        // Without a thread, a page is only returned if the stream has ended.
+        shared.lock().ended = true;
+        let mut deadline_after_request = || {
+            stream.next_page(1000, LONG, &Signals::empty(), Span::test_data());
+            shared.lock().deadline
+        };
+
+        assert_eq!(deadline_after_request(), None);
+        // A late row must not wait for the whole `batch_duration` once it has come.
+        shared.lock().getting_row = true;
+        assert!(deadline_after_request().is_some());
+
+        shared.lock().getting_row = false;
+        assert_eq!(deadline_after_request(), None);
+        shared.lock().wanted = 1000;
+        let thread_shared = shared.clone();
+        let has_deadline =
+            std::iter::once_with(move || Value::test_bool(thread_shared.lock().deadline.is_some()));
+        collect_rows(Box::new(has_deadline), &shared);
+        assert_eq!(shared.lock().rows, [Value::test_bool(true)]);
     }
 
     #[test]
