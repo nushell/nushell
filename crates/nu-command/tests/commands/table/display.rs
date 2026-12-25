@@ -1304,3 +1304,35 @@ fn table_clamps_out_of_range_float_precision(#[case] table: &str) -> Result {
     assert_contains("1.25000", &too_large);
     Ok(())
 }
+
+#[test]
+fn table_scalar_applies_color_config() -> Result {
+    let rendered: String = test().run(
+        r#"
+        $env.config.use_ansi_coloring = true
+        $env.config.color_config.string = 'red'
+        "hello" | table
+        "#,
+    )?;
+    assert_eq!(rendered, "\x1b[31mhello\x1b[0m");
+
+    let rendered: String = test().run(
+        r#"
+        $env.config.use_ansi_coloring = true
+        $env.config.color_config.int = 'red'
+        42 | table
+        "#,
+    )?;
+    assert_eq!(rendered, "\x1b[31m42\x1b[0m");
+
+    let rendered: String = test().run(
+        r#"
+        $env.config.use_ansi_coloring = false
+        $env.config.color_config.string = 'red'
+        "hello" | table
+        "#,
+    )?;
+    assert_eq!(rendered, "hello");
+
+    Ok(())
+}
