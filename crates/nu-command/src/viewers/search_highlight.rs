@@ -5,6 +5,7 @@ use nu_protocol::{
     PipelineMetadata, Record, SearchHighlight, Span, Value,
     engine::{EngineState, Stack},
 };
+use std::fmt::Write;
 
 /// Highlights what `find` searched for in values that are about to be shown.
 pub struct SearchHighlighter {
@@ -83,23 +84,30 @@ impl SearchHighlighter {
     }
 
     fn highlight_text(&self, text: &str) -> String {
-        let matches = self.regex.find_iter(text).filter_map(Result::ok);
-        let matches: Vec<_> = if self.last_match_only {
-            matches.last().into_iter().collect()
-        } else {
-            matches.collect()
+        let mut highlighted = String::with_capacity(text.len());
+        let mut end = 0;
+        let mut write_match = |found: fancy_regex::Match<'_>| {
+            let _ = write!(
+                highlighted,
+                "{}{}",
+                self.string_style.paint(&text[end..found.start()]),
+                self.highlight_style.paint(found.as_str())
+            );
+            end = found.end();
         };
 
-        let mut highlighted = String::new();
-        let mut end = 0;
-        for found in matches {
-            let before = self.string_style.paint(&text[end..found.start()]);
-            let found_text = self.highlight_style.paint(found.as_str());
-            highlighted.push_str(&before.to_string());
-            highlighted.push_str(&found_text.to_string());
-            end = found.end();
+        let matches = self.regex.find_iter(text).filter_map(Result::ok);
+        if self.last_match_only {
+            if let Some(found) = matches.last() {
+                write_match(found);
+            }
+        } else {
+            for found in matches {
+                write_match(found);
+            }
         }
-        highlighted.push_str(&self.string_style.paint(&text[end..]).to_string());
+
+        let _ = write!(highlighted, "{}", self.string_style.paint(&text[end..]));
         highlighted
     }
 }
