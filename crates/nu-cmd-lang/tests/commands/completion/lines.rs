@@ -293,7 +293,11 @@ fn numbers_and_versions_are_offered_in_their_order() {
     ] {
         let section = &shelf.answer(line).sections[0];
         let values: Vec<&str> = section.offers.iter().map(|o| o.value.as_str()).collect();
-        assert!(section.ordered, "{line}");
+        assert_eq!(
+            section.order,
+            nu_completion::Order::RankedThenGiven,
+            "{line}"
+        );
         assert_eq!(values.join(" "), expected, "{line}");
     }
 }
