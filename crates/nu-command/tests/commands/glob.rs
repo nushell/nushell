@@ -1012,3 +1012,32 @@ fn glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
 fn glob_no_dir_skips_dir_symlinks_dc_glob(playground: Playground) -> Result {
     assert_glob_no_dir_skips_dir_symlinks(playground)
 }
+
+fn assert_glob_collapses_repeated_separators(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.dir("sub/deep")?;
+    playground.empty_file("sub/b.txt")?;
+    playground.empty_file("sub/deep/c.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob **//*.txt | path basename | sort")
+        .expect_value_eq(["a.txt", "b.txt", "c.txt"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob **/*.txt --exclude [**//b.txt] | path basename | sort")
+        .expect_value_eq(["a.txt", "c.txt"])
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_collapses_repeated_separators(playground: Playground) -> Result {
+    assert_glob_collapses_repeated_separators(playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_collapses_repeated_separators_dc_glob(playground: Playground) -> Result {
+    assert_glob_collapses_repeated_separators(playground)
+}
