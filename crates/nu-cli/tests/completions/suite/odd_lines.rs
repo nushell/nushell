@@ -4,8 +4,12 @@
 //! Real code is what [`real_code`](super::real_code) asks about. It is written by people who
 //! know the language, and has none of what a line has while it is being typed wrong.
 
-use super::{laws, shell::Shell};
+use super::{
+    laws,
+    shell::{CURSOR, Shell},
+};
 use proptest::prelude::*;
+use rstest::rstest;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Words and parts of words that the parser reads each in its own way.
@@ -75,6 +79,36 @@ fn the_laws_hold_at_every_cursor_of_a_hard_line() {
     }
     // Laws of answers that offer nothing hold of any completer, a broken one too.
     assert!(offering > 500, "{offering} cursors offered something");
+}
+
+/// The parser stops where the stack ends, and leaves a tree about as deep as the stack was.
+/// Whatever then reads that tree has the same stack to read it on.
+#[rstest]
+fn a_line_nested_too_deep_is_painted_and_completed(
+    #[values(
+        "(",
+        "[",
+        "{",
+        "{a: ",
+        "{|x| ",
+        "$\"(",
+        "ls | each { ",
+        "if true { ",
+        "match 1 { 1 => ",
+        "1 + (",
+        "not "
+    )]
+    nest: &'static str,
+) {
+    // The stack of a prompt's thread.
+    let prompt = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+    let painted = prompt.spawn(move || {
+        let mut session = shell().painting_session();
+        let line = format!("{}ls{CURSOR}", nest.repeat(2000));
+        session.paint(&line);
+        session.at(&line);
+    });
+    painted.expect("a thread").join().expect("no panic");
 }
 
 #[test]
