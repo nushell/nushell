@@ -20,6 +20,17 @@ impl Command for SysCpu {
             )
             .category(Category::System)
             .input_output_types(vec![(Type::Nothing, Type::table())])
+            .columns(
+                None,
+                [
+                    ("name", Type::String),
+                    ("brand", Type::String),
+                    ("vendor_id", Type::String),
+                    ("freq", Type::Int),
+                    ("load_average", Type::String),
+                ],
+            )
+            .columns(Some("long"), [("cpu_usage", Type::Float)])
     }
 
     fn description(&self) -> &str {
@@ -38,11 +49,18 @@ impl Command for SysCpu {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system CPUs",
-            example: "sys cpu",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system CPUs",
+                example: "sys cpu",
+                result: None,
+            },
+            Example {
+                description: "Show every available column, including CPU usage",
+                example: "sys cpu --long | select name cpu_usage",
+                result: None,
+            },
+        ]
     }
 }
 

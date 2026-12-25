@@ -63,7 +63,7 @@ impl Command for Def {
             Example {
                 description: "cd affects the environment, so '--env' is required to change directory from within a command.",
                 example: "def --env gohome [] { cd ~ }; gohome; $env.PWD == ('~' | path expand)",
-                result: Some(Value::test_string("true")),
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Define a custom wrapper for an external command.",

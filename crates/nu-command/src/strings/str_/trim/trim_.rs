@@ -29,6 +29,10 @@ impl Command for StrTrim {
         "str trim"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str trim")
             .input_output_types(vec![

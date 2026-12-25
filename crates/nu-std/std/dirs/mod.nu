@@ -32,6 +32,9 @@ export-env {
 # Add one or more directories to the list.
 # The first directory listed becomes the new
 # active directory.
+@example "add two directories to the stack and move to the first" {
+    dirs add ~/projects ~/downloads
+}
 export def --env add [
     ...paths: string    # directory or directories to add to working list
     ] {
@@ -53,6 +56,8 @@ export def --env add [
 # Make the next directory on the list the active directory.
 # If the current active directory is the last in the list,
 # then cycle to the top of the list.
+@example "move to the next directory in the stack" { dirs next }
+@example "move forward by two positions" { dirs next 2 }
 export def --env next [
     N:int = 1   # number of positions to move.
 ] {
@@ -62,6 +67,7 @@ export def --env next [
 # Make the previous directory on the list the active directory.
 # If the current active directory is the first in the list,
 # then cycle to the end of the list.
+@example "move back to the previous directory" { dirs prev }
 export def --env prev [
     N:int = 1   # number of positions to move.
 ] {
@@ -74,6 +80,7 @@ export def --env prev [
 #
 # If there is only one directory in the list,
 # then this command has no effect.
+@example "drop the active directory from the stack" { dirs drop }
 export def --env drop [] {
     # with a single slot there is nothing to drop, and its saved path may be stale
     if ($env.DIRS_LIST | length) <= 1 {
@@ -89,6 +96,7 @@ export def --env drop [] {
 }
 
 # Display current working directories
+@example "show the stack and which directory is active" { dirs }
 export def --env main [] {
     mut out = []
     for $p in ($env.DIRS_LIST | enumerate) {
@@ -105,6 +113,8 @@ export def --env main [] {
 }
 
 # Jump to directory by index
+@example "jump to the third directory of the stack" { dirs goto 2 }
+@example "goto without an index shows the stack" { dirs goto }
 export def --env goto [dir_idx?: int] {
     if $dir_idx == null {
         return (main)

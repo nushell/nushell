@@ -25,6 +25,10 @@ impl Command for StrContains {
         "str contains"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str contains")
             .input_output_types(vec![

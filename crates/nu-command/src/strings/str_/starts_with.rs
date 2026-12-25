@@ -25,6 +25,10 @@ impl Command for StrStartsWith {
         "str starts-with"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str starts-with")
             .input_output_types(vec![

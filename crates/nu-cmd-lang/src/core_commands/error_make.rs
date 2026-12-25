@@ -114,6 +114,11 @@ the most recent `error make`."
     }"#,
                 result: None,
             },
+            Example {
+                description: "Create an error without any labels attached to the source.",
+                example: "error make --unspanned {msg: 'my error message'}",
+                result: None,
+            },
         ]
     }
 

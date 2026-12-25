@@ -7,8 +7,11 @@ use crate::prompt_update::{
 };
 use crate::{
     NuHighlighter, NuValidator, NushellPrompt,
-    completions::{NarrowingCache, NuCompleter, TerminalTaken, flush_completion_warnings},
-    hints::ExternalHinter,
+    completions::{
+        CompletionCache, NuCompleter, TerminalTaken, flush_completion_warnings, history_reader,
+        on_demand::OnDemand,
+    },
+    hints::{ExternalHinter, NuHinter},
     prompt_update,
     reedline_config::{KeybindingsMode, add_menus, create_keybindings},
     status_line::{NuStatusLine, StatusStyles},
@@ -42,7 +45,7 @@ use reedline::Helix;
 #[cfg(feature = "sqlite")]
 use reedline::SqliteBackedHistory;
 use reedline::{
-    AutoPairs, CursorConfig, CwdAwareHinter, DefaultCompleter, EditCommand, Emacs, ExternalOutput,
+    AutoPairs, CursorConfig, DefaultCompleter, EditCommand, Emacs, ExternalOutput,
     FileBackedHistory, HistorySessionId, MouseClickMode, Osc133ClickEventsMarkers, Osc633Markers,
     Reedline, SemanticPromptMarkers, Vi,
 };
@@ -103,9 +106,8 @@ fn write_released_job_output(engine_state: &EngineState) {
 /// Prepares the engine's prompt state and constructs the interactive view.
 ///
 /// Installs a live repainter only while a background job thread is running, since only a job
-/// thread can push a prompt while the line editor waits for input. Holding a repaint handle makes
-/// reedline poll for input instead of blocking, so the last job thread to end drops the repainter
-/// again (see `job spawn`).
+/// thread can push a prompt while the line editor waits for input; the last job thread to end
+/// drops it again (see `job spawn`). A repaint request wakes the line editor where it sleeps.
 fn build_interactive_prompt(
     engine_state: &EngineState,
     line_editor: &mut Reedline,
@@ -245,7 +247,7 @@ pub fn evaluate_repl(
     let mut previous_engine_state = engine_state.clone();
     let mut previous_stack_arc = Arc::new(unique_stack);
     // Cache survives the completer being rebuilt each prompt.
-    let completion_cache = NarrowingCache::default();
+    let completion_cache = CompletionCache::of_session(engine_state);
     loop {
         // clone these values so that they can be moved by AssertUnwindSafe
         // If there is a panic within this iteration the last engine_state and stack
@@ -388,7 +390,7 @@ struct LoopContext<'a> {
     hostname: Option<&'a str>,
     is_hostcommand: &'a mut bool,
     /// Completion cache carried across prompts (survives the per-prompt completer rebuild).
-    completion_cache: NarrowingCache,
+    completion_cache: CompletionCache,
     kitty_supported: &'a mut Option<bool>,
     /// Set for the iteration that draws the first prompt; `None` afterwards.
     first_prompt: Option<FirstPrompt>,
@@ -917,12 +919,33 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .get_env_var("TERM_PROGRAM")
         .and_then(|v| v.as_str().ok())
         == Some("vscode");
+    // The completion modules a line names are loaded while it is edited, and the line painted
+    // again once they land. What they are merged into is held until the line runs.
+    let on_demand = OnDemand::of_session(engine_state);
+    let prompting = on_demand.begin(engine_state, &config, || {
+        let repaint = line_editor.repaint_signal();
+        Box::new(move || repaint.request_repaint())
+    });
     let highlighter = NuHighlighter::new(
         engine_reference.clone(),
         // STACK-REFERENCE 1
         stack_arc.clone(),
-    );
+    )
+    .loading_on_demand(Arc::clone(&on_demand));
     let parse_cache = highlighter.parse_cache();
+    let style_computer = StyleComputer::from_config(engine_state, &stack_arc);
+    let status_line = config.status_line.enable.then(|| {
+        NuStatusLine::new(
+            engine_reference.clone(),
+            Arc::clone(&stack_arc),
+            parse_cache.clone(),
+            config.status_line,
+            StatusStyles::from_config(&config, &style_computer),
+        )
+        .loading_on_demand(Arc::clone(&on_demand))
+    });
+    let faults = status_line.as_ref().and_then(NuStatusLine::faults);
+    let wake = line_editor.wake();
     let terminal_taken = TerminalTaken::new(line_editor.terminal_taken_signal());
     // Reedline's own guard spans the entire read and cannot pause for a completer.
     // Own the flag stack entry here and probe only once, on the first enabled prompt.
@@ -939,7 +962,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         // try to enable bracketed paste
         // It doesn't work on windows system: https://github.com/crossterm-rs/crossterm/issues/737
         .use_bracketed_paste(cfg!(not(target_os = "windows")) && config.bracketed_paste)
-        .with_highlighter(Box::new(highlighter))
+        .with_highlighter(Box::new(highlighter.marking(faults)))
         .with_validator(Box::new(NuValidator {
             engine_state: engine_reference.clone(),
         }))
@@ -950,11 +973,17 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
                 stack_arc.clone(),
                 completion_cache,
             )
+            .with_parse_cache(parse_cache.clone())
+            .loading_on_demand(Arc::clone(&on_demand))
+            .with_history_reader(history_reader(engine_state))
+            .waking(wake)
+            .with_blocked_items(crate::reedline_config::uses_completion_panel(&config))
             .with_terminal_taken(terminal_taken.clone()),
         ))
         .with_quick_completions(config.completions.quick)
         .with_partial_completions(config.completions.partial)
         .with_persistent_menus(config.completions.persistent_menus)
+        .with_frame_painter(true)
         .with_ansi_colors(config.use_ansi_coloring.get(engine_state))
         .with_cwd(Some(
             engine_state
@@ -990,8 +1019,6 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
 
     perf!("reedline builder", start_time, use_color);
 
-    let style_computer = StyleComputer::from_config(engine_state, &stack_arc);
-
     start_time = Instant::now();
     // `color_config.selection` defaults to `{ attr: r }`, the reverse video
     // this used to hardcode.
@@ -1004,15 +1031,9 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     // As of Nov 2022, "hints" color_config closures only get `null` passed in.
     // No meaningful span — this is a synthetic null value for style computation.
     let hint_style = style_computer.compute("hints", &Value::nothing(Span::unknown()));
-    line_editor = if config.status_line.enable {
-        line_editor.with_status_line(Box::new(NuStatusLine::new(
-            engine_reference.clone(),
-            parse_cache,
-            config.status_line,
-            StatusStyles::from_config(&config, &style_computer, hint_style),
-        )))
-    } else {
-        line_editor.disable_status_line()
+    line_editor = match status_line {
+        Some(status_line) => line_editor.with_status_line(Box::new(status_line)),
+        None => line_editor.disable_status_line(),
     };
     line_editor = if config.use_ansi_coloring.get(engine_state) && config.show_hints {
         let style = hint_style;
@@ -1024,7 +1045,11 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
                 style,
             )))
         } else {
-            line_editor.with_hinter(Box::new(CwdAwareHinter::default().with_style(style)))
+            let repaint = line_editor.repaint_signal();
+            line_editor.with_hinter(Box::new(
+                NuHinter::new(engine_reference.clone(), style)
+                    .with_completers(stack_arc.clone(), repaint),
+            ))
         }
     } else {
         line_editor.disable_hints()
@@ -1132,6 +1157,14 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         line_editor.read_line(&interactive_prompt)
     };
     write_released_job_output(engine_state);
+    // Before the line runs, the completion modules it names, and those loaded while it was
+    // edited, become part of the shell.
+    let edited = match &input {
+        Ok(Signal::Success(line)) => line.as_str(),
+        _ => "",
+    };
+    on_demand.merge_into(engine_state, edited);
+    drop(prompting);
 
     // This lists all of the stack references that we have cleaned up
     line_editor = line_editor

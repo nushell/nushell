@@ -41,7 +41,7 @@ fn strict_extern_from_module() -> Result {
 fn strict_extern_forwards_double_dash() -> Result {
     // `cococo` rejects `--x` as an option, so this only works if `--` reaches it.
     test()
-        .run("extern --strict cococo []; cococo -- --x")
+        .run("extern --strict cococo [...args: string]; cococo -- --x")
         .expect_value_eq("--x")
 }
 
@@ -82,7 +82,7 @@ fn strict_extern_reports_params_glued_to_name() -> Result {
 #[test]
 #[deps(TESTBIN_COCOCO)]
 fn strict_extern_as_module_main() -> Result {
-    let code = "module cococo { export extern --strict main [--a] }; use cococo";
+    let code = "module cococo { export extern --strict main [--a, ...args: string] }; use cococo";
     let err = test()
         .run(format!("{code}; cococo --b"))
         .expect_parse_error()?;
@@ -105,7 +105,7 @@ fn strict_extern_forwards_counts_and_run_time_flags(
 ) -> Result {
     // cococo rejects every option, so its error names the one that reached it.
     let code = format!(
-        r#"extern --strict cococo []; let n = 3; let flag = "x"; cococo {arg} | complete | get stderr"#
+        r#"extern --strict cococo [...args: string]; let n = 3; let flag = "x"; cococo {arg} | complete | get stderr"#
     );
     let stderr: String = test().run(code)?;
     assert_contains(format!("'{option}'"), stderr);
@@ -192,21 +192,25 @@ fn unknown_flag_in_flag_value_is_reported(#[case] code: &str) -> Result {
     Ok(())
 }
 
+/// Non-strict extern calls run purely verbatim like `^cmd` (passing `null` and `(null)`
+/// untouched without omitting `--flag=(null)` or re-spelling flags).
 #[rstest]
-#[case::short("-f null")]
-#[case::long("--format null")]
-#[case::equals("--format=null")]
-fn known_external_does_not_omit_bare_null_flag_value(#[case] flag: &str) -> Result {
-    for command in ["foo", "a"] {
-        let err = test()
+#[case::short("-f null", &["-f", "null", "-"])]
+#[case::long("--format null", &["--format", "null", "-"])]
+#[case::equals("--format=null", &["--format=null", "-"])]
+#[case::parenthesized_null("--format=(null)", &["--format=", "-"])]
+#[nu_test_support::test]
+#[deps(TESTBIN_ARGV)]
+fn known_external_forwards_flag_values_verbatim(
+    #[case] flag: &str,
+    #[case] expected: &[&str],
+) -> Result {
+    for command in ["argv", "a"] {
+        test()
             .run(format!(
-                "extern foo [--format (-f): string, ...rest]; alias a = foo; {command} {flag} -"
+                "extern argv [--format (-f): string, ...rest]; alias a = argv; {command} {flag} - | lines"
             ))
-            .expect_parse_error()?;
-        assert_matches!(
-            err,
-            ParseError::ExpectedWithStringMsg(expected, _) if expected == "string"
-        );
+            .expect_value_eq(expected.to_vec())?;
     }
     Ok(())
 }
@@ -251,12 +255,53 @@ fn calling_extern_named_run_external_is_a_missing_program() -> Result {
     }
 }
 
+/// `extern --strict` takes each spelling of a flag (`--[no-]x`, `-I<dir>`, `/MIR`, `+x`), with the
+/// groups and `@requires` they are in.
 #[test]
-#[deps(TESTBIN_COCOCO)]
-fn known_external_alias_omits_parenthesized_null_flag_value() -> Result {
-    test()
-        .run(
-            "extern cococo [--format (-f): string, ...rest]; alias a = cococo; a --format=(null) -",
-        )
-        .expect_value_eq("-")
+fn strict_extern_takes_each_spelling_of_a_flag() -> Result {
+    test().run(
+        "
+        @requires [--a] [--b]
+        extern --strict tool [--[no-]color, -I<dir>: directory, /MIR, +x, --a, --b, (--c | --d)?]
+        def check [] {
+            tool --no-color -I/usr/include /MIR +x --a --b --c
+        }
+        ",
+    )
+}
+
+/// Both classic externs and completion-language externs (`-I*`) forward every argument verbatim
+/// like `^argv` without re-spelling flags or attached values.
+const CLASSIC_ARGV: &str = r#"
+    extern argv [--repo(-R): string, --opt: string, --x: bool, ...rest: string]
+    extern "argv sub" [--repo(-R): string]
+"#;
+const LANGUAGE_ARGV: &str = r#"
+    extern argv [--repo(-R): string, --opt: string, --x: bool, -I*: path, ...rest: string]
+    extern "argv sub" [--repo(-R): string]
+"#;
+
+#[rstest]
+#[case::short_flag("-R x", &["-R", "x"])]
+#[case::long_flag("--repo x", &["--repo", "x"])]
+#[case::attached_value("--opt=x", &["--opt=x"])]
+#[case::attached_switch_value("--x=false", &["--x=false"])]
+#[case::switch_alone("--x", &["--x"])]
+#[case::glued_value("-I/usr/include", &["-I/usr/include"])]
+#[case::quoted_word("'Hi there'", &["Hi there"])]
+#[case::quotes_inside_a_word("body='Hi there'", &["body=Hi there"])]
+#[case::quoted_attached_value(r#"--pretty=format:"%h %s""#, &["--pretty=format:%h %s"])]
+#[case::subcommand("sub -R x --unknown", &["sub", "-R", "x", "--unknown"])]
+#[case::spread("...[a '-R']", &["a", "-R"])]
+#[case::terminator("-- -R", &["--", "-R"])]
+#[nu_test_support::test]
+#[deps(TESTBIN_ARGV)]
+fn extern_runs_its_arguments_as_written(#[case] args: &str, #[case] expected: &[&str]) -> Result {
+    for spec in [CLASSIC_ARGV, LANGUAGE_ARGV] {
+        let code = format!("{spec}\n[(argv {args} | lines) (^argv {args} | lines)]");
+        test()
+            .run(code)
+            .expect_value_eq([expected.to_vec(), expected.to_vec()])?;
+    }
+    Ok(())
 }

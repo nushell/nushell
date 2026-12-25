@@ -148,6 +148,16 @@ impl Command for HttpGet {
                 example: "http get --unix-socket /var/run/docker.sock http://localhost/containers/json",
                 result: None,
             },
+            Example {
+                description: "Inspect the status code and response headers.",
+                example: "http get --full https://www.example.com | select status headers",
+                result: None,
+            },
+            Example {
+                description: "Fetch a page as text, giving up after five seconds.",
+                example: "http get --raw --max-time 5sec https://www.example.com",
+                result: None,
+            },
         ]
     }
 }

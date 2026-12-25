@@ -40,11 +40,31 @@ impl Command for Du {
     fn signature(&self) -> Signature {
         Signature::build("du")
             .input_output_types(vec![(Type::Nothing, Type::table())])
+            .columns(
+                None,
+                [
+                    ("path", Type::String),
+                    ("apparent", Type::Filesize),
+                    ("physical", Type::Filesize),
+                ],
+            )
+            // Only a directory has directories and files.
+            .columns(
+                Some("long"),
+                [
+                    ("directories", Type::one_of([Type::table(), Type::Nothing])),
+                    ("files", Type::one_of([Type::table(), Type::Nothing])),
+                ],
+            )
             .allow_variants_without_examples(true)
-            .rest(
-                "path",
-                SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
-                "Starting directory.",
+            .param(
+                PositionalArg::new(
+                    "path",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("Starting directory.")
+                .completion(Completion::path(PathArg::Existing))
+                .rest(),
             )
             .switch(
                 "deref",
@@ -212,6 +232,16 @@ impl Command for Du {
             Example {
                 description: "Show only the entries of at least 1 MB.",
                 example: "du | where apparent >= 1MB",
+                result: None,
+            },
+            Example {
+                description: "Measure the size of each top-level entry in a directory.",
+                example: "du --max-depth 1 .",
+                result: None,
+            },
+            Example {
+                description: "Skip build output while measuring a directory tree.",
+                example: "du --exclude target",
                 result: None,
             },
         ]

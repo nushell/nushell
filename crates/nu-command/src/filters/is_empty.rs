@@ -9,6 +9,10 @@ impl Command for IsEmpty {
         "is-empty"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("is-empty")
             .input_output_types(vec![(Type::Any, Type::Bool)])

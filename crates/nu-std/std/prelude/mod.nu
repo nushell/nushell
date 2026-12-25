@@ -3,6 +3,7 @@ use std/dt [datetime-diff, pretty-print-duration]
 # Print a banner for Nushell with information about the project
 @category "default"
 @search-terms "welcome" "startup"
+@example "show only the startup time" { banner --short }
 export def banner [
     --short            # Only show the startup time
     --no-startup-time  # Show the welcome message without the startup time
@@ -52,6 +53,7 @@ match (config use-colors) {
 
 # Return the current working directory
 @category "default"
+@example "resolve symbolic links in the current directory" { pwd -P }
 export def pwd [
     --physical (-P) # Resolve symbolic links
 ] {

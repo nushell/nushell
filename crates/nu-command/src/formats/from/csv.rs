@@ -161,6 +161,14 @@ impl Command for FromCsv {
                 example: "open data.txt | from csv --trim fields",
                 result: None,
             },
+            Example {
+                description: "Parse single-quoted fields that escape quotes with a backslash.",
+                example: r#""ColA,ColB\n'x\\'y',2" | from csv --quote "'" --escape '\'"#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "ColA" => Value::test_string("x'y"),
+                    "ColB" => Value::test_string("2"),
+                })])),
+            },
         ]
     }
 }

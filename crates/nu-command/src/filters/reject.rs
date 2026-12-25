@@ -11,8 +11,13 @@ impl Command for Reject {
         "reject"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("reject")
+            .follows(Follows::Reject)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
@@ -187,6 +192,21 @@ impl Command for Reject {
                 result: Some(Value::test_list(vec![
                     Value::test_int(1),
                     Value::test_int(3),
+                ])),
+            },
+            Example {
+                description: "Reject a column whose name differs only in case.",
+                example: "[[Name size]; [Cargo.toml 1kb]] | reject --ignore-case name",
+                result: Some(Value::test_list(vec![Value::test_record(
+                    record! { "size" => Value::test_filesize(1000) },
+                )])),
+            },
+            Example {
+                description: "Reject a column that only some rows have.",
+                example: "[{a: 1 b: 2} {b: 3}] | reject --optional a",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "b" => Value::test_int(2) }),
+                    Value::test_record(record! { "b" => Value::test_int(3) }),
                 ])),
             },
         ]

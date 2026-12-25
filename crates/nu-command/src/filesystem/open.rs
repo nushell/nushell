@@ -46,6 +46,10 @@ impl Command for Open {
         ]
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::ReportedFiles
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("open")
             .input_output_types(vec![
@@ -55,10 +59,14 @@ impl Command for Open {
                 // which aren't caught by the parser. see https://github.com/nushell/nushell/pull/14922 for more details
                 (Type::Any, Type::Any),
             ])
-            .rest(
-                "files",
-                SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
-                "The file(s) to open.",
+            .param(
+                PositionalArg::new(
+                    "files",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("The file(s) to open.")
+                .completion(Completion::path(PathArg::Existing))
+                .rest(),
             )
             .switch("raw", "Open file as raw binary.", Some('r'))
             .switch(
@@ -106,6 +114,8 @@ impl Command for Open {
         let mut output = vec![];
 
         for path in paths {
+            super::util::record_pattern_read(engine_state, &cwd, path.item.as_ref());
+
             let arg_span = path.span;
             // let path_no_whitespace = &path.item.trim_end_matches(|x| matches!(x, '\x09'..='\x0d'));
 
@@ -134,6 +144,7 @@ impl Command for Open {
             for path in matches {
                 let path = path?;
                 let path = Path::new(&path);
+                engine_state.record_file_read(path);
 
                 if permission_denied(path) {
                     let err = IoError::new(

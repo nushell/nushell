@@ -62,6 +62,11 @@ Filesystem watching is enabled by default so the index stays warm and `idx watch
                 example: "idx init . --no-watch",
                 result: None,
             },
+            Example {
+                description: "Initialize idx without indexing file contents.",
+                example: "idx init . --no-content-indexing",
+                result: None,
+            },
         ]
     }
 

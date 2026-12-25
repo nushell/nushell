@@ -127,6 +127,7 @@ impl Command for ParEach {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("par-each")
+            .hands_rows()
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

@@ -1,4 +1,4 @@
-# a completer never sees text past the cursor, so the last token it gets ends there
+# a completer sees no text past the cursor: its last token ends there, and what it replaces up to there is replaced to the end of the word
 def comp_with_span [token] {
   let end = $token.span.end
   [{

@@ -16,6 +16,10 @@ impl Command for Glob {
         "glob"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::ReportedFiles
+    }
+
     fn signature(&self) -> Signature {
         let signature = Signature::build("glob")
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::String)))])
@@ -191,6 +195,11 @@ impl Command for Glob {
                 example: r#"glob "**/*.txt" --follow-symlinks"#,
                 result: None,
             },
+            Example {
+                description: "Search for files only, skipping directories.",
+                example: r#"glob "**/*" --no-dir"#,
+                result: None,
+            },
         ]
     }
 
@@ -315,6 +324,12 @@ impl Command for Glob {
                 )
                 .with_help("add characters to the glob pattern"),
             ));
+        }
+
+        if engine_state.is_watching_file_reads()
+            && let Ok(cwd) = engine_state.cwd(Some(stack))
+        {
+            super::util::record_pattern_read(engine_state, cwd.as_std_path(), &glob_pattern);
         }
 
         match nu_experimental::DC_GLOB.get() {

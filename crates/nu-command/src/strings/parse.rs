@@ -12,6 +12,10 @@ impl Command for Parse {
         "parse"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn description(&self) -> &str {
         "Parse columns from string data using a simple pattern or a supplied regular expression."
     }

@@ -31,8 +31,8 @@ pub use crate::parse_signatures::{
 
 // Re-exports from parse_expressions
 pub use crate::parse_expressions::{
-    is_math_expression_like, parse_builtin_commands, parse_expression, parse_list_expression,
-    parse_math_expression, parse_value,
+    is_math_expression_like, operator_from_bytes, parse_builtin_commands, parse_expression,
+    parse_list_expression, parse_math_expression, parse_value,
 };
 
 // Re-exports from parse_captures_compile

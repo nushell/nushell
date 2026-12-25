@@ -24,6 +24,10 @@ impl Command for StrSubstring {
         "str substring"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str substring")
             .input_output_types(vec![
@@ -170,6 +174,11 @@ impl Command for StrSubstring {
                     Value::test_string("good"),
                     Value::test_string("hell"),
                 ])),
+            },
+            Example {
+                description: "Get a substring using UTF-8 byte offsets.",
+                example: "'🇯🇵ほげ' | str substring --utf-8-bytes 0..7",
+                result: Some(Value::test_string("🇯🇵")),
             },
         ]
     }

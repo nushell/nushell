@@ -69,7 +69,8 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("semver-range", str("cyan_bold")),
         ("block", str("default")),
         ("hints", str("dark_gray")),
-        // `status_line` has no default: unset, the status line takes the `hints` style.
+        // `status_line` and `status_line_type` have no default: unset, the status line is blue,
+        // apart from `hints`, and the types it names take `shape_type`'s color.
         ("status_line_error", str("red")),
         (
             "search_result",
@@ -119,6 +120,11 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("shape_variable", str("purple")),
         ("shape_vardecl", str("purple")),
         ("shape_raw_string", str("light_purple")),
+        // Values and syntax that the parser flattens as another shape.
+        ("shape_filesize", str("light_red")),
+        ("shape_duration", str("light_cyan")),
+        ("shape_cell_path", str("light_blue")),
+        ("shape_type", str("light_green")),
         (
             "shape_garbage",
             rec(record! {
@@ -143,6 +149,40 @@ fn menu_style_basic() -> Value {
     })
 }
 
+/// A menu that is laid out as the ones of an IDE are.
+fn ide_menu(name: &str, marker: &str) -> ParsedMenu {
+    ParsedMenu {
+        name: str(name),
+        marker: str(marker),
+        only_buffer_difference: Some(bool(false)),
+        input_mode: Some(str("full_buffer")),
+        output_mode: None,
+        style: rec(record! {
+            "text" => str("green"),
+            "selected_text" => rec(record! { "attr" => str("r") }),
+            "description_text" => str("yellow"),
+            "match_text" => rec(record! { "attr" => str("u") }),
+            "selected_match_text" => rec(record! { "attr" => str("ur") }),
+        }),
+        r#type: rec(record! {
+            "layout" => str("ide"),
+            "min_completion_width" => int(0),
+            "max_completion_width" => int(50),
+            "max_completion_height" => int(10),
+            "padding" => int(0),
+            "border" => bool(true),
+            "cursor_offset" => int(0),
+            "description_mode" => str("prefer_right"),
+            "min_description_width" => int(15),
+            "max_description_width" => int(50),
+            "max_description_height" => int(10),
+            "description_offset" => int(1),
+            "correct_cursor_pos" => bool(true),
+        }),
+        source: None,
+    }
+}
+
 /// Default Reedline menus applied when none are configured by the user.
 pub fn default_menus() -> Vec<ParsedMenu> {
     vec![
@@ -150,7 +190,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             name: str("completion_menu"),
             marker: str("| "),
             only_buffer_difference: Some(bool(false)),
-            input_mode: None,
+            input_mode: Some(str("full_buffer")),
             output_mode: None,
             style: menu_style_basic(),
             r#type: rec(record! {
@@ -162,36 +202,8 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             }),
             source: None,
         },
-        ParsedMenu {
-            name: str("ide_completion_menu"),
-            marker: str("| "),
-            only_buffer_difference: Some(bool(false)),
-            input_mode: None,
-            output_mode: None,
-            style: rec(record! {
-                "text" => str("green"),
-                "selected_text" => rec(record! { "attr" => str("r") }),
-                "description_text" => str("yellow"),
-                "match_text" => rec(record! { "attr" => str("u") }),
-                "selected_match_text" => rec(record! { "attr" => str("ur") }),
-            }),
-            r#type: rec(record! {
-                "layout" => str("ide"),
-                "min_completion_width" => int(0),
-                "max_completion_width" => int(50),
-                "max_completion_height" => int(10),
-                "padding" => int(0),
-                "border" => bool(true),
-                "cursor_offset" => int(0),
-                "description_mode" => str("prefer_right"),
-                "min_description_width" => int(15),
-                "max_description_width" => int(50),
-                "max_description_height" => int(10),
-                "description_offset" => int(1),
-                "correct_cursor_pos" => bool(false),
-            }),
-            source: None,
-        },
+        ide_menu("ide_completion_menu", "| "),
+        ide_menu("examples_menu", "? "),
         ParsedMenu {
             name: str("history_menu"),
             marker: str("? "),
@@ -424,6 +436,28 @@ pub fn default_keybindings() -> Vec<ParsedKeybinding> {
             until(vec![send("menupageprevious"), edit("undo")]),
         ),
         keybinding("help_menu", "none", "f1", send_menu("help_menu")),
+        // The examples of the command at the cursor, in place of the menu that is open.
+        keybinding(
+            "examples_menu",
+            "alt",
+            "down",
+            list(vec![send("esc"), send_menu("examples_menu")]),
+        ),
+        // Close the menu if one is open, and open it again with what completion kept of the
+        // line fetched again.
+        keybinding(
+            "refresh_completions",
+            "none",
+            "f5",
+            list(vec![
+                send("esc"),
+                rec(record! {
+                    "send" => str("menu"),
+                    "name" => str("completion_menu"),
+                    "refresh" => bool(true),
+                }),
+            ]),
+        ),
         keybinding("search_history", "control", "char_q", send("searchhistory")),
     ]
 }

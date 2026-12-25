@@ -236,23 +236,29 @@ pub fn parse_export_in_module(
 
                 let mut result = vec![];
 
-                // `parse_alias` already reported the missing name
-                let Some(alias_name) = spans.get(2) else {
-                    return (pipeline, result);
-                };
-                let alias_name = trim_quotes(working_set.get_span_contents(*alias_name));
-
-                if let Some(alias_id) = working_set.find_decl(alias_name) {
-                    result.push(Exportable::Decl {
-                        name: alias_name.to_vec(),
-                        id: alias_id,
-                    });
-                } else if working_set.parse_errors.len() == starting_error_count {
-                    // otherwise `parse_alias` already reported why it added no alias
-                    working_set.error(ParseError::InternalError(
-                        "failed to find added alias".into(),
-                        Span::concat(&spans[1..]),
-                    ));
+                // The name as the alias call read it, which a quoted or raw string writes too.
+                // Without one, `parse_alias` already reported the missing name.
+                let alias_name =
+                    pipeline
+                        .elements
+                        .first()
+                        .and_then(|element| match &element.expr.expr {
+                            Expr::Call(call) => call.positional_iter().next()?.as_string(),
+                            _ => None,
+                        });
+                if let Some(alias_name) = alias_name {
+                    match working_set.find_decl(alias_name.as_bytes()) {
+                        Some(alias_id) => result.push(Exportable::Decl {
+                            name: alias_name.into_bytes(),
+                            id: alias_id,
+                        }),
+                        // `parse_alias` already reported why it added no alias.
+                        None if working_set.parse_errors.len() > starting_error_count => {}
+                        None => working_set.error(ParseError::InternalError(
+                            "failed to find added alias".into(),
+                            Span::concat(&spans[1..]),
+                        )),
+                    }
                 }
 
                 (pipeline, result)
@@ -596,7 +602,9 @@ fn parse_module_block_inner(
                         match exportable {
                             Exportable::Decl { name, id } => {
                                 if &name == b"main" {
-                                    if module.main.is_some() {
+                                    // Additional readings of `export extern main` share the same
+                                    // `DeclId`; only a distinct `main` declaration is a duplicate.
+                                    if module.main.is_some_and(|main| main != id) {
                                         let err_span = if !pipe.elements.is_empty() {
                                             if let Expr::Call(call) = &pipe.elements[0].expr.expr {
                                                 call.head
@@ -735,6 +743,7 @@ fn parse_module_block_inner(
     module.track_imported_modules(&nested_imports);
 
     recheck_module_examples(working_set);
+    crate::parse_sequence::finish_block(working_set);
 
     working_set.bracket_tables.truncate(bracket_tables);
     working_set.module_example_decls = outer_example_decls;
