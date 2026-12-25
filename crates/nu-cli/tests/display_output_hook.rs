@@ -961,3 +961,18 @@ fn cache_respects_hook_role_and_hook_shapes() -> Result {
 
     Ok(())
 }
+
+#[test]
+fn env_alias_keeps_shadowed_variable_in_repl() -> Result {
+    let mut engine = new_engine();
+    let mut stack = Stack::new();
+    let _ = eval_repl_line(&mut engine, &mut stack, "let x = 'a'");
+    let _ = eval_repl_line(&mut engine, &mut stack, "alias f = FOO=$x echo $env.FOO");
+    let _ = eval_repl_line(&mut engine, &mut stack, "let x = 'b'");
+    let output = eval_repl_line(&mut engine, &mut stack, "f");
+    assert_eq!(
+        output.into_value(Span::test_data())?,
+        Value::test_string("a")
+    );
+    Ok(())
+}
