@@ -505,3 +505,15 @@ fn in_is_the_same_in_nested_blocks(#[case] body: &str, #[case] expected: [&str; 
         .run(format!("def f [] {{ {body} }}; [a b] | f"))
         .expect_value_eq(expected)
 }
+
+/// All uses of an alias share its blocks, so they keep their own `$in`.
+#[rstest]
+#[case::after_a_statement("let x = 1; a")]
+#[case::in_a_loop("for i in [1] { a }")]
+#[case::after_a_statement_in_the_same_source("alias b = if true { $in }; let x = 1; b")]
+#[nu_test_support::test]
+fn in_of_an_alias_is_left_alone(#[case] code: &str) -> Result {
+    test()
+        .run_multiple(["alias a = if true { $in }", code])
+        .expect_value_eq(())
+}
