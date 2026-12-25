@@ -620,10 +620,11 @@ extern --strict rclone [--log-level: string@$LEVELS]
 Inside a word, the values are read in any case as well: with
 `--size: [n: int unit: string@$UNITS]`, `4kib` reads, and `4k` offers `KiB`.
 
-The rows are ranked as the menu ranks any values, except version numbers, which keep their order.
-A provider whose order means something (most likely first, as `gh config set prompt` lists
-`enabled` before `disabled`) answers as a completer does, with the rows under `completions` and
-`options: {sort: false}`; a `.column` of that answer keeps its order too.
+The rows are ranked as the menu ranks any values, those used before first; among the rest, version
+numbers are in the order of their versions. A provider whose order means something (most likely
+first, as `gh config set prompt` lists `enabled` before `disabled`) answers as a completer does,
+with the rows under `completions` and `options: {sort: false}`; a `.column` of that answer keeps
+its order too.
 
 ### Joins: a value elsewhere on the line narrows the rows
 
@@ -997,9 +998,10 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 - **Sections.** `extern "cmd --flag"`, `extern "cmd --mode fast"` and `extern "cmd --mode=fast"`
   open when the flag (with that value) is on the line, including inside a cluster of short flags.
   A literal value in a section's name is offered as a value of its flag.
-- **Ordering.** `@users` and `@signals` keep their own order. Sets of version numbers sort by
-  version: `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`; sets of whole
-  numbers by value, `2` before `10`.
+- **Ordering.** A value used before comes first, above all one used with this command. After those,
+  `@users` and `@signals` keep their own order. Sets of version numbers sort by version:
+  `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`; sets of whole numbers by
+  value, `2` before `10`. Only a source that answers with `sort: false` is listed as it answers.
 - **Inside a word.** What is typed of a structured word is matched from its start, a provider's
   values as a list's: `-comm` completes the `committerdate` after the `-`, and is no loose match of
   it, and `backend:` is no `backend`. The menu's looser
