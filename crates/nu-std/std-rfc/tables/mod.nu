@@ -98,15 +98,25 @@ export def aggregate [
 }
 
 # Used in select-row-slices and reject-row-slices
-def row-indices [slices: list<oneof<int, range>>]: nothing -> list<int> {
-    use std-rfc/conversions [ "into list" ]
+def row-indices [
+    slices: list<oneof<int, range>>,
+    len: int,
+]: nothing -> list<int> {
+    let indices = 0..<($len)
 
-    $slices | each --flatten { into list }
+    $slices | each --flatten {|s|
+        if ($s | describe) == "range" {
+            $indices | slice $s
+        } else {
+            $s
+        }
+    }
 }
 
 # Used in reject-column-slices and select-column-slices
 def col-indices [slices: list<oneof<int, range>>]: record -> list<string> {
-    columns | select ...(row-indices $slices)
+    let cols = (columns)
+    $cols | select ...(row-indices $slices ($cols | length))
 }
 
 # Selects one or more rows while keeping the original indices.
@@ -121,7 +131,8 @@ export def "select slices" [...slices: oneof<int, range>]: [
     list -> list
     range -> list
 ] {
-    enumerate | flatten | select ...(row-indices $slices)
+    let rows = ($in | enumerate | flatten)
+    $rows | select ...(row-indices $slices ($rows | length))
 }
 
 # Rejects one or more rows while keeping the original indices.
@@ -133,7 +144,8 @@ export def "reject slices" [...slices: oneof<int, range>]: [
     list -> list
     range -> list
 ] {
-  enumerate | flatten | reject ...(row-indices $slices)
+    let rows = ($in | enumerate | flatten)
+    $rows | reject ...(row-indices $slices ($rows | length))
 }
 
 # Select one or more columns by their indices
