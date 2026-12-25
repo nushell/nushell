@@ -191,7 +191,9 @@ impl Command for Run {
                 }
 
                 // No parameter takes the pipeline input, so it reaches `main` as `$in`.
-                call_eval.run(eval_engine_state, main_block, input)
+                call_eval
+                    .run(eval_engine_state, main_block, input)
+                    .map(|p| p.body)
             } else {
                 // No explicit `main`: execute the script block directly in an isolated child stack.
                 // Parent scope values remain readable via stack parenting, but script mutations do
