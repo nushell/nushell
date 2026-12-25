@@ -1849,12 +1849,18 @@ pub fn parse_expression(
         let rhs_starts_with_dollar = name[point..].starts_with(b"$");
         let rhs_is_interpolation =
             name[point..].starts_with(b"$\"") || name[point..].starts_with(b"$'");
+        let rhs_is_expression = matches!(
+            name.get(point..).and_then(|rhs| rhs.first()),
+            Some(b'(' | b'[' | b'{')
+        );
         let starting_error_count = working_set.parse_errors.len();
 
         let rhs = if spans[pos].start + point < spans[pos].end {
             let rhs_span = Span::new(spans[pos].start + point, spans[pos].end);
             if rhs_starts_with_dollar {
                 parse_dollar_expr(working_set, rhs_span, &SyntaxShape::Any, None)
+            } else if rhs_is_expression {
+                parse_value(working_set, rhs_span, &SyntaxShape::Any, None)
             } else {
                 parse_string_strict(working_set, rhs_span)
             }

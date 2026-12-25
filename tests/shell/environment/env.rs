@@ -25,6 +25,14 @@ fn env_shorthand_with_interpolation() -> Result {
 }
 
 #[test]
+fn env_shorthand_with_expressions() -> Result {
+    test().run("A=(1 + 2) $env.A").expect_value_eq(3)?;
+    test().run("A=[1 2] $env.A | length").expect_value_eq(2)?;
+    test().run("A={a: 1} $env.A.a").expect_value_eq(1)?;
+    Ok(())
+}
+
+#[test]
 fn env_shorthand_with_comma_equals() -> Result {
     test()
         .run("RUST_LOG=info,my_module=info $env.RUST_LOG")
