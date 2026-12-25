@@ -2714,32 +2714,38 @@ impl NuCompleter {
         let (request_tx, request_rx) = mpsc::channel::<(CompletionQuery, RunningJob)>();
         let (result_tx, result_rx) = mpsc::channel::<Completed>();
 
-        thread::spawn(move || {
-            // The thread owns the state; nothing is cloned per query.
-            let mut worker_engine = (*engine_state).clone();
-            worker_engine.set_editor_owned_output(true);
-            let engine = CompletionEngine::isolated(&worker_engine, stack, true);
+        if let Err(err) = thread::Builder::new()
+            .name("completion worker".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                // The thread owns the state; nothing is cloned per query.
+                let mut worker_engine = (*engine_state).clone();
+                worker_engine.set_editor_owned_output(true);
+                let engine = CompletionEngine::isolated(&worker_engine, stack, true);
 
-            while let Ok((mut query, mut running_job)) = request_rx.recv() {
-                while let Ok(newer) = request_rx.try_recv() {
-                    // Drop superseded RunningJob guards immediately during coalescing.
-                    (query, running_job) = newer;
-                }
+                while let Ok((mut query, mut running_job)) = request_rx.recv() {
+                    while let Ok(newer) = request_rx.try_recv() {
+                        // Drop superseded RunningJob guards immediately during coalescing.
+                        (query, running_job) = newer;
+                    }
 
-                let (suggestions, cacheable) = engine.suggestions_for(&query);
-                // Release RunningJob before sending the result so partial lines drain immediately
-                // and `needs_polling()` returns `false` once the caller observes Ready.
-                drop(running_job);
-                let done = Completed {
-                    query,
-                    suggestions,
-                    cacheable,
-                };
-                if result_tx.send(done).is_err() {
-                    return;
+                    let (suggestions, cacheable) = engine.suggestions_for(&query);
+                    // Release RunningJob before sending the result so partial lines drain immediately
+                    // and `needs_polling()` returns `false` once the caller observes Ready.
+                    drop(running_job);
+                    let done = Completed {
+                        query,
+                        suggestions,
+                        cacheable,
+                    };
+                    if result_tx.send(done).is_err() {
+                        return;
+                    }
                 }
-            }
-        });
+            })
+        {
+            log::error!("failed to spawn completion worker: {err}");
+        }
 
         CompletionWorker {
             request_tx,

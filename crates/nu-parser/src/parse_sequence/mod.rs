@@ -981,11 +981,11 @@ mod tests {
         ];
         let read = std::thread::Builder::new()
             .stack_size(1024 * 1024)
-            .spawn(move || sources.map(|src| messages(&parse_decls(&src).1)))
+            .spawn(move || sources.map(|src| parse_decls(&src).1))
             .expect("a thread");
         for errors in read.join().expect("no overflow") {
-            let deep = errors.iter().filter(|e| *e == "Nested too deep").count();
-            assert_eq!(deep, 1, "{errors:?}");
+            let deep = |error: &&ParseError| matches!(error, ParseError::NestingTooDeep(_));
+            assert_eq!(errors.iter().filter(deep).count(), 1, "{errors:?}");
         }
     }
 
