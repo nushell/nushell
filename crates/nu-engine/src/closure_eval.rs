@@ -151,10 +151,20 @@ impl ClosureEval {
     ///
     /// Any arguments should be added beforehand via [`add_arg`](Self::add_arg).
     pub fn run_with_input(&mut self, input: PipelineData) -> Result<PipelineData, ShellError> {
+        self.run_with_input_and_exit_status(input).map(|p| p.body)
+    }
+
+    /// Like [`run_with_input`](Self::run_with_input), but also return the exit statuses of the
+    /// externals in the closure's last pipeline, for [`Command::run_with_exit_status`].
+    ///
+    /// [`Command::run_with_exit_status`]: nu_protocol::engine::Command::run_with_exit_status
+    pub fn run_with_input_and_exit_status(
+        &mut self,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         self.call_eval
             .with_env(&self.env_vars, &self.env_hidden)
             .run(&self.engine_state, &self.block, input)
-            .map(|p| p.body)
     }
 
     /// Run the closure using the given [`Value`] as both the pipeline input and the first argument.
