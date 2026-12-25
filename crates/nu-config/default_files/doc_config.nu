@@ -94,6 +94,12 @@ $env.config.history.path = "~/custom/my-history.txt"
 # Default: true
 $env.config.history.ignore_space_prefixed = true
 
+# history.bang_bang (bool): Whether bang history expansion is enabled at the prompt.
+# true: `!!`, `!n`, `!-n`, `!prefix`, and `!$` expand to previous history entries.
+# false: Bang sequences are left as typed, for example to pass `!!` to an external command.
+# Default: true
+$env.config.history.bang_bang = true
+
 # ----------------------
 # Miscellaneous Settings
 # ----------------------

@@ -66,6 +66,7 @@ pub struct HistoryConfig {
     pub isolation: bool,
     pub path: HistoryPath,
     pub ignore_space_prefixed: bool,
+    pub bang_bang: bool,
 }
 
 impl IntoValue for HistoryPath {
@@ -88,6 +89,7 @@ impl IntoValue for HistoryConfig {
                 "isolation" => self.isolation.into_value(span),
                 "path" => self.path.into_value(span),
                 "ignore_space_prefixed" => self.ignore_space_prefixed.into_value(span),
+                "bang_bang" => self.bang_bang.into_value(span),
             },
             span,
         )
@@ -136,6 +138,7 @@ impl Default for HistoryConfig {
             isolation: false,
             path: HistoryPath::Default,
             ignore_space_prefixed: true,
+            bang_bang: true,
         }
     }
 }
@@ -223,6 +226,7 @@ impl UpdateFromValue for HistoryConfig {
                     }
                 },
                 "ignore_space_prefixed" => self.ignore_space_prefixed.update(val, path, errors),
+                "bang_bang" => self.bang_bang.update(val, path, errors),
                 _ => errors.unknown_option(path, val),
             }
         }
@@ -441,6 +445,23 @@ mod tests {
             "expected LockedAfterStartup error, got: {msg}",
         );
         assert_eq!(new.history.isolation, original_isolation);
+    }
+
+    #[test]
+    fn bang_bang_can_be_disabled_at_runtime() {
+        let old = Config::default();
+        let mut new = old.clone();
+        assert!(old.history.bang_bang);
+        let value = Value::test_record(record! {
+            "history" => Value::test_record(record! {
+                "bang_bang" => Value::test_bool(false),
+            }),
+        });
+
+        let result = new.update_from_value_with_options(&old, &value, true);
+
+        assert!(result.is_ok(), "update should succeed: {result:?}");
+        assert!(!new.history.bang_bang);
     }
 
     #[cfg(feature = "sqlite")]

@@ -385,6 +385,14 @@ fn mutate_nu_config_history_ignore_space() -> TestResult {
     )
 }
 
+#[test]
+fn mutate_nu_config_history_bang_bang() -> TestResult {
+    run_test_std(
+        "$env.config.history.bang_bang = false; $env.config.history.bang_bang",
+        "false",
+    )
+}
+
 /// A keybinding with a keycode that can't be read is rejected when it is
 /// assigned, and the list stays as it was. This is the whole-record form,
 /// which is how an older config may set it.

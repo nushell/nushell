@@ -171,6 +171,9 @@ impl Highlighter for NuHighlighter {
                 })
             }
             AbbrExpandContext::BangExpansion => {
+                if !self.stack.get_config(&self.engine_state).history.bang_bang {
+                    return false;
+                }
                 // Use the lexer on the prefix before `cursor` rather than `FlatShape`, because
                 // bareword args to internal commands parse as `FlatShape::String`/`GlobPattern`
                 // while quoted external args parse as `FlatShape::ExternalArg`, and neither
@@ -1216,6 +1219,28 @@ mod tests {
             h.should_expand_abbr(line, cursor, AbbrExpandContext::BangExpansion),
             expected
         );
+    }
+
+    #[test]
+    fn bang_expansion_can_be_disabled() {
+        let mut config = Config::default();
+        config.history.bang_bang = false;
+        let mut engine_state = EngineState::new();
+        engine_state.set_config(config);
+        let h = NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()));
+
+        for (line, cursor) in [
+            ("!!", 0),
+            ("!!", 1),
+            ("echo !ls", 8),
+            ("bash -c !!", 9),
+            ("$\"a (!!) b\"", 5),
+        ] {
+            assert!(
+                !h.should_expand_abbr(line, cursor, AbbrExpandContext::BangExpansion),
+                "bang expansion should be disabled for {line:?}"
+            );
+        }
     }
 
     #[rstest]
