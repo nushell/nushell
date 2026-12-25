@@ -2827,9 +2827,6 @@ fn detect_missing_space_after_command(working_set: &mut StateWorkingSet, head_sp
     let Some(&first_brace) = braces.first() else {
         return false;
     };
-    if first_brace.start == head_span.start {
-        return false;
-    }
     let prefix_span = Span::new(head_span.start, first_brace.start);
     let prefix = working_set.get_span_contents(prefix_span);
     let Some(decl_id) = working_set.find_decl(prefix) else {
@@ -2943,13 +2940,6 @@ fn split_missing_space_spans(
         });
 
     if block_keywords.is_empty() && block_pos_idx.is_none() {
-        return None;
-    }
-
-    if !spans
-        .iter()
-        .any(|&span| working_set.get_span_contents(span).contains(&b'{'))
-    {
         return None;
     }
 
