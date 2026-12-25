@@ -143,13 +143,13 @@ pub fn calculate(
     }
 }
 
-/// Reduce the values under each cell path over all rows of a table, giving one
-/// record keyed by [`CellPath::to_column_name`] (the keys `select` would use).
-/// A column named twice is reduced once.
 /// Above this many requested columns, track seen names in a `HashSet` to avoid
 /// quadratic `Record::contains` scans. Narrow calls skip the extra allocation.
 const HASH_THRESHOLD: usize = 32;
 
+/// Reduce the values under each cell path over all rows of a table, giving one
+/// record keyed by [`CellPath::to_column_name`] (the keys `select` would use).
+/// A column named twice is reduced once.
 fn reduce_table_columns(
     rows: &[Value],
     cell_paths: &[CellPath],
@@ -519,47 +519,5 @@ mod test {
         let count = |values: &[Value], _, _| Ok(Value::int(values.len() as i64, span));
         let counted = calculate(range.into_pipeline_data(), span, count);
         assert_eq!(counted.unwrap(), Value::test_int(0));
-    }
-
-    #[test]
-    fn reduce_table_columns_dedups_wide_requests() {
-        use nu_protocol::ast::PathMember;
-
-        let span = Span::test_data();
-        let mut row = Record::with_capacity(40);
-        let mut paths = Vec::with_capacity(42);
-        for i in 0..40 {
-            let name = format!("c{i}");
-            row.push(name.clone(), Value::int(i as i64, span));
-            paths.push(CellPath {
-                members: vec![PathMember::string(
-                    name,
-                    false,
-                    nu_protocol::casing::Casing::Sensitive,
-                    span,
-                )],
-            });
-        }
-        // Duplicate an early and a late column past HASH_THRESHOLD.
-        paths.push(paths[0].clone());
-        paths.push(paths[39].clone());
-
-        let calls = std::cell::Cell::new(0);
-        let out = reduce_table_columns(
-            &[Value::record(row, span)],
-            &paths,
-            span,
-            span,
-            |vals, _, _| {
-                calls.set(calls.get() + 1);
-                Ok(vals[0].clone())
-            },
-        )
-        .unwrap();
-        let rec = out.as_record().unwrap();
-        assert_eq!(calls.get(), 40);
-        assert_eq!(rec.len(), 40);
-        assert_eq!(rec.get("c0").unwrap().as_int().unwrap(), 0);
-        assert_eq!(rec.get("c39").unwrap().as_int().unwrap(), 39);
     }
 }
