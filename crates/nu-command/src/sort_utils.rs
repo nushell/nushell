@@ -339,19 +339,28 @@ pub fn compare_values(
             natural,
         ))
     } else {
-        Ok(sort_cmp(left, right).unwrap_or(Ordering::Equal))
+        match (left, right) {
+            (Value::Float { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
+                Ok(lhs.total_cmp(rhs))
+            }
+            (Value::Int { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
+                Ok((*lhs as f64).total_cmp(rhs))
+            }
+            (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
+                Ok(lhs.total_cmp(&(*rhs as f64)))
+            }
+            _ => Ok(sort_cmp(left, right).unwrap_or(Ordering::Equal)),
+        }
     }
 }
 
-/// `Value::partial_cmp`, but with a total order for floats, also inside lists and records.
+/// `Value::partial_cmp`, but it also has an answer for lists and records with `NaN` inside, which
+/// goes where a plain `NaN` goes.
 fn sort_cmp(left: &Value, right: &Value) -> Option<Ordering> {
-    match (left, right) {
-        (Value::Float { val: lhs, .. }, Value::Float { val: rhs, .. }) => Some(lhs.total_cmp(rhs)),
-        (Value::Int { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
-            Some((*lhs as f64).total_cmp(rhs))
-        }
-        (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
-            Some(lhs.total_cmp(&(*rhs as f64)))
+    left.partial_cmp(right).or_else(|| match (left, right) {
+        // One of them is `NaN`.
+        (Value::Int { .. } | Value::Float { .. }, Value::Int { .. } | Value::Float { .. }) => {
+            compare_values(left, right, false, false).ok()
         }
         (Value::List { vals: lhs, .. }, Value::List { vals: rhs, .. }) => {
             compare_items(lhs.iter(), rhs.iter())
@@ -362,19 +371,16 @@ fn sort_cmp(left: &Value, right: &Value) -> Option<Ordering> {
             compare_items(items, rhs.iter())
         }
         (Value::List { .. }, Value::Range { .. }) => sort_cmp(right, left).map(Ordering::reverse),
-        // Records compare by their sorted columns first, then by the values.
+        // Their columns are the same, or `Value::partial_cmp` would have had an answer.
         (Value::Record { val: lhs, .. }, Value::Record { val: rhs, .. }) => {
             let mut lhs = lhs.clone().into_owned();
             let mut rhs = rhs.clone().into_owned();
             lhs.sort_cols();
             rhs.sort_cols();
-            match lhs.columns().cmp(rhs.columns()) {
-                Ordering::Equal => compare_items(lhs.values(), rhs.values()),
-                ordering => Some(ordering),
-            }
+            compare_items(lhs.values(), rhs.values())
         }
-        _ => left.partial_cmp(right),
-    }
+        _ => None,
+    })
 }
 
 /// Compare two lists item by item, then by their length.

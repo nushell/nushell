@@ -175,3 +175,14 @@ fn sort_lists_with_semver_next_to_string() -> Result {
         .run("[[latest b] [('1.0.0' | into semver) a]] | sort | each { last } | to nuon")
         .expect_value_eq("[b, a]")
 }
+
+#[test]
+fn sort_float_ranges_next_to_list() -> Result {
+    // 0.1 + 0.2 and 0.3 must compare the same way in ranges and in lists, or sorting this panics.
+    let code = "
+        let values = [((0.1 + 0.2)..2.0) (0.3..2.0) [0.3 1.3]]
+        1..30 | each {|i| $values | get ($i * 5 mod 11 mod 3) } | sort | length
+    ";
+
+    test().run(code).expect_value_eq(30)
+}
