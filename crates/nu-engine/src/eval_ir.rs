@@ -2389,6 +2389,9 @@ fn gather_arguments(
                 // when the flag type does not accept nothing. If still present, bind it.
                 let flag = find_named_flag(&block.signature, &data[name], &data[short], span)?;
                 check_switch_value(flag, &val, span)?;
+                if let Some(arg_shape) = &flag.arg {
+                    check_type(&val, &arg_shape.to_type())?;
+                }
                 callee_stack.add_var(expect_named_var_id(flag, span)?, val)
             }
             Argument::ParserInfo { .. } => (),

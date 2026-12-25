@@ -241,6 +241,19 @@ impl CallEval {
                 .or_else(|| named.default_value.as_ref().map(Cow::Borrowed))
                 .unwrap_or_else(|| Cow::Owned(Value::bool(true, self.head_span)));
 
+            if let Some(arg_shape) = &named.arg {
+                let param_type = arg_shape.to_type();
+                if !value.is_subtype_of(&param_type) {
+                    self.reset_arguments();
+                    return Err(ShellError::CantConvert {
+                        to_type: param_type.to_string(),
+                        from_type: value.get_type().to_string(),
+                        span: value.span(),
+                        help: value.explain_type_mismatch(&param_type),
+                    });
+                }
+            }
+
             self.callee_stack.add_var(var_id, value.into_owned());
             self.named_args.push(var_id);
         }
