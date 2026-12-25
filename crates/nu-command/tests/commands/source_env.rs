@@ -83,6 +83,18 @@ fn can_source_dynamic_path(playground: Playground) -> Result {
 }
 
 #[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn source_env_checks_pipefail_on_earlier_externals(playground: Playground) -> Result {
+    playground.file("spam.nu", "fail | relay")?;
+
+    test()
+        .cwd(playground.path())
+        .run("source-env spam.nu; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[test]
 fn source_env_eval_export_env(playground: Playground) -> Result {
     playground.file(
         "spam.nu",
