@@ -1,4 +1,4 @@
-use crate::{FromValue, IntoValue, Record, Span, Value, record};
+use crate::{FromValue, IntoValue, Record, ShellError, Span, Value, record};
 use bytes::Bytes;
 use std::collections::HashMap;
 
@@ -159,9 +159,17 @@ fn named_fields_struct_roundtrip() {
 
 #[test]
 fn named_fields_struct_missing_value() {
-    let value = Value::test_record(Record::new());
-    let res: Result<NamedFieldsStruct<u32>, _> = NamedFieldsStruct::from_value(value);
-    assert!(res.is_err());
+    let input_span = Span::new(10, 20);
+    let value = Value::record(Record::new(), input_span);
+    let err = NamedFieldsStruct::<u32>::from_value(value).unwrap_err();
+    assert_eq!(
+        err,
+        ShellError::CantFindColumn {
+            col_name: "array".into(),
+            span: input_span,
+            src_span: input_span,
+        }
+    );
 }
 
 #[test]
@@ -228,6 +236,19 @@ fn missing_options() {
     assert_eq!(expected, actual);
 }
 
+#[derive(IntoValue, FromValue, Debug, PartialEq, Default)]
+struct QualifiedOptionStruct {
+    std_opt: std::option::Option<u32>,
+    core_opt: core::option::Option<u32>,
+}
+
+#[test]
+fn qualified_option_field_is_optional() {
+    let value = Value::test_record(Record::new());
+    let actual = QualifiedOptionStruct::from_value(value).unwrap();
+    assert_eq!(QualifiedOptionStruct::default(), actual);
+}
+
 #[derive(IntoValue, FromValue, Debug, PartialEq)]
 struct UnnamedFieldsStruct<T>(u32, String, T)
 where
@@ -278,9 +299,17 @@ fn unnamed_fields_struct_roundtrip() {
 
 #[test]
 fn unnamed_fields_struct_missing_value() {
-    let value = Value::test_list(vec![]);
-    let res: Result<UnnamedFieldsStruct<f64>, _> = UnnamedFieldsStruct::from_value(value);
-    assert!(res.is_err());
+    let input_span = Span::new(10, 20);
+    let value = Value::list(vec![], input_span);
+    let err = UnnamedFieldsStruct::<f64>::from_value(value).unwrap_err();
+    assert_eq!(
+        err,
+        ShellError::CantFindColumn {
+            col_name: "0".into(),
+            span: input_span,
+            src_span: input_span,
+        }
+    );
 }
 
 #[test]

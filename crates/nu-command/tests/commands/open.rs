@@ -476,10 +476,44 @@ fn test_open_with_converter_flags() -> Result {
 }
 
 #[test]
-fn open_ignore_ansi(playground: Playground) -> Result {
+fn open_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("nu.zion.txt")?;
     let code = "ls | find nu.zion | get 0 | get name | open $in";
     let _: Value = test().cwd(playground.path()).run(code)?;
+    Ok(())
+}
+
+#[test]
+fn open_follow_waits_for_new_lines(playground: Playground) -> Result {
+    let code = r#"
+        "a\nb\n" | save app.log
+        job spawn { sleep 300ms; "c\n" | save --append app.log }
+        open --follow app.log | lines | first 3
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["a", "b", "c"])
+}
+
+#[test]
+fn open_follow_does_not_parse_the_file(playground: Playground) -> Result {
+    let code = r#""[1]\n[2]\n" | save log.json; open --follow log.json | lines | first 2"#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["[1]", "[2]"])
+}
+
+#[test]
+fn open_follow_takes_one_file(playground: Playground) -> Result {
+    playground.empty_file("a.log")?;
+    playground.empty_file("b.log")?;
+    let error = test()
+        .cwd(playground.path())
+        .run("open --follow *.log")
+        .expect_shell_error()?;
+    assert_contains("Can only follow one file", error.to_string());
     Ok(())
 }
 
@@ -709,4 +743,133 @@ fn test_metadata_without_raw_has_source_for_files_with_content_type(
         .run(format!("open {file} | metadata | get source?"))?;
     assert_contains(source_contains, source);
     Ok(())
+}
+
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "os"))]
+#[test]
+fn open_preserves_all_bytes_from_fd_pipe(playground: Playground) -> Result {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    let fd_path = |fd: std::os::fd::RawFd| {
+        if cfg!(target_os = "linux") {
+            format!("/proc/self/fd/{fd}")
+        } else {
+            format!("/dev/fd/{fd}")
+        }
+    };
+
+    for payload in ["0123456789abcdefHELLO", "short"] {
+        let (reader, mut writer) = os_pipe::pipe()?;
+        writer.write_all(payload.as_bytes())?;
+        drop(writer);
+
+        let path = fd_path(reader.as_raw_fd());
+        test()
+            .run(format!("open '{path}'"))
+            .expect_value_eq(payload)?;
+        drop(reader);
+    }
+
+    // A pipe starting with SQLite's 16-byte magic header must stream intact,
+    // not be treated as a SQLite database or lose its leading bytes.
+    {
+        let payload = b"SQLite format 3\0rest";
+        let (reader, mut writer) = os_pipe::pipe()?;
+        writer.write_all(payload)?;
+        drop(writer);
+
+        let path = fd_path(reader.as_raw_fd());
+        test()
+            .run(format!("open '{path}' | into binary"))
+            .expect_value_eq(Value::test_binary(payload.to_vec()))?;
+        drop(reader);
+    }
+
+    // A `.json` symlink pointing to an fd pipe must pass all bytes from offset 0
+    // into `from json` without losing the leading `{...}`.
+    {
+        let (reader, mut writer) = os_pipe::pipe()?;
+        writer.write_all(br#"{"first_key":"0123456789abcdef","ok":true}"#)?;
+        drop(writer);
+
+        let link_path = playground.path().join("pipe.json");
+        std::os::unix::fs::symlink(fd_path(reader.as_raw_fd()), &link_path)?;
+
+        test()
+            .cwd(playground.path())
+            .run("open pipe.json")
+            .expect_value_eq(test_value!({
+                first_key: "0123456789abcdef",
+                ok: true,
+            }))?;
+        drop(reader);
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn open_preserves_all_bytes_from_named_fifo(playground: Playground) -> Result {
+    use std::io::Write;
+    use std::process::Command;
+
+    let fifo_path = playground.path().join("pipe.txt");
+    let status = Command::new("mkfifo").arg(&fifo_path).status()?;
+    assert!(status.success(), "mkfifo failed with status: {status}");
+
+    // Open O_RDWR so opening and writing never block without a separate writer thread.
+    let mut rw = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo_path)?;
+    rw.write_all(b"0123456789abcdefHELLO")?;
+
+    // `open` returns a lazy `ByteStream`; drop `rw` before draining so EOF arrives
+    // after the buffered bytes without deadlocking.
+    let pipeline = test().cwd(playground.path()).run_raw("open pipe.txt")?;
+    drop(rw);
+
+    assert_eq!(
+        pipeline.body.into_value(nu_protocol::Span::test_data())?,
+        Value::test_string("0123456789abcdefHELLO")
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn open_reads_a_dotenv_named_fifo_once(playground: Playground) -> Result {
+    use std::process::Command;
+
+    let open = |contents: &'static [u8]| -> Result<Value> {
+        let fifo_path = playground.path().join(".env");
+        let status = Command::new("mkfifo").arg(&fifo_path).status()?;
+        assert!(status.success(), "mkfifo failed with status: {status}");
+
+        // Opening a FIFO blocks until the other end is open too, so write from another thread.
+        let path = fifo_path.clone();
+        let writer = std::thread::spawn(move || std::fs::write(path, contents));
+        let value = test().cwd(playground.path()).run("open .env")?;
+        writer.join().expect("the writer should not panic")?;
+        std::fs::remove_file(fifo_path)?;
+        Ok(value)
+    };
+
+    assert_eq!(open(b"A=1\n")?, test_value!({ A: "1" }));
+    // Not text, so it opens as raw data.
+    assert_eq!(open(b"\xff\x00")?, Value::test_binary(b"\xff\x00"));
+    Ok(())
+}
+
+#[cfg(all(unix, feature = "sqlite"))]
+#[test]
+fn open_follows_sqlite_symlink(playground: Playground) -> Result {
+    let link_path = playground.path().join("linked.db");
+    std::os::unix::fs::symlink(FIXTURES.join("formats/sample.db"), &link_path)?;
+    test()
+        .cwd(playground.path())
+        .run("open linked.db | describe")
+        .expect_value_eq("SQLiteDatabase")
 }

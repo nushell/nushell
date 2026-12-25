@@ -43,10 +43,10 @@ impl PluginCommand for SelectorByIndex {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                example: r#"[[a b c]; [1 2 3] [4 5 6]]
+                example: "[[a b c]; [1 2 3] [4 5 6]]
     | polars into-df
     | polars select (polars selector by-index 0 2)
-    | polars collect"#,
+    | polars collect",
                 description: "Select first and third columns by index",
                 result: Some(
                     NuDataFrame::try_from_columns(
@@ -68,10 +68,10 @@ impl PluginCommand for SelectorByIndex {
                 ),
             },
             Example {
-                example: r#"[[a b c]; [1 2 3] [4 5 6]]
+                example: "[[a b c]; [1 2 3] [4 5 6]]
     | polars into-df
     | polars select (polars selector by-index -1)
-    | polars collect"#,
+    | polars collect",
                 description: "Select the last column using a negative index",
                 result: Some(
                     NuDataFrame::try_from_columns(

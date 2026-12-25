@@ -326,7 +326,11 @@ fn bad_var_name() -> Result {
 #[test]
 fn bad_var_name2() -> Result {
     let err = test().run("let $foo-bar = 4").expect_parse_error()?;
-    assert_matches!(err, ParseError::Expected(expected, _) if expected == "valid variable name");
+    assert_matches!(
+        err,
+        ParseError::InvalidVariableName(_, label, _)
+            if label == "`-` is not allowed in a variable name"
+    );
 
     let err = test().run("foo-bar=4 true").expect_shell_error()?;
     assert_matches!(
@@ -339,7 +343,11 @@ fn bad_var_name2() -> Result {
 #[test]
 fn bad_var_name3() -> Result {
     let err = test().run("let $=foo = 4").expect_parse_error()?;
-    assert_matches!(err, ParseError::Expected(expected, _) if expected == "valid variable name");
+    assert_matches!(
+        err,
+        ParseError::InvalidVariableName(_, label, _)
+            if label == "`=` is not allowed in a variable name"
+    );
 
     let err = test().run("=foo=4 true").expect_shell_error()?;
     assert_matches!(
@@ -531,6 +539,31 @@ fn list_extra_closing_bracket(#[case] code: &str) -> Result {
 #[case::string_argument("def f [x: string] { $x }; f [a]]", "[a]]")]
 fn bracket_word_extra_closing_bracket(#[case] code: &str, #[case] expected: &str) -> Result {
     test().run(code).expect_value_eq(expected)
+}
+
+/// Keyword-looking bare words are still strings when the parameter is typed `string`.
+#[rstest]
+#[case::true_word("true")]
+#[case::false_word("false")]
+fn string_parameter_accepts_keyword_words(#[case] word: &str) -> Result {
+    test()
+        .run(format!("def f [x: string] {{ $x }}; f {word}"))
+        .expect_value_eq(word)
+}
+
+#[test]
+fn string_parameter_keeps_null_reserved() -> Result {
+    test()
+        .run("def f [x: string] { $x }; f null")
+        .expect_parse_error()
+        .map(|_| ())
+}
+
+#[test]
+fn bool_parameter_still_accepts_true_keyword() -> Result {
+    test()
+        .run("def f [x: bool] { $x }; f true")
+        .expect_value_eq(true)
 }
 
 #[test]
@@ -1340,6 +1373,28 @@ fn older_than_delegates_to_custom_values() -> Result {
         }
     );
     Ok(())
+}
+
+#[test]
+fn semver_not_in_and_range_equality_delegate_to_custom_values() -> Result {
+    test()
+        .run("('1.2.3' | into semver) not-in ('>=2.0.0' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('1.2.3' | into semver) not-in ('>=1.0.0' | into semver-range)")
+        .expect_value_eq(false)?;
+    test()
+        .run("('^1.2' | into semver-range) == ('^1.2' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) != ('~1.2' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) == '^1.2'")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) != '~1.2'")
+        .expect_value_eq(true)
 }
 
 #[test]

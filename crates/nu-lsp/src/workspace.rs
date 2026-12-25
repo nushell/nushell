@@ -1,7 +1,7 @@
 use crate::{
     Id, LanguageServer,
     ast::{self, find_id, find_reference_by_id, find_shorthand_bindings},
-    path_to_uri, span_to_range, uri_to_path,
+    path_to_uri, span_to_range, uri_to_file_path_or_virtual, uri_to_path,
 };
 use lsp_textdocument::FullTextDocument;
 use lsp_types::{
@@ -48,7 +48,9 @@ pub(crate) enum InternalMessage {
 }
 
 fn find_nu_scripts_in_folder(folder_uri: &Uri) -> Result<Vec<std::path::PathBuf>> {
-    let path = uri_to_path(folder_uri);
+    let Some(path) = uri_to_path(folder_uri) else {
+        return Err(miette!("\nworkspace folder does not exist."));
+    };
     if !path.is_dir() {
         return Err(miette!("\nworkspace folder does not exist."));
     }
@@ -231,7 +233,7 @@ impl LanguageServer {
                 Self::find_reference_in_file(
                     &mut working_set,
                     self.docs.lock().ok()?.get_document(path_uri)?,
-                    uri_to_path(path_uri).as_path(),
+                    uri_to_file_path_or_virtual(path_uri).as_path(),
                     &mut id_tracker,
                     definition_span,
                 )
@@ -303,7 +305,7 @@ impl LanguageServer {
         let mut engine_state = self.new_engine_state(Some(path_uri));
 
         let (mut working_set, id, span, file_span) =
-            self.parse_and_find(&mut engine_state, path_uri, params.position)?;
+            self.parse_and_find_at(&mut engine_state, path_uri, params.position, true)?;
 
         if let Id::Value(_) = id {
             return Err(miette!("\nRename only works for variable/command."));
@@ -348,7 +350,7 @@ impl LanguageServer {
                 Self::find_reference_in_file(
                     &mut working_set,
                     file,
-                    uri_to_path(path_uri).as_path(),
+                    uri_to_file_path_or_virtual(path_uri).as_path(),
                     &mut id_tracker,
                     definition_span,
                 ),
@@ -480,8 +482,8 @@ impl LanguageServer {
         let text_documents = self.docs.clone();
         self.send_progress_begin(token.clone(), message)?;
 
-        std::thread::spawn(move || -> Result<()> {
-            let mut working_set = StateWorkingSet::new(&engine_state);
+        let worker = move || -> Result<()> {
+            let mut working_set = StateWorkingSet::for_editing(&engine_state);
             let mut scripts: HashSet<_> = match find_nu_scripts_in_folder(&workspace_uri) {
                 Ok(it) => it,
                 Err(_) => {
@@ -501,9 +503,10 @@ impl LanguageServer {
                 Err(err) => return Err(miette!(err.to_string())),
             };
             for uri in docs.documents().keys() {
-                let fp = uri_to_path(uri);
-                opened_scripts.insert(fp.clone());
-                scripts.insert(fp);
+                if let Some(fp) = uri_to_path(uri) {
+                    opened_scripts.insert(fp.clone());
+                    scripts.insert(fp);
+                }
             }
             drop(docs);
 
@@ -578,24 +581,36 @@ impl LanguageServer {
             data_sender
                 .send(InternalMessage::Finished(token))
                 .into_diagnostic()
-        });
+        };
+        std::thread::Builder::new()
+            .name("lsp workspace scanner".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(worker)
+            .into_diagnostic()?;
         Ok((cancel_sender, Arc::new(data_receiver)))
     }
 
+    /// Finds the outermost file-backed workspace folder for workspace-wide searches.
     fn get_workspace_folder_by_uri(&self, uri: &Uri) -> Option<&WorkspaceFolder> {
         let uri_string = uri.to_string();
-        self.workspace_folders.iter().find_map(|(_, folder)| {
-            uri_string
-                .starts_with(&folder.uri.to_string())
-                .then_some(folder)
-        })
+        self.workspace_folders
+            .values()
+            .filter(|folder| {
+                let folder_uri = folder.uri.to_string();
+                let folder_uri = folder_uri.trim_end_matches('/');
+                let Some(rest) = uri_string.strip_prefix(folder_uri) else {
+                    return false;
+                };
+                (rest.is_empty() || rest.starts_with('/')) && uri_to_path(&folder.uri).is_some()
+            })
+            .min_by_key(|folder| folder.uri.to_string().len())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::path_to_uri;
     use crate::tests::{initialize_language_server, open, open_unchecked, send_hover_request};
+    use crate::{LanguageServer, path_to_uri};
     use assert_json_diff::assert_json_eq;
     use lsp_server::{Connection, Message};
     use lsp_types::notification::{LogMessage, Notification, Progress};
@@ -604,8 +619,10 @@ mod tests {
         ReferenceParams, RenameParams, TextDocumentIdentifier, TextDocumentPositionParams, Uri,
         WorkDoneProgressParams, WorkspaceFolder, request, request::Request,
     };
+    use nu_protocol::engine::EngineState;
     use nu_test_support::prelude::*;
     use rstest::rstest;
+    use std::str::FromStr;
 
     // Helper functions to reduce JSON duplication
     fn make_range(
@@ -788,6 +805,115 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn workspace_folder_uri_prefix_is_not_a_parent() {
+        let (_client_connection, server_connection) = Connection::memory();
+        let mut server =
+            LanguageServer::initialize_connection(server_connection, None, EngineState::new())
+                .unwrap();
+
+        let mut folder_path = FIXTURES.clone();
+        folder_path.push("lsp/work");
+        server.workspace_folders.insert(
+            "a".to_string(),
+            WorkspaceFolder {
+                name: "a".to_string(),
+                uri: path_to_uri(&folder_path),
+            },
+        );
+
+        let mut document_path = FIXTURES.clone();
+        document_path.push("lsp/workspace/foo.nu");
+        let document_uri = path_to_uri(&document_path);
+        assert!(server.get_workspace_folder_by_uri(&document_uri).is_none());
+
+        let mut inner_path = FIXTURES.clone();
+        inner_path.push("lsp/workspace");
+        server.workspace_folders.insert(
+            "a_inner".to_string(),
+            WorkspaceFolder {
+                name: "a_inner".to_string(),
+                uri: path_to_uri(&inner_path),
+            },
+        );
+
+        let mut outer_path = FIXTURES.clone();
+        outer_path.push("lsp");
+        let outer_folder = WorkspaceFolder {
+            name: "z_outer".to_string(),
+            uri: path_to_uri(&outer_path),
+        };
+        server
+            .workspace_folders
+            .insert("z_outer".to_string(), outer_folder.clone());
+
+        assert_eq!(
+            server.get_workspace_folder_by_uri(&document_uri),
+            Some(&outer_folder)
+        );
+    }
+
+    #[test]
+    fn references_and_rename_in_virtual_workspace() {
+        let folder = Uri::from_str("vscode-vfs://github/org/repo").unwrap();
+        let uri = Uri::from_str("vscode-vfs://github/org/repo/script.nu").unwrap();
+        let (client_connection, _recv) = initialize_language_server(
+            None,
+            Some(serde_json::json!({
+                "workspaceFolders": [{ "uri": folder, "name": "repo" }]
+            })),
+        );
+        open(
+            &client_connection,
+            uri.clone(),
+            Some("def foo [] {}\nfoo\nfoo".into()),
+        )
+        .unwrap();
+
+        let refs = send_reference_request(&client_connection, uri.clone(), 1, 1, 1);
+        let Message::Response(response) = &refs[0] else {
+            panic!("expected a single-document references response");
+        };
+        let locations = response
+            .response_result
+            .as_ref()
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(locations.len(), 3);
+        for expected in [
+            make_location_ref(uri.as_str(), 0, 4, 0, 7),
+            make_location_ref(uri.as_str(), 1, 0, 1, 3),
+            make_location_ref(uri.as_str(), 2, 0, 2, 3),
+        ] {
+            assert!(locations.contains(&expected));
+        }
+
+        let prepare = send_rename_prepare_request(&client_connection, uri.clone(), 1, 1, 1, false);
+        let Message::Response(response) = &prepare[0] else {
+            panic!("expected a prepareRename response");
+        };
+        assert_json_eq!(
+            response.response_result.as_ref().unwrap(),
+            &make_range(1, 0, 1, 3)
+        );
+        let Message::Response(response) =
+            send_rename_request(&client_connection, uri.clone(), 1, 1)
+        else {
+            panic!("expected a single-document rename response");
+        };
+        let result = response.response_result.unwrap();
+        let edits = result["changes"][uri.as_str()].as_array().unwrap();
+        assert_eq!(edits.len(), 3);
+        for expected in [
+            make_text_edit(0, 4, 0, 7),
+            make_text_edit(1, 0, 1, 3),
+            make_text_edit(2, 0, 2, 3),
+        ] {
+            assert!(edits.contains(&expected));
+        }
+    }
+
     /// Should not exit on malformed init_params
     #[test]
     fn malformed_init_params() {
@@ -953,7 +1079,11 @@ mod tests {
         make_range(0, 22, 0, 31),
         vec![make_text_edit(0, 22, 0, 31), make_text_edit(0, 50, 0, 59)]
     )]
-    fn rename_a_parameter_from_its_declaration(
+    #[case::after_var_decl("let foo = 1; $foo", 7, make_range(0, 4, 0, 7), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_var_ref_at_eof("let foo = 1; $foo", 17, make_range(0, 14, 0, 17), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_utf8_var("let café = 1; $café", 8, make_range(0, 4, 0, 8), vec![make_text_edit(0, 4, 0, 8), make_text_edit(0, 15, 0, 19)])]
+    #[case::after_param("def f [x] { $x }", 8, make_range(0, 7, 0, 8), vec![make_text_edit(0, 7, 0, 8), make_text_edit(0, 13, 0, 14)])]
+    fn rename_at_cursor(
         #[case] file_content: &str,
         #[case] character: u32,
         #[case] expected_prepare: serde_json::Value,
@@ -971,7 +1101,6 @@ mod tests {
             Some(file_content.into()),
         );
 
-        // The cursor sits on the declaration of `waypoints` inside the signature.
         let messages =
             send_rename_prepare_request(&client_connection, script.clone(), 0, character, 1, false);
         let response = messages
@@ -984,7 +1113,7 @@ mod tests {
 
         let value = match response.response_result {
             Ok(value) => value,
-            Err(error) => panic!("prepareRename refused the parameter declaration: {error:?}"),
+            Err(error) => panic!("prepareRename refused the cursor position: {error:?}"),
         };
         assert_json_eq!(value, expected_prepare);
 
@@ -1346,5 +1475,40 @@ mod tests {
         };
         let changes = r.response_result.unwrap()["changes"][script.to_string()].clone();
         assert_json_eq!(changes, serde_json::Value::Array(expected_changes));
+    }
+
+    #[test]
+    fn prepare_rename_rejects_whitespace_past_identifier_with_clear_error() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let mut script = FIXTURES.clone();
+        script.push("lsp/rename_ws.nu");
+        let script = path_to_uri(&script);
+
+        let _ = open(
+            &client_connection,
+            script.clone(),
+            Some("let foo = 1".into()),
+        );
+
+        // Position 8 is on the space after `foo` (one char past `foo`'s end at 7).
+        let messages =
+            send_rename_prepare_request(&client_connection, script.clone(), 0, 8, 1, false);
+        let response = messages
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Response(response) => Some(response),
+                _ => None,
+            })
+            .expect("no response to prepareRename");
+
+        let err = response
+            .response_result
+            .expect_err("expected error on whitespace past identifier");
+        assert!(
+            err.message
+                .contains("No variable or command found at cursor position."),
+            "unexpected error message: {}",
+            err.message
+        );
     }
 }

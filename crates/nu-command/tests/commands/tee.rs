@@ -69,11 +69,9 @@ fn tee_single_value_streamable() -> Result {
         test().run_with_data("let code; nu -n -c $code | complete", code)?;
 
     assert_eq!(result.exit_code, 0);
-    assert_eq!("Hello, world!", result.stdout);
-    // FIXME: note the lack of newline: this is a consequence of converting the string to a stream
-    // for now, but most likely the printer should be checking whether a string stream ends with a
-    // newline and adding it unless no_newline is true
-    assert_eq!("Hello, world!", result.stderr);
+    // String streams now get a trailing newline like string values (#14179).
+    assert_eq!("Hello, world!\n", result.stdout);
+    assert_eq!("Hello, world!\n", result.stderr);
 
     Ok(())
 }

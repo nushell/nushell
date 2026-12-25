@@ -2,6 +2,7 @@ use itertools::Itertools;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, Range};
 use std::{io::Cursor, iter::Peekable, str::CharIndices, sync::Arc};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 type Input<'t> = Peekable<CharIndices<'t>>;
 
@@ -532,58 +533,79 @@ fn process_standard(
     // Check for duplicate column names - this would create an invalid record
     check_duplicate_headers(&headers, input_span, name_span)?;
 
-    // Collect remaining lines
-    let remaining_lines: Vec<_> = lines.collect();
-
-    // Check if column detection is working: if the first data row doesn't match
-    // the header structure, detection has failed and we should output all lines
-    // in a consistent "data" column to preserve the original data.
-    let detection_failed = remaining_lines
-        .first()
-        .is_some_and(|first_line| find_columns(first_line).len() != headers.len());
-
-    // When detection fails, include ALL original lines (including the first "header" line)
-    // When detection succeeds, only include header line if --no-headers was specified
-    let all_lines: Vec<_> = if detection_failed {
-        // Include the original first line since detection failed
-        std::iter::once(header_line.clone())
-            .chain(remaining_lines)
-            .collect()
+    // A multi-word header like "Mounted on" can sit above a single field.
+    // Its full span matters when a value lines up with the last word.
+    let combined = if !args.noheader
+        && let Some(range) = &args.range
+        && let Ok(Some((start, end))) = process_range(range, headers.len(), name_span)
+        && end > start + 1
+    {
+        let mut names = headers.clone();
+        names[start].span = headers[start].span.append(headers[end - 1].span);
+        names.drain(start + 1..end);
+        let columns = display_columns(&header_line, &names).collect::<Vec<_>>();
+        Some((names, columns))
     } else {
-        // Detection succeeded - only include first line if --no-headers
-        args.noheader
-            .then_some(header_line.clone())
-            .into_iter()
-            .chain(remaining_lines)
-            .collect()
+        None
     };
 
-    Ok(Value::list(
-        all_lines
-            .into_iter()
-            .map(move |x| {
-                let row = find_columns(&x);
+    let parse_row = |line: String| {
+        let row = find_columns(&line);
+        let matched = if row.len() == headers.len() {
+            Some((&headers, args.range.as_ref()))
+        } else if let Some((names, columns)) = &combined
+            && names.len() == row.len()
+            && !line.trim().chars().all(is_box_char)
+            // The right width alone can hide a missing field or a split date.
+            && columns.iter().zip(display_columns(&line, &row))
+                .all(|(h, v)| v.start < h.end && h.start < v.end)
+        {
+            Some((names, None))
+        } else {
+            None
+        };
+        (line, row, matched)
+    };
 
-                let mut record = Record::new();
+    // If the first row fails detection, preserve the whole input including the header.
+    let mut rows = lines.map(parse_row).peekable();
+    let detection_failed = rows.peek().is_some_and(|(_, _, matched)| matched.is_none());
+    let first = (args.noheader || detection_failed).then(|| parse_row(header_line));
+    let values = first.into_iter().chain(rows).map(|(line, row, matched)| {
+        let mut record = Record::new();
+        let range = if !detection_failed && let Some((names, range)) = matched {
+            for (header, val) in names.iter().zip(row) {
+                record.push(&header.item, Value::string(val.item, name_span));
+            }
+            range
+        } else {
+            record.push("data", Value::string(line, name_span));
+            args.range.as_ref()
+        };
 
-                if !detection_failed && headers.len() == row.len() {
-                    for (header, val) in headers.iter().zip(row.iter()) {
-                        record.push(&header.item, Value::string(&val.item, name_span));
-                    }
-                } else {
-                    // Output the raw data - either detection failed or row doesn't match
-                    record.push("data", Value::string(&x, name_span));
-                }
+        match range {
+            Some(range) => merge_record(record, range, name_span),
+            None => Value::record(record, name_span),
+        }
+    });
+    Ok(Value::list(values.collect(), name_span).into_pipeline_data())
+}
 
-                Ok::<Value, ShellError>(match &args.range {
-                    Some(range) => merge_record(record, range, name_span),
-                    None => Value::record(record, name_span),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        name_span,
-    )
-    .into_pipeline_data())
+/// Tools such as `df` pad by display width. Walk the ordered byte spans from
+/// `find_columns` once, measuring both the gaps and the fields in screen columns.
+fn display_columns(
+    line: &str,
+    fields: &[Spanned<String>],
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let mut byte = 0;
+    let mut column = 0;
+    fields.iter().map(move |field| {
+        let span = field.span;
+        let start = column + line[byte..span.start].width();
+        column = start + line[span.start..span.end].width();
+        byte = span.end;
+        start..column
+    })
 }
 
 pub fn find_columns(input: &str) -> Vec<Spanned<String>> {
@@ -688,15 +710,18 @@ where
         .collect()
 }
 
-/// Find column positions (start indices) from a header line.
-/// Returns a vector of (start_position, header_name) pairs.
+/// Find column positions from a header line.
+/// Returns a vector of (display_column, header_name) pairs. Columns are measured
+/// in terminal cells rather than bytes so later data rows can be split by the same
+/// visual alignment even when they contain multibyte characters.
 fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
     let mut positions = vec![];
     let mut in_word = false;
     let mut word_start = 0;
     let mut current_word = String::new();
+    let mut column = 0;
 
-    for (idx, c) in header_line.char_indices() {
+    for c in header_line.chars() {
         if c.is_whitespace() {
             if in_word {
                 // End of a word
@@ -707,11 +732,12 @@ fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
         } else {
             if !in_word {
                 // Start of a new word
-                word_start = idx;
+                word_start = column;
                 in_word = true;
             }
             current_word.push(c);
         }
+        column += c.width().unwrap_or(1);
     }
 
     // Don't forget the last word if the line doesn't end with whitespace
@@ -722,57 +748,36 @@ fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
     positions
 }
 
-/// Adjust an index to the nearest character boundary for the given string.
+/// Convert a display column in `line` to a byte index.
 ///
-/// - if `backward` is true, walk *backwards* from `idx` until a valid boundary is
-///   found (or zero is reached). this is used for column **starts**, since a
-///   header-derived offset landing inside a multibyte char should be moved to the
-///   beginning of that char.
-/// - otherwise walk *forwards* until a valid boundary or the end of the string is
-///   reached. this is used for column **ends** so that we don't truncate a character.
-#[inline]
-fn adjust_char_boundary(s: &str, idx: usize, backward: bool) -> usize {
-    if s.is_char_boundary(idx) {
-        return idx;
+/// If `forward` is true, a column inside a wide character maps to the byte after
+/// that character (for column ends); otherwise it maps to the character's start
+/// (for column starts). Columns past the end of the line map to `line.len()`.
+fn display_col_to_byte(line: &str, target: usize, forward: bool) -> usize {
+    let mut column = 0;
+    for (byte_idx, c) in line.char_indices() {
+        if column == target {
+            return byte_idx;
+        }
+        // Control characters have no display width; count each as one column so
+        // tab-separated rows still split between cells.
+        let width = c.width().unwrap_or(1);
+        if column + width > target {
+            return if forward {
+                byte_idx + c.len_utf8()
+            } else {
+                byte_idx
+            };
+        }
+        column += width;
     }
-
-    if backward {
-        (0..idx).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0)
-    } else {
-        (idx..=s.len())
-            .find(|&i| s.is_char_boundary(i))
-            .unwrap_or(s.len())
-    }
-}
-
-/// Given the raw header-derived byte `start`/`end` positions, compute a safe
-/// (start,end) pair for `line`, clamped to `prev_end` to avoid overlap.  Both
-/// returned indices are guaranteed to be valid char boundaries.
-fn safe_slice_range(line: &str, start: usize, end: usize, prev_end: usize) -> (usize, usize) {
-    let line_len = line.len();
-    let actual_end = end.min(line_len);
-
-    let mut safe_start = adjust_char_boundary(line, start, true);
-    if safe_start < prev_end {
-        safe_start = prev_end;
-    }
-
-    let mut safe_end = adjust_char_boundary(line, actual_end, false);
-    if safe_end < safe_start {
-        safe_end = safe_start;
-    }
-
-    (safe_start, safe_end)
+    line.len()
 }
 
 /// Split a data line into columns based on header positions.
 /// Each column's value is the substring from its header position to the next header position.
-///
-/// Note that the header positions are computed from the first line only and are
-/// therefore byte offsets **in that header string**. subsequent rows may contain
-/// wider characters (e.g. an ellipsis or accented letter) which makes those offsets
-/// invalid for the later lines. we therefore adjust each start/end offset to a
-/// valid character boundary *for the line being sliced* to avoid panics.
+/// Header positions are display columns, which stay aligned when a data row contains
+/// narrower or wider characters (such as an ellipsis or CJK text) than the header.
 fn split_line_by_positions(line: &str, positions: &[(usize, String)]) -> Vec<String> {
     if positions.is_empty() {
         return vec![line.to_string()];
@@ -783,18 +788,15 @@ fn split_line_by_positions(line: &str, positions: &[(usize, String)]) -> Vec<Str
 
     let mut prev_end = 0;
     for (i, (start, _)) in positions.iter().enumerate() {
-        let start = *start;
-        let end = if i + 1 < positions.len() {
-            positions[i + 1].0
-        } else {
-            line_len
-        };
-
+        let start = display_col_to_byte(line, *start, false);
         if start < line_len {
-            let (safe_start, safe_end) = safe_slice_range(line, start, end, prev_end);
-            let value = &line[safe_start..safe_end];
+            // Clamp to the previous column's end so a wide char isn't counted twice.
+            let start = start.max(prev_end);
+            let end = positions.get(i + 1).map_or(usize::MAX, |(col, _)| *col);
+            let end = display_col_to_byte(line, end, true).max(start);
+            let value = &line[start..end];
             values.push(value.trim().to_string());
-            prev_end = safe_end;
+            prev_end = end;
         } else {
             values.push(String::new());
         }

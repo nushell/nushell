@@ -248,7 +248,17 @@ fn main() -> Result<()> {
                 report_shell_error(None, &engine_state, &err);
             }
             ConfigWarning::OldConfigDirHasFiles { .. } => {
-                eprintln!("{w}");
+                // Commands and scripts leave the config directory alone unless `--login` loads it
+                // (except `plugin add` and `history import`). Every other mode can put files there,
+                // and then the warning never comes back.
+                let is_command_or_script =
+                    matches!(run_mode, RunMode::Commands(_) | RunMode::Script);
+                if is_repl
+                    || (parsed_nu_cli_args.no_config_file.is_none()
+                        && (!is_command_or_script || parsed_nu_cli_args.login_shell.is_some()))
+                {
+                    eprintln!("{w}");
+                }
             }
         }
     }
@@ -396,6 +406,10 @@ fn main() -> Result<()> {
     {
         start_time = nu_utils::time::Instant::now();
         terminal::acquire(engine_state.is_interactive);
+        // At the prompt, a signal that ends Nu does so right away.
+        if !is_repl && !parsed_nu_cli_args.is_mcp() {
+            signals::run_finally_before_ending(&engine_state);
+        }
         perf!("acquire_terminal", start_time, use_color);
     }
 
@@ -617,10 +631,7 @@ fn main() -> Result<()> {
 
             if parsed_nu_cli_args.no_config_file.is_none() {
                 let mut stack = if is_stdio_transport {
-                    // Keep MCP stdio transport clean by capturing startup stdout in stack output.
-                    // This is cross-platform and avoid spilling stdout into mcp messages.
-                    // The `print` command also checks for MCP/LCP before printing to stdout.
-                    nu_protocol::engine::Stack::new().collect_value()
+                    config_files::server_startup_stack()
                 } else {
                     nu_protocol::engine::Stack::new()
                 };
@@ -682,7 +693,7 @@ fn main() -> Result<()> {
             // — which also drives how the adapter renders values in the variables
             // pane.
             if parsed_nu_cli_args.no_config_file.is_none() {
-                let mut config_stack = Stack::new();
+                let mut config_stack = config_files::server_startup_stack();
                 config_files::setup_config(
                     &mut engine_state,
                     &mut config_stack,

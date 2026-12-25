@@ -640,22 +640,22 @@ pub(crate) fn compile_try(
     )?;
 
     // Successful case:
-    // - write to the current output destinations
     // - pop the error handler
-    if let Some(mode) = redirect_modes.out {
-        builder.push(mode.map(|mode| Instruction::RedirectOut { mode }))?;
-    }
-
-    if let Some(mode) = redirect_modes.err {
-        builder.push(mode.map(|mode| Instruction::RedirectErr { mode }))?;
-    }
-
     if has_finally || catch_type.is_some() {
         // For `catch` clause and `finally` clause, we need to know if the `try` block
         // runs successfully first, so we need to collect the output first to check if there
         // is an error.
         builder.push(Instruction::TryCollect { src_dst: io_reg }.into_spanned(call.head))?;
     } else {
+        // `DrainIfEnd` needs the output destination to decide whether to drain the stream.
+        if let Some(mode) = redirect_modes.out {
+            builder.push(mode.map(|mode| Instruction::RedirectOut { mode }))?;
+        }
+
+        if let Some(mode) = redirect_modes.err {
+            builder.push(mode.map(|mode| Instruction::RedirectErr { mode }))?;
+        }
+
         builder.push(Instruction::DrainIfEnd { src: io_reg }.into_spanned(call.head))?;
     }
 
@@ -1171,7 +1171,7 @@ pub(crate) fn compile_return(
     Ok(())
 }
 
-/// Compile a call to `collect` as a `Collect` instruction.
+/// Compile a call to `collect` as a `CheckedCollect` instruction.
 ///
 /// This makes it possible to check pipefail exit status when calling the
 /// `collect` command.
@@ -1184,18 +1184,18 @@ pub(crate) fn compile_collect(
 ) -> Result<(), CompileError> {
     // Pseudocode (no closure argument):
     //
-    // collect %io_reg
+    // checked-collect %io_reg
     //
     // With closure argument:
     //
-    // collect %io_reg
+    // checked-collect %io_reg
     // %closure_reg <- <arg expr>
     // clone %arg_reg, %io_reg
     // push-positional %closure_reg
     // push-positional %arg_reg
     // call "do", %io_reg
 
-    builder.push(Instruction::Collect { src_dst: io_reg }.into_spanned(call.head))?;
+    builder.push(Instruction::CheckedCollect { src_dst: io_reg }.into_spanned(call.head))?;
 
     if let Some(arg_expr) = call.positional_iter().next() {
         // We have to compile the expression into a closure,

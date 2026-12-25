@@ -1,7 +1,7 @@
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, ast::PathMember};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
@@ -478,18 +478,14 @@ fn collect_headers(headers: &[String], escape_md: bool) -> (Vec<String>, Vec<usi
     let mut escaped_headers: Vec<String> = Vec::new();
     let mut column_widths: Vec<usize> = Vec::new();
 
-    if !headers.is_empty() && (headers.len() > 1 || !headers[0].is_empty()) {
-        for header in headers {
-            let escaped_header_string = escape_markdown_characters(
-                v_htmlescape::escape_fmt(header).to_string(),
-                escape_md,
-                true,
-            );
-            column_widths.push(escaped_header_string.width());
-            escaped_headers.push(escaped_header_string);
-        }
-    } else {
-        column_widths = vec![0; headers.len()];
+    for header in headers {
+        let escaped_header_string = escape_markdown_characters(
+            v_htmlescape::escape_fmt(header).to_string(),
+            escape_md,
+            true,
+        );
+        column_widths.push(escaped_header_string.width());
+        escaped_headers.push(escaped_header_string);
     }
 
     (escaped_headers, column_widths)
@@ -514,31 +510,38 @@ fn table(
 
     // Put an empty column name where it sits in its own record. Every column
     // before it in that record is already in `headers`, so the index fits.
+    // `merge_descriptors` omits empty names, so stopping at the first match
+    // keeps the first empty column's position.
     for value in &vec_of_values {
         if let Value::Record { val, .. } = value
-            && !headers.contains(&String::new())
             && let Some(index) = val.columns().position(|column| column.is_empty())
         {
             headers.insert(index, String::new());
+            break;
         }
     }
 
     let (escaped_headers, mut column_widths) = collect_headers(&headers, escape_md);
 
-    let mut escaped_rows: Vec<Vec<String>> = Vec::new();
+    let mut escaped_rows: Vec<Vec<String>> = Vec::with_capacity(vec_of_values.len());
 
     for row in vec_of_values {
-        let mut escaped_row: Vec<String> = Vec::new();
-        let span = row.span();
-
-        match row.to_owned() {
+        let escaped_row = match row {
             Value::Record { val: row, .. } => {
-                for i in 0..headers.len() {
-                    let value_string = row
-                        .get(&headers[i])
-                        .cloned()
-                        .unwrap_or_else(|| Value::nothing(span))
-                        .to_expanded_string(", ", config);
+                let mut escaped_row = Vec::with_capacity(headers.len());
+                // A row whose columns are exactly `headers` lines up by position.
+                // Any other row is looked up by name, where a repeated column
+                // keeps its last value like `Record::get` does.
+                let by_name: Option<HashMap<&str, &Value>> = (!row.columns().eq(&headers))
+                    .then(|| row.iter().map(|(k, v)| (k.as_str(), v)).collect());
+                for (i, header) in headers.iter().enumerate() {
+                    let val = match &by_name {
+                        Some(map) => map.get(header.as_str()).copied(),
+                        None => row.get_index(i).map(|(_, v)| v),
+                    };
+                    let value_string = val
+                        .map(|v| v.to_expanded_string(", ", config))
+                        .unwrap_or_default();
                     let escaped_string = escape_markdown_characters(
                         if escape_html {
                             v_htmlescape::escape_fmt(&value_string).to_string()
@@ -559,13 +562,18 @@ fn table(
                         column_widths[i] = 3;
                     }
                 }
+                escaped_row
             }
             p => {
-                let value_string =
-                    escape_value(p.to_abbreviated_string(config), escape_md, true, true);
-                escaped_row.push(value_string);
+                let value_string = escape_value(
+                    p.to_abbreviated_string(config),
+                    escape_md,
+                    escape_html,
+                    true,
+                );
+                vec![value_string]
             }
-        }
+        };
 
         escaped_rows.push(escaped_row);
     }
@@ -1483,6 +1491,25 @@ mod tests {
             | 1 | 2 | 4 |
             ")
         );
+    }
+
+    #[test]
+    fn test_escape_html_respects_flag_for_non_record_rows() {
+        for (escape_html, cell) in [(false, "<b>"), (true, "&lt;b&gt;")] {
+            let value = Value::test_list(vec![
+                Value::test_record(record! { "a" => Value::test_int(1) }),
+                Value::test_string("<b>"),
+            ]);
+            let output = table(
+                value.into_pipeline_data(),
+                false,
+                &None,
+                false,
+                escape_html,
+                &Config::default(),
+            );
+            assert_eq!(output, format!("| a |\n| --- |\n| 1 |\n| {cell} |"));
+        }
     }
 
     #[test]

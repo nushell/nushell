@@ -929,11 +929,11 @@ impl Value {
     /// The following rules are used:
     /// - Values representing `false`:
     ///   - Empty strings or strings that equal to "false" in any case
-    ///   - The number `0` (as an integer, float or string)
+    ///   - The integer `0`, the string `"0"`, or floats within `f64::EPSILON` of `0.0` (`val.abs() <= f64::EPSILON`)
     ///   - `Nothing`
     ///   - Explicit boolean `false`
     /// - Values representing `true`:
-    ///   - Non-zero numbers (integer or float)
+    ///   - Non-zero integers and floats outside `f64::EPSILON` of `0.0` (`val.abs() > f64::EPSILON`)
     ///   - Non-empty strings
     ///   - Explicit boolean `true`
     ///
@@ -944,7 +944,7 @@ impl Value {
             Value::Bool { val: false, .. } | Value::Int { val: 0, .. } | Value::Nothing { .. } => {
                 Ok(false)
             }
-            Value::Float { val, .. } if val <= &f64::EPSILON => Ok(false),
+            Value::Float { val, .. } if val.abs() <= f64::EPSILON => Ok(false),
             Value::String { val, .. } => match val.trim().to_ascii_lowercase().as_str() {
                 "" | "0" | "false" => Ok(false),
                 _ => Ok(true),
@@ -1208,7 +1208,15 @@ impl Value {
     pub fn to_parsable_string(&self, separator: &str, config: &Config) -> String {
         match self {
             // give special treatment to the simple types to make them parsable
-            Value::String { val, .. } => format!("'{val}'"),
+            Value::String { val, .. } => {
+                // Single-quoted strings cannot escape a quote, so use an escaped
+                // double-quoted string when the value contains one.
+                if val.contains('\'') {
+                    nu_utils::escape_quote_string(val)
+                } else {
+                    format!("'{val}'")
+                }
+            }
             // recurse back into this function for recursive formatting
             Value::List { vals: val, .. } => format!(
                 "[{}]",
@@ -1220,7 +1228,14 @@ impl Value {
             Value::Record { val, .. } => format!(
                 "{{{}}}",
                 val.iter()
-                    .map(|(x, y)| format!("{}: {}", x, y.to_parsable_string(", ", config)))
+                    .map(|(x, y)| {
+                        let key = if x.contains('\'') {
+                            nu_utils::escape_quote_string(x)
+                        } else {
+                            x.clone()
+                        };
+                        format!("{key}: {}", y.to_parsable_string(", ", config))
+                    })
                     .collect::<Vec<_>>()
                     .join(separator)
             ),
@@ -1455,7 +1470,7 @@ impl Value {
                                 if value.is_none() && !optional {
                                     return Err(ShellError::CantFindColumn {
                                         col_name: col_name.clone(),
-                                        span: Some(*span),
+                                        span: *span,
                                         src_span: v_span,
                                     });
                                 }
@@ -1463,7 +1478,7 @@ impl Value {
                             v => {
                                 return Err(ShellError::CantFindColumn {
                                     col_name: col_name.clone(),
-                                    span: Some(*span),
+                                    span: *span,
                                     src_span: v.span(),
                                 });
                             }
@@ -1481,7 +1496,7 @@ impl Value {
                     {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(*span),
+                            span: *span,
                             src_span: v_span,
                         });
                     }
@@ -1489,7 +1504,7 @@ impl Value {
                 }
                 v => Err(ShellError::CantFindColumn {
                     col_name: col_name.clone(),
-                    span: Some(*span),
+                    span: *span,
                     src_span: v.span(),
                 }),
             },
@@ -1555,7 +1570,7 @@ impl Value {
                     if !optional {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.to_owned(),
-                            span: Some(*span),
+                            span: *span,
                             src_span,
                         });
                     }
@@ -1627,7 +1642,7 @@ impl Value {
                                         if !*optional {
                                             return Err(ShellError::CantFindColumn {
                                                 col_name: col_name.clone(),
-                                                span: Some(*span),
+                                                span: *span,
                                                 src_span: v.span(),
                                             });
                                         }
@@ -1635,7 +1650,7 @@ impl Value {
                                     CellPathMutation::Upsert => {
                                         return Err(ShellError::CantFindColumn {
                                             col_name: col_name.clone(),
-                                            span: Some(*span),
+                                            span: *span,
                                             src_span: v.span(),
                                         });
                                     }
@@ -1676,7 +1691,7 @@ impl Value {
                         if !*optional {
                             return Err(ShellError::CantFindColumn {
                                 col_name: col_name.clone(),
-                                span: Some(*span),
+                                span: *span,
                                 src_span: v.span(),
                             });
                         }
@@ -1684,7 +1699,7 @@ impl Value {
                     CellPathMutation::Upsert => {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(*span),
+                            span: *span,
                             src_span: v.span(),
                         });
                     }
@@ -2380,7 +2395,7 @@ fn get_value_member<'a>(
                     } else {
                         Err(ShellError::CantFindColumn {
                             col_name: column_name.clone(),
-                            span: Some(*origin_span),
+                            span: *origin_span,
                             src_span: span,
                         })
                     }
@@ -2410,7 +2425,7 @@ fn get_value_member<'a>(
                                     } else {
                                         Err(ShellError::CantFindColumn {
                                             col_name: column_name.clone(),
-                                            span: Some(*origin_span),
+                                            span: *origin_span,
                                             src_span: val_span,
                                         })
                                     }
@@ -2440,7 +2455,7 @@ fn get_value_member<'a>(
                                 }
                                 _ => Err(ShellError::CantFindColumn {
                                     col_name: column_name.clone(),
-                                    span: Some(*origin_span),
+                                    span: *origin_span,
                                     src_span: val_span,
                                 }),
                             }
@@ -2818,6 +2833,8 @@ impl PartialOrd for Value {
                 Value::Custom { .. } => Some(Ordering::Less),
                 Value::Nothing { .. } => Some(Ordering::Less),
             },
+            // Null sorts last, as for the other types.
+            (Value::Custom { .. }, Value::Nothing { .. }) => Some(Ordering::Less),
             (Value::Custom { val: lhs, .. }, rhs) => lhs.partial_cmp(rhs),
             (Value::Nothing { .. }, rhs) => match rhs {
                 Value::Bool { .. } => Some(Ordering::Greater),
@@ -3153,9 +3170,9 @@ impl Value {
     }
 }
 
-fn checked_duration_operation<F>(a: i64, b: i64, op: F, span: Span) -> Result<Value, ShellError>
+fn checked_duration_operation<T, F>(a: i64, b: T, op: F, span: Span) -> Result<Value, ShellError>
 where
-    F: Fn(i64, i64) -> Option<i64>,
+    F: Fn(i64, T) -> Option<i64>,
 {
     if let Some(val) = op(a, b) {
         Ok(Value::duration(val, span))
@@ -3333,6 +3350,23 @@ impl Value {
     }
 
     pub fn mul(&self, op: Span, rhs: &Value, span: Span) -> Result<Value, ShellError> {
+        fn checked_duration_mul_float(nanos: i64, factor: f64) -> Option<i64> {
+            let product = nanos as f64 * factor;
+            let limit = (i64::MIN as f64).abs();
+
+            // Both converting nanos and multiplying can round. At 2^63 and its two
+            // neighbors, the rounded magnitude can hide overflow or a valid result.
+            if (limit.next_down()..=limit.next_up()).contains(&product.abs()) {
+                // Here |factor| >= 0.5, so scaling by 2^53 makes it an exact integer.
+                // The scaled product fits in i128 and division truncates toward zero.
+                const SCALE: i128 = 1 << f64::MANTISSA_DIGITS;
+                let scaled_factor = (factor * SCALE as f64) as i128;
+                return i64::try_from(i128::from(nanos) * scaled_factor / SCALE).ok();
+            }
+
+            (product.abs() < limit).then_some(product as i64)
+        }
+
         match (self, rhs) {
             (Value::Int { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 if let Some(val) = lhs.checked_mul(*rhs) {
@@ -3404,11 +3438,9 @@ impl Value {
             (Value::Duration { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 checked_duration_operation(*lhs, *rhs, i64::checked_mul, span)
             }
-            (Value::Duration { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
-                Ok(Value::duration((*lhs as f64 * *rhs) as i64, span))
-            }
-            (Value::Float { val: lhs, .. }, Value::Duration { val: rhs, .. }) => {
-                Ok(Value::duration((*lhs * *rhs as f64) as i64, span))
+            (Value::Duration { val: nanos, .. }, Value::Float { val: factor, .. })
+            | (Value::Float { val: factor, .. }, Value::Duration { val: nanos, .. }) => {
+                checked_duration_operation(*nanos, *factor, checked_duration_mul_float, span)
             }
             (Value::Custom { val: lhs, .. }, rhs) => {
                 lhs.operation(self.span(), Operator::Math(Math::Multiply), op, rhs)
@@ -3867,7 +3899,16 @@ impl Value {
                     });
                 }
 
-                if let Some(val) = lhs.checked_pow(*rhsv as u32) {
+                let result = match u32::try_from(*rhsv) {
+                    Ok(exp) => lhs.checked_pow(exp),
+                    // For exponents above u32::MAX, only 0 and ±1 can still fit in i64.
+                    Err(_) => match lhs {
+                        0 | 1 => Some(*lhs),
+                        -1 => Some(if rhsv % 2 == 0 { 1 } else { -1 }),
+                        _ => None,
+                    },
+                };
+                if let Some(val) = result {
                     Ok(Value::int(val, span))
                 } else {
                     Err(ShellError::OperatorOverflow {
@@ -4271,26 +4312,10 @@ impl Value {
             (Value::String { val: lhs, .. }, Value::Record { val: rhs, .. }) => {
                 Ok(Value::bool(!rhs.contains(lhs), span))
             }
-            (Value::String { .. } | Value::Int { .. }, Value::CellPath { val: rhs, .. }) => {
-                let val = rhs.members.iter().any(|member| match (self, member) {
-                    (Value::Int { val: lhs, .. }, PathMember::Int { val: rhs, .. }) => {
-                        *lhs != *rhs as i64
-                    }
-                    (Value::String { val: lhs, .. }, PathMember::String { val: rhs, .. }) => {
-                        lhs != rhs
-                    }
-                    (Value::String { .. }, PathMember::Int { .. })
-                    | (Value::Int { .. }, PathMember::String { .. }) => true,
-                    _ => unreachable!(
-                        "outer match arm ensures `self` is either a `String` or `Int` variant"
-                    ),
-                });
-
-                Ok(Value::bool(val, span))
-            }
-            (Value::CellPath { .. }, Value::CellPath { .. }) => {
-                Ok(Value::bool(!self.r#in(op, rhs, span)?.is_true(), span))
-            }
+            (
+                Value::String { .. } | Value::Int { .. } | Value::CellPath { .. },
+                Value::CellPath { .. },
+            ) => Ok(Value::bool(!self.r#in(op, rhs, span)?.is_true(), span)),
             (Value::Custom { val: lhs, .. }, rhs) => lhs.operation(
                 self.span(),
                 Operator::Comparison(Comparison::NotIn),
@@ -6033,6 +6058,7 @@ mod tests {
         // implicit true values
         assert_eq!(Value::test_int(42).coerce_bool(), Ok(true));
         assert_eq!(Value::test_float(0.5).coerce_bool(), Ok(true));
+        assert_eq!(Value::test_float(-5.0).coerce_bool(), Ok(true));
         assert_eq!(Value::test_string("not zero").coerce_bool(), Ok(true));
 
         // complex values returning None

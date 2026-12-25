@@ -47,6 +47,8 @@ pub struct TableOpts<'a> {
     pub width: usize,
     pub mode: TableMode,
     pub index_offset: usize,
+    /// Input row positions replaced by the single `...` row of an abbreviated table.
+    pub omitted_rows: Option<std::ops::Range<usize>>,
     pub index_remove: bool,
     pub index_explicit: bool,
     /// Omit column headers and their repeated footers, including in nested tables.
@@ -78,6 +80,7 @@ impl<'a> TableOpts<'a> {
             width,
             mode,
             index_offset,
+            omitted_rows: None,
             index_remove,
             index_explicit,
             header_remove: false,
@@ -137,19 +140,19 @@ pub(crate) fn resolve_priority_columns(
     resolved
 }
 
-/// The index shown for row `row` of a table: the row's `index` column when it
-/// has one, its position counted from `offset` otherwise.
-pub(crate) fn get_table_row_index(
-    item: &Value,
-    config: &Config,
-    row: usize,
-    offset: usize,
-) -> String {
-    match item {
-        Value::Record { val, .. } => val
-            .get(INDEX_COLUMN_NAME)
-            .map(|value| value.to_expanded_string("", config))
-            .unwrap_or_else(|| (row + offset).to_string()),
-        _ => (row + offset).to_string(),
+/// Prefer an explicit `index` column, otherwise number rows by their original input position.
+pub(crate) fn get_table_row_index(item: &Value, row: usize, opts: &TableOpts<'_>) -> String {
+    if let Value::Record { val, .. } = item
+        && let Some(index) = val.get(INDEX_COLUMN_NAME)
+    {
+        return index.to_expanded_string("", opts.config);
     }
+
+    let position = match &opts.omitted_rows {
+        Some(rows) if row == rows.start => return "...".into(),
+        // The placeholder occupies one displayed row in place of all the omitted rows.
+        Some(rows) if row > rows.start => row - 1 + rows.len(),
+        _ => row,
+    };
+    (opts.index_offset + position).to_string()
 }

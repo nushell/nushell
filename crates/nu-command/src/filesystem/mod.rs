@@ -1,5 +1,6 @@
 mod cd;
 mod du;
+mod follow;
 mod glob;
 mod idx;
 mod ls;
@@ -19,7 +20,10 @@ pub use self::open::Open;
 pub use cd::Cd;
 pub use du::Du;
 pub use glob::Glob;
-pub use idx::{Idx, IdxDirs, IdxDrop, IdxFiles, IdxFind, IdxInit, IdxSearch, IdxStatus, IdxWatch};
+pub use idx::{
+    Idx, IdxDirs, IdxDrop, IdxFiles, IdxFind, IdxInit, IdxLoad, IdxSave, IdxSearch, IdxStatus,
+    IdxWatch,
+};
 pub use ls::Ls;
 pub use mktemp::Mktemp;
 pub use rm::Rm;

@@ -139,7 +139,13 @@ pub fn glob_with(
     let exclude_programs = options
         .excludes
         .iter()
-        .map(|exclude| DcPattern::new(exclude))
+        .map(|exclude| {
+            if options.ignore_case {
+                DcPattern::with_ignore_case(exclude)
+            } else {
+                DcPattern::new(exclude)
+            }
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     Ok(Box::new(globber::glob_with_options(
@@ -942,6 +948,189 @@ mod tests {
     }
 
     #[test]
+    fn glob_with_ignore_case_prefers_exact_folded_sibling_spelling_before_parent() {
+        let root = unique_test_dir("ignore_case_folded_siblings");
+        fs::create_dir_all(&root).expect("failed to create root test directory");
+        write_file(&root.join("docs/sub/x.md"));
+
+        let options = GlobWalkOptions {
+            ignore_case: true,
+            ..GlobWalkOptions::default()
+        };
+        let walk = |pattern: &str| {
+            collect_ok_paths(
+                glob_with(&root, pattern, &options).expect("ignore-case glob should compile"),
+            )
+            .unwrap_or_else(|err| panic!("{pattern}: {err:?}"))
+        };
+        // A `..` after a wildcard is reached by the walk, so the literal prefix
+        // must not be pushed into the start directory using the pattern's case.
+        let dynamic_parent = vec![expected_path(&["docs", "sub", ".."])];
+        assert_eq!(walk("Docs/*/.."), dynamic_parent);
+
+        // A `..` right after a literal has to be resolved by the filesystem, so
+        // the literal goes into the start directory with its real spelling.
+        assert_eq!(
+            walk("Docs/../docs/sub/*.md"),
+            vec![expected_path(&["docs", "..", "docs", "sub", "x.md"])]
+        );
+
+        // Only case-sensitive filesystems hold both spellings. The guard below
+        // skips the ambiguous-pair checks where the two names fold together.
+        fs::create_dir_all(root.join("Docs")).expect("create Docs");
+        if fs::read_dir(&root).expect("read root").count() != 2 {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        assert_eq!(
+            walk("Docs/*/.."),
+            dynamic_parent,
+            "an empty `Docs` must not hide `docs`"
+        );
+
+        // An exact spelling must win over any folded sibling. The walked file is
+        // under `docs`, so the exact `Docs` spelling resolves to no results.
+        assert_eq!(
+            walk("docs/sub/../sub/*.md"),
+            vec![expected_path(&["docs", "sub", "..", "sub", "x.md"])]
+        );
+        assert!(walk("Docs/sub/../sub/*.md").is_empty());
+
+        // With no exact spelling, an ambiguous folded pair is resolved without
+        // depending on read_dir order: the smallest name of the pair is chosen.
+        // Put `sub/x.md` under that name too, so this is a positive match rather
+        // than an ordinary non-match that any fallback spelling would satisfy.
+        write_file(&root.join("Docs/sub/x.md"));
+        assert_eq!(
+            walk("dOcs/sub/../sub/*.md"),
+            vec![expected_path(&["Docs", "sub", "..", "sub", "x.md"])]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_ignore_case_applies_to_excludes() {
+        let root = unique_test_dir("ignore_case_excludes");
+        fs::create_dir_all(&root).expect("failed to create root test directory");
+        write_file(&root.join("docs/keep.md"));
+        write_file(&root.join("docs/skip.md"));
+
+        let run = |pattern: &str, excludes: &[&str], ignore_case: bool| {
+            let options = GlobWalkOptions {
+                ignore_case,
+                excludes: excludes.iter().map(|s| (*s).to_string()).collect(),
+                ..GlobWalkOptions::default()
+            };
+            collect_ok_paths(glob_with(&root, pattern, &options).expect("glob should compile"))
+                .unwrap_or_else(|err| panic!("{pattern}: {err:?}"))
+        };
+
+        assert_eq!(
+            run("Docs/../docs/*.md", &["Docs/../docs/skip.md"], true),
+            vec![expected_path(&["docs", "..", "docs", "keep.md"])]
+        );
+
+        let abs_pattern = root
+            .join("Docs")
+            .join("*.md")
+            .to_string_lossy()
+            .into_owned();
+        let abs_exclude = root
+            .join("DOCS")
+            .join("SKIP.MD")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            run(&abs_pattern, &[&abs_exclude], true),
+            vec![
+                root.join("docs")
+                    .join("keep.md")
+                    .to_string_lossy()
+                    .into_owned()
+            ]
+        );
+
+        // Case-sensitive mode must keep excludes case-sensitive.
+        assert_eq!(
+            run("docs/*.md", &["Docs/skip.md"], false),
+            vec![
+                expected_path(&["docs", "keep.md"]),
+                expected_path(&["docs", "skip.md"]),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_with_ignore_case_enters_literal_prefix_symlink() {
+        let root = unique_test_dir("ignore_case_literal_symlink");
+        write_file(&root.join("target/deep/leaf.txt"));
+        write_file(&root.join("other/hidden.txt"));
+        std::os::unix::fs::symlink(root.join("target"), root.join("link"))
+            .expect("failed to create literal prefix symlink");
+        std::os::unix::fs::symlink(root.join("other"), root.join("target/nested"))
+            .expect("failed to create nested symlink");
+
+        let walk = |pattern: &str, ignore_case: bool| {
+            let options = GlobWalkOptions {
+                ignore_case,
+                follow_symlinks: false,
+                ..GlobWalkOptions::default()
+            };
+            collect_ok_paths(glob_with(&root, pattern, &options).expect("glob should compile"))
+                .unwrap_or_else(|err| panic!("ignore_case={ignore_case}, {pattern}: {err:?}"))
+        };
+
+        for ignore_case in [false, true] {
+            assert_eq!(
+                walk("link/*", ignore_case),
+                vec![
+                    expected_path(&["link", "deep"]),
+                    expected_path(&["link", "nested"]),
+                ],
+                "ignore_case={ignore_case}, link/*"
+            );
+            assert_eq!(
+                walk("link/*/..", ignore_case),
+                vec![expected_path(&["link", "deep", ".."])],
+                "ignore_case={ignore_case}, link/*/.."
+            );
+            assert_eq!(
+                walk("link/*/*", ignore_case),
+                vec![expected_path(&["link", "deep", "leaf.txt"])],
+                "ignore_case={ignore_case}, link/*/* must not enter wildcard-matched symlink"
+            );
+            assert_eq!(
+                walk("link/**", ignore_case),
+                vec![expected_path(&["link", "deep"])],
+                "ignore_case={ignore_case}, link/**"
+            );
+            assert_eq!(
+                walk("link/", ignore_case),
+                vec!["link"],
+                "ignore_case={ignore_case}, link/"
+            );
+        }
+
+        assert_eq!(
+            walk("LINK/*", true),
+            vec![
+                expected_path(&["link", "deep"]),
+                expected_path(&["link", "nested"]),
+            ]
+        );
+        assert_eq!(
+            walk("LINK/*/..", true),
+            vec![expected_path(&["link", "deep", ".."])]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn glob_with_negated_character_class_excludes_files() {
         let root = unique_test_dir("negated_class");
         fs::create_dir_all(&root).unwrap();
@@ -1155,6 +1344,26 @@ mod tests {
         )
         .expect("symlink-parent glob should traverse");
         assert_eq!(paths, vec![expected_path(&["link", "..", "correct.txt"])]);
+
+        // With `-i`, the exact `link` must still win over a folded `Link`
+        // directory, which only a case-sensitive filesystem can hold next to it.
+        fs::create_dir_all(root.join("Link")).expect("failed to create folded sibling");
+        if fs::read_dir(&root).expect("read root").count() == 4 {
+            let options = GlobWalkOptions {
+                ignore_case: true,
+                ..GlobWalkOptions::default()
+            };
+            let paths = collect_ok_paths(
+                glob_with(&root, "link/../*.txt", &options)
+                    .expect("ignore-case glob should compile"),
+            )
+            .expect("ignore-case glob should traverse");
+            assert_eq!(
+                paths,
+                vec![expected_path(&["link", "..", "correct.txt"])],
+                "exact symlink spelling must be preserved"
+            );
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1721,6 +1930,15 @@ mod tests {
         assert!(matches_complete("[abc]", "b"));
         assert!(matches_complete("[abc]", "c"));
         assert!(!matches_complete("[abc]", "d"));
+    }
+
+    #[test]
+    fn matcher_character_class_trailing_dash_is_literal() {
+        assert!(matches_complete("[abc-]", "a"));
+        assert!(matches_complete("[abc-]", "-"));
+        assert!(!matches_complete("[abc-]", "d"));
+        assert!(debug_matches("[!a-]", "b").unwrap());
+        assert!(debug_matches("[a-]]", "a]").unwrap());
     }
 
     #[test]

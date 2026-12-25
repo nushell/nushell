@@ -78,6 +78,14 @@ fn md_table_pretty_keeps_row_order_with_missing_columns() -> Result {
 }
 
 #[test]
+fn md_table_with_only_an_empty_column_name() -> Result {
+    let code = r#"[{"": 1} {"": 2}] | to md"#;
+    test()
+        .run(code)
+        .expect_value_eq("|  |\n| --- |\n| 1 |\n| 2 |")
+}
+
+#[test]
 fn md_table_with_empty_column_name_after_other_rows() -> Result {
     let code = r#"[{a: 1} {a: 2} {"": 5}] | to md"#;
     test()
@@ -182,4 +190,10 @@ fn from_md_reduced_merges_parent_and_child_attributes() -> Result {
     let code = "\"```rust\nhello\n```\" | from md | get 0.attributes.lang";
 
     test().run(code).expect_value_eq("rust")
+}
+
+#[test]
+fn md_table_with_repeated_column_shows_last_value() -> Result {
+    let code = r#""1 2" | parse "{a} {a}" | to md"#;
+    test().run(code).expect_value_eq("| a |\n| --- |\n| 2 |")
 }

@@ -254,12 +254,13 @@ fn select(
     };
 
     #[cfg(feature = "sqlite")]
-    // Pushdown optimization: handle 'select' via QueryPlan for lazy column selection
-    if let PipelineData::Value(Value::Custom { val, .. }, ..) = &input
+    let input = if !columns.is_empty()
+        && let PipelineData::Value(Value::Custom { val, .. }, ..) = &input
         && let Some(plan) = QueryPlan::try_from_any(val.as_any())
     {
-        // Push down only simple single-segment string paths; everything else
-        // falls back to the generic in-memory selection path below.
+        // SQLite can project column names it finds under exactly the requested name.
+        // Other paths, and names it can't find, use Nushell's cell-path rules on the
+        // query's rows.
         let select_columns: Option<Vec<String>> = columns
             .iter()
             .map(|column| match column.members.as_slice() {
@@ -268,14 +269,21 @@ fn select(
             })
             .collect();
 
-        if let Some(select_columns) = select_columns.filter(|selected| !selected.is_empty())
+        if let Some(select_columns) = select_columns
             && let Some(new_plan) = plan.project_output_columns(&select_columns)
         {
             return Ok(new_plan
                 .into_value(call_span)
                 .into_pipeline_data_with_metadata(input.metadata_ref().cloned()));
         }
-    }
+
+        plan.execute(call_span)?
+            .set_metadata(input.metadata_ref().cloned())
+    } else {
+        input
+    };
+
+    let column_names: Vec<String> = columns.iter().map(CellPath::to_column_name).collect();
 
     match input {
         PipelineData::Value(v, metadata, ..) => {
@@ -287,11 +295,11 @@ fn select(
                     .into_iter()
                     .map(move |input_val| {
                         if !columns.is_empty() {
-                            let mut record = Record::new();
-                            for path in &columns {
+                            let mut record = Record::with_capacity(columns.len());
+                            for (path, name) in columns.iter().zip(&column_names) {
                                 match input_val.follow_cell_path(&path.members) {
                                     Ok(fetcher) => {
-                                        record.push(path.to_column_name(), fetcher.into_owned());
+                                        record.push(name.clone(), fetcher.into_owned());
                                     }
                                     Err(e) => return Value::error(e, call_span),
                                 }
@@ -309,11 +317,11 @@ fn select(
                     )),
                 _ => {
                     if !columns.is_empty() {
-                        let mut record = Record::new();
+                        let mut record = Record::with_capacity(columns.len());
 
-                        for cell_path in columns {
+                        for (cell_path, name) in columns.into_iter().zip(column_names) {
                             let result = v.follow_cell_path(&cell_path.members)?;
-                            record.push(cell_path.to_column_name(), result.into_owned());
+                            record.push(name, result.into_owned());
                         }
 
                         Ok(Value::record(record, call_span)
@@ -327,11 +335,11 @@ fn select(
         PipelineData::ListStream(stream, metadata, ..) => Ok(stream
             .map(move |x| {
                 if !columns.is_empty() {
-                    let mut record = Record::new();
-                    for path in &columns {
+                    let mut record = Record::with_capacity(columns.len());
+                    for (path, name) in columns.iter().zip(&column_names) {
                         match x.follow_cell_path(&path.members) {
                             Ok(value) => {
-                                record.push(path.to_column_name(), value.into_owned());
+                                record.push(name.clone(), value.into_owned());
                             }
                             Err(e) => return Value::error(e, call_span),
                         }

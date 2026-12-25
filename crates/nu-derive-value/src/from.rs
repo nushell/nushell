@@ -109,7 +109,7 @@ fn derive_struct_from_value(
 ///                     .remove("name")
 ///                     .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                         col_name: std::string::ToString::to_string("name"),
-///                         span: std::option::Option::None,
+///                         span,
 ///                         src_span: span
 ///                     })?,
 ///             )?,
@@ -118,7 +118,7 @@ fn derive_struct_from_value(
 ///                     .remove("age")
 ///                     .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                         col_name: std::string::ToString::to_string("age"),
-///                         span: std::option::Option::None,
+///                         span,
 ///                         src_span: span
 ///                     })?,
 ///             )?,
@@ -151,7 +151,7 @@ fn derive_struct_from_value(
 ///                         .pop_front()
 ///                         .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                             col_name: std::string::ToString::to_string(&0),
-///                             span: std::option::Option::None,
+///                             span,
 ///                             src_span: span
 ///                         })?,
 ///                 )?
@@ -162,7 +162,7 @@ fn derive_struct_from_value(
 ///                         .pop_front()
 ///                         .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                             col_name: std::string::ToString::to_string(&1),
-///                             span: std::option::Option::None,
+///                             span,
 ///                             src_span: span
 ///                         })?,
 ///                 )?
@@ -173,7 +173,7 @@ fn derive_struct_from_value(
 ///                         .pop_front()
 ///                         .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                             col_name: std::string::ToString::to_string(&2),
-///                             span: std::option::Option::None,
+///                             span,
 ///                             src_span: span
 ///                         })?,
 ///                 )?
@@ -582,7 +582,7 @@ fn parse_value_via_fields(
                                 .remove(#ident_s)
                                 .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
                                     col_name: std::string::ToString::to_string(#ident_s),
-                                    span: std::option::Option::None,
+                                    span,
                                     src_span: span
                                 })?,
                         )?
@@ -612,7 +612,7 @@ fn parse_value_via_fields(
                             .pop_front()
                             .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
                                 col_name: std::string::ToString::to_string(&#i),
-                                span: std::option::Option::None,
+                                span,
                                 src_span: span
                             })?,
                     )?
@@ -639,10 +639,6 @@ fn parse_value_via_fields(
     }
 }
 
-const FULLY_QUALIFIED_OPTION: &str = "std::option::Option";
-const PARTIALLY_QUALIFIED_OPTION: &str = "option::Option";
-const PRELUDE_OPTION: &str = "Option";
-
 /// Check if the field type is an `Option`.
 ///
 /// This function checks if a given type is an `Option`.
@@ -654,9 +650,35 @@ const PRELUDE_OPTION: &str = "Option";
 ///
 /// When [rust#63084](https://github.com/rust-lang/rust/issues/63084) is resolved, we can use
 /// [`std::any::type_name`] for a static assertion check to get a more direct error messages.
-fn type_is_option(ty: &Type) -> bool {
-    let s = ty.to_token_stream().to_string();
-    s.starts_with(PRELUDE_OPTION)
-        || s.starts_with(PARTIALLY_QUALIFIED_OPTION)
-        || s.starts_with(FULLY_QUALIFIED_OPTION)
+fn type_is_option(mut ty: &Type) -> bool {
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+
+    let Type::Path(type_path) = ty else {
+        return false;
+    };
+    if type_path.qself.is_some() {
+        return false;
+    }
+
+    let path = &type_path.path;
+    let segments: Vec<_> = path.segments.iter().collect();
+    let opt = match segments.as_slice() {
+        [opt] if path.leading_colon.is_none() => opt,
+        [module, opt] if path.leading_colon.is_none() && module.ident == "option" => opt,
+        [root, module, opt]
+            if (root.ident == "std" || root.ident == "core") && module.ident == "option" =>
+        {
+            opt
+        }
+        _ => return false,
+    };
+
+    opt.ident == "Option"
+        && matches!(
+            &opt.arguments,
+            syn::PathArguments::AngleBracketed(args)
+                if args.args.len() == 1 && matches!(args.args.first(), Some(syn::GenericArgument::Type(_)))
+        )
 }

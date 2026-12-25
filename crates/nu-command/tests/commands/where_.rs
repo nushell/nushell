@@ -158,6 +158,20 @@ fn where_gt_null() -> Result {
         .expect_value_eq("[[foo]; [123]]")
 }
 
+#[rstest::rstest]
+#[case::semver("'1.2.3' | into semver")]
+#[case::matrix("[[1 2] [3 4]] | into matrix")]
+fn custom_value_next_to_null(#[case] value: &str) -> Result {
+    test()
+        .run(format!("[null ({value})] | where $it != null | length"))
+        .expect_value_eq(1)?;
+    // As for built-in types, ordering against null gives null, and null sorts last.
+    let code = format!("let v = {value}; [($v == null) ($v < null) ([null $v] | sort | last)]");
+    test()
+        .run(code)
+        .expect_value_eq(test_value!([false, (), ()]))
+}
+
 #[test]
 fn has_operator() -> Result {
     let code = r#"
@@ -254,5 +268,26 @@ fn closure_reads_mutable_variable() -> Result {
 fn assigning_mutable_variable_is_an_error(#[case] code: &str) -> Result {
     let err = test().run(code).expect_parse_error()?;
     pretty_assertions::assert_matches!(err, ParseError::CaptureOfMutableVar(_));
+    Ok(())
+}
+
+/// `null` from an optional access piped into a command taking lists gets a hint about `default []`.
+#[test]
+fn null_into_nested_where_suggests_default() -> Result {
+    let code = "[{a:[1] b:2} {b:2}] | where {|r| $r.a? | where $it == 1 | is-not-empty }";
+    let err = test().run(code).expect_shell_error()?;
+    pretty_assertions::assert_matches!(err, ShellError::NothingInputNotSupported { .. });
+    Ok(())
+}
+
+/// An empty list is not suggested for a `null` when the command takes no list (`str stats`), or
+/// takes strings (`str length`) or numbers (`math abs`) as well.
+#[rstest::rstest]
+#[case::only_string("[{a:'x'} {b:2}] | where {|r| $r.a? | str stats | is-not-empty }")]
+#[case::string_or_list("[{a:'x'} {b:2}] | where {|r| ($r.a? | str length) > 0 }")]
+#[case::number_or_list("[{a:-1} {b:2}] | where {|r| ($r.a? | math abs) > 0 }")]
+fn null_into_command_taking_scalars_has_no_list_hint(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    pretty_assertions::assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
     Ok(())
 }

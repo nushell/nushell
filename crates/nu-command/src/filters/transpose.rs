@@ -274,6 +274,11 @@ pub fn transpose(
         .map(|(column, desc)| {
             let mut column_num: usize = 0;
             let mut record = Record::with_capacity(seen.len());
+            let mut merged = if args.keep_all {
+                vec![false; seen.len()]
+            } else {
+                Vec::new()
+            };
 
             if !args.ignore_titles && !args.header_row {
                 record.push(
@@ -295,11 +300,12 @@ pub fn transpose(
                     if args.keep_all {
                         let current_span = val.span();
                         match val {
-                            Value::List { vals, .. } => {
+                            Value::List { vals, .. } if merged[slot] => {
                                 vals.to_mut().push(x);
                             }
                             v => {
                                 *v = Value::list(vec![std::mem::take(v), x], current_span);
+                                merged[slot] = true;
                             }
                         };
                     } else if args.keep_last {

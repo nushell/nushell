@@ -120,3 +120,6 @@ nu-command = { workspace = true, features = ["plugin"] }
 nu-plugin-test-support = { workspace = true, features = ["local-socket"] }
 
 tempfile.workspace = true
+
+[lints]
+workspace = true

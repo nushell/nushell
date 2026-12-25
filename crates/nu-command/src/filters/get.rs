@@ -34,6 +34,8 @@ Strings in a spread are single column names: `...[a.b]` looks for a column named
                 ),
                 (Type::table(), Type::Any),
                 (Type::record(), Type::Any),
+                // A range jumps straight to an index, so it must not arrive as a list.
+                (Type::Range, Type::Any),
                 (Type::Nothing, Type::Nothing),
             ])
             .rest("rest", SyntaxShape::CellPath, "The cell paths to the data.")

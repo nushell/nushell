@@ -1,9 +1,9 @@
 use super::super::{
     config::ExploreConfig,
-    nu_common::{collect_pipeline, run_command_with_value},
+    nu_common::{base_pipeline, collect_pipeline, run_command_with_value},
     pager::{Frame, Transition, ViewInfo, report::Report},
 };
-use super::{Layout, Orientation, View, ViewConfig, record::RecordView, util::nu_style_to_tui};
+use super::{Layout, View, ViewConfig, record::RecordView, util::nu_style_to_tui};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use nu_protocol::{
@@ -319,15 +319,19 @@ fn run_command(
     stack: &mut Stack,
     config: &ExploreConfig,
 ) -> Result<RecordView> {
-    let pipeline = run_command_with_value(command, input, engine_state, stack)?;
+    let pipeline = base_pipeline(run_command_with_value(command, input, engine_state, stack)?)?;
 
     let is_record = matches!(pipeline, PipelineData::Value(Value::Record { .. }, ..));
+    // Collected into one row with the output and the exit code.
+    let is_byte_stream = matches!(pipeline, PipelineData::ByteStream(..));
 
     let (columns, values) = collect_pipeline(pipeline)?;
 
     let mut view = RecordView::new(columns, values, config.clone());
     if is_record {
-        view.set_top_layer_orientation(Orientation::Left);
+        view.show_as_record();
+    } else if is_byte_stream {
+        view.mark_as_record();
     }
 
     Ok(view)

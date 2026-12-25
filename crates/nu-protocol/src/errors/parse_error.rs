@@ -288,6 +288,19 @@ pub enum ParseError {
     )]
     BuiltinCommandInPipeline(String, #[label("not allowed in pipeline")] Span),
 
+    /// `source` is used inside a pipeline.
+    ///
+    /// Separate from [`ParseError::BuiltinCommandInPipeline`] so that the help can point
+    /// at `run`, which runs a script as part of a pipeline.
+    #[error("Statement used in pipeline.")]
+    #[diagnostic(
+        code(nu::parser::unexpected_keyword),
+        help(
+            "'source' keyword is not allowed in pipeline. Use 'source' by itself, outside of a pipeline, or use 'run <file>' to run a script as part of a pipeline, in an isolated scope."
+        )
+    )]
+    SourceInPipeline(#[label("not allowed in pipeline")] Span),
+
     #[error("{0} statement used in pipeline.")]
     #[diagnostic(
         code(nu::parser::unexpected_keyword),
@@ -338,6 +351,21 @@ pub enum ParseError {
     #[error("Variable name not supported.")]
     #[diagnostic(code(nu::parser::variable_not_valid))]
     VariableNotValid(#[label = "variable name can't contain spaces or quotes"] Span),
+
+    /// `else` was used as a command, usually because it was put on a new line after the closing
+    /// `}` of the `if` block instead of directly after it.
+    #[error("`else` must directly follow the closing `}}` of an `if` block.")]
+    #[diagnostic(
+        code(nu::parser::else_on_new_line),
+        help("Put `else` right after the `}}` that closes the `if` block: `}} else {{ ... }}`.")
+    )]
+    ElseOnNewLine(#[label("`else` cannot start a new statement")] Span),
+
+    /// A variable name, such as a `def` parameter or a `let` binding, contains a character that is
+    /// not allowed, or is empty.
+    #[error("Invalid name.")]
+    #[diagnostic(code(nu::parser::invalid_variable_name), help("{2}"))]
+    InvalidVariableName(#[label("{1}")] Span, String, String),
 
     #[error("Alias name not supported.")]
     #[diagnostic(code(nu::parser::variable_not_valid))]
@@ -428,15 +456,6 @@ pub enum ParseError {
         #[label = "already exists {1} a prefix"] Span,
     ),
 
-    #[error("Module or overlay not found.")]
-    #[diagnostic(
-        code(nu::parser::module_or_overlay_not_found),
-        help(
-            "Requires either an existing overlay, a module, or an import pattern defining a module."
-        )
-    )]
-    ModuleOrOverlayNotFound(#[label = "not a module or an overlay"] Span),
-
     #[error("Cannot remove the last overlay.")]
     #[diagnostic(
         code(nu::parser::cant_remove_last_overlay),
@@ -469,6 +488,14 @@ pub enum ParseError {
     #[error("Non-UTF8 string.")]
     #[diagnostic(code(nu::parser::non_utf8))]
     NonUtf8(#[label = "non-UTF8 string"] Span),
+
+    /// Input is nested deeper than the parser's recursion limit.
+    #[error("Nesting level too deep.")]
+    #[diagnostic(
+        code(nu::parser::nesting_too_deep),
+        help("Reduce the nesting depth of blocks, lists, records, types, patterns, or bindings.")
+    )]
+    NestingTooDeep(#[label("nested too deeply")] Span),
 
     #[error("The `{0}` command doesn't have flag `{1}`.")]
     #[diagnostic(code(nu::parser::unknown_flag), help("{3}"))]
@@ -791,7 +818,9 @@ pub enum ParseError {
     #[error("Assignment operations require a variable.")]
     #[diagnostic(
         code(nu::parser::assignment_requires_variable),
-        help("try assigning to a variable or a cell path of a variable")
+        help(
+            "create a variable with `let`, `const` or `mut`, or put `$` before the name of an existing `mut` variable, as in `$x = 5`"
+        )
     )]
     AssignmentRequiresVar(#[label("needs to be a variable")] Span),
 
@@ -801,6 +830,16 @@ pub enum ParseError {
         help("try following this line with a `def` or `extern` definition")
     )]
     AttributeRequiresDefinition(#[label("must be followed by a definition")] Span),
+
+    /// A signature is directly followed by a block without a space, like `def foo [param]{ }`.
+    #[error("Missing space between the signature and the block.")]
+    #[diagnostic(
+        code(nu::parser::missing_space_before_block),
+        help(
+            "add a space after the closing delimiter of the signature: `def foo [param] {{ ... }}`"
+        )
+    )]
+    MissingSpaceBeforeBlock(#[label("add a space before this block")] Span),
 }
 
 impl ParseError {
@@ -871,12 +910,16 @@ impl ParseError {
 
     /// The message for a tool that shows an error as one line of text, as an editor or a
     /// debugger does. It's this error's message, except for a
-    /// [`ParseTimeEval`](ParseError::ParseTimeEval), whose message is a full report: that gives
-    /// the [`headline_and_label`](Self::headline_and_label) of the evaluation error inside it, as
-    /// `Incorrect value: Range must be bounded`.
+    /// [`ParseTimeEval`](ParseError::ParseTimeEval), whose message is a full report, and an
+    /// [`InvalidVariableName`](ParseError::InvalidVariableName), whose headline is too short to
+    /// say what is wrong: those give the [`headline_and_label`](Self::headline_and_label) instead,
+    /// as `Incorrect value: Range must be bounded` or
+    /// ``Invalid name: `-` is not allowed in a variable name``.
     pub fn one_line_message(&self) -> String {
         match self {
-            ParseError::ParseTimeEval { .. } => self.headline_and_label(),
+            ParseError::ParseTimeEval { .. } | ParseError::InvalidVariableName(..) => {
+                self.headline_and_label()
+            }
             error => error.to_string(),
         }
     }
@@ -914,9 +957,11 @@ impl ParseError {
             ParseError::OperatorIncompatibleTypes { op_span, .. } => *op_span,
             ParseError::ExpectedKeyword(_, s) => *s,
             ParseError::UnexpectedKeyword(_, s) => *s,
+            ParseError::ElseOnNewLine(s) => *s,
             ParseError::CantAliasKeyword(_, s) => *s,
             ParseError::CantAliasExpression(_, s) => *s,
             ParseError::BuiltinCommandInPipeline(_, s) => *s,
+            ParseError::SourceInPipeline(s) => *s,
             ParseError::AssignInPipeline(_, _, _, s) => *s,
             ParseError::NameIsBuiltinVar(_, s) => *s,
             ParseError::NameIsKeyword(_, _, s) => *s,
@@ -928,6 +973,7 @@ impl ParseError {
             ParseError::VariableNotFound(_, s) => *s,
             ParseError::EnvVarNotVar(_, s) => *s,
             ParseError::VariableNotValid(s) => *s,
+            ParseError::InvalidVariableName(s, _, _) => *s,
             ParseError::AliasNotValid(s) => *s,
             ParseError::CommandDefNotValid(s) => *s,
             ParseError::ModuleNotFound(s, _) => *s,
@@ -936,7 +982,6 @@ impl ParseError {
             ParseError::ModuleDoubleMain(_, s) => *s,
             ParseError::ExportMainAliasNotAllowed(s) => *s,
             ParseError::CircularImport(_, s) => *s,
-            ParseError::ModuleOrOverlayNotFound(s) => *s,
             ParseError::ActiveOverlayNotFound(s) => *s,
             ParseError::OverlayPrefixMismatch(_, _, s) => *s,
             ParseError::CantRemoveLastOverlay(s) => *s,
@@ -1003,7 +1048,9 @@ impl ParseError {
             ParseError::AssignmentRequiresVar(s) => *s,
             ParseError::AssignmentRequiresMutableVar(s) => *s,
             ParseError::AttributeRequiresDefinition(s) => *s,
+            ParseError::MissingSpaceBeforeBlock(s) => *s,
             ParseError::KeywordShadowModuleMain(_, s) => *s,
+            ParseError::NestingTooDeep(s) => *s,
         }
     }
 }
@@ -1083,8 +1130,22 @@ impl Display for DidYouMean {
 
 #[cfg(test)]
 mod tests {
-    use super::restates;
+    use super::{ParseError, restates};
+    use crate::Span;
     use rstest::rstest;
+
+    #[test]
+    fn one_line_message_of_invalid_name_includes_the_label() {
+        let error = ParseError::InvalidVariableName(
+            Span::new(4, 7),
+            "`-` is not allowed in a variable name".into(),
+            "Use a name such as `x`".into(),
+        );
+        assert_eq!(
+            error.one_line_message(),
+            "Invalid name: `-` is not allowed in a variable name"
+        );
+    }
 
     #[rstest]
     #[case(

@@ -3,10 +3,11 @@ use super::compiler::{Instruction, Program};
 use super::matcher::{
     Continuations, MatchResult, continuation_positions, is_hidden, path_matches, path_matches_from,
 };
-use crate::MatchOptions;
+use crate::Pattern;
 use crate::ancestors::{LazyAncestors, WalkAncestors};
+use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SendError, SyncSender, sync_channel};
@@ -95,13 +96,27 @@ pub fn glob_with_options(
             .iter()
             .any(|instruction| matches!(instruction, Instruction::ParentDir));
 
+        // A brace group can mix absolute and relative patterns. Choose the
+        // candidate for each alternative once, before walking the tree.
+        let has_excludes = !exclude_patterns.is_empty();
+        let (absolute_excludes, relative_excludes): (Vec<_>, Vec<_>) = exclude_patterns
+            .into_iter()
+            .flat_map(|exclude| {
+                let options = exclude.options;
+                exclude
+                    .choices
+                    .into_iter()
+                    .map(move |choice| (choice, options))
+            })
+            .partition(|(choice, _)| Path::new(choice.as_str()).is_absolute());
         let state = WalkState {
             tx: &tx,
             interrupt: &interrupt,
             match_relative_to,
             options,
-            exclude_patterns: &exclude_patterns,
-            has_excludes: !exclude_patterns.is_empty(),
+            absolute_excludes: &absolute_excludes,
+            relative_excludes: &relative_excludes,
+            has_excludes,
             needs_parent_probe,
             literal_prefix_depth: left_to_matcher,
             program: &program,
@@ -145,13 +160,7 @@ fn maybe_emit_start(current_dir: &Path, state: &WalkState<'_>) {
         return;
     }
 
-    let match_options = MatchOptions::default();
-    let excluded = state.has_excludes
-        && state
-            .exclude_patterns
-            .iter()
-            .any(|exclude| exclude.matches_path_with(&match_path, match_options));
-    if excluded {
+    if state.is_excluded(current_dir, &match_path) {
         return;
     }
 
@@ -231,8 +240,19 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
                 // A `..` after this component has to be resolved by the
                 // filesystem, so the component cannot be left to the matcher
                 // either: the traversal start directory has to carry the `..`
-                // for the walk to reach the parent.
-                out.push(component.as_ref());
+                // for the walk to reach the parent. Under case-insensitive
+                // matching the pattern may spell the component differently
+                // from the directory entry, so push the real spelling instead:
+                // a wrongly-cased `<out>/..` does not exist on a case-sensitive
+                // filesystem and the walk would find nothing.
+                if program.case_insensitive {
+                    match case_insensitive_component(&out, &component) {
+                        Some(name) => out.push(name),
+                        None => out.push(component.as_ref()),
+                    }
+                } else {
+                    out.push(component.as_ref());
+                }
                 i += 1;
             }
             Instruction::CurDir => {
@@ -257,15 +277,74 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
     (out, false, 0)
 }
 
-/// Whether a `..` component follows the literal at `start`.
+/// Whether a `..` component follows the literal at `start` within the
+/// consecutive literal prefix (before the first pattern component).
 ///
 /// A `..` after a literal component has to be resolved by the filesystem, so
 /// the literal cannot be left to the matcher: the traversal start directory
-/// has to carry the `..` for the walk to reach the parent.
+/// has to carry the `..` for the walk to reach the parent. A `..` after a
+/// wildcard component is reached by the walk instead, so it does not force the
+/// literals of the prefix into the start directory.
 fn parent_follows(instructions: &[Instruction], start: usize) -> bool {
-    instructions[start..]
-        .iter()
-        .any(|instruction| matches!(instruction, Instruction::ParentDir))
+    for instruction in &instructions[start..] {
+        match instruction {
+            Instruction::ParentDir => return true,
+            // The first dynamic instruction ends the consecutive literal
+            // prefix; anything after it belongs to the walk.
+            Instruction::AnyCharacter
+            | Instruction::AnyString
+            | Instruction::Characters { .. }
+            | Instruction::Alternative(_)
+            | Instruction::Jump(_)
+            | Instruction::ComponentBoundary
+            | Instruction::ComponentEnd
+            | Instruction::NotHiddenDir
+            | Instruction::Complete => return false,
+            Instruction::LiteralString(_)
+            | Instruction::Separator
+            | Instruction::CurDir
+            | Instruction::RootDir
+            | Instruction::Prefix(_) => {}
+        }
+    }
+    false
+}
+
+/// Return the real spelling of `component` among the entries of `dir` when it
+/// differs by ASCII case at most. An exact match wins before any folded entry,
+/// including a symlink, so an exact valid path and the filesystem's own `..`
+/// resolution through a symlink are preserved. For an ambiguous folded pair,
+/// prefer a directory whose continuation can be walked (a real directory or a
+/// symlink to one), and among those the smallest name wins, so the choice does
+/// not depend on directory iteration order. `None` means `dir` could not be
+/// read or no entry matches, so callers fall back to the pattern's spelling.
+fn case_insensitive_component(dir: &Path, component: &str) -> Option<OsString> {
+    let mut folded: Option<OsString> = None;
+    let mut folded_dir: Option<OsString> = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if !bytes.eq_ignore_ascii_case(component.as_bytes()) {
+            continue;
+        }
+        if bytes == component.as_bytes() {
+            return Some(name);
+        }
+        // `is_dir` follows symlinks, so a link to a directory can carry a `..`
+        // too. Broken links and loops are left to the walk, which reports them.
+        let current = if dir.join(&name).is_dir() {
+            &mut folded_dir
+        } else {
+            &mut folded
+        };
+        if current
+            .as_ref()
+            .is_none_or(|best| bytes < best.as_encoded_bytes())
+        {
+            *current = Some(name);
+        }
+    }
+    folded_dir.or(folded)
 }
 
 /// How many literal path components the matcher has to compare, starting at `start`.
@@ -499,7 +578,8 @@ struct WalkState<'a> {
     interrupt: &'a InterruptFlag,
     match_relative_to: &'a Path,
     options: TraversalOptions,
-    exclude_patterns: &'a [DcPattern],
+    absolute_excludes: &'a [(Pattern, crate::MatchOptions)],
+    relative_excludes: &'a [(Pattern, crate::MatchOptions)],
     has_excludes: bool,
     needs_parent_probe: bool,
     // Case-insensitive literal components are discovered by the matcher. Each
@@ -510,6 +590,41 @@ struct WalkState<'a> {
 }
 
 impl WalkState<'_> {
+    fn is_excluded(&self, path: &Path, match_path: &Path) -> bool {
+        if self
+            .relative_excludes
+            .iter()
+            .any(|(p, options)| p.matches_path_with(match_path, *options))
+        {
+            return true;
+        }
+        if self.absolute_excludes.is_empty() {
+            return false;
+        }
+
+        // Fold parents lexically for absolute excludes only. The walk and
+        // relative matching still need the original path, including `..`.
+        let mut normalized;
+        let path = if self.needs_parent_probe {
+            normalized = PathBuf::with_capacity(path.as_os_str().len());
+            for component in path.components() {
+                match component {
+                    Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    Component::CurDir => {}
+                    _ => normalized.push(component),
+                }
+            }
+            normalized.as_path()
+        } else {
+            path
+        };
+        self.absolute_excludes
+            .iter()
+            .any(|(p, options)| p.matches_path_with(path, *options))
+    }
+
     fn match_path<'p>(&self, path: &'p Path) -> &'p Path {
         path.strip_prefix(self.match_relative_to).unwrap_or(path)
     }
@@ -622,8 +737,6 @@ fn handle_path_candidate<'a>(
     scope: &rayon::Scope<'a>,
 ) -> Result<(), SendError<anyhow::Result<PathBuf>>> {
     let options = state.options;
-    let exclude_patterns = state.exclude_patterns;
-    let has_excludes = state.has_excludes;
     let program = state.program;
     let fast_path = state.fast_path.filter(|_| !program.case_insensitive);
 
@@ -647,7 +760,12 @@ fn handle_path_candidate<'a>(
     };
 
     let is_symlink = file_type.is_symlink();
-    let symlink_target = if is_symlink && options.follow_symlinks {
+    // A literal prefix left to the matcher under `-i` is still named literally
+    // by the pattern, so follow symlinks there just as `traversal_start_dir`
+    // does without `-i`.
+    let follow_symlink =
+        options.follow_symlinks || (!is_parent && candidate_depth <= state.literal_prefix_depth);
+    let symlink_target = if is_symlink && follow_symlink {
         fs::metadata(path).ok()
     } else {
         None
@@ -675,19 +793,10 @@ fn handle_path_candidate<'a>(
     } else {
         path_matches(match_path_candidate, is_dir, program)
     };
-    let match_options = MatchOptions::default();
-
-    let excluded = has_excludes
-        && exclude_patterns
-            .iter()
-            .any(|exclude| exclude.matches_path_with(match_path_candidate, match_options));
-
-    let should_prune = if is_dir && has_excludes {
-        let probe_candidate = match_path_candidate.join("__dc_glob_probe__");
-        excluded
-            || exclude_patterns
-                .iter()
-                .any(|exclude| exclude.matches_path_with(&probe_candidate, match_options))
+    let excluded = state.is_excluded(path, match_path_candidate);
+    let should_prune = if is_dir && state.has_excludes && !excluded {
+        let probe = path.join("__dc_glob_probe__");
+        state.is_excluded(&probe, state.match_path(&probe))
     } else {
         excluded
     };

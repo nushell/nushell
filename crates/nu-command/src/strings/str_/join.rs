@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{Signals, shell_error::io::IoError};
+use nu_protocol::{Config, Signals, shell_error::io::IoError};
+use std::sync::Arc;
 
 use std::io::Write;
 
@@ -46,7 +47,7 @@ impl Command for StrJoin {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let separator: Option<String> = call.opt(engine_state, stack, 0)?;
-        run(engine_state, call, input, separator)
+        run(call, input, separator, stack.get_config(engine_state))
     }
 
     fn run_const(
@@ -57,7 +58,7 @@ impl Command for StrJoin {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let separator: Option<String> = call.opt_const(stack, 0)?;
-        run(working_set.permanent(), call, input, separator)
+        run(call, input, separator, working_set.get_config().clone())
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -77,13 +78,11 @@ impl Command for StrJoin {
 }
 
 fn run(
-    engine_state: &EngineState,
     call: &Call,
     mut input: PipelineData,
     separator: Option<String>,
+    config: Arc<Config>,
 ) -> Result<PipelineData, ShellError> {
-    let config = engine_state.config.clone();
-
     let span = call.head;
 
     let metadata = input.take_metadata();
@@ -134,6 +133,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(StrJoin)

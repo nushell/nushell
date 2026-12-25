@@ -85,7 +85,8 @@ impl TuiWidget for SearchWidget {
     ) -> Option<Vec<Effect>> {
         let text = state.as_text_mut()?;
         match key.chord.as_str() {
-            "tab" | "shift+tab" => None,
+            // The session moves the list this box filters with these.
+            "tab" | "shift+tab" | "up" | "down" | "pageup" | "pagedown" => None,
             // Esc clears the query; Esc on an empty box leaves it.
             "esc" => {
                 if text.text.is_empty() {

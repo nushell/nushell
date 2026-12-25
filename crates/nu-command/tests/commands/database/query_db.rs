@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use indoc::indoc;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 use rusqlite::Connection;
 
 #[track_caller]
@@ -315,4 +316,230 @@ fn first_strict_empty_query_plan_errors(playground: Playground) -> Result {
         ShellError::AccessEmptyContent { .. } => Ok(()),
         err => panic!("expected AccessEmptyContent, got {err:?}"),
     }
+}
+
+#[test]
+fn sqlite_select_hyphenated_column() -> Result {
+    test()
+        .run(r#"
+            stor open | query db 'CREATE TABLE stor_select_hyphen (a INTEGER, b INTEGER, "a-b" INTEGER)'
+            stor open | query db 'INSERT INTO stor_select_hyphen VALUES (10, 3, 999)'
+            stor open | get stor_select_hyphen | select "a-b" | get 0
+        "#)
+        .expect_value_eq(json!({"a-b": 999}))
+}
+
+#[test]
+fn sqlite_select_optional_columns() -> Result {
+    test()
+        .run("
+            stor create -t stor_select_optional -c {a: int}
+            stor open | query db 'INSERT INTO stor_select_optional VALUES (10), (20)'
+            [
+                (stor open | get stor_select_optional | select a missing? | each {|row| $row} | to nuon)
+                (stor open | get stor_select_optional | select -o a missing | each {|row| $row} | to nuon)
+            ]
+        ")
+        .expect_value_eq(["[[a, missing]; [10, null], [20, null]]"; 2])
+}
+
+#[test]
+fn sqlite_select_special_identifiers(playground: Playground) -> Result {
+    let path = playground.path().join("identifiers.db");
+    let conn = Connection::open(&path).expect("open test database");
+    conn.execute_batch(
+        r#"
+        CREATE TABLE "t]""" (
+            "select", "order", "space name", "double""quote", "right]bracket",
+            "literal.name", "a, 1 AS injected"
+        );
+        INSERT INTO "t]""" VALUES (1, 2, 3, 4, 5, 6, 7);
+        "#,
+    )
+    .expect("create table with quoted identifiers");
+    drop(conn);
+
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run_with_data(
+            r#"
+                let db = (open $in)
+                let table = ($db | get 't]"')
+                [
+                    ($db | columns)
+                    ($table
+                        | select "select" "order" "space name" 'double"quote' 'right]bracket' "literal.name" "a, 1 AS injected"
+                        | select "a, 1 AS injected" "literal.name" "select" "order" "space name" 'double"quote' 'right]bracket'
+                        | get 0)
+                    ($table | length)
+                ]
+            "#,
+            path.as_path(),
+        )
+        .expect_value_eq(json!([
+            ["t]\""],
+            {
+                "a, 1 AS injected": 7,
+                "literal.name": 6,
+                "select": 1,
+                "order": 2,
+                "space name": 3,
+                "double\"quote": 4,
+                "right]bracket": 5
+            },
+            1
+        ]))
+}
+
+#[test]
+fn sqlite_select_rowid(playground: Playground) -> Result {
+    let path = playground.path().join("rowid.db");
+    let conn = Connection::open(&path).expect("open test database");
+    conn.execute_batch(
+        "
+        CREATE TABLE t (a INTEGER, b INTEGER, Id INTEGER);
+        INSERT INTO t VALUES (10, 3, 1), (20, 4, 2);
+        CREATE TABLE pk (id INTEGER PRIMARY KEY, a INTEGER);
+        INSERT INTO pk VALUES (1, 10), (2, 20);
+        ",
+    )
+    .expect("create tables");
+    drop(conn);
+
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run_with_data(
+            "
+                let db = (open $in)
+                [
+                    ($db | get t | select rowid a | each {|r| $r} | to nuon)
+                    ($db | get t | select -o rowid a | each {|r| $r} | to nuon)
+                    ($db | get t | select --ignore-case rowid a | each {|r| $r} | to nuon)
+                    ($db | get pk | select rowid a | each {|r| $r} | to nuon)
+                ]
+            ",
+            path.as_path(),
+        )
+        .expect_value_eq(["[[rowid, a]; [1, 10], [2, 20]]"; 4])
+}
+
+#[test]
+fn sqlite_select_nested_row_and_insensitive_paths() -> Result {
+    test()
+        .run(
+            "
+            stor create -t stor_select_paths -c {Id: int, data: jsonb}
+            stor insert -t stor_select_paths -d {Id: 1, data: {name: first}}
+            stor insert -t stor_select_paths -d {Id: 2, data: {name: second}}
+            [
+                (stor open | get stor_select_paths | select data.name data.missing? | get 0)
+                (stor open | get stor_select_paths | select 1 Id | get 0)
+                (stor open | get stor_select_paths | select --ignore-case id | get 0)
+            ]
+        ",
+        )
+        .expect_value_eq(json!([
+            {"data.name": "first", "data.missing": null},
+            {"Id": 2},
+            {"id": 1}
+        ]))
+}
+
+#[test]
+fn sqlite_select_required_column_is_missing() -> Result {
+    let err = test()
+        .run(
+            "
+            stor create -t stor_select_required -c {a: int}
+            stor insert -t stor_select_required -d {a: 10}
+            stor open | get stor_select_required | select missing | get 0
+        ",
+        )
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::CantFindColumn { col_name, .. } if col_name == "missing"));
+    Ok(())
+}
+
+#[rstest]
+#[case::read_table("open test.db | get test_db | length")]
+#[case::query("open test.db | query db 'SELECT * FROM test_db'")]
+#[case::schema("open test.db | schema")]
+#[case::query_opened_outside("$db | query db 'SELECT * FROM test_db'")]
+#[case::schema_opened_outside("$db | schema")]
+#[case::write("[[name]; [a]] | into sqlite test.db --table-name test_db")]
+#[nu_test_support::test]
+fn waiting_for_a_locked_database_can_be_interrupted(
+    #[case] command: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    let lock = Connection::open(database_init(playground.path())).expect("failed to open db");
+    lock.execute_batch("BEGIN EXCLUSIVE")
+        .expect("failed to lock db");
+
+    let code = format!(
+        "
+            let db = open test.db
+            let job = job spawn {{
+                'started' | job send 0
+                try {{ {command} | ignore }} finally {{ 'ended' | job send 0 }}
+            }}
+            let started = job recv --timeout 10sec
+            sleep 200ms
+            let still_waiting = $job in (job list | get id)
+            job kill $job
+            [$started $still_waiting (job recv --timeout 10sec)]
+        "
+    );
+
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(("started", true, "ended"))
+}
+
+/// Two tables that share all their column names, with one author who has no books.
+fn library_init(dir: impl AsRef<Path>) {
+    Connection::open(dir.as_ref().join("test.db"))
+        .expect("failed to open db")
+        .execute_batch(indoc! {"
+            CREATE TABLE authors (id INTEGER, name TEXT, info JSON);
+            CREATE TABLE books (id INTEGER, name TEXT, info JSON, author INTEGER);
+            INSERT INTO authors VALUES (1, 'Ursula', '{\"born\": 1929}'), (2, 'Nobody', NULL);
+            INSERT INTO books VALUES (10, 'The Dispossessed', '{\"pages\": 341}', 1);
+        "})
+        .expect("failed to create tables");
+}
+
+#[test]
+fn join_keeps_columns_that_share_a_name(playground: Playground) -> Result {
+    library_init(playground.path());
+    test()
+        .cwd(playground.path())
+        .run(
+            "
+                open test.db
+                | query db 'SELECT * FROM authors LEFT JOIN books ON books.author = authors.id ORDER BY authors.id'
+            ",
+        )
+        .expect_value_eq([
+            test_record! {
+                "id" => 1,
+                "name" => "Ursula",
+                // The declared JSON type still applies to both columns.
+                "info" => test_record! { "born" => 1929 },
+                "id_1" => 10,
+                "name_1" => "The Dispossessed",
+                "info_1" => test_record! { "pages" => 341 },
+                "author" => 1,
+            },
+            test_record! {
+                "id" => 2,
+                "name" => "Nobody",
+                "info" => (),
+                "id_1" => (),
+                "name_1" => (),
+                "info_1" => (),
+                "author" => (),
+            },
+        ])
 }

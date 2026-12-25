@@ -39,7 +39,6 @@ bytes = { workspace = true }
 chrono = { workspace = true, features = ["std"], default-features = false, optional = true }
 derive_more = { workspace = true, features = ["debug"] }
 fancy-regex = { workspace = true }
-heck = { workspace = true }
 humantime = { workspace = true }
 indexmap = { workspace = true }
 itertools = { workspace = true }
@@ -63,7 +62,7 @@ semver = { version = "1.0", features = ["serde"] }
 winnow = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, default-features = false, features = ["signal"] }
+nix = { workspace = true, default-features = false, features = ["poll", "signal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }

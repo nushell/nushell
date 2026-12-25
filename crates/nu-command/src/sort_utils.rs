@@ -2,7 +2,7 @@ use nu_engine::ClosureEval;
 use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{PipelineData, Record, ShellError, Span, Value, ast::CellPath};
 use nu_utils::IgnoreCaseExt;
-use std::cmp::Ordering;
+use std::{borrow::Cow, cmp::Ordering};
 
 /// A specification of sort order for `sort_by`.
 ///
@@ -26,6 +26,12 @@ pub enum Comparator {
 /// However, this is not always the case. For example, ints and floats will be grouped together since
 /// `Value`'s `PartialOrd` defines a non-decreasing ordering between non-decreasing integers and floats.
 pub fn sort(vec: &mut [Value], insensitive: bool, natural: bool) -> Result<(), ShellError> {
+    let no_ties = |_, _| Ok(Ordering::Equal);
+    if let Some(order) = typed_order(vec.iter(), insensitive, natural, no_ties)? {
+        reorder(vec, &order);
+        return Ok(());
+    }
+
     // allow the comparator function to indicate error
     // by mutating this option captured by the closure,
     // since sort_by closure must be infallible
@@ -50,6 +56,84 @@ pub fn sort(vec: &mut [Value], insensitive: bool, natural: bool) -> Result<(), S
     }
 }
 
+/// The positions of `keys` in sorted order if they are all ints, all floats or all strings, or
+/// `None` if not. `then` compares two positions with equal keys.
+///
+/// The keys are sorted as that type, next to their positions. That's much faster than looking at
+/// the `Value`s in each comparison.
+fn typed_order<'a>(
+    keys: impl Iterator<Item = &'a Value> + Clone,
+    insensitive: bool,
+    natural: bool,
+    then: impl FnMut(usize, usize) -> Result<Ordering, ShellError>,
+) -> Result<Option<Vec<usize>>, ShellError> {
+    // Collecting stops at the first key of another type.
+    let ints = keys.clone().map(|key| match key {
+        Value::Int { val, .. } if !natural => Some(*val),
+        _ => None,
+    });
+    if let Some(keys) = ints.collect::<Option<Vec<_>>>() {
+        return order_by(keys, |a, b| Ok(a.cmp(b)), then).map(Some);
+    }
+
+    let floats = keys.clone().map(|key| match key {
+        Value::Float { val, .. } if !natural => Some(*val),
+        _ => None,
+    });
+    if let Some(keys) = floats.collect::<Option<Vec<_>>>() {
+        return order_by(keys, |a, b| Ok(a.total_cmp(b)), then).map(Some);
+    }
+
+    let strings = keys.map(|key| match key {
+        Value::String { val, .. } | Value::Glob { val, .. } if insensitive => {
+            Some(Cow::Owned(val.to_folded_case()))
+        }
+        Value::String { val, .. } | Value::Glob { val, .. } => Some(Cow::Borrowed(val.as_str())),
+        _ => None,
+    });
+    if let Some(keys) = strings.collect::<Option<Vec<_>>>() {
+        // The case is folded already.
+        let compare = |a: &Cow<str>, b: &Cow<str>| Ok(compare_strings(a, b, false, natural));
+        return order_by(keys, compare, then).map(Some);
+    }
+
+    Ok(None)
+}
+
+/// The positions of `keys` in the order given by `compare`, then by `then` for equal keys.
+fn order_by<T>(
+    keys: Vec<T>,
+    compare: impl Fn(&T, &T) -> Result<Ordering, ShellError>,
+    mut then: impl FnMut(usize, usize) -> Result<Ordering, ShellError>,
+) -> Result<Vec<usize>, ShellError> {
+    let mut order: Vec<(T, usize)> = keys.into_iter().zip(0..).collect();
+    // `sort_by` can't return an error, so remember the first one.
+    let mut compare_err = None;
+    order.sort_by(|(a, a_idx), (b, b_idx)| {
+        if compare_err.is_some() {
+            return Ordering::Equal;
+        }
+        let result = match compare(a, b) {
+            Ok(Ordering::Equal) => then(*a_idx, *b_idx),
+            result => result,
+        };
+        result.unwrap_or_else(|err| {
+            compare_err = Some(err);
+            Ordering::Equal
+        })
+    });
+    match compare_err {
+        Some(err) => Err(err),
+        None => Ok(order.into_iter().map(|(_, idx)| idx).collect()),
+    }
+}
+
+/// Move `vec[order[i]]` to `vec[i]`.
+fn reorder(vec: &mut [Value], order: &[usize]) {
+    let mut sorted: Vec<Value> = order.iter().map(|&i| std::mem::take(&mut vec[i])).collect();
+    vec.swap_with_slice(&mut sorted);
+}
+
 /// Sort a slice of `Value`s by criteria specified by one or multiple `Comparator`s.
 pub fn sort_by(
     vec: &mut [Value],
@@ -66,28 +150,83 @@ pub fn sort_by(
         )));
     }
 
-    // allow the comparator function to indicate error
-    // by mutating this option captured by the closure,
-    // since sort_by closure must be infallible
-    let mut compare_err: Option<ShellError> = None;
+    // Nothing to compare, so a missing column isn't an error either.
+    if vec.len() < 2 {
+        return Ok(());
+    }
 
-    vec.sort_by(|a, b| {
+    // Every item is compared by the first key, so look up a cell path for all of them at once.
+    let first_keys = match comparators.first() {
+        Some(Comparator::CellPath(cell_path)) => Some(
+            vec.iter()
+                .map(|item| item.follow_cell_path(&cell_path.members))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => None,
+    };
+    let skip = usize::from(first_keys.is_some());
+
+    // The other keys are looked up lazily and at most once per item: only when a comparison
+    // reaches that key, and the result is cached for the rest of the sort.
+    let mut sort_keys: Vec<SortKey> = comparators
+        .iter_mut()
+        .skip(skip)
+        .map(|comparator| match comparator {
+            Comparator::CellPath(cell_path) => {
+                SortKey::Keys(KeySource::CellPath(cell_path), vec![None; vec.len()])
+            }
+            Comparator::KeyClosure(closure) => {
+                SortKey::Keys(KeySource::Closure(closure), vec![None; vec.len()])
+            }
+            Comparator::CustomClosure(closure) => SortKey::Custom(closure),
+        })
+        .collect();
+
+    let mut compare_rest = |a: usize, b: usize| {
         compare_by(
-            a,
-            b,
-            &mut comparators,
+            (a, &vec[a]),
+            (b, &vec[b]),
+            &mut sort_keys,
             head_span,
             insensitive,
             natural,
-            &mut compare_err,
         )
-    });
+    };
+    let order = match first_keys {
+        Some(keys) => {
+            let values = keys.iter().map(Cow::as_ref);
+            match typed_order(values, insensitive, natural, &mut compare_rest)? {
+                Some(order) => order,
+                None => order_by(
+                    keys,
+                    |a, b| compare_values(a, b, insensitive, natural),
+                    compare_rest,
+                )?,
+            }
+        }
+        None => order_by(
+            vec![(); vec.len()],
+            |(), ()| Ok(Ordering::Equal),
+            compare_rest,
+        )?,
+    };
+    drop(sort_keys);
 
-    if let Some(err) = compare_err {
-        Err(err)
-    } else {
-        Ok(())
-    }
+    reorder(vec, &order);
+    Ok(())
+}
+
+/// A `Comparator` prepared for sorting.
+enum SortKey<'a> {
+    /// Where the keys come from and those found so far, indexed by the item's original position.
+    Keys(KeySource<'a>, Vec<Option<Cow<'a, Value>>>),
+    Custom(&'a mut ClosureEval),
+}
+
+/// Where [`SortKey::Keys`] gets each item's key: a cell path to follow or a key closure to run.
+enum KeySource<'a> {
+    CellPath(&'a CellPath),
+    Closure(&'a mut ClosureEval),
 }
 
 /// Sort a record's key-value pairs.
@@ -134,43 +273,33 @@ pub fn sort_record(
     Ok(input_pairs.into_iter().collect())
 }
 
-pub fn compare_by(
-    left: &Value,
-    right: &Value,
-    comparators: &mut [Comparator],
+/// Compare two items, given as (original position, value), by each sort key in turn.
+fn compare_by<'a>(
+    (left_idx, left): (usize, &'a Value),
+    (right_idx, right): (usize, &'a Value),
+    comparators: &mut [SortKey<'a>],
     span: Span,
     insensitive: bool,
     natural: bool,
-    error: &mut Option<ShellError>,
-) -> Ordering {
-    // we've already hit an error, bail out now
-    if error.is_some() {
-        return Ordering::Equal;
-    }
+) -> Result<Ordering, ShellError> {
     for cmp in comparators.iter_mut() {
-        let result = match cmp {
-            Comparator::CellPath(cell_path) => {
-                compare_cell_path(left, right, cell_path, insensitive, natural)
-            }
-            Comparator::KeyClosure(closure) => {
-                compare_key_closure(left, right, closure, span, insensitive, natural)
-            }
-            Comparator::CustomClosure(closure) => {
-                compare_custom_closure(left, right, closure, span)
-            }
+        let ordering = match cmp {
+            SortKey::Keys(source, keys) => compare_keys(
+                (left_idx, left),
+                (right_idx, right),
+                source,
+                keys,
+                span,
+                insensitive,
+                natural,
+            )?,
+            SortKey::Custom(closure) => compare_custom_closure(left, right, closure, span)?,
         };
-        match result {
-            Ok(Ordering::Equal) => {}
-            Ok(ordering) => return ordering,
-            Err(err) => {
-                // don't bother continuing through the remaining comparators as we've hit an error
-                // don't overwrite if there's an existing error
-                error.get_or_insert(err);
-                return Ordering::Equal;
-            }
+        if ordering != Ordering::Equal {
+            return Ok(ordering);
         }
     }
-    Ordering::Equal
+    Ok(Ordering::Equal)
 }
 
 /// Determines whether a value should be sorted as a string
@@ -242,33 +371,35 @@ pub fn compare_strings(left: &str, right: &str, insensitive: bool, natural: bool
     }
 }
 
-pub fn compare_cell_path(
-    left: &Value,
-    right: &Value,
-    cell_path: &CellPath,
-    insensitive: bool,
-    natural: bool,
-) -> Result<Ordering, ShellError> {
-    let left = left.follow_cell_path(&cell_path.members)?;
-    let right = right.follow_cell_path(&cell_path.members)?;
-    compare_values(&left, &right, insensitive, natural)
-}
-
-pub fn compare_key_closure(
-    left: &Value,
-    right: &Value,
-    closure_eval: &mut ClosureEval,
+/// Compare two items by their keys, looking a key up only if it is not cached yet (left first,
+/// then right).
+fn compare_keys<'a>(
+    (left_idx, left): (usize, &'a Value),
+    (right_idx, right): (usize, &'a Value),
+    source: &mut KeySource<'a>,
+    keys: &mut [Option<Cow<'a, Value>>],
     span: Span,
     insensitive: bool,
     natural: bool,
 ) -> Result<Ordering, ShellError> {
-    let left_key = closure_eval
-        .run_with_value(left.clone())?
-        .into_value(span)?;
-    let right_key = closure_eval
-        .run_with_value(right.clone())?
-        .into_value(span)?;
-    compare_values(&left_key, &right_key, insensitive, natural)
+    for (idx, item) in [(left_idx, left), (right_idx, right)] {
+        if keys[idx].is_none() {
+            let key = match source {
+                KeySource::CellPath(cell_path) => item.follow_cell_path(&cell_path.members)?,
+                KeySource::Closure(closure) => {
+                    Cow::Owned(closure.run_with_value(item.clone())?.into_value(span)?)
+                }
+            };
+            keys[idx] = Some(key);
+        }
+    }
+    match (&keys[left_idx], &keys[right_idx]) {
+        (Some(left_key), Some(right_key)) => {
+            compare_values(left_key, right_key, insensitive, natural)
+        }
+        // Both slots were filled above.
+        _ => Ok(Ordering::Equal),
+    }
 }
 
 pub fn compare_custom_closure(
