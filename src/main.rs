@@ -33,9 +33,15 @@ use nu_protocol::{
 };
 use nu_std::load_standard_library;
 use nu_utils::perf;
-use run::{run_commands, run_file, run_repl};
+use run::{run_commands, run_file, run_repl, run_stdin_script};
 use signals::ctrlc_protection;
-use std::{borrow::Cow, io::Write, path::PathBuf, str::FromStr, sync::Arc};
+use std::{
+    borrow::Cow,
+    io::{Read, Write},
+    path::PathBuf,
+    str::FromStr,
+    sync::Arc,
+};
 
 /// Get the directory where the Nushell executable is located.
 fn current_exe_directory() -> PathBuf {
@@ -105,6 +111,20 @@ impl miette::Diagnostic for Panic {
     }
 }
 
+fn read_stdin_script() -> Result<Vec<u8>, ShellError> {
+    let mut script = Vec::new();
+    std::io::stdin()
+        .lock()
+        .read_to_end(&mut script)
+        .map_err(|err| {
+            nu_protocol::shell_error::io::IoError::new_internal(
+                err,
+                "Could not read the script from stdin",
+            )
+        })?;
+    Ok(script)
+}
+
 fn main() -> Result<()> {
     // `$nu.startup-time` runs from here to the moment the shell is ready: the first prompt in the
     // REPL, the start of evaluation for `-c` and script runs, or the start of serving for the
@@ -161,13 +181,21 @@ fn main() -> Result<()> {
         report_shell_error(None, &engine_state, &err.into());
         std::process::exit(1)
     });
-    let run_mode = parsed.run_mode();
+    let mut run_mode = parsed.run_mode();
+    // Read this before Nu starts to handle Ctrl+C, so that Ctrl+C can end a wait for the input.
+    if run_mode.is_repl() && parsed.nu.runs_stdin() {
+        run_mode = RunMode::StdinScript(read_stdin_script().unwrap_or_else(|err| {
+            report_shell_error(None, &engine_state, &err);
+            std::process::exit(1)
+        }));
+    }
     let is_repl = run_mode.is_repl();
     let parsed_nu_cli_args = parsed.nu;
     let script_name = parsed.script_name;
     let args_to_script = parsed.args_to_script;
 
-    experimental_options::load(&engine_state, &parsed_nu_cli_args, !script_name.is_empty());
+    let has_script = !script_name.is_empty() || matches!(run_mode, RunMode::StdinScript(_));
+    experimental_options::load(&engine_state, &parsed_nu_cli_args, has_script);
 
     let mut engine_state = command_context::add_command_context(engine_state);
     // Logged once the logger exists, below.
@@ -251,8 +279,10 @@ fn main() -> Result<()> {
                 // Commands and scripts leave the config directory alone unless `--login` loads it
                 // (except `plugin add` and `history import`). Every other mode can put files there,
                 // and then the warning never comes back.
-                let is_command_or_script =
-                    matches!(run_mode, RunMode::Commands(_) | RunMode::Script);
+                let is_command_or_script = matches!(
+                    run_mode,
+                    RunMode::Commands(_) | RunMode::Script | RunMode::StdinScript(_)
+                );
                 if is_repl
                     || (parsed_nu_cli_args.no_config_file.is_none()
                         && (!is_command_or_script || parsed_nu_cli_args.login_shell.is_some()))
@@ -773,6 +803,17 @@ fn main() -> Result<()> {
             );
 
             // Scripts exit when done, even with `-i`: their jobs must not outlive Nu.
+            kill_jobs_and_exit(&engine_state, 0)
+        }
+        RunMode::StdinScript(script) => {
+            run_stdin_script(
+                &mut engine_state,
+                stack,
+                parsed_nu_cli_args,
+                use_color,
+                &script,
+            );
+
             kill_jobs_and_exit(&engine_state, 0)
         }
     }
