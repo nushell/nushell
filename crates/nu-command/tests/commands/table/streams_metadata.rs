@@ -26,28 +26,38 @@ fn configure_batch_duration() -> Result {
     let actual: String = test()
         .run(r#"1..=6 | each {|i| sleep 1sec; $i | into string | $"after ($in) sec"} | table"#)?;
     assert_eq!(actual, expected_default);
-    let expected_two_sec = indoc! {"
-        ╭───┬─────────────╮
-        │ 0 │ after 1 sec │
-        │ 1 │ after 2 sec │
-        ╰───┴─────────────╯
-        ╭───┬─────────────╮
-        │ 2 │ after 3 sec │
-        │ 3 │ after 4 sec │
-        ╰───┴─────────────╯
-        ╭───┬─────────────╮
-        │ 4 │ after 5 sec │
-        │ 5 │ after 6 sec │
-        ╰───┴─────────────╯
+    // Every row takes longer than a page may, so each one gets its own page.
+    let expected_single = indoc! {"
+        ╭───┬────────╮
+        │ 0 │ item 1 │
+        ╰───┴────────╯
+        ╭───┬────────╮
+        │ 1 │ item 2 │
+        ╰───┴────────╯
     "};
     let actual: String = test().run(
         r#"
-        $env.config.table.batch_duration = 2sec
-        1..=6 | each {|i| sleep 1sec; $i | into string | $"after ($in) sec"}
+        $env.config.table.batch_duration = 1ms
+        1..2 | each {|i| sleep 10ms; $"item ($i)"}
         | table
     "#,
     )?;
-    assert_eq!(actual, expected_two_sec);
+    assert_eq!(actual, expected_single);
+    // Longer than the default, so rows that would get their own page by default share one.
+    let expected_together = indoc! {"
+        ╭───┬────────╮
+        │ 0 │ item 1 │
+        │ 1 │ item 2 │
+        ╰───┴────────╯
+    "};
+    let actual: String = test().run(
+        r#"
+        $env.config.table.batch_duration = 1day
+        1..2 | each {|i| sleep 1sec; $"item ($i)"}
+        | table
+    "#,
+    )?;
+    assert_eq!(actual, expected_together);
     Ok(())
 }
 
@@ -156,4 +166,17 @@ fn metadata_path_columns_multiple_with_icons() -> Result {
             ]),
         )
         .expect_value_eq(expected)
+}
+
+/// A page is shown after `batch_duration`, even if the next row takes longer (#8016).
+#[test]
+fn shows_rows_of_a_slow_stream_on_time() -> Result {
+    // `first` stops at the end of the first page, so the test doesn't wait for the second row
+    // unless the page does. The row would then be on that page, in place of the border.
+    let code = "
+        $env.config.table.batch_duration = 50ms
+        $env.config.table.index_mode = 'never'
+        1..2 | each {|i| if $i == 2 { sleep 1min }; $i } | table | lines | first 3 | str join
+    ";
+    test().run(code).expect_value_eq("╭───╮│ 1 │╰───╯")
 }

@@ -28,6 +28,7 @@ itertools = { workspace = true }
 log = { workspace = true }
 memchr = { workspace = true }
 rustc-hash = { workspace = true }
+stacker = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true, default-features = false }

@@ -343,24 +343,37 @@ fn assigned_mutable_capture(
     block: &Block,
     captures: &[(VarId, Span)],
 ) -> Option<Span> {
+    // Most `where` conditions capture only immutable variables, so skip walking the AST.
+    if !captures
+        .iter()
+        .any(|(var_id, _)| working_set.get_variable(*var_id).mutable)
+    {
+        return None;
+    }
+
+    let is_mutable_capture = |var_id: VarId| {
+        captures.iter().any(|(captured, _)| *captured == var_id)
+            && working_set.get_variable(var_id).mutable
+    };
+
     block.find_map(working_set, &|expr: &Expression| {
         let Expr::BinaryOp(lhs, op, _) = &expr.expr else {
             return ControlFlow::Continue(());
         };
-        let targets = match &lhs.expr {
-            Expr::Var(var_id) => vec![*var_id],
+        if !matches!(op.expr, Expr::Operator(Operator::Assignment(_))) {
+            return ControlFlow::Continue(());
+        }
+        let assigns_capture = match &lhs.expr {
+            Expr::Var(var_id) => is_mutable_capture(*var_id),
             Expr::FullCellPath(path) => match path.head.expr {
-                Expr::Var(var_id) => vec![var_id],
-                _ => vec![],
+                Expr::Var(var_id) => is_mutable_capture(var_id),
+                _ => false,
             },
-            Expr::AssignmentPattern(pattern) => pattern.variables(),
-            _ => vec![],
+            Expr::AssignmentPattern(pattern) => {
+                pattern.variables().into_iter().any(is_mutable_capture)
+            }
+            _ => false,
         };
-        let assigns_capture = matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
-            && targets.iter().any(|var_id| {
-                captures.iter().any(|(captured, _)| captured == var_id)
-                    && working_set.get_variable(*var_id).mutable
-            });
         if assigns_capture {
             ControlFlow::Break(Some(lhs.span))
         } else {
@@ -370,6 +383,21 @@ fn assigned_mutable_capture(
 }
 
 pub fn discover_captures_in_expr(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+    seen: &mut SeenVars,
+    seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
+    output: &mut CaptureList,
+) -> Result<(), ParseError> {
+    // Capture discovery walks the parsed AST recursively with large debug frames
+    // (~35 KiB each), so deep lists/expressions that parsed within the stack red
+    // zone can still overflow here on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        discover_captures_in_expr_inner(working_set, expr, seen, seen_blocks, output)
+    })
+}
+
+fn discover_captures_in_expr_inner(
     working_set: &StateWorkingSet,
     expr: &Expression,
     seen: &mut SeenVars,
@@ -929,6 +957,18 @@ fn capture_binding_is_current(working_set: &StateWorkingSet, var_id: VarId, span
 }
 
 fn parse_with_block_cache(
+    working_set: &mut StateWorkingSet,
+    fname: Option<&str>,
+    contents: &[u8],
+    scoped: bool,
+    use_block_cache: bool,
+) -> Arc<Block> {
+    crate::parse_helpers::with_parse_stack(|| {
+        parse_with_block_cache_inner(working_set, fname, contents, scoped, use_block_cache)
+    })
+}
+
+fn parse_with_block_cache_inner(
     working_set: &mut StateWorkingSet,
     fname: Option<&str>,
     contents: &[u8],

@@ -20,6 +20,8 @@ use lscolors::{Indicator, LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
 use nu_utils::time::Instant;
 
+use super::paged_stream::PagedStream;
+
 use nu_color_config::{StyleComputer, TextStyle, color_from_hex};
 use nu_engine::{command_prelude::*, env_to_string, eval_ir_call};
 use nu_path::form::Absolute;
@@ -527,11 +529,12 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
             let stream = ListStream::new(vals.into_iter(), span, signals);
             input.data = PipelineData::empty();
 
-            handle_row_stream(input, stream, metadata)
+            handle_row_stream(input, stream, metadata, false)
         }
         PipelineData::ListStream(stream, metadata) => {
             input.data = PipelineData::empty();
-            handle_row_stream(input, stream, metadata)
+            // Without threads, a page waits for its next row.
+            handle_row_stream(input, stream, metadata, cfg!(not(target_family = "wasm")))
         }
         PipelineData::Value(Value::Record { val, .. }, metadata) => {
             input.data = PipelineData::empty();
@@ -557,7 +560,7 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
             let stream =
                 ListStream::new(val.into_range_iter(span, Signals::empty()), span, signals);
             input.data = PipelineData::empty();
-            handle_row_stream(input, stream, metadata)
+            handle_row_stream(input, stream, metadata, false)
         }
         // Text with a content type is the output of a command like `to json`, not a search result.
         PipelineData::Value(mut value @ Value::String { .. }, metadata)
@@ -814,10 +817,12 @@ fn build_table_batch(
     }
 }
 
+/// `may_block` says whether getting the next row can take long, as in a stream of an external.
 fn handle_row_stream(
     mut input: CmdInput<'_>,
     stream: ListStream,
     metadata: Option<PipelineMetadata>,
+    may_block: bool,
 ) -> ShellResult<PipelineData> {
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
 
@@ -900,6 +905,16 @@ fn handle_row_stream(
         stream
     };
 
+    let stream = stream.into_inner();
+    // With an abbreviation, nothing is shown before the stream ends.
+    let stream = if may_block && input.cfg.abbreviation.is_none() {
+        let stream =
+            PagedStream::spawn(stream).map_err(|err| IoError::new(err, input.call.head, None))?;
+        RowSource::Paged(stream)
+    } else {
+        RowSource::Direct(stream)
+    };
+
     let paginator = PagingTableCreator::new(
         input.call.head,
         stream,
@@ -921,7 +936,7 @@ fn handle_row_stream(
 
 struct PagingTableCreator {
     head: Span,
-    stream: ValueIterator,
+    stream: RowSource,
     engine_state: EngineState,
     stack: Stack,
     elements_displayed: usize,
@@ -934,7 +949,7 @@ struct PagingTableCreator {
 impl PagingTableCreator {
     fn new(
         head: Span,
-        stream: ListStream,
+        stream: RowSource,
         engine_state: EngineState,
         stack: Stack,
         table_config: TableConfig,
@@ -942,7 +957,7 @@ impl PagingTableCreator {
     ) -> Self {
         PagingTableCreator {
             head,
-            stream: stream.into_inner(),
+            stream,
             engine_state,
             stack,
             config,
@@ -987,20 +1002,18 @@ impl Iterator for PagingTableCreator {
             return None;
         }
 
-        let (batch, omitted_rows, end) = match self.table_config.abbreviation {
-            Some(abbr) => stream_collect_abbreviated(
-                &mut self.stream,
-                abbr,
-                self.engine_state.signals(),
-                self.head,
-            ),
-            None => {
+        let signals = self.engine_state.signals();
+        let (batch, omitted_rows, end) = match (&mut self.stream, self.table_config.abbreviation) {
+            (RowSource::Direct(stream), Some(abbr)) => {
+                stream_collect_abbreviated(stream, abbr, signals, self.head)
+            }
+            (stream, _) => {
                 // Pull from stream until time runs out or we have enough items
-                let (batch, end) = stream_collect(
-                    &mut self.stream,
+                let (batch, end) = stream.collect_page(
                     self.config.table.stream_page_size.get() as usize,
                     self.config.table.batch_duration,
-                    self.engine_state.signals(),
+                    signals,
+                    self.head,
                 );
                 (batch, None, end)
             }
@@ -1013,12 +1026,16 @@ impl Iterator for PagingTableCreator {
         self.reached_end = self.reached_end || end;
 
         if batch.is_empty() {
-            // If this iterator has not displayed a single entry and reached its end (no more elements
-            // or interrupted by ctrl+c) display as "empty list"
+            // If this iterator has not displayed a single entry and reached its end, display
+            // "empty list", or the error if Ctrl+C ended the stream
             return if self.elements_displayed == 0 && self.reached_end {
                 // Increase elements_displayed by one so on next iteration next branch of this
                 // if else triggers and terminates stream
                 self.elements_displayed = 1;
+                // An interrupted stream may end without an error, but it isn't an empty list.
+                if signals.interrupted() {
+                    return Some(Err(ShellError::Interrupted { span: self.head }));
+                }
                 let result = create_empty_placeholder(
                     "list",
                     self.table_config.width,
@@ -1047,6 +1064,27 @@ impl Iterator for PagingTableCreator {
             self.table_config.width,
             self.table_config.use_ansi_coloring,
         )
+    }
+}
+
+/// Where [`PagingTableCreator`] gets its rows from
+enum RowSource {
+    Direct(ValueIterator),
+    Paged(PagedStream),
+}
+
+impl RowSource {
+    fn collect_page(
+        &mut self,
+        size: usize,
+        batch_duration: Duration,
+        signals: &Signals,
+        span: Span,
+    ) -> (Vec<Value>, bool) {
+        match self {
+            Self::Direct(stream) => stream_collect(stream, size, batch_duration, signals),
+            Self::Paged(stream) => stream.next_page(size, batch_duration, signals, span),
+        }
     }
 }
 

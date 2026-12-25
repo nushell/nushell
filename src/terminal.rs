@@ -118,7 +118,7 @@ fn take_control() -> Pid {
     std::process::exit(1);
 }
 
-extern "C" fn restore_terminal() {
+pub(crate) extern "C" fn restore_terminal() {
     // Safety: can only call async-signal-safe functions here
     // `tcsetpgrp` and `getpgrp` are async-signal-safe
     let initial_pgid = Pid::from_raw(INITIAL_PGID.load(Ordering::Relaxed));

@@ -1,4 +1,4 @@
-use indexmap::IndexMap;
+use super::delimited::dedupe_headers;
 use itertools::Either;
 use nu_engine::command_prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
@@ -37,7 +37,9 @@ impl Command for FromSsv {
     }
 
     fn extra_description(&self) -> &str {
-        "Rows are streamed as they arrive. With both --aligned-columns and --noheaders, all rows are needed to determine column positions."
+        "Rows are streamed as they arrive. With both --aligned-columns and --noheaders, all rows are needed to determine column positions.
+
+Repeated column names get a `_N` suffix (`name`, `name_1`, ...)."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -80,8 +82,7 @@ impl Command for FromSsv {
     }
 }
 
-// Preserve insertion order and the last value of a repeated column name.
-type Row = IndexMap<String, String>;
+type Row = Vec<(String, String)>;
 
 enum Columns {
     Numbered,
@@ -192,11 +193,11 @@ fn parse_ssv(
         (Either::Right(lines), Columns::Numbered)
     } else {
         let header = lines.next().transpose()?.unwrap_or_default();
-        let names = fields(&header, &separator).map(str::to_owned);
+        let names = dedupe_headers(fields(&header, &separator).map(str::to_owned).collect());
         let columns = if aligned_columns {
-            Columns::Aligned(names.zip(find_indices(&header)).collect())
+            Columns::Aligned(names.into_iter().zip(find_indices(&header)).collect())
         } else {
-            Columns::Named(names.collect())
+            Columns::Named(names)
         };
         (Either::Right(lines), columns)
     };
@@ -328,6 +329,24 @@ mod tests {
     fn aligned_columns_leading_tab() {
         let result = string_to_table("a   b\n\tx  y", false, true, 2);
         assert_eq!(result, vec![vec![owned("a", "x"), owned("b", "y")]]);
+    }
+
+    #[test]
+    fn repeated_headers_keep_every_column() {
+        let input = "a  b  a  a_1\n1  2  3  4";
+        for aligned_columns in [false, true] {
+            let result = string_to_table(input, false, aligned_columns, 2);
+            assert_eq!(
+                result,
+                vec![vec![
+                    owned("a", "1"),
+                    owned("b", "2"),
+                    owned("a_2", "3"),
+                    owned("a_1", "4")
+                ]],
+                "aligned_columns: {aligned_columns}"
+            );
+        }
     }
 
     #[test]
