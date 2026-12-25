@@ -403,6 +403,66 @@ pub(crate) fn parse_regular_external_arg(
     }
 }
 
+/// Warn about redirections and `&` as in other shells. Nushell passes them to the command as text,
+/// so the output would silently go to the wrong place.
+fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span]) {
+    const REDIRECTIONS: [(&str, &str); 8] = [
+        ("&>>", "o+e>>"),
+        ("&>", "o+e>"),
+        ("1>>", "o>>"),
+        ("1>", "o>"),
+        ("2>>", "e>>"),
+        ("2>", "e>"),
+        (">>", "o>>"),
+        (">", "o>"),
+    ];
+
+    for (i, &span) in args.iter().enumerate() {
+        let text = |span| String::from_utf8_lossy(working_set.get_span_contents(span));
+        let arg = text(span);
+        let next = args.get(i + 1).map(|&span| text(span));
+
+        let found = if arg == "&" && next.is_none() {
+            Some((
+                "&",
+                "To run a command in the background, use `job spawn`.".into(),
+            ))
+        } else if arg == "<" {
+            next.map(|file| {
+                let help = format!("To read the input from a file, use `open --raw {file} | ...`.");
+                ("<", help)
+            })
+        } else {
+            REDIRECTIONS.iter().find_map(|&(operator, replacement)| {
+                let rest = arg.strip_prefix(operator)?;
+                let file = match rest.chars().next() {
+                    None => next.as_deref()?,
+                    Some('&') if rest == "&2" => {
+                        return Some((
+                            operator,
+                            "To write to stderr, use `print --stderr`.".into(),
+                        ));
+                    }
+                    // `>=1.0`, or something unknown like `>>>`
+                    Some('&' | '=' | '>' | '|') => return None,
+                    Some(_) => rest,
+                };
+                let help = format!("To redirect the output, use `{replacement} {file}`.");
+                Some((operator, help))
+            })
+        };
+
+        if let Some((operator, help)) = found {
+            let warning = ParseWarning::OtherShellSyntax {
+                span,
+                label: format!("`{operator}` is passed to the command as text"),
+                help: format!("{help} If the command needs it as text, put it in quotes."),
+            };
+            working_set.warning(warning);
+        }
+    }
+}
+
 pub fn parse_external_call(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
@@ -422,6 +482,7 @@ pub fn parse_external_call(
         Box::new(parse_external_string(working_set, head_span))
     };
 
+    warn_about_other_shell_syntax(working_set, &spans[1..]);
     let args = spans[1..]
         .iter()
         .map(|&span| parse_external_arg(working_set, span))
@@ -1518,6 +1579,9 @@ pub fn parse_internal_call(
     // After alias resolution, call.decl_id names the aliased command.
     let is_known_external = working_set.get_decl(call.decl_id).is_known_external();
     let allow_null_flag_value = !is_known_external;
+    if is_known_external && matches!(arg_parsing_level, ArgumentParsingLevel::Full) {
+        warn_about_other_shell_syntax(working_set, spans);
+    }
     let mut end_of_options = false;
 
     let split_spans_storage = if !is_known_external
@@ -2317,6 +2381,7 @@ pub fn parse_call(
                 let mut head = head.clone();
                 head.span = Span::concat(&resolution_spans[cmd_start..pos]); // replacing the spans preserves syntax highlighting
 
+                warn_about_other_shell_syntax(working_set, &resolution_spans[pos..]);
                 let mut final_args = args.clone().into_vec();
                 for arg_span in &resolution_spans[pos..] {
                     let arg = parse_external_arg(working_set, *arg_span);

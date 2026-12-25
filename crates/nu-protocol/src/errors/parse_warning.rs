@@ -78,6 +78,17 @@ pub enum ParseWarning {
         #[help]
         help: String,
     },
+    /// Syntax of other shells in the arguments of an external command, like `^cmd > file`. The
+    /// command gets it as text.
+    #[error("Syntax of another shell")]
+    #[diagnostic(code(nu::parser::other_shell_syntax))]
+    OtherShellSyntax {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
+    },
 }
 
 impl ParseWarning {
@@ -111,7 +122,8 @@ impl ParseWarning {
             | ParseWarning::InvalidExample { span, .. }
             | ParseWarning::RangeCountsDown { span, .. }
             | ParseWarning::RangePatternWithoutStart { span }
-            | ParseWarning::IgnoredPipelineInput { span, .. } => *span,
+            | ParseWarning::IgnoredPipelineInput { span, .. }
+            | ParseWarning::OtherShellSyntax { span, .. } => *span,
         }
     }
 }
@@ -125,7 +137,8 @@ impl Reportable for ParseWarning {
             // Each literal or pipeline is its own warning, reported whenever its code is parsed.
             ParseWarning::RangeCountsDown { .. }
             | ParseWarning::RangePatternWithoutStart { .. }
-            | ParseWarning::IgnoredPipelineInput { .. } => ReportMode::EveryUse,
+            | ParseWarning::IgnoredPipelineInput { .. }
+            | ParseWarning::OtherShellSyntax { .. } => ReportMode::EveryUse,
         }
     }
 }
@@ -142,7 +155,8 @@ impl Hash for ParseWarning {
             }
             ParseWarning::InvalidExample { span, label, .. }
             | ParseWarning::RangeCountsDown { span, label, .. }
-            | ParseWarning::IgnoredPipelineInput { span, label, .. } => {
+            | ParseWarning::IgnoredPipelineInput { span, label, .. }
+            | ParseWarning::OtherShellSyntax { span, label, .. } => {
                 span.start.hash(state);
                 span.end.hash(state);
                 label.hash(state);
