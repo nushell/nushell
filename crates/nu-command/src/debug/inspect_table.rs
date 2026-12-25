@@ -294,24 +294,76 @@ mod util {
         data
     }
 
+    /// Out-of-order records wider than this use a `HashMap`; narrower ones use `Record::get`.
+    const HASH_THRESHOLD: usize = 32;
+
+    /// Formats one record row against deduplicated table `headers`.
+    ///
+    /// Walks `val` directly when its columns match `headers` in order, uses a `HashMap`
+    /// for wider out-of-order records (last value wins on repeated keys), and falls back
+    /// to `Record::get` for narrower ones.
     fn record_create_row(
         engine_state: &EngineState,
         headers: &[String],
         item: &Value,
     ) -> Vec<String> {
-        if let Value::Record { val, .. } = item {
+        // `get_columns` returns no headers if any row isn't a record.
+        let Value::Record { val, .. } = item else {
+            return vec![String::new(); headers.len()];
+        };
+
+        if val.columns().eq(headers) {
+            val.values()
+                .map(|v| debug_string_without_formatting(engine_state, v))
+                .collect()
+        } else if val.len() > HASH_THRESHOLD {
+            // Overwrite earlier entries so repeated keys keep their last value,
+            // matching `Record::get`.
+            let by_name: std::collections::HashMap<&str, &Value> =
+                val.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            headers
+                .iter()
+                .map(|col| {
+                    by_name
+                        .get(col.as_str())
+                        .copied()
+                        .map(|v| debug_string_without_formatting(engine_state, v))
+                        .unwrap_or_default()
+                })
+                .collect()
+        } else {
             headers
                 .iter()
                 .map(|col| {
                     val.get(col)
                         .map(|v| debug_string_without_formatting(engine_state, v))
-                        .unwrap_or_else(String::new)
+                        .unwrap_or_default()
                 })
                 .collect()
-        } else {
-            // should never reach here due to `get_columns` above which will return
-            // empty columns if any value in the list is not a record
-            vec![String::new(); headers.len()]
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use nu_protocol::Record;
+
+        #[test]
+        fn wide_reordered_row_keeps_last_duplicate_key_and_missing_cells() {
+            let engine_state = EngineState::new();
+            let headers: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+            let mut second = Record::with_capacity(41);
+            second.push("c1", Value::test_int(100));
+            for (i, c) in headers.iter().enumerate().skip(2).rev() {
+                second.push(c.clone(), Value::test_int(i as i64 * 10));
+            }
+            second.push("c1", Value::test_int(999));
+
+            let row = record_create_row(&engine_state, &headers, &Value::test_record(second));
+            assert_eq!(row[0], "");
+            assert_eq!(row[1], "999");
+            assert_eq!(row[2], "20");
+            assert_eq!(row[39], "390");
         }
     }
 }
