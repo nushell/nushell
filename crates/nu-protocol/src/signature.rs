@@ -1,6 +1,7 @@
 use crate::{
-    BlockId, CompareTypes, DeclId, DeprecationEntry, Example, FromValue, IntoValue, PipelineData,
-    ShellError, Span, SyntaxShape, Type, TypeSet, Value, VarId,
+    BlockId, CompareTypes, DeclId, Delegation, DeprecationEntry, Example, FromValue, IntoValue,
+    PipelineData, RefreshPolicy, ShellError, Span, SyntaxShape, TableRef, TableSource, Type,
+    TypeSet, Value, VarId,
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
@@ -168,7 +169,7 @@ impl PositionalArg {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommandWideCompleter {
     External,
     Command(DeclId),
@@ -178,31 +179,114 @@ pub enum CommandWideCompleter {
 /// completer so renaming the command can't silently disable its argument completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuiltinCompletion {
-    /// A `.nu` file or directory (`use`, `overlay use`, `source-env`); `std_virtual_path`
-    /// also offers the virtual `std/` modules (disabled for `source-env`).
-    NuFile { std_virtual_path: bool },
+    /// A `.nu` file or directory (`use`, `overlay use`, `source-env`).
+    NuFile(NuFile),
     /// The exported members of an already-named module (`use spam <tab>`).
     ModuleExports,
     /// An environment variable name (`hide-env`).
     EnvVar,
     /// An active overlay name (`overlay hide`).
     Overlay,
-    /// A command name; `internal_only` restricts to internal commands (`attr complete`),
-    /// and completes subsequent rest arguments as subcommands of earlier words (`help`).
-    Command { internal_only: bool },
+    /// A command name.
+    Command(CommandNames),
+    /// A column of the table or record piped into the command (`move`, `uniq-by`).
+    Column,
+    /// The id of a running process, found by its name too (`kill`).
+    Process,
+    /// A filesystem path.
+    Path(PathArg),
 }
 
+/// What a `.nu` file argument names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NuFile {
+    /// A module, which may be found by name or be one of the virtual `std/` modules (`use`,
+    /// `overlay use`).
+    Module,
+    /// A script that must exist, since it is read when the call is parsed (`source-env`).
+    Script,
+}
+
+/// Which commands a command-name argument names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandNames {
+    /// Any command, a program on the `PATH` too (`which`).
+    All,
+    /// A command of the shell, whose later rest arguments name its subcommands (`help`,
+    /// `attr complete`).
+    Internal,
+}
+
+/// What a command needs of a path argument: what completion offers for it, and whether it must
+/// exist for the command to work, which lets a history hint skip a line naming a missing path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PathArg {
+    /// Any file or directory, which need not exist yet (`start`, `path relative-to`).
+    Any,
+    /// A file or directory that exists (`open`, `ls`, `rm`).
+    Existing,
+    /// A directory that exists; completion offers directories only (`cd`).
+    Directory,
+    /// Files or directories that exist, then a last argument of the rest parameter that names a
+    /// destination, which need not (`cp`, `mv`).
+    SourcesThenTarget,
+}
+
+impl PathArg {
+    /// Whether completion offers directories only.
+    pub fn directories(self) -> bool {
+        self == Self::Directory
+    }
+}
+
+impl BuiltinCompletion {
+    /// What this completion needs to exist of its argument's path, when it needs it to exist.
+    pub fn required_path(&self) -> Option<PathArg> {
+        match *self {
+            Self::Path(PathArg::Any) => None,
+            Self::Path(arg) => Some(arg),
+            Self::NuFile(NuFile::Script) => Some(PathArg::Existing),
+            _ => None,
+        }
+    }
+}
+
+/// Where the completions of a parameter, flag or hole come from: what is written after `@` in
+/// `TYPE@SOURCE`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Completion {
+    /// A custom completer command: `@my-completer`.
     Command(DeclId),
+    /// A fixed list of words: `@[a b]`.
     List(NuCow<&'static [&'static str], Vec<String>>),
     /// A completion the engine provides for the argument (module/env/command names, …).
     Builtin(BuiltinCompletion),
+    /// Rows of a table, offering one of its columns: `@git-refs.name(kind: branch)`,
+    /// `@$tbl.col`, `@hosts`. Written in an `extern` or a `type`.
+    Table(Box<TableSource>),
+    /// A value that is itself a command line, a remote world or shell code: `@command`,
+    /// `@(argv-of ld --split ",")`. Written in an `extern` or a `type`.
+    Delegation(Delegation),
 }
 
 impl Completion {
     pub const fn new_list(list: &'static [&'static str]) -> Self {
         Self::List(NuCow::Borrowed(list))
+    }
+
+    /// Paths, as `arg` needs them.
+    pub const fn path(arg: PathArg) -> Self {
+        Self::Builtin(BuiltinCompletion::Path(arg))
+    }
+
+    /// `.nu` files, as `file` names them.
+    pub const fn nu_file(file: NuFile) -> Self {
+        Self::Builtin(BuiltinCompletion::NuFile(file))
+    }
+
+    /// Command names, of `names`.
+    pub const fn commands(names: CommandNames) -> Self {
+        Self::Builtin(BuiltinCompletion::Command(names))
     }
 
     pub fn to_value(&self, engine_state: &EngineState, span: Span) -> Value {
@@ -215,11 +299,35 @@ impl Completion {
             // No list to surface; name it so `scope commands` stays honest.
             Completion::Builtin(kind) => Value::string(
                 match kind {
-                    BuiltinCompletion::NuFile { .. } => "<nu-file>",
+                    BuiltinCompletion::NuFile(_) => "<nu-file>",
                     BuiltinCompletion::ModuleExports => "<module-exports>",
                     BuiltinCompletion::EnvVar => "<env-var>",
                     BuiltinCompletion::Overlay => "<overlay-name>",
-                    BuiltinCompletion::Command { .. } => "<command-name>",
+                    BuiltinCompletion::Command(_) => "<command-name>",
+                    BuiltinCompletion::Column => "<column>",
+                    BuiltinCompletion::Process => "<process>",
+                    BuiltinCompletion::Path(PathArg::Directory) => "<directory>",
+                    BuiltinCompletion::Path(_) => "<path>",
+                },
+                span,
+            ),
+            Completion::Table(table) => {
+                let source = match &table.table {
+                    TableRef::Provider(id) => engine_state.get_decl(*id).name().to_owned(),
+                    TableRef::Const(_) => "<const>".to_owned(),
+                    TableRef::Builtin(builtin) => builtin.name().to_owned(),
+                };
+                match &table.column {
+                    Some(column) => Value::string(format!("{source}.{}", column.item), span),
+                    None => Value::string(source, span),
+                }
+            }
+            Completion::Delegation(delegation) => Value::string(
+                match delegation {
+                    Delegation::Command { .. } => "<command>",
+                    Delegation::ArgvOf { .. } => "<argv-of>",
+                    Delegation::Script { .. } => "<script>",
+                    Delegation::Remote { .. } => "<remote>",
                 },
                 span,
             ),
@@ -353,6 +461,50 @@ pub fn category_from_string(category: &str) -> Category {
     }
 }
 
+/// How the type a command gives follows from the type it is piped, where `input_output_types` can
+/// only say `table` or `any`.
+///
+/// Completion types a pipeline by it and nothing is rejected for it. `Flow` in `nu-parser` reads
+/// it, and gives up where the input or the arguments don't tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Follows {
+    /// It doesn't: `input_output_types` says all there is.
+    #[default]
+    Declared,
+    /// The input's own type (`where`, `sort-by`, `take`), for an input that `input_output_types`
+    /// gives back as it is. A range that comes out as a list, or a record as a table, doesn't.
+    Input,
+    /// The items of a list or the rows of a table, fewer perhaps (`find`, `compact`), unless
+    /// `--only-matching` takes parts of them. Any other input comes out as `input_output_types`
+    /// says: a record loses columns, a string is split.
+    Items,
+    /// One row of the input, or with a count some of them (`first`, `last`).
+    Row,
+    /// The columns the arguments name (`select`).
+    Select,
+    /// All but the columns the arguments name (`reject`).
+    Reject,
+    /// What is at the cell path (`get`).
+    Get,
+    /// The input under new column names (`rename`).
+    Rename,
+    /// The input with the second argument at the cell path (`insert`, `update`, `upsert`).
+    Set,
+    /// The input with the columns after the first argument there in every row (`default`).
+    Fill,
+    /// The rows as `item`, each beside its `index` (`enumerate`).
+    Enumerate,
+}
+
+/// A column of the table a command gives, see [`Signature::columns`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputColumn {
+    pub name: String,
+    pub ty: Type,
+    /// The long name of the switch that adds the column. `None` for one that is always there.
+    pub flag: Option<String>,
+}
+
 /// Signature information of a [`Command`]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signature {
@@ -376,6 +528,17 @@ pub struct Signature {
     pub complete: Option<CommandWideCompleter>,
     // Signature category used to classify commands stored in the list of declarations
     pub category: Category,
+    /// How the output type follows from the input type.
+    #[serde(default)]
+    pub follows: Follows,
+    /// Whether a closure argument runs once per row or item of the input, which is its first
+    /// parameter.
+    #[serde(default)]
+    pub hands_rows: bool,
+    /// The columns of the output table, for a command whose switches decide which there are.
+    /// `input_output_types` holds for every call, so it says `table` there.
+    #[serde(default)]
+    pub columns: Vec<OutputColumn>,
 }
 
 impl PartialEq for Signature {
@@ -446,6 +609,49 @@ impl Signature {
             allows_unknown_args: false,
             rejects_unknown_flags: false,
             complete: None,
+            follows: Follows::Declared,
+            hands_rows: false,
+            columns: vec![],
+        }
+    }
+
+    /// Declare how the output type follows from the input type.
+    pub fn follows(mut self, follows: Follows) -> Signature {
+        self.follows = follows;
+        self
+    }
+
+    /// Declare that a closure argument runs once per row of the input.
+    pub fn hands_rows(mut self) -> Signature {
+        self.hands_rows = true;
+        self
+    }
+
+    /// Declare columns of the output table: those that are always there, or with `flag` those
+    /// that switch adds.
+    pub fn columns<const N: usize>(
+        mut self,
+        flag: Option<&str>,
+        columns: [(&str, Type); N],
+    ) -> Signature {
+        self.columns.extend(columns.map(|(name, ty)| OutputColumn {
+            name: name.into(),
+            ty,
+            flag: flag.map(Into::into),
+        }));
+        self
+    }
+
+    /// Look up a flag by [`crate::ast::FlagRef`].
+    pub fn flag(&self, r: crate::ast::FlagRef<'_>) -> Option<&Flag> {
+        match r {
+            crate::ast::FlagRef::Long(name) => {
+                (!name.is_empty()).then(|| self.named.iter().find(|f| f.long == name))?
+            }
+            crate::ast::FlagRef::Short(s) => {
+                let ch = s.chars().next()?;
+                self.named.iter().find(|f| f.short == Some(ch))
+            }
         }
     }
 
@@ -982,12 +1188,14 @@ impl Signature {
         block_id: BlockId,
         attributes: Vec<(String, Value)>,
         examples: Vec<CustomExample>,
+        refresh: Option<RefreshPolicy>,
     ) -> Box<dyn Command> {
         Box::new(BlockCommand {
             signature: self,
             block_id,
             attributes,
             examples,
+            refresh,
         })
     }
 }
@@ -1063,6 +1271,10 @@ pub struct CustomExample {
     /// The `--result`. `--result null` is `Some(Value::Nothing)`; only a missing `--result`
     /// is `None`.
     pub result: Option<Value>,
+    /// The flags and parameters the example is about, as `@example --for` names them: the help
+    /// shown where one of them is typed is this example. Empty when it doesn't say, and then what
+    /// it is about is read from its code.
+    pub about: Vec<String>,
 }
 
 impl FromValue for CustomExample {
@@ -1086,6 +1298,7 @@ impl FromValue for CustomExample {
             description,
             // A derived `Option` field would turn `--result null` into `None`.
             result: record.remove("result"),
+            about: (record.remove("for").map(Vec::from_value).transpose()?).unwrap_or_default(),
         })
     }
 }
@@ -1106,6 +1319,7 @@ struct BlockCommand {
     block_id: BlockId,
     attributes: Vec<(String, Value)>,
     examples: Vec<CustomExample>,
+    refresh: Option<RefreshPolicy>,
 }
 
 impl Command for BlockCommand {
@@ -1146,15 +1360,16 @@ impl Command for BlockCommand {
         Some(self.block_id)
     }
 
+    fn refresh_policy(&self) -> Option<&RefreshPolicy> {
+        self.refresh.as_ref()
+    }
+
     fn attributes(&self) -> Vec<(String, Value)> {
         self.attributes.clone()
     }
 
-    fn examples(&self) -> Vec<Example<'_>> {
-        self.examples
-            .iter()
-            .map(CustomExample::to_example)
-            .collect()
+    fn custom_examples(&self) -> &[CustomExample] {
+        &self.examples
     }
 
     fn search_terms(&self) -> Vec<&str> {

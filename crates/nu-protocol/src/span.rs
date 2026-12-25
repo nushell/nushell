@@ -252,6 +252,13 @@ impl Span {
         self.start <= span.start && span.end <= self.end && span.end != 0
     }
 
+    /// True if `pos` is inside the span or right at its end (inclusive on both ends).
+    ///
+    /// Useful for cursor queries: a cursor immediately after a token still touches it.
+    pub const fn touches(&self, pos: usize) -> bool {
+        self.start <= pos && pos <= self.end
+    }
+
     /// Point at a specific position (zero-width span).
     pub const fn point(pos: usize) -> Self {
         Self {

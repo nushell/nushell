@@ -23,9 +23,7 @@ impl Command for Which {
             .param(Parameter::Rest(
                 PositionalArg::new("applications", SyntaxShape::String)
                     .desc("Application(s).")
-                    .completion(Completion::Builtin(BuiltinCompletion::Command {
-                        internal_only: false,
-                    })),
+                    .completion(Completion::commands(CommandNames::All)),
             ))
             .switch("all", "List all executables.", Some('a'))
             .category(Category::System)
