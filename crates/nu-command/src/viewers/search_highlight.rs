@@ -1,4 +1,5 @@
 use fancy_regex::Regex;
+use itertools::Either;
 use nu_ansi_term::Style;
 use nu_color_config::StyleComputer;
 use nu_protocol::{
@@ -84,9 +85,16 @@ impl SearchHighlighter {
     }
 
     fn highlight_text(&self, text: &str) -> String {
+        let matches = self.regex.find_iter(text).filter_map(Result::ok);
+        let matches = if self.last_match_only {
+            Either::Left(matches.last().into_iter())
+        } else {
+            Either::Right(matches)
+        };
+
         let mut highlighted = String::with_capacity(text.len());
         let mut end = 0;
-        let mut write_match = |found: fancy_regex::Match<'_>| {
+        for found in matches {
             let _ = write!(
                 highlighted,
                 "{}{}",
@@ -94,17 +102,6 @@ impl SearchHighlighter {
                 self.highlight_style.paint(found.as_str())
             );
             end = found.end();
-        };
-
-        let matches = self.regex.find_iter(text).filter_map(Result::ok);
-        if self.last_match_only {
-            if let Some(found) = matches.last() {
-                write_match(found);
-            }
-        } else {
-            for found in matches {
-                write_match(found);
-            }
         }
 
         let _ = write!(highlighted, "{}", self.string_style.paint(&text[end..]));
