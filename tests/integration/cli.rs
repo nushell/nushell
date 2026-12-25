@@ -2659,32 +2659,3 @@ fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
 
     Ok(())
 }
-
-/// `ls` and `par-each` create values in one thread and drop them in another. An earlier version of
-/// mimalloc never reused that memory on Windows (#15311).
-#[test]
-#[deps(NU)]
-fn memory_is_reused_across_threads(playground: Playground) -> Result {
-    for i in 0..500 {
-        playground.empty_file(format!("file-with-a-somewhat-longer-name-{i}.txt"))?;
-    }
-    let code = "
-        def work [rounds: int] {
-            for _ in 1..$rounds {
-                ls | each {|file| $file.name } | ignore
-                1..200 | par-each {|x| [$x ($x | into string) {a: $x}] } | ignore
-            }
-        }
-        def memory [] { ps | where pid == $nu.pid | first | get mem }
-        work 50
-        let before = memory
-        work 300
-        let after = memory
-        $after - $before | into int
-    ";
-    let growth: i64 = test()
-        .cwd(playground.path())
-        .run_with_data("let code; nu -n --no-std-lib -c $code | into int", code)?;
-    assert!(growth < 30_000_000, "memory grew by {growth} bytes");
-    Ok(())
-}

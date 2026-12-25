@@ -514,6 +514,10 @@ debug = true
 
 # build with `cargo build --profile ci`
 # to analyze performance with tooling like linux perf
+# mimalloc is C code: without this, `dev` and `ci` builds compile it at -O0
+[profile.dev.package.libmimalloc-sys]
+opt-level = 3
+
 [profile.ci]
 inherits = "dev"
 strip = false
