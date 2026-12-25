@@ -946,6 +946,94 @@ mod chrono_compat {
     }
 }
 
+/// Check FromValue/IntoValue, jiff is default
+mod jiff_compat {
+    use super::*;
+    use crate::{FromValue, IntoValue, Span, Value};
+
+    #[test]
+    fn from_value() {
+        // runner-environment time zone
+        {
+            let now = DateTime::now();
+
+            let value = Value::date(now, Span::test_data());
+
+            let result: ZonedDateTime = FromValue::from_value(value).unwrap();
+
+            assert_eq!(now.to_zoned(), result, "now must round-trip");
+
+            assert_eq!(
+                now.to_zoned().time_zone(),
+                result.time_zone(),
+                "environment time zone must round-trip"
+            );
+        }
+
+        // explicitly named time zone
+        {
+            let named: ZonedDateTime = "2026-12-24T18:19:07-08:00[America/Los_Angeles]"
+                .parse()
+                .unwrap();
+
+            let datetime = DateTime::from_zoned_keep_zone(&named);
+
+            let value = Value::date(datetime, Span::test_data());
+
+            let result: ZonedDateTime = FromValue::from_value(value).unwrap();
+
+            assert_eq!(datetime.to_zoned(), result, "named date must round-trip");
+
+            assert_eq!(
+                named.time_zone(),
+                result.time_zone(),
+                "named time zone must round-trip"
+            );
+        }
+    }
+
+    #[test]
+    fn into_value() {
+        // runner-environment time zone
+        {
+            let now = ZonedDateTime::now();
+
+            let value = now.clone().into_value(Span::test_data());
+
+            let result = value.as_date().unwrap().to_zoned();
+
+            assert_eq!(now, result, "now must round-trip");
+            assert_eq!(
+                now.time_zone(),
+                result.time_zone(),
+                "environment time zone must round-trip"
+            );
+
+            assert_eq!(Span::test_data(), value.span(), "span must match");
+        }
+
+        // explicitly named time zone
+        {
+            let named: ZonedDateTime = "2026-12-24T11:11:20-08:00[America/Los_Angeles]"
+                .parse()
+                .unwrap();
+
+            let value = named.clone().into_value(Span::test_data());
+
+            let result = value.as_date().unwrap().to_zoned();
+
+            assert_eq!(named, result, "named time must round-trip");
+            assert_eq!(
+                named.time_zone(),
+                result.time_zone(),
+                "named time zone must round-trip"
+            );
+
+            assert_eq!(Span::test_data(), value.span(), "span must match");
+        }
+    }
+}
+
 fn zone(name: &str) -> TimeZone {
     time_zone_named(name).expect("test zone exists")
 }
