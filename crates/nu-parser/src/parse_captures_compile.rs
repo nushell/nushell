@@ -336,10 +336,6 @@ pub fn discover_captures_in_pattern(pattern: &MatchPattern, seen: &mut SeenVars)
     }
 }
 
-/// Above this many captures, index mutable capture ids in a `HashSet` to avoid
-/// linear scans per assignment. Smaller lists skip the allocation.
-const CAPTURE_HASH_THRESHOLD: usize = 32;
-
 /// The span of the target of an assignment in `block` (`$x = …`, `$x.a += …`) to a `mut`
 /// variable among `captures`.
 fn assigned_mutable_capture(
@@ -347,7 +343,7 @@ fn assigned_mutable_capture(
     block: &Block,
     captures: &[(VarId, Span)],
 ) -> Option<Span> {
-    // Most closures capture only immutable variables, so skip walking the AST.
+    // Most `where` conditions capture only immutable variables, so skip walking the AST.
     if !captures
         .iter()
         .any(|(var_id, _)| working_set.get_variable(*var_id).mutable)
@@ -355,19 +351,9 @@ fn assigned_mutable_capture(
         return None;
     }
 
-    let capture_set = (captures.len() > CAPTURE_HASH_THRESHOLD).then(|| {
-        captures
-            .iter()
-            .filter(|(var_id, _)| working_set.get_variable(*var_id).mutable)
-            .map(|(var_id, _)| *var_id)
-            .collect::<std::collections::HashSet<_>>()
-    });
-    let is_mutable_capture = |var_id: VarId| match &capture_set {
-        Some(set) => set.contains(&var_id),
-        None => {
-            captures.iter().any(|(captured, _)| *captured == var_id)
-                && working_set.get_variable(var_id).mutable
-        }
+    let is_mutable_capture = |var_id: VarId| {
+        captures.iter().any(|(captured, _)| *captured == var_id)
+            && working_set.get_variable(var_id).mutable
     };
 
     block.find_map(working_set, &|expr: &Expression| {
