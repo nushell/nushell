@@ -213,8 +213,15 @@ fn create_table_with_no_header_and_index(
     Ok(Some(table))
 }
 
+/// Out-of-order records with more fields than this get a `HashMap` for their lookups.
+/// Narrower ones use `Record::get` and skip the allocation.
 const HASH_THRESHOLD: usize = 32;
 
+/// Fills one row's cells for `headers` starting at `col_offset`.
+///
+/// Walks `val` directly when its columns match `headers` in order, uses a `HashMap`
+/// for wider out-of-order records (last value wins on repeated keys), and falls back
+/// to `Record::get` for narrower ones.
 fn insert_row_cells<'a>(
     table: &mut NuTable,
     item: &Value,
@@ -223,42 +230,37 @@ fn insert_row_cells<'a>(
     headers: impl Iterator<Item = &'a str> + Clone,
     opts: &TableOpts<'_>,
 ) {
-    match item {
-        Value::Record { val, .. } => {
-            if val.columns().map(String::as_str).eq(headers.clone()) {
-                for (col, (_, value)) in val.iter().enumerate() {
-                    insert_cell(
-                        table,
-                        row_idx,
-                        col + col_offset,
-                        get_string_value(value, opts),
-                    );
-                }
-            } else if val.len() > HASH_THRESHOLD {
-                // Overwrite earlier entries so repeated keys keep their last value,
-                // matching `Record::get`.
-                let by_name: HashMap<&str, &Value> =
-                    val.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                for (col, header) in headers.enumerate() {
-                    let cell = get_opt_string_value(by_name.get(header).copied(), opts);
-                    insert_cell(table, row_idx, col + col_offset, cell);
-                }
-            } else {
-                for (col, header) in headers.enumerate() {
-                    let cell = get_opt_string_value(val.get(header), opts);
-                    insert_cell(table, row_idx, col + col_offset, cell);
-                }
-            }
+    // `get_columns` returns no headers when any row isn't a record.
+    let Value::Record { val, .. } = item else {
+        return;
+    };
+
+    if val.columns().map(String::as_str).eq(headers.clone()) {
+        for (col, (_, value)) in val.iter().enumerate() {
+            insert_cell(
+                table,
+                row_idx,
+                col + col_offset,
+                get_string_value(value, opts),
+            );
         }
-        value => {
-            let (text, style) = get_string_value(value, opts);
-            for (col, _) in headers.enumerate() {
-                insert_cell(table, row_idx, col + col_offset, (text.clone(), style));
-            }
+    } else if val.len() > HASH_THRESHOLD {
+        // Overwrite earlier entries so repeated keys keep their last value,
+        // matching `Record::get`.
+        let by_name: HashMap<&str, &Value> = val.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        for (col, header) in headers.enumerate() {
+            let cell = get_opt_string_value(by_name.get(header).copied(), opts);
+            insert_cell(table, row_idx, col + col_offset, cell);
+        }
+    } else {
+        for (col, header) in headers.enumerate() {
+            let cell = get_opt_string_value(val.get(header), opts);
+            insert_cell(table, row_idx, col + col_offset, cell);
         }
     }
 }
 
+/// Formats a cell value, or returns the configured missing-value sign for `None`.
 fn get_opt_string_value(value: Option<&Value>, opts: &TableOpts<'_>) -> NuText {
     match value {
         Some(value) => get_string_value(value, opts),
@@ -269,6 +271,7 @@ fn get_opt_string_value(value: Option<&Value>, opts: &TableOpts<'_>) -> NuText {
     }
 }
 
+/// Inserts a cell's text and style at `(row, col)`.
 fn insert_cell(table: &mut NuTable, row: usize, col: usize, (text, style): NuText) {
     let pos = (row, col);
     table.insert(pos, text);
@@ -315,35 +318,11 @@ fn collect_headers(headers: Vec<String>, index: bool) -> Vec<NuRecordsValue> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use nu_color_config::StyleComputer;
     use nu_protocol::engine::{EngineState, Stack};
-    use nu_protocol::{Config, Record, Signals, Span, TableIndexMode, TableMode, Value};
+    use nu_protocol::{Config, Signals, Span, TableIndexMode, TableMode};
 
     use super::*;
-
-    fn test_opts<'a>(
-        engine_state: &'a EngineState,
-        stack: &'a Stack,
-        config: &'a Config,
-        signals: &'a Signals,
-        width: usize,
-    ) -> TableOpts<'a> {
-        let style_computer = StyleComputer::new(engine_state, stack, HashMap::new());
-        TableOpts::new(
-            config,
-            style_computer,
-            signals,
-            Span::test_data(),
-            width,
-            TableMode::Basic,
-            0,
-            false,
-            false,
-            vec![],
-        )
-    }
 
     #[test]
     fn wide_reordered_row_keeps_last_duplicate_key_and_missing_cells() {
@@ -353,7 +332,18 @@ mod tests {
         config.table.index_mode = TableIndexMode::Never;
         config.table.missing_value_symbol = "MISSING".into();
         let signals = Signals::empty();
-        let opts = test_opts(&engine_state, &stack, &config, &signals, 1000);
+        let opts = TableOpts::new(
+            &config,
+            StyleComputer::new(&engine_state, &stack, HashMap::new()),
+            &signals,
+            Span::test_data(),
+            1000,
+            TableMode::Basic,
+            0,
+            false,
+            false,
+            vec![],
+        );
 
         let cols: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
         let mut first = Record::new();
@@ -364,8 +354,8 @@ mod tests {
         // Reversed order, missing `c0`, and repeated `c1` whose last value should win.
         let mut second = Record::new();
         second.push("c1", Value::test_int(100));
-        for c in cols.iter().skip(2).rev() {
-            second.push(c.clone(), Value::test_int(7));
+        for (i, c) in cols.iter().enumerate().skip(2).rev() {
+            second.push(c.clone(), Value::test_int(i as i64 * 10));
         }
         second.push("c1", Value::test_int(999));
 
@@ -381,7 +371,7 @@ mod tests {
         // Row 0 is header, row 2 is `second`.
         assert_eq!(records[2][0].as_ref(), "MISSING");
         assert_eq!(records[2][1].as_ref(), "999");
-        assert_eq!(records[2][2].as_ref(), "7");
-        assert_eq!(records[2][39].as_ref(), "7");
+        assert_eq!(records[2][2].as_ref(), "20");
+        assert_eq!(records[2][39].as_ref(), "390");
     }
 }
