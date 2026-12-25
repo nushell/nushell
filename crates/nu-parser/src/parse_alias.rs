@@ -211,6 +211,7 @@ pub fn parse_alias(
             let _equals = working_set.get_span_contents(spans[split_id + 1]);
 
             let replacement_spans = &spans[(split_id + 2)..];
+            let first_block = working_set.num_blocks();
             let (env_len, mut env_vars) = parse_env_shorthand(working_set, replacement_spans);
             let command_spans = if env_len > 0 && env_len < replacement_spans.len() {
                 &replacement_spans[env_len..]
@@ -391,7 +392,9 @@ pub fn parse_alias(
             };
 
             let decl_id = working_set.add_decl(Box::new(decl));
-            working_set.alias_blocks_end = working_set.num_blocks();
+            working_set
+                .alias_blocks
+                .push(first_block..working_set.num_blocks());
 
             // Leave the signature's arguments intact for completion. A copy of the
             // wrapped call would share blocks with the alias, so rewriting `$in`

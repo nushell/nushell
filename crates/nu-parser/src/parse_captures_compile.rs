@@ -718,12 +718,8 @@ pub(crate) fn unbind_in_variable_of_nested_blocks(
     }
     .visit(expr, gets_input);
 
-    // An alias's blocks are shared by all its expansions and may be in the permanent state (#7562),
-    // so they keep their own `$in`.
-    let shared_blocks_end = working_set
-        .alias_blocks_end
-        .max(working_set.permanent_state.num_blocks());
-    blocks.retain(|block| block.block_id.get() >= shared_blocks_end);
+    // The blocks of an alias keep their own `$in`.
+    blocks.retain(|block| !working_set.is_shared_block(block.block_id));
 
     for block in blocks {
         let mut pipelines = working_set.get_block(block.contents).pipelines.clone();

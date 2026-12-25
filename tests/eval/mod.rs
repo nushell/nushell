@@ -496,6 +496,7 @@ fn early_return_in_module_export_env_does_not_abort_caller(playground: Playgroun
 #[case::while_("mut x = []; while ($x | length) < 2 { $x ++= [($in | get ($x | length))] }; $x", ["a", "b"])]
 #[case::loop_("loop { return $in }", ["a", "b"])]
 #[case::nested_loops("for i in [1] { for j in [1] { return $in } }", ["a", "b"])]
+#[case::alias_after("let x = 1; let y = if true { $in }; alias z = ls; $y", ["a", "b"])]
 #[case::closure("[c d] | each { let x = 1; if true { $in } }", ["c", "d"])]
 #[case::own_input("let x = 1; [c d] | if true { $in }", ["c", "d"])]
 #[case::own_input_in_a_list("let x = 1; [c d] | [...(if true { $in })]", ["c", "d"])]
