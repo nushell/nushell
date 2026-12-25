@@ -767,8 +767,14 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::Collect { src_dst } => {
             let data = ctx.take_reg(*src_dst);
+            let value = collect(data, *span)?;
+            ctx.put_reg(*src_dst, PipelineExecutionData::from(value));
+            Ok(Continue)
+        }
+        Instruction::CheckedCollect { src_dst } => {
+            let data = ctx.take_reg(*src_dst);
             #[cfg(feature = "os")]
-            let value = collect(data, *span, true)?;
+            let value = checked_collect(data, *span)?;
             #[cfg(not(feature = "os"))]
             let value = collect(data, *span)?;
             ctx.put_reg(*src_dst, PipelineExecutionData::from(value));
@@ -2655,19 +2661,11 @@ fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value>
 ///
 /// The metadata is removed if it is the file data source, as that's just meant to mark streams.
 ///
-/// It doesn't check pipefail if `ignore_error` is true.
-fn collect(
-    pipe: PipelineExecutionData,
-    fallback_span: Span,
-    #[cfg(feature = "os")] ignore_error: bool,
-) -> Result<PipelineData, ShellError> {
+/// It doesn't check pipefail. See [`checked_collect`] for that.
+fn collect(pipe: PipelineExecutionData, fallback_span: Span) -> Result<PipelineData, ShellError> {
     let mut data = pipe.body;
     let span = data.span().unwrap_or(fallback_span);
     let metadata = data.take_metadata().and_then(|m| m.for_collect());
-    #[cfg(feature = "os")]
-    if nu_experimental::PIPE_FAIL.get() && !ignore_error {
-        check_exit_status_future(pipe.exit)?;
-    }
     // A child stream without captured stdout carries no data: the external already wrote
     // its output to the inherited stdout or a redirection target. Collecting it into a
     // value would fabricate an empty string, which prints as a stray blank line when the
@@ -2687,6 +2685,23 @@ fn collect(
     }
     let value = data.into_value(span)?;
     Ok(PipelineData::value(value, metadata))
+}
+
+/// Like [`collect`], but if pipefail is enabled and an external in the pipeline failed, return
+/// its error instead of the collected value.
+#[cfg(feature = "os")]
+fn checked_collect(
+    mut pipe: PipelineExecutionData,
+    fallback_span: Span,
+) -> Result<PipelineData, ShellError> {
+    // Read the output before waiting on the externals. One that fills a pipe nobody reads never
+    // exits.
+    let exit = std::mem::take(&mut pipe.exit);
+    let collected = collect(pipe, fallback_span)?;
+    if nu_experimental::PIPE_FAIL.get() {
+        check_exit_status_future(exit)?;
+    }
+    Ok(collected)
 }
 
 /// When an error takes the place of an external's output, nothing is left to read the stderr it
@@ -2776,14 +2791,7 @@ fn try_collect(
         }
         return Ok(pipe.body);
     }
-    // Here too, the output is read before the exit statuses are waited on. A failure still takes
-    // the place of the collected output.
-    let exit = std::mem::take(&mut pipe.exit);
-    let collected = collect(pipe, fallback_span, true)?;
-    if nu_experimental::PIPE_FAIL.get() {
-        check_exit_status_future(exit)?;
-    }
-    Ok(collected)
+    checked_collect(pipe, fallback_span)
 }
 
 /// Helper for drain behavior.
