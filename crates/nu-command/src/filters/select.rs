@@ -1,9 +1,7 @@
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
 use nu_engine::command_prelude::*;
-use nu_protocol::{
-    PipelineIterator, ast::PathMember, casing::Casing, shell_error::generic::GenericError,
-};
+use nu_protocol::{PipelineIterator, ast::PathMember, casing::Casing};
 use std::collections::BTreeSet;
 
 #[derive(Clone)]
@@ -216,15 +214,16 @@ fn select(
     for column in columns {
         let CellPath { ref members } = column;
         match members.first() {
-            Some(PathMember::Int { val, span, .. }) => {
-                if members.len() > 1 {
-                    return Err(ShellError::Generic(GenericError::new(
-                        "Select only allows row numbers for rows",
-                        "extra after row number",
-                        *span,
-                    )));
-                }
+            Some(PathMember::Int { val, .. }) => {
                 unique_rows.insert(*val);
+                if members.len() > 1 {
+                    let column = CellPath {
+                        members: members[1..].to_vec(),
+                    };
+                    if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
+                        new_columns.push(column);
+                    }
+                }
             }
             _ => {
                 if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {

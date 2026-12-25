@@ -343,3 +343,17 @@ fn select_with_negative_number_errors_out() -> Result {
         err => Err(err.into()),
     }
 }
+
+#[test]
+fn select_row_and_column() -> Result {
+    test()
+        .run("[[a b c]; [1 2 3] [4 5 6]] | select 0.a | to nuon")
+        .expect_value_eq("[[a]; [1]]")
+}
+
+#[test]
+fn select_row_and_nested_column() -> Result {
+    test()
+        .run("[{b: {c: 1}} {b: {c: 2}}] | select $.1.b.c | to nuon")
+        .expect_value_eq(r#"[["b.c"]; [2]]"#)
+}
