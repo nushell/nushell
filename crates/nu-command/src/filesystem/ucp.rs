@@ -471,6 +471,7 @@ fn copy_source_interactive(
     collect_approved_overwrites(
         &source,
         &dest,
+        ends_with_dot_path(&source),
         options,
         signals,
         span,
@@ -519,9 +520,11 @@ fn ends_with_dot_path(path: &Path) -> bool {
 
 /// Walks the source tree and asks the user about every destination that already
 /// exists, collecting the overwrites that were confirmed.
+#[allow(clippy::too_many_arguments)]
 fn collect_approved_overwrites(
     source: &Path,
     dest: &Path,
+    allow_dest_symlink: bool,
     options: &uu_cp::Options,
     signals: &Signals,
     span: Span,
@@ -536,7 +539,16 @@ fn collect_approved_overwrites(
     }
     let is_dir = source_path_is_dir(source, options.dereference);
     if is_dir {
-        if !options.recursive || dest.starts_with(source) {
+        let dest_is_dir = if allow_dest_symlink {
+            dest.is_dir()
+        } else {
+            is_directory(dest)
+        };
+        if !options.recursive
+            || (!allow_dest_symlink && dest.is_symlink())
+            || (entry_exists(dest) && !dest_is_dir)
+            || is_dest_inside_source(source, dest)
+        {
             return Ok(());
         }
         let visited_dir = if options.dereference {
@@ -559,6 +571,7 @@ fn collect_approved_overwrites(
                 collect_approved_overwrites(
                     &entry.path(),
                     &dest.join(entry.file_name()),
+                    false,
                     options,
                     signals,
                     span,
@@ -597,6 +610,25 @@ fn collect_approved_overwrites(
         approved.push((source.to_path_buf(), dest.to_path_buf()));
     }
     Ok(())
+}
+
+/// Returns whether `dest` is inside `source` lexically or after resolving symlinks.
+fn is_dest_inside_source(source: &Path, dest: &Path) -> bool {
+    if dest.starts_with(source) {
+        return true;
+    }
+    let Ok(canonical_source) = source.canonicalize() else {
+        return false;
+    };
+    let canonical_dest = dest.canonicalize().ok().or_else(|| {
+        dest.parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .map(|parent| {
+                dest.file_name()
+                    .map_or_else(|| parent.clone(), |name| parent.join(name))
+            })
+    });
+    canonical_dest.is_some_and(|dest| dest.starts_with(&canonical_source))
 }
 
 /// Returns whether `uu_cp` treats `source` and `dest` as the same file.
@@ -1138,5 +1170,93 @@ mod test {
             &target,
             &interactive_progress
         ));
+    }
+
+    fn create_dir_link(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+                return true;
+            }
+            std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+    }
+
+    #[test]
+    fn interactive_recursive_copy_does_not_follow_dest_dir_link_or_self_copy() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let options = uu_cp::Options {
+            recursive: true,
+            ..interactive_copy_options()
+        };
+
+        // Case 1: destination subdirectory is a symlink/junction pointing outside the tree.
+        let outside = dir.path().join("outside");
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        std::fs::create_dir_all(src.join("sub")).expect("create src/sub");
+        std::fs::create_dir_all(dst.join("src")).expect("create dst/src");
+        std::fs::write(outside.join("secret.txt"), "ORIGINAL").expect("write secret");
+        std::fs::write(src.join("sub").join("secret.txt"), "CLOBBERED").expect("write src");
+        if !create_dir_link(&outside, &dst.join("src").join("sub")) {
+            return;
+        }
+
+        let escape_res = copy_sources(
+            std::slice::from_ref(&src),
+            &dst,
+            &options,
+            &signals_interrupted_later(),
+            Span::test_data(),
+        );
+        assert!(
+            !matches!(escape_res, Err(ShellError::Interrupted { .. })),
+            "must not prompt for symlinked dest subdir: {escape_res:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).expect("read secret"),
+            "ORIGINAL"
+        );
+
+        // Case 2: copying a directory into itself via a symlink/junction.
+        let self_dir = dir.path().join("self_dir");
+        std::fs::create_dir_all(self_dir.join("self_dir")).expect("create nested self_dir");
+        std::fs::write(self_dir.join("x.txt"), "NEW").expect("write new");
+        std::fs::write(self_dir.join("self_dir").join("x.txt"), "OLD").expect("write old");
+        let link_to_self = dir.path().join("link_to_self");
+        if !create_dir_link(&self_dir, &link_to_self) {
+            return;
+        }
+
+        let self_res = copy_sources(
+            std::slice::from_ref(&self_dir),
+            &link_to_self,
+            &options,
+            &signals_interrupted_later(),
+            Span::test_data(),
+        );
+        assert!(
+            !matches!(self_res, Err(ShellError::Interrupted { .. })),
+            "must not prompt for symlinked self-copy: {self_res:?}"
+        );
+        assert!(self_res.is_err(), "expected error, got {self_res:?}");
+        assert_eq!(
+            std::fs::read_to_string(self_dir.join("self_dir").join("x.txt")).expect("read old"),
+            "OLD"
+        );
     }
 }

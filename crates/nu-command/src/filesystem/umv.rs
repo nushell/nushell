@@ -1,6 +1,6 @@
-use super::util::{
-    confirm, entry_exists, is_directory, is_same_entry, is_same_file, run_interruptible,
-};
+#[cfg(unix)]
+use super::util::is_same_file;
+use super::util::{confirm, entry_exists, is_directory, is_same_entry, run_interruptible};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_path::expand_path_with;
@@ -609,11 +609,33 @@ fn should_prompt_for_overwrite(
     if !entry_exists(dest) {
         return false;
     }
+    let canonical_source = source.canonicalize().ok();
+    let canonical_dest = dest
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .map(|p| dest.file_name().map_or_else(|| p.clone(), |n| p.join(n)));
+
+    // Mirror `uu_mv::assert_not_same_file`: moving a directory into itself or a
+    // subdirectory fails immediately without prompting.
+    if !source.is_symlink()
+        && matches!(
+            (&canonical_source, &canonical_dest),
+            (Some(src), Some(dst)) if dst.starts_with(src)
+        )
+    {
+        return false;
+    }
+
+    let same_canonical = matches!(
+        (&canonical_source, &canonical_dest),
+        (Some(src), Some(dst)) if src == dst
+    );
     // `move_files_into_dir` passes `target_dir` (not `dest`) to `assert_not_same_file`,
     // so hard links in different directories are not rejected as same-file and `uu_mv`
-    // prompts before renaming. Only a source already in the target directory is the same file.
+    // prompts before renaming.
     let same = if target_is_dir {
         source == dest
+            || same_canonical
             || matches!(
                 (
                     source.parent().and_then(|p| p.canonicalize().ok()),
@@ -624,7 +646,14 @@ fn should_prompt_for_overwrite(
     } else if dest.is_symlink() {
         is_same_entry(source, dest)
     } else {
-        is_same_file(source, dest)
+        #[cfg(unix)]
+        {
+            is_same_file(source, dest)
+        }
+        #[cfg(not(unix))]
+        {
+            source == dest || same_canonical
+        }
     };
     if same || (is_directory(dest) && !source_metadata.is_dir()) {
         return false;
@@ -973,13 +1002,69 @@ mod tests {
             true,
             &UpdateMode::All
         ));
-        // Non-directory target skips prompting for hard links on Unix (`assert_not_same_file`).
+        // Non-directory target skips prompting for hard links on Unix (`assert_not_same_file`),
+        // whereas Windows `uucore::fs::are_hardlinks_to_same_file` returns false so `uu_mv` prompts.
+        #[cfg(unix)]
         assert!(!should_prompt_for_overwrite(
             &source,
             &dest,
             false,
             &UpdateMode::All
         ));
+        #[cfg(not(unix))]
+        assert!(should_prompt_for_overwrite(
+            &source,
+            &dest,
+            false,
+            &UpdateMode::All
+        ));
+    }
+
+    #[test]
+    fn prompt_is_skipped_for_self_subdirectory_and_symlink_into_target_dir() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let foo = dir.path().join("foo");
+        let foo_sub = foo.join("sub");
+        std::fs::create_dir_all(&foo_sub).expect("create foo/sub");
+        std::fs::write(foo.join("foo"), "inner").expect("write foo/foo");
+        std::fs::write(foo_sub.join("foo"), "inner").expect("write foo/sub/foo");
+
+        assert!(!should_prompt_for_overwrite(
+            &foo,
+            &foo.join("foo"),
+            true,
+            &UpdateMode::All
+        ));
+        assert!(!should_prompt_for_overwrite(
+            &foo,
+            &foo_sub.join("foo"),
+            true,
+            &UpdateMode::All
+        ));
+        assert!(!should_prompt_for_overwrite(
+            &foo,
+            &foo_sub,
+            false,
+            &UpdateMode::All
+        ));
+
+        let bar = dir.path().join("bar");
+        std::fs::create_dir(&bar).expect("create bar");
+        let target_file = bar.join("x.txt");
+        std::fs::write(&target_file, "hello").expect("write bar/x.txt");
+        let link = dir.path().join("x.txt");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target_file, &link).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&target_file, &link).is_ok();
+        if created {
+            assert!(!should_prompt_for_overwrite(
+                &link,
+                &target_file,
+                true,
+                &UpdateMode::All
+            ));
+        }
     }
 
     #[test]
