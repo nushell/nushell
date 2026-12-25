@@ -1131,7 +1131,8 @@ fn eval_instruction<D: DebugContext>(
                 _ => (),
             }
             // Keep the exit status futures from both the input and the call result so that
-            // `pipefail` still sees externals whose output came back through a custom command.
+            // `pipefail` still sees externals whose output came back through a custom command or a
+            // command such as `do`.
             #[cfg(feature = "os")]
             {
                 let mut exit = input.exit;
@@ -2036,8 +2037,9 @@ fn eval_call<D: DebugContext>(
 ///
 /// The input is type checked and record spreads become flags. A custom command binds its
 /// parameters and runs its block; any other command goes through
-/// [`Command::run`](nu_protocol::engine::Command::run). Use this rather than calling `run` on a
-/// command found by name, like a `from <ext>` converter, because it may be a custom command.
+/// [`Command::run_with_exit_status`](nu_protocol::engine::Command::run_with_exit_status). Use this
+/// rather than calling `run` on a command found by name, like a `from <ext>` converter, because it
+/// may be a custom command.
 ///
 /// This takes the builder so that a caller can't forget to clean up: the call's arguments are off
 /// the stack when this returns, whatever the result. A caller that builds a call and then doesn't
@@ -2206,8 +2208,7 @@ fn eval_call_frame<D: DebugContext>(
             v.inject_signals(engine_state);
         }
         // Run the call
-        decl.run(engine_state, caller_stack, &call, input)
-            .map(PipelineExecutionData::from)
+        decl.run_with_exit_status(engine_state, caller_stack, &call, input)
     }
 }
 

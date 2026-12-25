@@ -1,7 +1,9 @@
 use std::sync::LazyLock;
 
+use nu_experimental::PIPE_FAIL;
 use nu_protocol::Record;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[derive(Debug, Clone, IntoValue)]
 struct Amigo {
@@ -232,4 +234,16 @@ fn lazy_output_streams() -> Result {
     let actual: String = test().run(code)?;
     assert_contains("byte stream", actual);
     Ok(())
+}
+
+#[rstest]
+#[case::null("null | default { fail | relay }; 'continued'")]
+#[case::empty("[] | default --empty { fail | relay }; 'continued'")]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn default_checks_pipefail_on_earlier_externals(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }

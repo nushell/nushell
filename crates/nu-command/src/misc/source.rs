@@ -1,6 +1,8 @@
 use nu_engine::{FileVarsGuard, command_prelude::*, get_eval_block_with_early_return};
 use nu_path::{absolute_with, is_windows_device_path};
-use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::io::IoError};
+use nu_protocol::{
+    PipelineExecutionData, engine::CommandType, ir::ParserInfo, shell_error::io::IoError,
+};
 use std::path::{Path, PathBuf};
 
 /// Returns the absolute path of the file the parser read for `source` or `source-env`, or a
@@ -64,8 +66,19 @@ impl Command for Source {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         if call.get_parser_info(stack, "noop").is_some() {
-            return Ok(PipelineData::empty());
+            return Ok(PipelineExecutionData::empty());
         }
         // Note: two hidden positionals are used here that are injected by the parser:
         // 1. The block_id that corresponded to the 0th position
@@ -94,7 +107,7 @@ impl Command for Source {
         );
 
         let eval_block_with_early_return = get_eval_block_with_early_return(engine_state);
-        eval_block_with_early_return(engine_state, &mut stack, &block, input).map(|p| p.body)
+        eval_block_with_early_return(engine_state, &mut stack, &block, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

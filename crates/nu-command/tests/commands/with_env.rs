@@ -1,3 +1,4 @@
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -130,4 +131,30 @@ fn no_convert_sets_values_as_given() -> Result {
     test()
         .run(code)
         .expect_value_eq(test_value!([["x,y", "a"], ["x,y", "a"]]))
+}
+
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn with_env_checks_pipefail_on_earlier_externals() -> Result {
+    test()
+        .run("with-env {FOO: bar} { fail | relay }; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+// A `return` in the closure ends only the closure, so a script that ends with the call still
+// runs `main`.
+#[test]
+#[deps(NU)]
+fn with_env_return_at_end_of_script_runs_main(playground: Playground) -> Result {
+    playground.file(
+        "script.nu",
+        "def main [] { print 'main ran' }\nwith-env {FOO: bar} { return 1 }\n",
+    )?;
+
+    let actual: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n script.nu | complete")?;
+    assert_contains("main ran", &actual.stdout);
+    Ok(())
 }
