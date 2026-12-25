@@ -1,5 +1,6 @@
 #![expect(non_snake_case, reason = "rstest generated some non-snake-case names")]
 
+use nu_experimental::PIPE_FAIL;
 use nu_protocol::ParseError;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
@@ -221,6 +222,21 @@ fn redirection_with_pipeline_works(playground: Playground) -> Result {
     let occurrences: Vec<_> = actual.match_indices("message").collect();
     assert_eq!(occurrences.len(), 2);
     Ok(())
+}
+
+#[rstest]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn pipefail_with_redirection_on_last_command(
+    #[values("o>", "o>>", "o+e>", "o+e>>")] redirection: &str,
+    #[values("relay", "lines")] last: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    test()
+        .cwd(playground.path())
+        .run(format!("fail | {last} {redirection} out.txt; 'continued'"))
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }
 
 #[test]

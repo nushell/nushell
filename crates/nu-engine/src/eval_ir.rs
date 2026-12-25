@@ -1070,9 +1070,10 @@ fn eval_instruction<D: DebugContext>(
             match src.body.write_stdout_to(file.as_ref()) {
                 Ok(rest) => {
                     let mut rest = PipelineExecutionData::from(rest);
-                    // An external left with its stderr for the next command, which waits for it.
+                    // Keep the exit statuses even when nothing is left to pass on, so that pipefail
+                    // still checks the externals before this command.
                     #[cfg(feature = "os")]
-                    if !matches!(rest.body, PipelineData::Empty) {
+                    {
                         rest.exit = src.exit;
                     }
                     ctx.put_reg(*src_reg, rest);
