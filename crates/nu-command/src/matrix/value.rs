@@ -8,6 +8,7 @@ use nu_protocol::{
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,26 +315,54 @@ impl MatrixValue {
             }
         };
 
-        let cols: Vec<String> = first_record.columns().cloned().collect();
+        /// Out-of-order records wider than this use a `HashMap`; narrower ones use `Record::get`.
+        const HASH_THRESHOLD: usize = 32;
+
+        let cols: Vec<&str> = first_record.columns().map(String::as_str).collect();
         let ncols = cols.len();
         let nrows = values.len();
+        let cols_unique = if ncols > HASH_THRESHOLD {
+            let mut seen = HashSet::with_capacity(ncols);
+            cols.iter().all(|c| seen.insert(*c))
+        } else {
+            cols.iter()
+                .enumerate()
+                .all(|(idx, c)| !cols[..idx].contains(c))
+        };
+        let missing_col = |row: usize, col: &str| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Missing column",
+                format!("row {} is missing column '{}'", row, col),
+                span,
+            ))
+        };
 
         let mut data = Vec::with_capacity(nrows * ncols);
 
         for (i, value) in values.iter().enumerate() {
             match value {
                 Value::Record { val, .. } => {
-                    for col in &cols {
-                        let element = val.get(col).ok_or_else(|| {
-                            ShellError::Generic(
-                                nu_protocol::shell_error::generic::GenericError::new(
-                                    "Missing column",
-                                    format!("row {} is missing column '{}'", i, col),
-                                    span,
-                                ),
-                            )
-                        })?;
-                        data.push(value_to_f64(element, span)?);
+                    if cols_unique && val.columns().map(String::as_str).eq(cols.iter().copied()) {
+                        for element in val.values() {
+                            data.push(value_to_f64(element, span)?);
+                        }
+                    } else if val.len() > HASH_THRESHOLD {
+                        // Overwrite earlier entries so repeated keys keep their last value,
+                        // matching `Record::get`.
+                        let by_name: HashMap<&str, &Value> =
+                            val.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                        for col in &cols {
+                            let element = by_name
+                                .get(col)
+                                .copied()
+                                .ok_or_else(|| missing_col(i, col))?;
+                            data.push(value_to_f64(element, span)?);
+                        }
+                    } else {
+                        for col in &cols {
+                            let element = val.get(*col).ok_or_else(|| missing_col(i, col))?;
+                            data.push(value_to_f64(element, span)?);
+                        }
                     }
                 }
                 _ => {
@@ -750,5 +779,44 @@ mod tests {
             .follow_path_int(Span::test_data(), 0, Span::test_data(), false)
             .expect_err("an empty matrix has no rows");
         assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
+    }
+
+    #[test]
+    fn from_values_wide_reordered_and_duplicate_keys() {
+        use nu_protocol::Record;
+
+        let cols: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+        let mut first = Record::with_capacity(cols.len());
+        for (i, c) in cols.iter().enumerate() {
+            first.push(c.clone(), Value::test_int(i as i64));
+        }
+        // Reversed order with repeated `c1`; the last value (999) should win.
+        let mut second = Record::with_capacity(cols.len() + 1);
+        second.push("c1", Value::test_int(100));
+        for (i, c) in cols.iter().enumerate().skip(2).rev() {
+            second.push(c.clone(), Value::test_int(i as i64 * 10));
+        }
+        second.push("c0", Value::test_int(5));
+        second.push("c1", Value::test_int(999));
+
+        let m = MatrixValue::from_list_of_records(
+            &[Value::test_record(first), Value::test_record(second)],
+            Span::test_data(),
+        )
+        .unwrap();
+        assert_eq!(m.array[[1, 0]], 5.0);
+        assert_eq!(m.array[[1, 1]], 999.0);
+        assert_eq!(m.array[[1, 2]], 20.0);
+        assert_eq!(m.array[[1, 39]], 390.0);
+
+        // Duplicate key in the first record keeps `Record::get`'s last-value semantics.
+        let mut dup = Record::new();
+        dup.push("a", Value::test_int(1));
+        dup.push("a", Value::test_int(2));
+        let m_dup =
+            MatrixValue::from_list_of_records(&[Value::test_record(dup)], Span::test_data())
+                .unwrap();
+        assert_eq!(m_dup.array[[0, 0]], 2.0);
+        assert_eq!(m_dup.array[[0, 1]], 2.0);
     }
 }
