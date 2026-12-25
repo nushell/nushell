@@ -605,3 +605,35 @@ fn command_with_error_in_example_is_defined() -> Result {
 
     test().run(code).expect_value_eq(["add", "1 +"])
 }
+
+/// The parser doesn't know the type of `(hidden ...)`, so only the call itself can check it.
+const HIDDEN: &str = "def hidden [x]: nothing -> any { $x }";
+
+#[rstest]
+#[case::optional("def f [x?: int] { $x }; f (hidden a)")]
+#[case::default("def f [x: int = 1] { $x }; f (hidden a)")]
+#[case::null_for_default("def f [x: int = 1] { $x }; f (hidden null)")]
+#[case::optional_record("def f [x?: record<a: int>] { $x }; f (hidden {a: b})")]
+#[case::rest("def f [...x: int] { $x }; f 1 (hidden a)")]
+#[case::rest_spread("def f [...x: int] { $x }; f ...(hidden [1 a])")]
+#[nu_test_support::test]
+fn argument_of_the_wrong_type_is_an_error(#[case] code: &str) -> Result {
+    test()
+        .run_multiple([HIDDEN, code])
+        .expect_error_code_eq("nu::shell::cant_convert")
+}
+
+#[rstest]
+#[case::null_for_optional("def g [x?: int] { $x }; def f [x?: int] { g $x }; f", ())]
+#[case::int_for_number("def f [x?: number] { $x }; f (hidden 1)", 1)]
+#[case::string_for_path("def f [...x: path] { $x.0 }; f (hidden a)", "a")]
+#[case::wrapped("def --wrapped f [...x: string] { $x.0 }; f ...(hidden [1])", 1)]
+#[nu_test_support::test]
+fn argument_of_a_fitting_type_is_accepted(
+    #[case] code: &str,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test()
+        .run_multiple([HIDDEN, code])
+        .expect_value_eq(expected)
+}

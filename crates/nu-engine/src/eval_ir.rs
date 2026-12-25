@@ -2317,11 +2317,12 @@ fn gather_arguments(
                 let next = (!always_spread).then(|| positional_iter.next()).flatten();
                 if let Some((positional_arg, required)) = next {
                     let var_id = expect_positional_var_id(positional_arg, span)?;
+                    // By checking the type of the bound variable rather than converting the
+                    // SyntaxShape here, we might be able to save some allocations and effort. The
+                    // type of an optional parameter without a default value includes `nothing`.
+                    let variable = engine_state.get_var(var_id);
+                    check_type(&val, &variable.ty)?;
                     if required {
-                        // By checking the type of the bound variable rather than converting the
-                        // SyntaxShape here, we might be able to save some allocations and effort
-                        let variable = engine_state.get_var(var_id);
-                        check_type(&val, &variable.ty)?;
                         remaining_required = remaining_required.saturating_sub(1);
                     }
                     callee_stack.add_var(var_id, val);
@@ -2406,6 +2407,15 @@ fn gather_arguments(
     if let Some(rest_arg) = &block.signature.rest_positional {
         let rest_span = rest_span.unwrap_or(call_head);
         let var_id = expect_positional_var_id(rest_arg, rest_span)?;
+        // The arguments of `def --wrapped` are for an external command, which gets text anyway.
+        if !block.signature.allows_unknown_args
+            && let Type::List(item_type) = &engine_state.get_var(var_id).ty
+            && **item_type != Type::Any
+        {
+            for val in &rest {
+                check_type(val, item_type)?;
+            }
+        }
         callee_stack.add_var(var_id, Value::list(rest, rest_span));
     }
 
