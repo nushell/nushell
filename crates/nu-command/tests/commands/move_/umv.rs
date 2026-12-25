@@ -955,3 +955,23 @@ fn mv_symlink_to_the_target_errors_when_not_moved(playground: Playground) -> Res
     assert_contains("Not all files were moved", err.to_string());
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn mv_interactive_decline_into_directory_does_not_error(playground: Playground) -> Result {
+    playground.dir("bar")?;
+    std::fs::write(playground.path().join("a.txt"), "new")?;
+    std::fs::write(playground.path().join("bar/a.txt"), "old")?;
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run(r#""n\n" | nu -n -c "mv -i -v a.txt bar | length" | complete"#)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stdout.trim(), "0", "stderr: {}", result.stderr);
+    assert!(playground.path().join("a.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
+        "old"
+    );
+    Ok(())
+}
