@@ -280,14 +280,13 @@ fn value_to_string(
             if is_table && !options.list_of_records {
                 // Table output
                 let headers: Vec<String> = headers
-                    .iter()
-                    .map(|string| {
-                        let string = if needs_quoting(string) {
-                            &escape_quote_string(string)
+                    .into_iter()
+                    .map(|s| {
+                        if needs_quoting(&s) {
+                            escape_quote_string(&s)
                         } else {
-                            string
-                        };
-                        format!("{idt}{string}")
+                            s
+                        }
                     })
                     .collect();
 
@@ -317,20 +316,8 @@ fn value_to_string(
                 };
 
                 if indent.is_some_and(|i| !i.is_empty()) {
-                    // Recompute headers without idt prefix for proper alignment
-                    let col_names: Vec<String> = get_columns(vals)
-                        .into_iter()
-                        .map(|s| {
-                            if needs_quoting(&s) {
-                                escape_quote_string(&s)
-                            } else {
-                                s
-                            }
-                        })
-                        .collect();
-
                     // Pre-render all cell values for column width computation
-                    let num_cols = col_names.len();
+                    let num_cols = headers.len();
                     let mut all_rows: Vec<Vec<String>> = Vec::with_capacity(vals.len());
                     for val in vals {
                         let Value::Record { val, .. } = val else {
@@ -358,7 +345,7 @@ fn value_to_string(
                     // The padding below fills each cell to that same display width, so
                     // the column lines up on the terminal; measuring in bytes made a
                     // column too wide whenever its longest cell had multi-byte characters.
-                    let mut widths: Vec<usize> = col_names
+                    let mut widths: Vec<usize> = headers
                         .iter()
                         .map(|h| UnicodeWidthStr::width(h.as_str()))
                         .collect();
@@ -393,7 +380,7 @@ fn value_to_string(
                         out
                     };
 
-                    let header_row = format!("[{}];", pad_row(&col_names));
+                    let header_row = format!("[{}];", pad_row(&headers));
                     let value_rows: Vec<String> = all_rows
                         .iter()
                         .map(|row| format!("[{}]", pad_row(row)))
