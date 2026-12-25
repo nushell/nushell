@@ -471,7 +471,7 @@ fn copy_source_interactive(
     collect_approved_overwrites(
         &source,
         &dest,
-        ends_with_dot_path(&source),
+        ends_with_dot_path(&source) && !dest.join("").is_symlink(),
         options,
         signals,
         span,
@@ -1073,6 +1073,10 @@ mod test {
         );
     }
 
+    // `uu_cp 0.13.0` relies on POSIX trailing-separator `lstat` resolution (`target.join("")`)
+    // to traverse a symlinked target directory for `src/.`, which on Windows still reports
+    // `is_symlink() == true` and fails with `cannot overwrite non-directory`.
+    #[cfg(unix)]
     #[test]
     fn copy_dot_sources_merge_into_symlink_directory() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1086,11 +1090,7 @@ mod test {
         std::fs::write(a.join("one.txt"), "1").expect("write one");
         std::fs::write(b.join("two.txt"), "2").expect("write two");
 
-        #[cfg(unix)]
-        let created = std::os::unix::fs::symlink(&real_out, &out_link).is_ok();
-        #[cfg(windows)]
-        let created = std::os::windows::fs::symlink_dir(&real_out, &out_link).is_ok();
-        if !created {
+        if std::os::unix::fs::symlink(&real_out, &out_link).is_err() {
             return;
         }
 
@@ -1258,5 +1258,35 @@ mod test {
             std::fs::read_to_string(self_dir.join("self_dir").join("x.txt")).expect("read old"),
             "OLD"
         );
+
+        // Case 3 (Windows): `src/.` into a symlink/junction directory must not prompt
+        // or overwrite before `uu_cp` rejects `out_link\`.
+        #[cfg(windows)]
+        {
+            let dot_src = dir.path().join("dot_src");
+            let real_out = dir.path().join("real_out");
+            let out_link = dir.path().join("out_link");
+            std::fs::create_dir_all(&dot_src).expect("create dot_src");
+            std::fs::create_dir_all(&real_out).expect("create real_out");
+            std::fs::write(dot_src.join("one.txt"), "NEW").expect("write new");
+            std::fs::write(real_out.join("one.txt"), "OLD").expect("write old");
+            if create_dir_link(&real_out, &out_link) {
+                let dot_res = copy_sources(
+                    &[dot_src.join(".")],
+                    &out_link,
+                    &options,
+                    &signals_interrupted_later(),
+                    Span::test_data(),
+                );
+                assert!(
+                    !matches!(dot_res, Err(ShellError::Interrupted { .. })),
+                    "must not prompt for Windows dot-source into symlink/junction: {dot_res:?}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(real_out.join("one.txt")).expect("read old"),
+                    "OLD"
+                );
+            }
+        }
     }
 }
