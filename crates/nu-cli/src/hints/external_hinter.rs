@@ -165,6 +165,9 @@ fn spawn_worker(
                 while let Ok(newer) = request_rx.try_recv() {
                     query = newer;
                 }
+                if engine_state.signals().interrupted() {
+                    return;
+                }
                 let answer = crate::completions::catch_completion_panic(|| {
                     evaluate_external_hint(
                         engine_state.as_ref(),
@@ -177,8 +180,7 @@ fn spawn_worker(
                 })
                 .unwrap_or_else(|_| Err("closure evaluation panicked".to_string()));
                 if engine_state.signals().interrupted() {
-                    engine_state.signals().reset();
-                    continue;
+                    return;
                 }
                 if result_tx.send((query, answer)).is_err() {
                     return;
@@ -418,7 +420,15 @@ mod tests {
         create_hinter_with_engine(source, EngineState::new())
     }
 
-    fn create_hinter_with_engine(source: &str, mut engine_state: EngineState) -> ExternalHinter {
+    fn create_hinter_with_engine(source: &str, engine_state: EngineState) -> ExternalHinter {
+        create_hinter_with_signals(source, engine_state, Signals::empty())
+    }
+
+    fn create_hinter_with_signals(
+        source: &str,
+        mut engine_state: EngineState,
+        signals: Signals,
+    ) -> ExternalHinter {
         let mut working_set = StateWorkingSet::new(&engine_state);
         let parsed = parse(&mut working_set, None, source.as_bytes(), false);
         assert!(
@@ -447,7 +457,7 @@ mod tests {
             closure,
             Style::new(),
             RepaintSignal::default(),
-            Signals::empty(),
+            signals,
         )
     }
 
@@ -678,6 +688,51 @@ mod tests {
             wait_for_hint(&mut hinter, "ab", 2, &history, false, "/tmp"),
             "new"
         );
+    }
+
+    #[test]
+    fn queued_query_does_not_run_after_interrupt() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let path =
+            std::env::temp_dir().join(format!("nu-hinter-queued-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let path = path.to_string_lossy().replace('\\', "/");
+        let source = format!(
+            "{{|ctx| if $ctx.line == 'first' {{ 'first' | save --append '{path}'; sleep 400ms }} else {{ 'second' | save --append '{path}' }}; '' }}"
+        );
+        let mut engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        crate::gather_parent_env_vars(&mut engine_state, &std::env::current_dir().unwrap());
+        let mut hinter = create_hinter_with_signals(
+            &source,
+            engine_state,
+            Signals::new(Arc::clone(&interrupted)),
+        );
+        let history = history();
+
+        let _ = hinter.handle("first", 5, &history, false, "/tmp");
+        let deadline = nu_utils::time::Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .contains("first")
+        {
+            assert!(
+                nu_utils::time::Instant::now() < deadline,
+                "timed out waiting for the first query to start"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let _ = hinter.handle("second", 6, &history, false, "/tmp");
+        interrupted.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(600));
+
+        let saved = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        assert!(saved.contains("first"), "{saved:?}");
+        assert!(!saved.contains("second"), "{saved:?}");
     }
 
     #[test]
