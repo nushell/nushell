@@ -109,6 +109,17 @@ def col-indices [slices: list<oneof<int, range>>]: record -> list<string> {
     columns | select ...(row-indices $slices)
 }
 
+# Build table rows tagged with their original index, without flattening list values.
+def enumerate-rows [] {
+    enumerate | each {|row|
+        if ($row.item | describe --detailed).type == "record" {
+            [$row] | flatten | first
+        } else {
+            $row
+        }
+    }
+}
+
 # Selects one or more rows while keeping the original indices.
 @example "Selects the first, fifth, and sixth rows from the table" {
     ls / | select slices 0 4..5
@@ -121,7 +132,7 @@ export def "select slices" [...slices: oneof<int, range>]: [
     list -> list
     range -> list
 ] {
-    enumerate | flatten | select ...(row-indices $slices)
+    enumerate-rows | select ...(row-indices $slices)
 }
 
 # Rejects one or more rows while keeping the original indices.
@@ -133,7 +144,7 @@ export def "reject slices" [...slices: oneof<int, range>]: [
     list -> list
     range -> list
 ] {
-  enumerate | flatten | reject ...(row-indices $slices)
+  enumerate-rows | reject ...(row-indices $slices)
 }
 
 # Select one or more columns by their indices
