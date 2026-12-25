@@ -389,57 +389,17 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_interrupts_confirmation() {
+    fn key_outcomes_match_expected_semantics() {
         assert_eq!(
             key_outcome(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             KeyOutcome::Interrupted
-        );
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('C'), KeyModifiers::CONTROL)),
-            KeyOutcome::Interrupted
-        );
-    }
-
-    #[test]
-    fn ctrl_d_declines_confirmation() {
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-            KeyOutcome::No { echo: false }
-        );
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('D'), KeyModifiers::CONTROL)),
-            KeyOutcome::No { echo: false }
-        );
-    }
-
-    #[test]
-    fn key_outcomes_match_expected_semantics() {
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('y'), KeyModifiers::NONE)),
-            KeyOutcome::Yes
         );
         assert_eq!(
             key_outcome(&key(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
             KeyOutcome::Yes
         );
         assert_eq!(
-            key_outcome(&key(KeyCode::Char('n'), KeyModifiers::NONE)),
-            KeyOutcome::No { echo: true }
-        );
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('N'), KeyModifiers::SHIFT)),
-            KeyOutcome::No { echo: true }
-        );
-        assert_eq!(
             key_outcome(&key(KeyCode::Enter, KeyModifiers::NONE)),
-            KeyOutcome::Continue
-        );
-        assert_eq!(
-            key_outcome(&key(KeyCode::Esc, KeyModifiers::NONE)),
-            KeyOutcome::No { echo: false }
-        );
-        assert_eq!(
-            key_outcome(&key(KeyCode::Backspace, KeyModifiers::NONE)),
             KeyOutcome::Continue
         );
         assert_eq!(

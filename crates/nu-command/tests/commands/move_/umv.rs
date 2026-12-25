@@ -294,10 +294,18 @@ fn errors_if_moving_to_itself(playground: Playground) -> Result {
 
     let code = "mv mydir mydir/mydir_2/";
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
     let msg = result.stderr;
 
     assert_contains("cannot move", &msg);
     assert_contains("to a subdirectory", msg);
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run_with_data(RUNNER, "mv mydir mydir")?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("cannot move", &result.stderr);
+    assert_contains("to a subdirectory", &result.stderr);
     Ok(())
 }
 

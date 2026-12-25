@@ -534,7 +534,12 @@ fn move_sources(
             options.overwrite = uu_mv::OverwriteMode::Force;
         }
 
-        move_one(source, target_path, target_is_dir, &options)?;
+        move_one(
+            source,
+            target_path,
+            target_is_dir && source_files.len() > 1,
+            &options,
+        )?;
         if target_is_dir && source.symlink_metadata().is_err() {
             written_destinations.insert(dest);
         }
@@ -548,12 +553,12 @@ fn move_sources(
 fn move_one(
     source: &Path,
     target_path: &Path,
-    target_is_dir: bool,
+    use_target_dir: bool,
     options: &uu_mv::Options,
 ) -> Result<(), ShellError> {
-    if target_is_dir {
-        // Passing the target as `target_dir` reaches `move_files_into_dir` for a
-        // single source too, so per-file errors stay non-fatal like a batch move.
+    if use_target_dir {
+        // Passing the target as `target_dir` reaches `move_files_into_dir`, so
+        // per-file errors stay non-fatal like a batch move.
         let mut options = options.clone();
         options.target_dir = Some(target_path.to_path_buf().into_os_string());
         run_mv(&[source.to_path_buf().into_os_string()], &options)
@@ -606,9 +611,16 @@ fn should_prompt_for_overwrite(
     }
     // `move_files_into_dir` passes `target_dir` (not `dest`) to `assert_not_same_file`,
     // so hard links in different directories are not rejected as same-file and `uu_mv`
-    // prompts before renaming. Compare directory-entry paths in that case.
+    // prompts before renaming. Only a source already in the target directory is the same file.
     let same = if target_is_dir {
-        is_same_path(source, dest)
+        source == dest
+            || matches!(
+                (
+                    source.parent().and_then(|p| p.canonicalize().ok()),
+                    dest.parent().and_then(|p| p.canonicalize().ok()),
+                ),
+                (Some(src_parent), Some(dst_parent)) if src_parent == dst_parent
+            )
     } else if dest.is_symlink() {
         is_same_entry(source, dest)
     } else {
@@ -621,24 +633,6 @@ fn should_prompt_for_overwrite(
         return false;
     }
     true
-}
-
-/// Whether `source` and `dest` point to the same directory entry path (same parent
-/// directory and file name), distinguishing hard links in different directories.
-fn is_same_path(source: &Path, dest: &Path) -> bool {
-    if source == dest {
-        return true;
-    }
-    match (source.file_name(), dest.file_name()) {
-        (Some(src_name), Some(dst_name)) if src_name == dst_name => match (
-            source.parent().and_then(|p| p.canonicalize().ok()),
-            dest.parent().and_then(|p| p.canonicalize().ok()),
-        ) {
-            (Some(src_parent), Some(dst_parent)) => src_parent == dst_parent,
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 fn confirm_overwrite(dest: &Path, signals: &Signals, span: Span) -> Result<bool, ShellError> {
