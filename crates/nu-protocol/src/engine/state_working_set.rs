@@ -1084,9 +1084,8 @@ impl<'a> StateWorkingSet<'a> {
     ///
     /// Custom value types aren't registered separately, so this collects them from the
     /// declarations' signatures, reading each declaration once per working set. The parser calls
-    /// this for every name that is neither a built-in type nor a type alias, which during
-    /// predeclaration includes the words of command bodies, so scanning every declaration on each
-    /// call made parsing quadratic.
+    /// this for every name that is neither a built-in type nor a type alias, so scanning every
+    /// declaration on each call would make parsing quadratic.
     ///
     /// `def`, `extern` and `alias` declarations are skipped. Their input/output types only name
     /// custom types that this lookup already found, and a parameter's shape can come from the
