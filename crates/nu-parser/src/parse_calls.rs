@@ -1520,6 +1520,16 @@ pub fn parse_internal_call(
     let allow_null_flag_value = !is_known_external;
     let mut end_of_options = false;
 
+    let split_spans_storage = if !is_known_external
+        && !is_alias
+        && matches!(arg_parsing_level, ArgumentParsingLevel::Full)
+    {
+        split_missing_space_spans(working_set, &signature, spans)
+    } else {
+        None
+    };
+    let spans: &[Span] = split_spans_storage.as_deref().unwrap_or(spans);
+
     if is_alias {
         spans_idx = fill_alias_flag_value(
             working_set,
@@ -2385,6 +2395,9 @@ pub fn parse_call(
         // follows the closing `}` on a new line or after a `;`.
         if working_set.get_span_contents(spans[0]) == b"else" {
             working_set.error(ParseError::ElseOnNewLine(spans[0]));
+        } else if call_sigil.is_none() && detect_missing_space_after_command(working_set, spans[0])
+        {
+            return garbage(working_set, call_span);
         }
 
         // Otherwise, try external command
@@ -2818,4 +2831,364 @@ pub(crate) fn recheck_module_examples(working_set: &mut StateWorkingSet) {
                 .filter(|warning| matches!(warning, ParseWarning::InvalidExample { .. })),
         );
     }
+}
+
+fn shape_is_block_literal(shape: &SyntaxShape) -> bool {
+    matches!(
+        shape,
+        SyntaxShape::Block | SyntaxShape::Closure(_) | SyntaxShape::MatchBlock
+    )
+}
+
+fn shape_takes_block_or_closure(shape: &SyntaxShape) -> bool {
+    match shape {
+        SyntaxShape::Block | SyntaxShape::Closure(_) | SyntaxShape::MatchBlock => true,
+        SyntaxShape::Keyword(_, inner) => shape_takes_block_or_closure(inner),
+        SyntaxShape::OneOf(shapes) => shapes.iter().any(shape_takes_block_or_closure),
+        _ => false,
+    }
+}
+
+/// Collect clause keywords (e.g. `else`, `catch`, `finally`) whose argument accepts a block or
+/// closure. Excludes non-block keywords such as `=`, `in`, and `as`.
+fn collect_block_keywords<'a>(
+    pos_idx: usize,
+    shape: &'a SyntaxShape,
+    out: &mut Vec<(usize, &'a [u8])>,
+) {
+    match shape {
+        SyntaxShape::Keyword(kw, inner) if shape_takes_block_or_closure(inner) => {
+            if !out.iter().any(|&(_, existing)| existing == kw.as_slice()) {
+                out.push((pos_idx, kw.as_slice()));
+            }
+        }
+        SyntaxShape::OneOf(shapes) => {
+            for inner in shapes {
+                collect_block_keywords(pos_idx, inner, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn missing_space_error(error: String, help: String, span: Span) -> ParseError {
+    ParseError::LabeledErrorWithHelp {
+        error,
+        label: "expected space".into(),
+        help,
+        span,
+    }
+}
+
+/// Detect `<command>{ ... }` in command-head position when `<command>` is a known command whose
+/// first required argument is a block, closure, or row condition, e.g. `timeit{ echo "foo" }`.
+fn detect_missing_space_after_command(working_set: &mut StateWorkingSet, head_span: Span) -> bool {
+    let bytes = working_set.get_span_contents(head_span);
+    if bytes.starts_with(b"{") || !bytes.contains(&b'{') {
+        return false;
+    }
+    let braces = crate::lex_once::top_level_braces(working_set, head_span);
+    let Some(&first_brace) = braces.first() else {
+        return false;
+    };
+    let prefix_span = Span::new(head_span.start, first_brace.start);
+    let prefix = working_set.get_span_contents(prefix_span);
+    let Some(decl_id) = working_set.find_decl(prefix) else {
+        return false;
+    };
+    let signature = working_set.get_signature_shared(decl_id);
+    if !signature.required_positional.first().is_some_and(|arg| {
+        shape_is_block_literal(&arg.shape) || arg.shape == SyntaxShape::RowCondition
+    }) {
+        return false;
+    }
+    let cmd_name = String::from_utf8_lossy(prefix);
+    working_set.error(missing_space_error(
+        format!("no space between `{cmd_name}` and block"),
+        format!("consider adding a space between `{cmd_name}` and `{{ ... }}`"),
+        Span::new(first_brace.start, first_brace.start + 1),
+    ));
+    true
+}
+
+/// Cheap byte-level precheck: could `bytes` contain `}` immediately followed by `kw`?
+fn may_have_glued_keyword_after_brace(bytes: &[u8], kw: &[u8]) -> bool {
+    bytes.ends_with(kw)
+        || bytes
+            .windows(kw.len() + 1)
+            .any(|w| w[0] == b'}' && &w[1..] == kw)
+}
+
+/// Cheap byte-level precheck: could `bytes` have any keyword in `block_keywords` glued to `{` or
+/// `}`?
+fn may_have_glued_keyword(bytes: &[u8], block_keywords: &[(usize, &[u8])]) -> bool {
+    block_keywords.iter().any(|&(_, kw)| {
+        (bytes.starts_with(kw) && bytes.get(kw.len()) == Some(&b'{'))
+            || may_have_glued_keyword_after_brace(bytes, kw)
+    })
+}
+
+/// Find the index in `spans` of the token holding the required block positional `block_pos_idx`,
+/// stopping before any following clause keyword (e.g. `else` in `if`).
+fn find_pre_block_span_idx(
+    working_set: &StateWorkingSet,
+    spans: &[Span],
+    block_pos_idx: usize,
+    block_keywords: &[(usize, &[u8])],
+) -> Option<usize> {
+    for (idx, &span) in spans.iter().enumerate() {
+        let bytes = working_set.get_span_contents(span);
+        for &(kw_pos, kw) in block_keywords {
+            if kw_pos <= block_pos_idx {
+                continue;
+            }
+            if bytes == kw || (bytes.starts_with(kw) && bytes.get(kw.len()) == Some(&b'{')) {
+                return idx.checked_sub(1);
+            }
+            if !crate::lex_once::is_known_single_brace_group(working_set, span)
+                && bytes.contains(&b'{')
+                && may_have_glued_keyword_after_brace(bytes, kw)
+            {
+                let braces = crate::lex_once::top_level_braces(working_set, span);
+                if braces.iter().enumerate().any(|(j, brace)| {
+                    let next_end = braces.get(j + 1).map_or(span.end, |next| next.start);
+                    working_set.get_span_contents(Span::new(brace.end, next_end)) == kw
+                }) {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    spans.len().checked_sub(1)
+}
+
+/// Split tokens where a block `{ ... }` was glued to an adjacent expression or clause keyword
+/// without a space (e.g. `if true{ "t" }else{ "f" }`, `try { 1 }catch{ 2 }finally{ 3 }`),
+/// reporting a clear missing-space error for each in source order.
+fn split_missing_space_spans(
+    working_set: &mut StateWorkingSet,
+    signature: &Signature,
+    spans: &[Span],
+) -> Option<Vec<Span>> {
+    let mut block_keywords = Vec::new();
+    for (idx, pos) in signature
+        .required_positional
+        .iter()
+        .chain(&signature.optional_positional)
+        .enumerate()
+    {
+        collect_block_keywords(idx, &pos.shape, &mut block_keywords);
+    }
+
+    // Commands with a required `{ ... }` block at position > 0 (`if`, `while`, `for`, `match`),
+    // or a required closure when fewer tokens than required positionals were provided and no
+    // flags are present (e.g. `with-env {A: 1}{ $env.A }`). Excludes `def`/`extern` whose
+    // signature parser already reports `MissingSpaceBeforeBlock`.
+    let block_pos_idx = signature
+        .required_positional
+        .iter()
+        .position(|pos| shape_is_block_literal(&pos.shape))
+        .filter(|&idx| {
+            idx > 0
+                && !matches!(
+                    signature.required_positional[idx - 1].shape,
+                    SyntaxShape::Signature | SyntaxShape::ExternalSignature
+                )
+                && (!matches!(
+                    signature.required_positional[idx].shape,
+                    SyntaxShape::Closure(_)
+                ) || (spans.len() < signature.required_positional.len()
+                    && !spans
+                        .iter()
+                        .any(|&s| working_set.get_span_contents(s).starts_with(b"-"))))
+        });
+
+    if block_keywords.is_empty() && block_pos_idx.is_none() {
+        return None;
+    }
+
+    let pre_block_span_idx = block_pos_idx
+        .and_then(|bpos| find_pre_block_span_idx(working_set, spans, bpos, &block_keywords));
+
+    let mut rewritten: Option<Vec<Span>> = None;
+
+    for (idx, &span) in spans.iter().enumerate() {
+        let bytes = working_set.get_span_contents(span);
+
+        // In `if ... else if ...`, leave the nested `if` clause for the inner `if` call so its
+        // errors are attributed and ordered by the inner call.
+        if signature.name == "if"
+            && bytes == b"else"
+            && spans
+                .get(idx + 1)
+                .is_some_and(|&next| !working_set.get_span_contents(next).starts_with(b"{"))
+        {
+            if let Some(out) = &mut rewritten {
+                out.extend_from_slice(&spans[idx..]);
+            }
+            break;
+        }
+
+        let is_pre_block = pre_block_span_idx == Some(idx);
+
+        if !bytes.contains(&b'{') || crate::lex_once::is_known_single_brace_group(working_set, span)
+        {
+            if let Some(out) = &mut rewritten {
+                out.push(span);
+            }
+            continue;
+        }
+
+        // Fast precheck for small files (without a `BracketTable`): skip plain `{ ... }` blocks
+        // that cannot contain a second top-level brace group or a glued clause keyword.
+        if bytes.starts_with(b"{")
+            && bytes.ends_with(b"}")
+            && !bytes[..bytes.len() - 1].contains(&b'}')
+        {
+            if let Some(out) = &mut rewritten {
+                out.push(span);
+            }
+            continue;
+        }
+
+        let check_keywords =
+            !block_keywords.is_empty() && may_have_glued_keyword(bytes, &block_keywords);
+        if !is_pre_block && !check_keywords {
+            if let Some(out) = &mut rewritten {
+                out.push(span);
+            }
+            continue;
+        }
+
+        let braces = crate::lex_once::top_level_braces(working_set, span);
+        if braces.is_empty() || braces.as_slice() == [span] {
+            if let Some(out) = &mut rewritten {
+                out.push(span);
+            }
+            continue;
+        }
+
+        let mut token_pieces: Vec<Span> = Vec::new();
+        let mut cursor = span.start;
+        let mut start_j = 0;
+
+        if is_pre_block {
+            let first_kw_brace = braces.iter().enumerate().position(|(j, brace)| {
+                let next_end = braces.get(j + 1).map_or(span.end, |next| next.start);
+                let gap = working_set.get_span_contents(Span::new(brace.end, next_end));
+                block_keywords.iter().any(|&(_, kw)| kw == gap)
+            });
+            let target_j = first_kw_brace.or_else(|| {
+                braces
+                    .last()
+                    .is_some_and(|last| last.end == span.end)
+                    .then_some(braces.len() - 1)
+            });
+
+            if let Some(target_j) = target_j {
+                let target_brace = braces[target_j];
+                if target_brace.start > span.start {
+                    let prefix = Span::new(span.start, target_brace.start);
+                    let prefix_bytes = working_set.get_span_contents(prefix);
+                    if !block_keywords.iter().any(|&(_, kw)| kw == prefix_bytes) {
+                        let (error, help) = if signature.name == "if" || signature.name == "while" {
+                            (
+                                "no space between condition and block".to_string(),
+                                format!(
+                                    "consider adding a space between the condition and the `{}` block",
+                                    signature.name
+                                ),
+                            )
+                        } else {
+                            (
+                                "no space before block".to_string(),
+                                "consider adding a space before `{ ... }`".to_string(),
+                            )
+                        };
+                        working_set.error(missing_space_error(
+                            error,
+                            help,
+                            Span::new(target_brace.start, target_brace.start + 1),
+                        ));
+                        token_pieces.push(prefix);
+                        cursor = target_brace.start;
+                        start_j = target_j;
+                    }
+                }
+            }
+        }
+
+        let mut stop_after_token = false;
+        if check_keywords {
+            // The clause keyword that `bytes` spells, if any.
+            let block_keyword = |bytes: &[u8]| {
+                block_keywords
+                    .iter()
+                    .map(|&(_, kw)| kw)
+                    .find(|&kw| kw == bytes)
+            };
+            for j in start_j..braces.len() {
+                let brace = braces[j];
+                let gap_before = Span::new(cursor, brace.start);
+                if let Some(kw) = block_keyword(working_set.get_span_contents(gap_before)) {
+                    let kw_name = String::from_utf8_lossy(kw);
+                    working_set.error(missing_space_error(
+                        format!("no space between `{kw_name}` and block"),
+                        format!("consider adding a space between `{kw_name}` and `{{ ... }}`"),
+                        Span::new(brace.start, brace.start + 1),
+                    ));
+                    token_pieces.push(gap_before);
+                    cursor = brace.start;
+                }
+
+                let next_end = braces.get(j + 1).map_or(span.end, |next| next.start);
+                let gap_after = Span::new(brace.end, next_end);
+                if let Some(kw) = block_keyword(working_set.get_span_contents(gap_after)) {
+                    let kw_name = String::from_utf8_lossy(kw);
+                    token_pieces.push(Span::new(cursor, brace.end));
+                    working_set.error(missing_space_error(
+                        format!("no space between block and `{kw_name}`"),
+                        format!("consider adding a space between `}}` and `{kw_name}`"),
+                        Span::new(gap_after.start, gap_after.start + 1),
+                    ));
+                    if j + 1 < braces.len() {
+                        cursor = gap_after.start;
+                    } else {
+                        token_pieces.push(gap_after);
+                        cursor = gap_after.end;
+                        if signature.name == "if"
+                            && kw == b"else"
+                            && spans.get(idx + 1).is_some_and(|&next| {
+                                !working_set.get_span_contents(next).starts_with(b"{")
+                            })
+                        {
+                            stop_after_token = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if token_pieces.is_empty() {
+            if let Some(out) = &mut rewritten {
+                out.push(span);
+            }
+        } else {
+            if cursor < span.end {
+                token_pieces.push(Span::new(cursor, span.end));
+            }
+            let out = rewritten.get_or_insert_with(|| {
+                let mut v = Vec::with_capacity(spans.len() + token_pieces.len());
+                v.extend_from_slice(&spans[..idx]);
+                v
+            });
+            out.extend(token_pieces);
+            if stop_after_token {
+                out.extend_from_slice(&spans[idx + 1..]);
+                break;
+            }
+        }
+    }
+
+    rewritten
 }
