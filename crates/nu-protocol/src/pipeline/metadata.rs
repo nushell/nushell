@@ -218,18 +218,13 @@ impl PathMetadataCache {
         let Some(inner) = &self.0 else {
             return;
         };
-        if inner.full.load(Ordering::Relaxed) {
+        let full_path = full_path.filter(|_| !inner.paths_resolvable_from_cwd);
+        if full_path.is_none() && inner.full.load(Ordering::Relaxed) {
             return;
         }
         let key = inner.key_for(display_name);
         let mut map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_CACHED_ENTRIES {
-            inner.full.store(true, Ordering::Relaxed);
-            return;
-        }
-        if !inner.paths_resolvable_from_cwd
-            && let Some(full_path) = full_path
-        {
+        if let Some(full_path) = full_path {
             let mut paths = inner
                 .unresolved_paths
                 .lock()
@@ -245,12 +240,15 @@ impl PathMetadataCache {
                 Some(None) => return,
                 _ => {}
             }
-            paths.insert(key, Some(Arc::new(full_path.to_path_buf())));
+            if map.len() < MAX_CACHED_ENTRIES {
+                paths.insert(key, Some(Arc::new(full_path.to_path_buf())));
+            }
         }
-        map.insert(key, meta);
         if map.len() >= MAX_CACHED_ENTRIES {
             inner.full.store(true, Ordering::Relaxed);
+            return;
         }
+        map.insert(key, meta);
     }
 
     /// Looks up cached metadata for `display_name`.
@@ -558,6 +556,23 @@ mod tests {
         // Entries beyond the cap were rejected.
         assert_eq!(cache.get(&format!("entry_{MAX_CACHED_ENTRIES}")), None);
         assert_eq!(cache.get("entry_0"), Some(meta));
+    }
+
+    #[test]
+    fn path_metadata_cache_rejects_ambiguous_names_after_capacity() {
+        let cache = PathMetadataCache::new_with_unresolved_names(PathBuf::from("/tmp/work"), true);
+        let meta = sample_meta(PathFileType::File);
+        cache.insert_with_path("early", meta, Path::new("/tmp/first/early"));
+        for i in 0..MAX_CACHED_ENTRIES {
+            cache.insert(&format!("entry_{i}"), meta);
+        }
+        assert_eq!(cache.len(), MAX_CACHED_ENTRIES);
+
+        // Even after the cache is full, seeing `early` from another directory must
+        // invalidate the cached path and metadata instead of keeping the first path.
+        cache.insert_with_path("early", meta, Path::new("/tmp/second/early"));
+        assert_eq!(cache.get("early"), None);
+        assert!(cache.get_full_path("early").is_none());
     }
 
     #[test]
