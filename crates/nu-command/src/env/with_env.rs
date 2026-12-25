@@ -1,6 +1,7 @@
 use super::load_env::EnvLoad;
 use nu_engine::env::{is_automatic_env_var, var};
-use nu_engine::{command_prelude::*, get_eval_block};
+use nu_engine::{command_prelude::*, get_eval_block_with_early_return};
+use nu_protocol::PipelineExecutionData;
 use nu_protocol::engine::{Closure, env_var_eq};
 
 #[derive(Clone)]
@@ -47,6 +48,16 @@ impl Command for WithEnv {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        with_env(engine_state, stack, call, input).map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         with_env(engine_state, stack, call, input)
     }
 
@@ -87,7 +98,7 @@ fn with_env(
     stack: &mut Stack,
     call: &Call,
     input: PipelineData,
-) -> Result<PipelineData, ShellError> {
+) -> Result<PipelineExecutionData, ShellError> {
     let env: Spanned<Record> = call.req(engine_state, stack, 0)?;
     let capture_block: Closure = call.req(engine_state, stack, 1)?;
     let convert = !call.has_flag(engine_state, stack, "no-convert")?;
@@ -126,7 +137,7 @@ fn with_env(
 
     load.finish(engine_state, &mut stack)?;
 
-    get_eval_block(engine_state)(engine_state, &mut stack, block, input).map(|p| p.body)
+    get_eval_block_with_early_return(engine_state)(engine_state, &mut stack, block, input)
 }
 #[cfg(test)]
 mod test {

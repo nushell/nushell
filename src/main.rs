@@ -9,6 +9,10 @@ mod signals;
 #[cfg(unix)]
 mod terminal;
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[cfg(feature = "lsp")]
 use crate::run::run_lsp;
 use crate::{

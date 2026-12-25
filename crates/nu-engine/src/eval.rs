@@ -274,12 +274,12 @@ impl CallEval {
         engine_state: &EngineState,
         block: &Block,
         input: PipelineData,
-    ) -> Result<PipelineData, ShellError> {
+    ) -> Result<PipelineExecutionData, ShellError> {
         // Reset even when a parameter is missing, so the error doesn't leak into the next call.
         let finalized = self.finalize_arguments(&block.signature);
         self.reset_arguments();
         finalized?;
-        (self.eval)(engine_state, &mut self.callee_stack, block, input).map(|p| p.body)
+        (self.eval)(engine_state, &mut self.callee_stack, block, input)
     }
 
     /// Export the modified environment from callee to the caller.

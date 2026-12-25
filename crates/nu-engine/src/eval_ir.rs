@@ -496,11 +496,8 @@ enum Unwound {
 /// that block was going to resume, so e.g. `return` inside `finally` wins over the error that
 /// led there.
 fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: Span) -> Unwound {
-    // A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the
-    // interrupt that came with it must not reach the `finally` blocks.
-    if let Some(code) = nu_protocol::take_termination() {
-        ctx.engine_state.signals().reset();
-        unwind = Unwind::Error(ShellError::Exit { code, abort: false }.into_spanned(span));
+    if let Some(exit) = take_exit_of_signal(ctx, span) {
+        unwind = exit;
     }
 
     loop {
@@ -549,6 +546,9 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                         Ok(data) => Unwind::Return(data),
                         Err(err) => Unwind::Error(err),
                     };
+                    if let Some(exit) = take_exit_of_signal(ctx, span) {
+                        unwind = exit;
+                    }
                 }
                 match unwind {
                     // `exit` is not something `catch` can handle; only `finally` runs for it.
@@ -563,7 +563,7 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => {}
                 }
             }
-            TryHandler::Finally(handler, _) => {
+            TryHandler::Finally(handler, waiting) => {
                 // `finally` must not start until the value being returned has been fully
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
@@ -571,6 +571,9 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                         Ok(data) => Unwind::Return(data),
                         Err(err) => Unwind::Error(err),
                     };
+                }
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
                 }
                 // An external that handles Ctrl-C itself, like `ssh`, can fail because of it
                 // while the interrupt is still pending. The interrupt wins over that failure, as
@@ -596,6 +599,12 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => None,
                 };
                 prepare_error_handler(ctx, handler, error);
+                // The signal may have come only now. After this, the block counts as running, and
+                // another signal ends it.
+                drop(waiting);
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
+                }
                 ctx.stack.error_handlers.push(TryHandler::RunningFinally);
                 ctx.finally_resumes.push(Some(unwind));
                 return Unwound::Branch(handler.handler_index);
@@ -613,6 +622,16 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
             }
         }
     }
+}
+
+/// A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the interrupt
+/// that came with it must not reach the `finally` blocks.
+fn take_exit_of_signal(ctx: &EvalContext<'_>, span: Span) -> Option<Unwind> {
+    let code = nu_protocol::take_termination()?;
+    ctx.engine_state.signals().reset();
+    Some(Unwind::Error(
+        ShellError::Exit { code, abort: false }.into_spanned(span),
+    ))
 }
 
 /// Collect a value that is being returned from a `try`, like `try-collect` does at the end of the
@@ -1112,7 +1131,8 @@ fn eval_instruction<D: DebugContext>(
                 _ => (),
             }
             // Keep the exit status futures from both the input and the call result so that
-            // `pipefail` still sees externals whose output came back through a custom command.
+            // `pipefail` still sees externals whose output came back through a custom command or a
+            // command such as `do`.
             #[cfg(feature = "os")]
             {
                 let mut exit = input.exit;
@@ -1569,11 +1589,14 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::BeginFinally => {
             // Fall-through entry into a `finally` block: swap the handler for a running marker
-            // with nothing to resume afterwards. Unwinding entries do this swap themselves.
+            // with nothing to resume afterwards, unless a signal has come since the last check.
+            // Unwinding entries do this swap themselves.
             match ctx.stack.error_handlers.pop(ctx.error_handler_base) {
-                Some(TryHandler::Finally(..)) => {
+                Some(TryHandler::Finally(_, waiting)) => {
+                    drop(waiting);
                     ctx.stack.error_handlers.push(TryHandler::RunningFinally);
-                    ctx.finally_resumes.push(None);
+                    let exit = take_exit_of_signal(ctx, *span);
+                    ctx.finally_resumes.push(exit);
                     Ok(Continue)
                 }
                 handler => Err(ShellError::IrEvalError {
@@ -2014,8 +2037,9 @@ fn eval_call<D: DebugContext>(
 ///
 /// The input is type checked and record spreads become flags. A custom command binds its
 /// parameters and runs its block; any other command goes through
-/// [`Command::run`](nu_protocol::engine::Command::run). Use this rather than calling `run` on a
-/// command found by name, like a `from <ext>` converter, because it may be a custom command.
+/// [`Command::run_with_exit_status`](nu_protocol::engine::Command::run_with_exit_status). Use this
+/// rather than calling `run` on a command found by name, like a `from <ext>` converter, because it
+/// may be a custom command.
 ///
 /// This takes the builder so that a caller can't forget to clean up: the call's arguments are off
 /// the stack when this returns, whatever the result. A caller that builds a call and then doesn't
@@ -2184,8 +2208,7 @@ fn eval_call_frame<D: DebugContext>(
             v.inject_signals(engine_state);
         }
         // Run the call
-        decl.run(engine_state, caller_stack, &call, input)
-            .map(PipelineExecutionData::from)
+        decl.run_with_exit_status(engine_state, caller_stack, &call, input)
     }
 }
 

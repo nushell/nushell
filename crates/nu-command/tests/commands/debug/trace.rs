@@ -66,12 +66,14 @@ fn returns_the_result_and_keeps_debugging_off() -> Result {
         .expect_value_eq(6)
 }
 
-/// The closures of a list stream only run when it's read.
-#[test]
+/// The closures of a stream only run when it's read.
+#[rstest]
+#[case::list("[1] | each {|x| $x + 1 }")]
+#[case::text("[1] | each {|x| $x + 1 } | to text")]
+#[nu_test_support::test]
 #[deps(NU)]
-fn traces_the_closures_of_a_returned_stream() -> Result {
-    let result = trace("[1] | each {|x| $x + 1 }")?;
-    assert_contains("+ $x + 1", result.stderr);
+fn traces_the_closures_of_a_returned_stream(#[case] code: &str) -> Result {
+    assert_contains("+ $x + 1", trace(code)?.stderr);
     Ok(())
 }
 

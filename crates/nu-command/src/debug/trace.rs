@@ -1,6 +1,6 @@
 use super::util::run_with_debugger;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
-use nu_protocol::{debugger::Tracer, engine::Closure};
+use nu_protocol::{ByteStreamSource, debugger::Tracer, engine::Closure};
 
 #[derive(Clone)]
 pub struct DebugTrace;
@@ -27,8 +27,8 @@ hangs. If the arguments of an external command contain variables or subexpressio
 also printed with their values.
 
 The commands and closures that the closure calls are traced too, but not the standard library. The
-result of the closure is returned. A list stream is collected first, because its closures only run
-when it's read."
+result of the closure is returned. A stream is collected first, because its closures only run when
+it's read. The content of a file and the output of an external command still stream."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -54,6 +54,13 @@ when it's read."
                     .run_with_input(input)?
                 {
                     PipelineData::ListStream(stream, metadata) => {
+                        Ok(PipelineData::value(stream.into_value()?, metadata))
+                    }
+                    // `to text` and `str join` turn a list stream into bytes, closures and all. Files
+                    // and the output of external commands still stream.
+                    PipelineData::ByteStream(stream, metadata)
+                        if matches!(stream.source(), ByteStreamSource::Read(_)) =>
+                    {
                         Ok(PipelineData::value(stream.into_value()?, metadata))
                     }
                     data => Ok(data),
