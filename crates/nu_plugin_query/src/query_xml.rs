@@ -12,22 +12,7 @@ use sxd_xpath::{Context, Factory, nodeset::Node};
 /// which is stable while the document is alive.
 #[derive(Default)]
 struct NodePathCache<'a> {
-    #[allow(clippy::mutable_key_type)]
     paths: HashMap<Node<'a>, String>,
-}
-
-impl<'a> NodePathCache<'a> {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn get(&self, node: &Node<'a>) -> Option<&String> {
-        self.paths.get(node)
-    }
-
-    fn insert(&mut self, node: Node<'a>, path: String) {
-        self.paths.insert(node, path);
-    }
 }
 
 pub struct QueryXml;
@@ -207,7 +192,7 @@ pub fn execute_xpath_query(
         Ok(sxd_xpath::Value::String(s)) => Ok(Value::string(s, call.head)),
         Ok(sxd_xpath::Value::Nodeset(ns)) => {
             let mut records: Vec<Value> = vec![];
-            let mut path_cache = NodePathCache::new();
+            let mut path_cache = NodePathCache::default();
             for n in ns.document_order() {
                 records.push(node_to_record(
                     n,
@@ -293,48 +278,27 @@ fn node_to_record<'a>(
 /// Computed paths are cached for the duration of one query so each parent's children are only
 /// scanned once.
 fn node_path<'a>(node: Node<'a>, cache: &mut NodePathCache<'a>) -> String {
-    if let Some(path) = cache.get(&node) {
+    if let Some(path) = cache.paths.get(&node) {
         return path.clone();
     }
 
     let Some(parent) = node.parent() else {
-        cache.insert(node, "/".to_string());
         return "/".to_string();
     };
 
     let parent_path = node_path(parent, cache);
 
-    match node {
-        Node::Root(_) => "/".to_string(),
-        Node::Element(_) | Node::Text(_) | Node::Comment(_) | Node::ProcessingInstruction(_) => {
+    let segment = match node {
+        Node::Attribute(_) => format!("@{}", node.prefixed_name().unwrap_or_default()),
+        Node::Namespace(_) => format!("namespace::{}", node.prefixed_name().unwrap_or_default()),
+        // Elements, text, comments and processing instructions: name all of the parent's
+        // children at once, so their positions are counted in a single pass.
+        _ => {
             cache_child_paths(parent, &parent_path, cache);
-            match cache.get(&node) {
-                Some(path) => path.clone(),
-                None => {
-                    let (_, segment) = node_test(node).expect("node kind was matched above");
-                    let path = join_path(&parent_path, &segment);
-                    cache.insert(node, path.clone());
-                    path
-                }
-            }
+            return cache.paths.get(&node).cloned().unwrap_or_default();
         }
-        Node::Attribute(_) => {
-            let path = join_path(
-                &parent_path,
-                &format!("@{}", node.prefixed_name().unwrap_or_default()),
-            );
-            cache.insert(node, path.clone());
-            path
-        }
-        Node::Namespace(_) => {
-            let path = join_path(
-                &parent_path,
-                &format!("namespace::{}", node.prefixed_name().unwrap_or_default()),
-            );
-            cache.insert(node, path.clone());
-            path
-        }
-    }
+    };
+    join_path(&parent_path, &segment)
 }
 
 fn join_path(parent: &str, segment: &str) -> String {
@@ -366,7 +330,7 @@ fn cache_child_paths<'a>(parent: Node<'a>, parent_path: &str, cache: &mut NodePa
         } else {
             test.1
         };
-        cache.insert(child, join_path(parent_path, &segment));
+        cache.paths.insert(child, join_path(parent_path, &segment));
     }
 }
 
