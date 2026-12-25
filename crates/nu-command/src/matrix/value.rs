@@ -1,3 +1,4 @@
+use itertools::Itertools;
 use ndarray::ArrayD;
 use nu_protocol::{
     CellPathMutation, CustomValue, HASH_ITEM_LIMIT, ShellError, Span, Type, Value,
@@ -8,7 +9,7 @@ use nu_protocol::{
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,14 +322,7 @@ impl MatrixValue {
         let cols: Vec<&str> = first_record.columns().map(String::as_str).collect();
         let ncols = cols.len();
         let nrows = values.len();
-        let cols_unique = if ncols > HASH_THRESHOLD {
-            let mut seen = HashSet::with_capacity(ncols);
-            cols.iter().all(|c| seen.insert(*c))
-        } else {
-            cols.iter()
-                .enumerate()
-                .all(|(idx, c)| !cols[..idx].contains(c))
-        };
+        let cols_unique = cols.iter().all_unique();
         let missing_col = |row: usize, col: &str| {
             ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
                 "Missing column",
