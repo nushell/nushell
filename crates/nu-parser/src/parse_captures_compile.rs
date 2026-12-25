@@ -722,11 +722,9 @@ pub(crate) fn unbind_in_variable_of_nested_blocks(
     blocks.retain(|block| !working_set.is_shared_block(block.block_id));
 
     for block in blocks {
-        let mut pipelines = working_set.get_block(block.contents).pipelines.clone();
-        for element in pipelines.iter_mut().flat_map(|p| p.elements.first_mut()) {
-            element.replace_variable(working_set, block.var_id, IN_VARIABLE_ID);
-        }
-        working_set.get_block_mut(block.block_id).pipelines = pipelines;
+        let mut contents = Block::clone(working_set.get_block(block.contents));
+        contents.replace_variable(working_set, block.var_id, IN_VARIABLE_ID);
+        working_set.get_block_mut(block.block_id).pipelines = contents.pipelines;
     }
 }
 
@@ -751,7 +749,7 @@ impl BlocksWithoutInput<'_> {
             // a definition or a module.
             Expr::Closure(_) | Expr::RowCondition(_) | Expr::Collect(..) | Expr::Block(_) => {}
             Expr::Subexpression(block_id) => self.visit_first_element(*block_id, gets_input),
-            Expr::FullCellPath(path) => self.visit(&path.head, gets_input && path.tail.is_empty()),
+            Expr::FullCellPath(path) => self.visit(&path.head, gets_input),
             Expr::Call(call) => self.visit_call(call, gets_input),
             Expr::MatchBlock(arms) => {
                 for arm in arms {

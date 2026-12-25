@@ -497,6 +497,7 @@ fn early_return_in_module_export_env_does_not_abort_caller(playground: Playgroun
 #[case::loop_("loop { return $in }", ["a", "b"])]
 #[case::nested_loops("for i in [1] { for j in [1] { return $in } }", ["a", "b"])]
 #[case::alias_after("let x = 1; let y = if true { $in }; alias z = ls; $y", ["a", "b"])]
+#[case::alias_statement("let y = collect; alias z = if true { $in }; $y", ["a", "b"])]
 #[case::closure("[c d] | each { let x = 1; if true { $in } }", ["c", "d"])]
 #[case::own_input("let x = 1; [c d] | if true { $in }", ["c", "d"])]
 #[case::own_input_in_a_list("let x = 1; [c d] | [...(if true { $in })]", ["c", "d"])]
@@ -517,4 +518,16 @@ fn in_of_an_alias_is_left_alone(#[case] code: &str) -> Result {
     test()
         .run_multiple(["alias a = if true { $in }", code])
         .expect_value_eq(())
+}
+
+/// A parenthesized `if` with a cell path after it still streams its input.
+#[test]
+fn if_with_a_cell_path_streams_its_input() -> Result {
+    test()
+        .run(
+            "[1 2]
+            | each {|x| if $x == 2 { error make {msg: boom} }; $x }
+            | (if true { $in | first 1 }).0",
+        )
+        .expect_value_eq(1)
 }

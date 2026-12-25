@@ -140,6 +140,8 @@ pub fn parse_alias(
         let (command_spans, rest_spans) = spans.split_at(split_id);
 
         let original_starting_error_count = working_set.parse_errors.len();
+        // The blocks of the `alias` call's own arguments count as the alias's too.
+        let first_block = working_set.num_blocks();
 
         let ParsedInternalCall {
             call: alias_call,
@@ -211,7 +213,6 @@ pub fn parse_alias(
             let _equals = working_set.get_span_contents(spans[split_id + 1]);
 
             let replacement_spans = &spans[(split_id + 2)..];
-            let first_block = working_set.num_blocks();
             let (env_len, mut env_vars) = parse_env_shorthand(working_set, replacement_spans);
             let command_spans = if env_len > 0 && env_len < replacement_spans.len() {
                 &replacement_spans[env_len..]
