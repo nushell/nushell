@@ -218,15 +218,16 @@ fn select(
     for column in columns {
         let CellPath { ref members } = column;
         match members.first() {
-            Some(PathMember::Int { val, span, .. }) => {
-                if members.len() > 1 {
-                    return Err(ShellError::Generic(GenericError::new(
-                        "Select only allows row numbers for rows",
-                        "extra after row number",
-                        *span,
-                    )));
-                }
+            Some(PathMember::Int { val, .. }) => {
                 unique_rows.insert(*val);
+                if members.len() > 1 {
+                    let column = CellPath {
+                        members: members[1..].to_vec(),
+                    };
+                    if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
+                        new_columns.push(column);
+                    }
+                }
             }
             _ => {
                 push_unique_cell_path(&mut new_columns, &mut seen_columns, column);
