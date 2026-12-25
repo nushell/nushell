@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf, time::Duration};
+use strum_macros::{Display, EnumString, IntoStaticStr};
 
 /// A sequence: the shape of one word, `[ … ]`, or a list of parameters, `( … )`, which reads
 /// the words of a call as an extern's body does. Groups and alternatives are sequences too.
@@ -826,7 +827,10 @@ pub enum TableRef {
 }
 
 /// Engine-supplied system tables (`@hosts`, `@users`, `@processes`, `@env`, `@cwd`, …).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString, IntoStaticStr,
+)]
+#[strum(serialize_all = "lowercase")]
 pub enum BuiltinTable {
     Hosts,
     Users,
@@ -838,30 +842,12 @@ pub enum BuiltinTable {
 }
 
 impl BuiltinTable {
-    const ALL: [(Self, &'static str); 7] = [
-        (Self::Hosts, "hosts"),
-        (Self::Users, "users"),
-        (Self::Groups, "groups"),
-        (Self::Signals, "signals"),
-        (Self::Processes, "processes"),
-        (Self::Env, "env"),
-        (Self::Cwd, "cwd"),
-    ];
-
     pub fn from_name(name: &[u8]) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find_map(|(t, s)| (s.as_bytes() == name).then_some(t))
+        std::str::from_utf8(name).ok()?.parse().ok()
     }
 
     pub fn name(self) -> &'static str {
-        Self::ALL[self as usize].1
-    }
-}
-
-impl fmt::Display for BuiltinTable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
+        self.into()
     }
 }
 
