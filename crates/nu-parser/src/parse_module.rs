@@ -2124,10 +2124,22 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
         )
     };
 
+    let mut clear_overlay_env = false;
     if errors.is_empty() {
         let previous_origin = working_set
             .find_overlay(final_overlay_name.as_bytes())
             .map(|overlay| overlay.origin);
+
+        // The old `export-env` may have set variables the module no longer sets.
+        if is_module_updated
+            && let Some(previous_origin) = previous_origin
+            && !working_set
+                .get_module(previous_origin)
+                .env_blocks
+                .is_empty()
+        {
+            clear_overlay_env = true;
+        }
 
         working_set.add_overlay(
             final_overlay_name.as_bytes().to_vec(),
@@ -2162,6 +2174,13 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
             Type::Any,
         ),
     );
+
+    if clear_overlay_env {
+        call.set_parser_info(
+            "overlay_clear_env".to_string(),
+            Expression::new(working_set, Expr::Bool(true), overlay_name_span, Type::Any),
+        );
+    }
 
     Pipeline::from_vec(vec![Expression::new(
         working_set,

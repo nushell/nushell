@@ -1272,6 +1272,19 @@ impl Stack {
         removed
     }
 
+    /// Removes every environment variable this stack recorded for `overlay`, along with the
+    /// overlay's hide marks. Reloading an overlay uses this so its `export-env` starts from the
+    /// caller's environment and variables it no longer sets do not stick around.
+    pub fn clear_overlay_env(&mut self, overlay: &str) {
+        for scope in self.env_vars.iter_mut() {
+            if scope.contains_key(overlay) {
+                Arc::make_mut(scope).remove(overlay);
+            }
+        }
+        Arc::make_mut(&mut self.env_hidden).remove(overlay);
+        Arc::make_mut(&mut self.env_hide_history).remove(overlay);
+    }
+
     /// Marks `env_name` as hidden in `env_hidden` for the active overlay where it exists in
     /// `engine_state`.
     ///

@@ -305,6 +305,35 @@ fn overlay_use_do_not_eval_twice() -> Result {
     Ok(())
 }
 
+// Reloading an overlay runs `export-env` again from the caller's environment, so variables the
+// old `export-env` set but the new one no longer sets must not stick around (#16986).
+#[rstest]
+#[case::active_reload(false, "module spam { export-env { $env.BAR = 'newbar' } }", "overlay use --reload spam", ["outer", "newbar"])]
+#[case::hidden_reload(true, "module spam { export-env { $env.BAR = 'newbar' } }", "overlay use --reload spam", ["outer", "newbar"])]
+#[case::dropped_export_env_block(false, "module spam { export def foo [] { 'foo' } }", "overlay use spam", ["outer", "missing"])]
+fn overlay_reload_drops_stale_export_env(
+    #[case] hide_first: bool,
+    #[case] new_module: &str,
+    #[case] reactivate: &str,
+    #[case] expected: [&str; 2],
+) -> Result {
+    let mut commands = vec![
+        "$env.FOO = 'outer'",
+        "module spam { export-env { $env.FOO = 'inner'; $env.BAR = 'bar' } }",
+        "overlay use spam",
+    ];
+    if hide_first {
+        commands.push("overlay hide spam");
+    }
+    commands.push(new_module);
+    commands.push(reactivate);
+    commands.push("[($env.FOO? | default 'missing') ($env.BAR? | default 'missing')]");
+
+    test()
+        .run_multiple(commands)
+        .expect_value_eq(expected.to_vec())
+}
+
 #[test]
 fn hide_overlay() -> Result {
     let commands = [
