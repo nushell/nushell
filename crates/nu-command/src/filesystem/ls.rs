@@ -209,11 +209,52 @@ impl Command for Ls {
     }
 
     fn signature(&self) -> nu_protocol::Signature {
-        Signature::build("ls")
+        let maybe = |ty| Type::one_of([ty, Type::Nothing]);
+        let signature = Signature::build("ls")
             .input_output_types(vec![(Type::Nothing, Type::table())])
+            .columns(
+                None,
+                [
+                    ("name", Type::String),
+                    ("type", Type::String),
+                    ("size", Type::Filesize),
+                    ("modified", Type::Date),
+                ],
+            )
+            .column_values("type", FILE_TYPES)
+            // Only a symlink has a target.
+            .columns(
+                Some("long"),
+                [("target", maybe(Type::String)), ("readonly", Type::Bool)],
+            );
+        // A user or group with no name is its id.
+        #[cfg(unix)]
+        let signature = signature.columns(
+            Some("long"),
+            [
+                ("mode", Type::String),
+                ("num_links", Type::Int),
+                ("inode", Type::Int),
+                ("user", Type::one_of([Type::String, Type::Int])),
+                ("group", Type::one_of([Type::String, Type::Int])),
+            ],
+        );
+        signature
+            .columns(
+                Some("long"),
+                [("created", maybe(Type::Date)), ("accessed", maybe(Type::Date))],
+            )
             // LsGlobPattern is similar to string, it won't auto-expand
             // and we use it to track if the user input is quoted.
-            .rest("pattern", SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]), "The glob pattern to use.")
+            .param(
+                PositionalArg::new(
+                    "pattern",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("The glob pattern to use.")
+                .completion(Completion::path(PathArg::Existing))
+                .rest(),
+            )
             .switch("all", "Show hidden files.", Some('a'))
             .switch(
                 "long",
@@ -1008,6 +1049,20 @@ fn packed_meta_from_metadata(md: &Metadata) -> PackedPathMeta {
         has_multiple_links,
     }
 }
+
+/// What [`get_file_type`] says of an entry, unless it is asked for the mime type of a file.
+#[cfg(unix)]
+const FILE_TYPES: &[&str] = &[
+    "file",
+    "dir",
+    "symlink",
+    "socket",
+    "pipe",
+    "char device",
+    "block device",
+];
+#[cfg(not(unix))]
+const FILE_TYPES: &[&str] = &["file", "dir", "symlink"];
 
 pub fn get_file_type(md: &std::fs::Metadata, display_name: &str, use_mime_type: bool) -> String {
     let ft = md.file_type();

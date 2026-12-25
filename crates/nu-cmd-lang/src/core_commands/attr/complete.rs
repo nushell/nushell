@@ -15,9 +15,7 @@ impl Command for AttrComplete {
             .param(Parameter::Required(
                 PositionalArg::new("completer", SyntaxShape::String)
                     .desc("Name of the completion command.")
-                    .completion(Completion::Builtin(BuiltinCompletion::Command {
-                        internal_only: true,
-                    })),
+                    .completion(Completion::commands(CommandNames::Internal)),
             ))
             .category(Category::Core)
     }

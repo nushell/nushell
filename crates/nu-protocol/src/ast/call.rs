@@ -56,6 +56,29 @@ impl<'a> FlagRef<'a> {
     }
 }
 
+/// Where among the arguments of a call a word is, with a flag named as `Flag` names one: by
+/// [`FlagRef`] in a parse, and by its name where the parse is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot<Flag> {
+    /// The name of a flag.
+    FlagName,
+    /// The value of a flag.
+    FlagValue(Flag),
+    /// The positional parameter at this index of the signature.
+    Positional(usize),
+}
+
+impl<Flag> Slot<Flag> {
+    /// The same slot, with its flag named by `name`.
+    pub fn map_flag<Other>(self, name: impl FnOnce(Flag) -> Other) -> Slot<Other> {
+        match self {
+            Self::FlagName => Slot::FlagName,
+            Self::FlagValue(flag) => Slot::FlagValue(name(flag)),
+            Self::Positional(index) => Slot::Positional(index),
+        }
+    }
+}
+
 impl Argument {
     /// The span for an argument
     pub fn span(&self) -> Span {
@@ -133,6 +156,41 @@ impl Call {
             arguments: vec![],
             parser_info: HashMap::new(),
         }
+    }
+
+    /// Number of positional (or unknown) arguments occurring before `arguments[arg_idx]`.
+    pub fn positionals_before(&self, arg_idx: usize) -> usize {
+        self.arguments
+            .iter()
+            .take(arg_idx)
+            .filter(|a| matches!(a, Argument::Positional(_) | Argument::Unknown(_)))
+            .count()
+    }
+
+    /// The word the named argument at `index` was written in. A flag of a batch such as `-la` has
+    /// a span of its own (`-l`, then `a`), and the spans of one batch touch, so the word runs over
+    /// every flag that touches the next; flags written apart (`-l -a`) are words of their own.
+    pub fn flag_word(&self, index: usize) -> Option<Span> {
+        let name = |i: usize| match self.arguments.get(i) {
+            Some(Argument::Named((name, _, _))) if !name.span.is_empty() => Some(name.span),
+            _ => None,
+        };
+        let mut word = name(index)?;
+        let mut before = index;
+        while let Some(previous) = before.checked_sub(1).and_then(name)
+            && previous.end == word.start
+        {
+            word.start = previous.start;
+            before -= 1;
+        }
+        let mut after = index;
+        while let Some(next) = name(after + 1)
+            && next.start == word.end
+        {
+            word.end = next.end;
+            after += 1;
+        }
+        Some(word)
     }
 
     /// The span encompassing the arguments

@@ -12,6 +12,9 @@ impl Command for UniqBy {
 
     fn signature(&self) -> Signature {
         Signature::build("uniq-by")
+            .hands_rows()
+            .follows(Follows::Input)
+            .columns(Some("count"), [("value", Type::Any), ("count", Type::Int)])
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (
@@ -19,14 +22,18 @@ impl Command for UniqBy {
                     Type::List(Box::new(Type::Any)),
                 ),
             ])
-            .rest(
-                "columns",
-                SyntaxShape::OneOf(vec![
-                    SyntaxShape::CellPath,
-                    SyntaxShape::Closure(None),
-                    SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
-                ]),
-                "The cell path(s) or closure(s) to filter by.",
+            .param(
+                PositionalArg::new(
+                    "columns",
+                    SyntaxShape::OneOf(vec![
+                        SyntaxShape::CellPath,
+                        SyntaxShape::Closure(None),
+                        SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
+                    ]),
+                )
+                .desc("The cell path(s) or closure(s) to filter by.")
+                .completion(Completion::Builtin(BuiltinCompletion::Column))
+                .rest(),
             )
             .switch(
                 "count",

@@ -2,13 +2,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{EngineState, Stack, StateWorkingSet};
 use crate::{
-    Alias, BlockId, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion, Example,
-    OutDest, PipelineData, ShellError, Signature, Span, Value, engine::Call,
+    Alias, BlockId, CustomExample, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion,
+    Example, ExternDecl, OutDest, PipelineData, RefreshPolicy, ShellError, Signature, Span, Value,
+    engine::Call,
 };
 use std::{
     any::Any,
     borrow::Cow,
     fmt::{Debug, Display},
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +95,15 @@ pub trait Command: Send + Sync + CommandClone + Any {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        Vec::new()
+        (self.custom_examples().iter())
+            .map(CustomExample::to_example)
+            .collect()
+    }
+
+    /// The `@example`s of a custom command or an extern, each with the flags and parameters it is
+    /// about. [`Self::examples`] gives these where a command doesn't give its own.
+    fn custom_examples(&self) -> &[CustomExample] {
+        &[]
     }
 
     // Related terms to help with command search
@@ -122,6 +132,16 @@ pub trait Command: Send + Sync + CommandClone + Any {
 
     // Return reference to the command as Alias
     fn as_alias(&self) -> Option<&Alias> {
+        None
+    }
+
+    /// What a `KnownExternal` declares of the program it stands for.
+    fn as_extern(&self) -> Option<&Arc<ExternDecl>> {
+        None
+    }
+
+    /// When this command is a completion provider, the `@refresh` policy declared on it.
+    fn refresh_policy(&self) -> Option<&RefreshPolicy> {
         None
     }
 

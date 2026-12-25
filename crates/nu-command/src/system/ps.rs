@@ -13,8 +13,45 @@ impl Command for Ps {
     }
 
     fn signature(&self) -> Signature {
+        // What the system doesn't tell of a process is `nothing`.
+        let maybe = |ty| Type::one_of([ty, Type::Nothing]);
         Signature::build("ps")
             .input_output_types(vec![(Type::Nothing, Type::table())])
+            .columns(
+                None,
+                [
+                    ("pid", Type::Int),
+                    ("ppid", Type::Int),
+                    ("name", Type::String),
+                    ("user", maybe(Type::String)),
+                    ("status", maybe(Type::String)),
+                    ("cpu", maybe(Type::Float)),
+                    ("cpu_time", maybe(Type::Duration)),
+                    ("mem", maybe(Type::Filesize)),
+                ],
+            )
+            .column_values("status", STATUSES)
+            .columns(
+                Some("long"),
+                [
+                    ("virtual", maybe(Type::Filesize)),
+                    ("private", maybe(Type::Filesize)),
+                    ("command", Type::String),
+                    ("exe", maybe(Type::String)),
+                    ("start_time", maybe(Type::Date)),
+                    // A uid on Unix, a SID such as "S-1-5-18" on Windows.
+                    ("user_id", Type::Any),
+                    ("process_group_id", maybe(Type::Int)),
+                    ("session_id", maybe(Type::Int)),
+                    ("priority", maybe(Type::Int)),
+                    ("nice", maybe(Type::Int)),
+                    ("threads", maybe(Type::Int)),
+                    ("read", maybe(Type::Filesize)),
+                    ("written", maybe(Type::Filesize)),
+                    ("cwd", maybe(Type::String)),
+                    ("environment", maybe(Type::list(Type::String))),
+                ],
+            )
             .switch(
                 "long",
                 "List all available columns for each entry.",
@@ -92,6 +129,14 @@ A column is null when the operating system doesn't make that value available for
         ]
     }
 }
+
+/// What [`nu_system::ProcessInfo::status`] says of most processes on this platform.
+#[cfg(windows)]
+const STATUSES: &[&str] = &["Running", "Sleeping", "Suspended"];
+#[cfg(target_os = "linux")]
+const STATUSES: &[&str] = &["Running", "Sleeping", "Idle", "Stopped", "Zombie"];
+#[cfg(not(any(windows, target_os = "linux")))]
+const STATUSES: &[&str] = &["Running", "Sleeping", "Stopped", "Zombie"];
 
 fn run_ps(
     engine_state: &EngineState,
