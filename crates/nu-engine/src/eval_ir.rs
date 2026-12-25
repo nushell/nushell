@@ -2321,6 +2321,15 @@ fn gather_arguments(
                     // SyntaxShape here, we might be able to save some allocations and effort. The
                     // type of an optional parameter without a default value includes `nothing`.
                     let variable = engine_state.get_var(var_id);
+                    // As for a flag, null selects the default value, unless the type accepts null.
+                    let val = match &positional_arg.default_value {
+                        Some(default)
+                            if val.is_nothing() && !val.is_assignable_to(&variable.ty) =>
+                        {
+                            default.clone()
+                        }
+                        _ => val,
+                    };
                     check_type(&val, &variable.ty)?;
                     if required {
                         remaining_required = remaining_required.saturating_sub(1);

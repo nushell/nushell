@@ -612,7 +612,6 @@ const HIDDEN: &str = "def hidden [x]: nothing -> any { $x }";
 #[rstest]
 #[case::optional("def f [x?: int] { $x }; f (hidden a)")]
 #[case::default("def f [x: int = 1] { $x }; f (hidden a)")]
-#[case::null_for_default("def f [x: int = 1] { $x }; f (hidden null)")]
 #[case::optional_record("def f [x?: record<a: int>] { $x }; f (hidden {a: b})")]
 #[case::rest("def f [...x: int] { $x }; f 1 (hidden a)")]
 #[case::rest_spread("def f [...x: int] { $x }; f ...(hidden [1 a])")]
@@ -625,6 +624,8 @@ fn argument_of_the_wrong_type_is_an_error(#[case] code: &str) -> Result {
 
 #[rstest]
 #[case::null_for_optional("def g [x?: int] { $x }; def f [x?: int] { g $x }; f", ())]
+#[case::null_selects_the_default("def f [x: int = 1] { $x }; f (hidden null)", 1)]
+#[case::null_is_a_value_of_the_type("def f [x: any = 1] { $x }; f (hidden null)", ())]
 #[case::int_for_number("def f [x?: number] { $x }; f (hidden 1)", 1)]
 #[case::string_for_path("def f [...x: path] { $x.0 }; f (hidden a)", "a")]
 #[case::wrapped("def --wrapped f [...x: string] { $x.0 }; f ...(hidden [1])", 1)]
