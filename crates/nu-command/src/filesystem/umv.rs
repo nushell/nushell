@@ -524,7 +524,7 @@ fn move_sources(
 
         let mut options = options.clone();
         if interactive {
-            if should_prompt_for_overwrite(source, &dest, &options.update)
+            if should_prompt_for_overwrite(source, &dest, target_is_dir, &options.update)
                 && !confirm_overwrite(&dest, signals, span)?
             {
                 declined.insert(source.clone());
@@ -592,14 +592,24 @@ fn run_mv(files: &[OsString], options: &uu_mv::Options) -> Result<(), ShellError
 }
 
 /// Whether `uu_mv` would ask before overwriting `dest` for `source`.
-fn should_prompt_for_overwrite(source: &Path, dest: &Path, update: &UpdateMode) -> bool {
+fn should_prompt_for_overwrite(
+    source: &Path,
+    dest: &Path,
+    target_is_dir: bool,
+    update: &UpdateMode,
+) -> bool {
     let Ok(source_metadata) = source.symlink_metadata() else {
         return false;
     };
     if !entry_exists(dest) {
         return false;
     }
-    let same = if dest.is_symlink() {
+    // `move_files_into_dir` passes `target_dir` (not `dest`) to `assert_not_same_file`,
+    // so hard links in different directories are not rejected as same-file and `uu_mv`
+    // prompts before renaming. Compare directory-entry paths in that case.
+    let same = if target_is_dir {
+        is_same_path(source, dest)
+    } else if dest.is_symlink() {
         is_same_entry(source, dest)
     } else {
         is_same_file(source, dest)
@@ -611,6 +621,24 @@ fn should_prompt_for_overwrite(source: &Path, dest: &Path, update: &UpdateMode) 
         return false;
     }
     true
+}
+
+/// Whether `source` and `dest` point to the same directory entry path (same parent
+/// directory and file name), distinguishing hard links in different directories.
+fn is_same_path(source: &Path, dest: &Path) -> bool {
+    if source == dest {
+        return true;
+    }
+    match (source.file_name(), dest.file_name()) {
+        (Some(src_name), Some(dst_name)) if src_name == dst_name => match (
+            source.parent().and_then(|p| p.canonicalize().ok()),
+            dest.parent().and_then(|p| p.canonicalize().ok()),
+        ) {
+            (Some(src_parent), Some(dst_parent)) => src_parent == dst_parent,
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn confirm_overwrite(dest: &Path, signals: &Signals, span: Span) -> Result<bool, ShellError> {
@@ -761,16 +789,25 @@ mod tests {
         assert!(!should_prompt_for_overwrite(
             &source,
             &source,
+            false,
+            &UpdateMode::All
+        ));
+        assert!(!should_prompt_for_overwrite(
+            &source,
+            &source,
+            true,
             &UpdateMode::All
         ));
         assert!(!should_prompt_for_overwrite(
             &source,
             &existing_dir,
+            false,
             &UpdateMode::All
         ));
         assert!(should_prompt_for_overwrite(
             &source,
             &existing_file,
+            false,
             &UpdateMode::All
         ));
     }
@@ -790,6 +827,7 @@ mod tests {
         assert!(should_prompt_for_overwrite(
             &source,
             &link,
+            false,
             &UpdateMode::All
         ));
     }
@@ -895,15 +933,57 @@ mod tests {
             return;
         }
 
-        assert!(should_prompt_for_overwrite(&file, &link1, &UpdateMode::All));
+        assert!(should_prompt_for_overwrite(
+            &file,
+            &link1,
+            false,
+            &UpdateMode::All
+        ));
         assert!(should_prompt_for_overwrite(
             &link1,
             &link2,
+            false,
             &UpdateMode::All
         ));
         assert!(!should_prompt_for_overwrite(
             &link1,
             &link1,
+            false,
+            &UpdateMode::All
+        ));
+    }
+
+    #[test]
+    fn prompt_is_shown_for_hard_link_into_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target_dir = dir.path().join("bar");
+        std::fs::create_dir(&target_dir).expect("create target dir");
+        let source = dir.path().join("a.txt");
+        let dest = target_dir.join("a.txt");
+        std::fs::write(&source, "hello").expect("write source");
+        if std::fs::hard_link(&source, &dest).is_err() {
+            return;
+        }
+
+        // Moving into a directory prompts even when `bar/a.txt` is a hard link to `a.txt`.
+        assert!(should_prompt_for_overwrite(
+            &source,
+            &dest,
+            true,
+            &UpdateMode::All
+        ));
+        // Moving onto the exact same path in the same directory still skips prompting.
+        assert!(!should_prompt_for_overwrite(
+            &source,
+            &source,
+            true,
+            &UpdateMode::All
+        ));
+        // Non-directory target skips prompting for hard links on Unix (`assert_not_same_file`).
+        assert!(!should_prompt_for_overwrite(
+            &source,
+            &dest,
+            false,
             &UpdateMode::All
         ));
     }

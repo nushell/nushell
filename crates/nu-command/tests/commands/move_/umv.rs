@@ -975,3 +975,39 @@ fn mv_interactive_decline_into_directory_does_not_error(playground: Playground) 
     );
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn mv_interactive_hard_link_into_directory(playground: Playground) -> Result {
+    playground.dir("bar")?;
+    let source = playground.path().join("a.txt");
+    let dest = playground.path().join("bar/a.txt");
+    std::fs::write(&source, "hello")?;
+    std::fs::hard_link(&source, &dest)?;
+
+    let declined: CompleteResult = test()
+        .cwd(playground.path())
+        .run(r#""n\n" | nu -n -c "mv -i -v a.txt bar | length" | complete"#)?;
+    assert_eq!(declined.exit_code, 0, "stderr: {}", declined.stderr);
+    assert_eq!(declined.stdout.trim(), "0", "stderr: {}", declined.stderr);
+    assert!(source.exists());
+    assert_eq!(std::fs::read_to_string(&dest)?, "hello");
+
+    let accepted: CompleteResult = test()
+        .cwd(playground.path())
+        .run(r#""y\n" | nu -n -c "mv -i -v a.txt bar | length" | complete"#)?;
+    #[cfg(windows)]
+    {
+        assert_eq!(accepted.exit_code, 0, "stderr: {}", accepted.stderr);
+        assert_eq!(accepted.stdout.trim(), "1", "stderr: {}", accepted.stderr);
+        assert!(!source.exists());
+        assert_eq!(std::fs::read_to_string(&dest)?, "hello");
+    }
+    #[cfg(not(windows))]
+    {
+        assert_ne!(accepted.exit_code, 0, "stdout: {}", accepted.stdout);
+        assert!(source.exists());
+        assert_eq!(std::fs::read_to_string(&dest)?, "hello");
+    }
+    Ok(())
+}
