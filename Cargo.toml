@@ -368,6 +368,7 @@ dirs = { workspace = true }
 log = { workspace = true }
 lexopt = { workspace = true }
 miette = { workspace = true, features = ["fancy-no-backtrace", "fancy"] }
+mimalloc = { version = "3.7.3", optional = true }
 serde_json = { workspace = true }
 simplelog = "0.12"
 time = "0.3.55"
@@ -421,6 +422,7 @@ full = [
   "dap",
   "lsp",
   "mcp",
+  "mimalloc",
   "network",
   "plugin",
   "rustls-tls",
@@ -453,6 +455,10 @@ mcp = [
   "nu-mcp/mcp",
 ]
 
+# Allocate memory with mimalloc instead of the allocator of the system, which is much slower with many
+# small values. Version 2 leaked memory on Windows (#15311), so don't go below version 3.
+mimalloc = ["dep:mimalloc"]
+
 network = ["nu-command/network"]
 native-tls = ["nu-command/native-tls"]
 rustls-tls = ["nu-command/rustls-tls"]
@@ -461,6 +467,7 @@ default = [
   "dap",
   "lsp",
   "mcp",
+  "mimalloc",
   "network",
   "plugin",
   "rustls-tls",
