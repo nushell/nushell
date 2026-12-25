@@ -196,6 +196,38 @@ fn ls_short_names_subdir_and_ds_use_entry_full_paths_for_colors_and_links(
 }
 
 #[test]
+fn ls_short_names_from_multiple_dirs_do_not_mix_up_same_basenames(
+    playground: Playground,
+) -> Result {
+    playground.empty_file("first/run.sh")?;
+    playground.empty_file("second/run.sh")?;
+
+    let cwd = playground.path();
+    // Collect rows before rendering so duplicate names are looked up after both
+    // entries were inserted, unlike streaming output that renders row by row.
+    let rendered = run_table_ansi(
+        cwd,
+        true,
+        "ls -s first second | sort-by name | table --width 120",
+    )?;
+    assert_eq!(
+        rendered.matches("run.sh").count(),
+        2,
+        "expected both listed rows: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains("/first/run.sh") && !rendered.contains("/second/run.sh"),
+        "ambiguous same-named entries must not link to either directory: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains("file://"),
+        "ambiguous same-named entries must not emit a clickable link: {rendered:?}"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn ls_piped_through_find_renders_colors_links_and_icons_accurately(
     playground: Playground,
 ) -> Result {
