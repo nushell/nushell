@@ -86,22 +86,38 @@ fn opens_refreshed(event: &ReedlineEvent, menu: &str) -> bool {
     }
 }
 
-/// Menu over the line editor's own completer, as the default `completion_menu` and
-/// `ide_completion_menu` are.
+/// Menu with no `source`, as the default `completion_menu` and `ide_completion_menu` are.
 ///
 /// It closes once a typed space, `;` or `|` ends the word it was opened for, see
 /// [`COMPLETION_WORD_CHARS`]. Left open, it moves on to the next argument, and Enter accepts its
 /// first suggestion instead of running the line: `git merge f<Tab>`, then typing `eature-one `
 /// and Enter, would give `git merge feature-one feature-two`.
 fn engine_menu<M: MenuBuilder + 'static>(menu: M, engine_state: &Arc<EngineState>) -> ReedlineMenu {
-    ReedlineMenu::EngineCompleter(Box::new(
-        SourcedMenu::abandoning(menu.with_word_chars(COMPLETION_WORD_CHARS))
-            .refreshing_twin(engine_state),
-    ))
+    let menu = SourcedMenu::abandoning(menu.with_word_chars(COMPLETION_WORD_CHARS));
+    with_completer(menu.refreshing_twin(engine_state), engine_state)
+}
+
+/// `menu` over what answers one of its name, however it is laid out: the examples for the
+/// [`EXAMPLES_MENU`], and the line editor's own completer for another.
+fn with_completer(menu: impl Menu + 'static, engine_state: &Arc<EngineState>) -> ReedlineMenu {
+    let examples = lists_examples(menu.name());
+    let menu = Box::new(menu);
+    match examples {
+        true => ReedlineMenu::WithCompleter {
+            menu,
+            completer: Box::new(ExamplesCompleter::new(Arc::clone(engine_state))),
+        },
+        false => ReedlineMenu::EngineCompleter(menu),
+    }
 }
 
 /// The menu that lists the examples of the command at the cursor.
 const EXAMPLES_MENU: &str = "examples_menu";
+
+/// Whether the menu `name` is the [`EXAMPLES_MENU`] or its refreshing twin.
+fn lists_examples(name: &str) -> bool {
+    refreshed_menu(name).unwrap_or(name) == EXAMPLES_MENU
+}
 
 /// Whether `menu` is shown as a [`PanelMenu`]: a completion menu or its refreshing twin that is
 /// laid out as it is by default or as a list. Another layout is one that was asked for.
@@ -214,15 +230,7 @@ fn add_panel_menu(
     let panel_menu = SourcedMenu::abandoning(panel_menu)
         .refreshing_twin(&engine_state)
         .told_by(late);
-    let menu = Box::new(panel_menu);
-    Ok(line_editor.with_menu(if name == EXAMPLES_MENU {
-        ReedlineMenu::WithCompleter {
-            menu,
-            completer: Box::new(ExamplesCompleter::new(engine_state)),
-        }
-    } else {
-        ReedlineMenu::EngineCompleter(menu)
-    }))
+    Ok(line_editor.with_menu(with_completer(panel_menu, &engine_state)))
 }
 
 fn get_style(record: &Record, name: &'static str, span: Span) -> Option<Style> {
@@ -726,6 +734,8 @@ pub(crate) fn add_description_menu(
             SourceMode::of(&input_mode),
             terminal_taken,
         )
+    } else if lists_examples(&name) {
+        engine_menu(description_menu, &engine_state)
     } else {
         let menu_completer = NuHelpCompleter::new(engine_state, config);
         ReedlineMenu::WithCompleter {
@@ -2526,6 +2536,23 @@ mod test {
         }
         menu.r#type = Value::test_record(of);
         assert_eq!(is_panel(&menu, &config).unwrap(), panel);
+    }
+
+    /// What a menu lists is by its name, whatever its layout, in its refreshing twin as well.
+    #[rstest]
+    #[case::the_examples(EXAMPLES_MENU, true)]
+    #[case::completions("ide_completion_menu", false)]
+    fn a_menu_lists_by_its_name(#[case] name: &str, #[case] examples: bool) {
+        let engine_state = Arc::new(EngineState::new());
+        for name in [name.to_owned(), refreshing_menu(name)] {
+            for menu in [
+                engine_menu(IdeMenu::default().with_name(&name), &engine_state),
+                engine_menu(ColumnarMenu::default().with_name(&name), &engine_state),
+            ] {
+                let own = matches!(menu, ReedlineMenu::WithCompleter { .. });
+                assert_eq!(own, examples, "{name}");
+            }
+        }
     }
 
     #[test]
