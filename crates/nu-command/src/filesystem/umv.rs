@@ -779,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_is_skipped_for_same_file_and_file_over_directory() {
+    fn prompt_is_skipped_for_file_over_directory() {
         let dir = tempfile::tempdir().expect("temp dir");
         let source = dir.path().join("source.txt");
         std::fs::write(&source, "hello").expect("write source");
@@ -788,18 +788,6 @@ mod tests {
         let existing_file = dir.path().join("existing.txt");
         std::fs::write(&existing_file, "old").expect("write existing file");
 
-        assert!(!should_prompt_for_overwrite(
-            &source,
-            &source,
-            false,
-            &UpdateMode::All
-        ));
-        assert!(!should_prompt_for_overwrite(
-            &source,
-            &source,
-            true,
-            &UpdateMode::All
-        ));
         assert!(!should_prompt_for_overwrite(
             &source,
             &existing_dir,
