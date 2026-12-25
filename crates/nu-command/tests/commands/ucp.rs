@@ -24,6 +24,42 @@ fn assert_hard_linked(original: impl AsRef<Path>, linked: impl AsRef<Path>) -> R
 
 const RUNNER: &str = "let commands = $in; nu -n -c $commands | complete";
 
+// CHANGED: a pre-existing link may be replaced, but its replacement is protected.
+#[cfg(unix)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_recursive_copy_protects_approved_link_replacement(playground: Playground) -> Result {
+    let root = playground.path();
+    for name in ["a", "b", "out"] {
+        fs::create_dir(root.join(name))?;
+    }
+    fs::write(root.join("outside"), "precious")?;
+    fs::write(root.join("old"), "original")?;
+    fs::write(root.join("b/l"), "B")?;
+    std::os::unix::fs::symlink(root.join("outside"), root.join("a/l"))?;
+    std::os::unix::fs::symlink(root.join("old"), root.join("out/l"))?;
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""y\ny\n" | nu -n -c "cp -i -r a/. b/. out" | complete"#)?;
+    assert_ne!(result.exit_code, 0);
+    assert_eq!(
+        result.stderr.matches("overwrite").count(),
+        1,
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("just-created symlink"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(fs::read_link(root.join("out/l"))?, root.join("outside"));
+    assert_eq!(fs::read_to_string(root.join("outside"))?, "precious");
+    assert_eq!(fs::read_to_string(root.join("old"))?, "original");
+    Ok(())
+}
+
 #[rstest]
 #[case::without_progress("")]
 #[case::with_progress("--progress")]
