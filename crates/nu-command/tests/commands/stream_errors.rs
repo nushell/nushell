@@ -425,8 +425,8 @@ fn do_ignore_errors_covers_an_error_in_the_input_of_an_external(#[case] pipeline
 #[rstest]
 // `nonu` doesn't read its input, so writing to it may fail, which is up to `nonu`.
 #[case::stops_reading("1..100000 | to text | nonu; 'continued'")]
-// A closure has no text to write, which ends the input without being a failure.
-#[case::no_text_to_write("{|| 1 } | relay; 'continued'")]
+// `null` has nothing to write, which ends the input without being a failure.
+#[case::nothing_to_write("null | relay; 'continued'")]
 #[nu_test_support::test]
 #[deps(TESTBIN_NONU, TESTBIN_RELAY)]
 fn external_input_ending_early_is_no_failure(#[case] pipeline: &str) -> Result {
