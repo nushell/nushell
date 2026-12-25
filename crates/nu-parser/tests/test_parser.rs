@@ -9,11 +9,14 @@ use nu_protocol::{
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
 use rstest::rstest;
-use std::ops::ControlFlow;
+use std::{
+    ops::ControlFlow,
+    sync::{Arc, atomic::Ordering},
+};
 
 use mock::{
-    Alias, AttrEcho, Const, Def, Extern, IfMocked, Let, LsCustom, LsTest, MatchMocked, Mut,
-    ToCustom, TryMocked, Where,
+    Alias, AttrEcho, Const, CountsSignatures, Def, Extern, IfMocked, Let, LsCustom, LsTest,
+    MatchMocked, Mut, ToCustom, TryMocked, Where,
 };
 
 fn test_int(
@@ -3144,6 +3147,7 @@ mod mock {
         Category, IntoPipelineData, PipelineData, ShellError, Type, Value,
         engine::{Call, CommandType},
     };
+    use std::sync::atomic::AtomicUsize;
 
     #[derive(Clone)]
     pub struct Const;
@@ -3256,6 +3260,35 @@ mod mock {
             todo!()
         }
     }
+    /// Counts how often its signature is built.
+    #[derive(Clone)]
+    pub struct CountsSignatures(pub Arc<AtomicUsize>);
+
+    impl Command for CountsSignatures {
+        fn name(&self) -> &str {
+            "counts-signatures"
+        }
+
+        fn description(&self) -> &str {
+            "Mock command that counts how often its signature is built."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Signature::build(self.name())
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+    }
+
     #[derive(Clone)]
     pub struct LsTest;
 
@@ -6857,6 +6890,31 @@ fn nested_unclosed_parens_do_not_backtrack_exponentially() {
         pipeline.elements[0].expr.expr,
         Expr::StringInterpolation(_)
     ));
+}
+
+/// Looking up an unknown type builds the signatures of all commands, which is slow. The body of a
+/// `def` must not be taken for a type, since that would slow down every start of Nushell.
+#[rstest]
+#[case::types("def f []: nothing -> string { 'a' }")]
+#[case::several_types("def f []: [nothing -> string, int -> string] { 'a' }")]
+#[case::no_types("def f [] { 'a' }")]
+fn def_does_not_build_all_signatures(#[case] code: &str) {
+    let count = Arc::default();
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(CountsSignatures(Arc::clone(&count))));
+    let delta = working_set.render();
+    engine_state.merge_delta(delta).expect("merge");
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, code.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 0);
 }
 
 fn export_test_engine() -> EngineState {
