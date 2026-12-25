@@ -1,6 +1,6 @@
-#[cfg(unix)]
-use super::util::is_same_file;
-use super::util::{confirm, entry_exists, is_directory, is_same_entry, run_interruptible};
+use super::util::{
+    confirm, entry_exists, is_directory, is_same_entry, is_same_file, run_interruptible,
+};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_path::expand_path_with;
@@ -609,51 +609,30 @@ fn should_prompt_for_overwrite(
     if !entry_exists(dest) {
         return false;
     }
-    let canonical_source = source.canonicalize().ok();
     let canonical_dest = dest
         .parent()
         .and_then(|p| p.canonicalize().ok())
         .map(|p| dest.file_name().map_or_else(|| p.clone(), |n| p.join(n)));
 
-    // Mirror `uu_mv::assert_not_same_file`: moving a directory into itself or a
-    // subdirectory fails immediately without prompting.
-    if !source.is_symlink()
-        && matches!(
-            (&canonical_source, &canonical_dest),
-            (Some(src), Some(dst)) if dst.starts_with(src)
-        )
+    // Mirror `uu_mv::assert_not_same_file`: a source that resolves to `dest`, or a
+    // directory moved into itself or a subdirectory, fails without prompting.
+    if let (Ok(src), Some(dst)) = (source.canonicalize(), canonical_dest)
+        && (src == dst || (!source.is_symlink() && dst.starts_with(&src)))
     {
         return false;
     }
 
-    let same_canonical = matches!(
-        (&canonical_source, &canonical_dest),
-        (Some(src), Some(dst)) if src == dst
-    );
     // `move_files_into_dir` passes `target_dir` (not `dest`) to `assert_not_same_file`,
     // so hard links in different directories are not rejected as same-file and `uu_mv`
     // prompts before renaming.
     let same = if target_is_dir {
-        source == dest
-            || same_canonical
-            || matches!(
-                (
-                    source.parent().and_then(|p| p.canonicalize().ok()),
-                    dest.parent().and_then(|p| p.canonicalize().ok()),
-                ),
-                (Some(src_parent), Some(dst_parent)) if src_parent == dst_parent
-            )
+        source.parent().and_then(|p| p.canonicalize().ok())
+            == dest.parent().and_then(|p| p.canonicalize().ok())
     } else if dest.is_symlink() {
         is_same_entry(source, dest)
     } else {
-        #[cfg(unix)]
-        {
-            is_same_file(source, dest)
-        }
-        #[cfg(not(unix))]
-        {
-            source == dest || same_canonical
-        }
+        // On Windows, `uu_mv` asks before replacing a hard link to the source.
+        source == dest || (cfg!(unix) && is_same_file(source, dest))
     };
     if same || (is_directory(dest) && !source_metadata.is_dir()) {
         return false;

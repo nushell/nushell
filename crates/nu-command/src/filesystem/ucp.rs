@@ -471,7 +471,6 @@ fn copy_source_interactive(
     collect_approved_overwrites(
         &source,
         &dest,
-        ends_with_dot_path(&source) && !dest.join("").is_symlink(),
         options,
         signals,
         span,
@@ -520,11 +519,9 @@ fn ends_with_dot_path(path: &Path) -> bool {
 
 /// Walks the source tree and asks the user about every destination that already
 /// exists, collecting the overwrites that were confirmed.
-#[allow(clippy::too_many_arguments)]
 fn collect_approved_overwrites(
     source: &Path,
     dest: &Path,
-    allow_dest_symlink: bool,
     options: &uu_cp::Options,
     signals: &Signals,
     span: Span,
@@ -539,14 +536,10 @@ fn collect_approved_overwrites(
     }
     let is_dir = source_path_is_dir(source, options.dereference);
     if is_dir {
-        let dest_is_dir = if allow_dest_symlink {
-            dest.is_dir()
-        } else {
-            is_directory(dest)
-        };
+        // A symlinked destination is only followed for a top-level `dir/.` source, and
+        // on Windows not even then. A non-directory destination holds nothing to ask about.
         if !options.recursive
-            || (!allow_dest_symlink && dest.is_symlink())
-            || (entry_exists(dest) && !dest_is_dir)
+            || (dest.is_symlink() && (!ends_with_dot_path(source) || dest.join("").is_symlink()))
             || is_dest_inside_source(source, dest)
         {
             return Ok(());
@@ -571,7 +564,6 @@ fn collect_approved_overwrites(
                 collect_approved_overwrites(
                     &entry.path(),
                     &dest.join(entry.file_name()),
-                    false,
                     options,
                     signals,
                     span,
