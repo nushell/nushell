@@ -256,6 +256,77 @@ fn non_interactive_input_does_not_wait_for_producer() -> Result {
 
 #[test]
 #[deps(NU)]
+fn ctrl_c_at_rm_prompt_stops_the_command() -> Result {
+    // `-i` asks about each file, `-I` asks once.
+    for flag in ["-i", "-I"] {
+        let dir = tempfile::tempdir()?;
+        let files = ["a", "b", "c", "d"].map(|name| dir.path().join(name));
+        for file in &files {
+            std::fs::write(file, "")?;
+        }
+        let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+        let code = format!(
+            "
+                cd '{path}'
+                try {{ rm --permanent {flag} missing a b c d; print finished }} catch {{|e| print $e.msg }}
+            "
+        );
+
+        with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+            read_until(output, |buf| buf.contains("[Y/N]: "))?;
+
+            terminal.write_all(b"\x03")?;
+
+            let mut rest = String::new();
+            output.read_to_string(&mut rest)?;
+            assert!(!rest.contains("[Y/N]"), "{flag} asked again: {rest:?}");
+            assert!(rest.contains("Operation interrupted"), "{rest:?}");
+            // `rm` found the missing file before it asked
+            assert!(rest.contains("Not found"), "{flag} lost an error: {rest:?}");
+            Ok(())
+        })?;
+
+        for file in &files {
+            assert!(file.exists(), "{flag} removed {file:?}");
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn ctrl_c_at_verbose_rm_prompt_prints_what_was_done() -> Result {
+    let dir = tempfile::tempdir()?;
+    for name in ["a", "b"] {
+        std::fs::write(dir.path().join(name), "")?;
+    }
+    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+    let code = format!(
+        "cd '{path}'; try {{ rm --permanent -i -v missing a b }} catch {{|e| print $e.msg }}"
+    );
+
+    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"y")?;
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"\x03")?;
+
+        let mut rest = String::new();
+        output.read_to_string(&mut rest)?;
+        assert!(rest.contains("rm: removed '"), "{rest:?}");
+        assert!(rest.contains("rm: could not remove '"), "{rest:?}");
+        assert!(rest.contains("Operation interrupted"), "{rest:?}");
+        Ok(())
+    })?;
+
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
 fn sigterm_runs_finally_with_interactive_flag() -> Result {
     let code = r#"^$nu.current-exe -n -i -c "try { kill --signal 15 $nu.pid; sleep 5sec } finally { print cleanup }"
         | complete
