@@ -53,23 +53,6 @@ pub const UNALIASABLE_PARSER_KEYWORDS: &[&[u8]] = &[
     b"plugin use",
 ];
 
-/// Check whether spans start with a parser keyword that can be aliased
-pub fn is_unaliasable_parser_keyword(working_set: &StateWorkingSet, spans: &[Span]) -> bool {
-    // try two words
-    if let (Some(&span1), Some(&span2)) = (spans.first(), spans.get(1)) {
-        let cmd_name = working_set.get_span_contents(Span::append(span1, span2));
-        return UNALIASABLE_PARSER_KEYWORDS.contains(&cmd_name);
-    }
-
-    // try one word
-    if let Some(&span1) = spans.first() {
-        let cmd_name = working_set.get_span_contents(span1);
-        UNALIASABLE_PARSER_KEYWORDS.contains(&cmd_name)
-    } else {
-        false
-    }
-}
-
 /// Returns true if `name` matches any parser keyword (aliasable or unaliasable).
 ///
 /// Used to prevent custom commands and aliases from shadowing language keywords

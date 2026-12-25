@@ -71,10 +71,29 @@ impl Command for Version {
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("version")
+        // A prerelease also has `pre`, and a version with build metadata `build`.
+        let signature = Signature::build("version")
             .input_output_types(vec![(Type::Nothing, Type::record())])
             .allow_variants_without_examples(true)
             .category(Category::Core)
+            .columns(
+                None,
+                [
+                    ("version", Type::String),
+                    ("major", Type::Int),
+                    ("minor", Type::Int),
+                    ("patch", Type::Int),
+                    ("branch", Type::String),
+                ],
+            )
+            .columns(None, built_with().map(|(name, _)| (name, Type::String)))
+            .columns(
+                None,
+                [("allocator", Type::String), ("features", Type::String)],
+            );
+        #[cfg(feature = "plugin")]
+        let signature = signature.columns(None, [("installed_plugins", Type::String)]);
+        signature.columns(None, [("experimental_options", Type::String)])
     }
 
     fn description(&self) -> &str {
@@ -118,6 +137,23 @@ fn push_non_empty(record: &mut Record, name: &str, value: &str, span: Span) {
     if !value.is_empty() {
         record.push(name, Value::string(value, span))
     }
+}
+
+/// What is known of the build, in the order it is shown.
+fn built_with() -> impl Iterator<Item = (&'static str, &'static str)> {
+    [
+        ("commit_hash", option_env!("NU_COMMIT_HASH")),
+        ("build_pr", option_env!("NU_BUILD_PR")),
+        ("build_os", Some(build::BUILD_OS)),
+        ("build_target", Some(build::BUILD_TARGET)),
+        ("rust_version", Some(build::RUST_VERSION)),
+        ("rust_channel", Some(build::RUST_CHANNEL)),
+        ("cargo_version", Some(build::CARGO_VERSION)),
+        ("build_time", Some(build::BUILD_TIME)),
+        ("build_rust_channel", Some(build::BUILD_RUST_CHANNEL)),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value.filter(|value| !value.is_empty())?)))
 }
 
 fn load_version() -> Cow<'static, semver::Version> {
@@ -166,26 +202,9 @@ pub fn version(engine_state: &EngineState, span: Span) -> Result<PipelineData, S
 
     record.push("branch", Value::string(build::BRANCH, span));
 
-    if let Some(commit_hash) = option_env!("NU_COMMIT_HASH") {
-        push_non_empty(&mut record, "commit_hash", commit_hash, span);
+    for (name, value) in built_with() {
+        record.push(name, Value::string(value, span));
     }
-
-    if let Some(pr) = option_env!("NU_BUILD_PR") {
-        record.push("build_pr", Value::string(pr, span));
-    }
-
-    push_non_empty(&mut record, "build_os", build::BUILD_OS, span);
-    push_non_empty(&mut record, "build_target", build::BUILD_TARGET, span);
-    push_non_empty(&mut record, "rust_version", build::RUST_VERSION, span);
-    push_non_empty(&mut record, "rust_channel", build::RUST_CHANNEL, span);
-    push_non_empty(&mut record, "cargo_version", build::CARGO_VERSION, span);
-    push_non_empty(&mut record, "build_time", build::BUILD_TIME, span);
-    push_non_empty(
-        &mut record,
-        "build_rust_channel",
-        build::BUILD_RUST_CHANNEL,
-        span,
-    );
 
     record.push("allocator", Value::string(global_allocator(), span));
 
@@ -255,7 +274,7 @@ mod test {
     fn build_pr_matches_compile_time_metadata() -> nu_test_support::Result {
         test()
             .run("version | get -o build_pr")
-            .expect_value_eq(option_env!("NU_BUILD_PR"))
+            .expect_value_eq(option_env!("NU_BUILD_PR").filter(|pr| !pr.is_empty()))
     }
 
     #[test]

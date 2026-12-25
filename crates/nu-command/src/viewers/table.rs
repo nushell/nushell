@@ -236,6 +236,30 @@ impl Command for Table {
                 example: "[[a b]; [1 2] [3 4]] | table --no-headers",
                 result: None,
             },
+            Example {
+                description: "Flatten a nested list into one cell while expanding it.",
+                example: "[[a b]; [1 [2 3]]] | table --expand --flatten --flatten-separator ', ' --width 30",
+                result: Some(Value::test_string(
+                    "╭───┬───┬──────╮\n\
+                     │ # │ a │  b   │\n\
+                     ├───┼───┼──────┤\n\
+                     │ 0 │ 1 │ 2, 3 │\n\
+                     ╰───┴───┴──────╯\n",
+                )),
+            },
+            Example {
+                description: "Abbreviate a long table to its first and last rows.",
+                example: "[[a b]; [1 2] [3 4] [5 6] [7 8]] | table --abbreviated 1 --width 20",
+                result: Some(Value::test_string(
+                    "╭─────┬─────┬─────╮\n\
+                     │   # │  a  │  b  │\n\
+                     ├─────┼─────┼─────┤\n\
+                     │   0 │   1 │   2 │\n\
+                     │ ... │ ... │ ... │\n\
+                     │   3 │   7 │   8 │\n\
+                     ╰─────┴─────┴─────╯\n",
+                )),
+            },
         ]
     }
 }

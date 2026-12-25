@@ -112,6 +112,16 @@ impl Command for ToJson {
                 example: "[1 2 3] | to json -r",
                 result: Some(Value::test_string("[1,2,3]")),
             },
+            Example {
+                description: "Outputs a JSON string indented with tabs.",
+                example: "{a: {b: 1}} | to json --tabs 1",
+                result: Some(Value::test_string("{\n\t\"a\": {\n\t\t\"b\": 1\n\t}\n}")),
+            },
+            Example {
+                description: "Serialize a value that has no JSON equivalent, such as a closure.",
+                example: "{f: {|| 1 + 1}} | to json --serialize",
+                result: Some(Value::test_string("{\n  \"f\": \"{|| 1 + 1}\"\n}")),
+            },
         ]
     }
 }

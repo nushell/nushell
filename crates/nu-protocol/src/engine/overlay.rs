@@ -1,9 +1,15 @@
-use crate::{DeclId, ModuleId, OverlayId, Span, TypeAliasId, VarId};
+use crate::{
+    DeclId, ExternDecl, ModuleId, OverlayId, RouteAlias, Span, Spanned, TypeAliasId, VarId,
+    ast::Call,
+};
 use rustc_hash::FxBuildHasher;
 use std::{
     collections::HashMap,
     ops::Deref,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// The longest name ever inserted into any [`DeclNameMap`] in this process.
@@ -321,6 +327,45 @@ impl<'a> VisibilityStack<'a> {
     }
 }
 
+/// What a block declared or called that is checked once every declaration it can see is
+/// complete: when the block is parsed, or later, with the outer block a declaration it needs is
+/// in.
+#[derive(Debug, Clone)]
+pub enum Pending {
+    /// A `type` statement.
+    Type(TypeAliasId),
+    /// An `extern` statement: the extern it declares, and the reading it is, as written.
+    Extern(DeclId, Arc<ExternDecl>),
+    /// A call of an extern, which `extern --strict` checks.
+    Call(Box<PendingCall>),
+}
+
+/// A call of an extern to be checked in a block around the one it is written in. What it names
+/// is what it named there.
+#[derive(Debug, Clone)]
+pub struct PendingCall {
+    pub call: Call,
+    /// The words that name its command.
+    pub command: Vec<Spanned<String>>,
+    pub names: NamesInSight,
+}
+
+/// What the commands that a call names mean where it is written, by name.
+#[derive(Debug, Clone, Default)]
+pub struct NamesInSight {
+    /// The externs of a command.
+    pub externs: HashMap<String, Vec<DeclId>>,
+    /// The aliases that name subcommands of a command.
+    pub aliases: HashMap<String, Vec<RouteAlias>>,
+}
+
+/// What a statement declares, known by its id before the statement is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declared {
+    Type(TypeAliasId),
+    Extern(DeclId),
+}
+
 #[derive(Debug, Clone)]
 pub struct ScopeFrame {
     /// List of both active and inactive overlays in this ScopeFrame.
@@ -340,9 +385,18 @@ pub struct ScopeFrame {
     /// temporary storage for predeclarations
     pub predecls: DeclNameMap,
 
-    /// Where each `type` statement of the block being parsed is, by alias name; filled in with
-    /// the predeclarations and used only to tell a use before the definition from an unknown type.
-    pub type_predecls: HashMap<Vec<u8>, Vec<Span>>,
+    /// The `type` statements of the block being parsed, keyed by alias name. Each entry holds
+    /// its reserved [`TypeAliasId`] and the statement's span so sequence types can refer to each
+    /// other in any order and recursively. It stays once the statement is parsed: the block
+    /// declares the name, even where the `type` is hidden.
+    pub type_predecls: HashMap<Vec<u8>, Vec<(TypeAliasId, Span)>>,
+
+    /// What this frame's block declared and called, checked once the block is parsed.
+    pub pending: Vec<Pending>,
+
+    /// The `type` and `extern` statements of this frame's block that are not parsed yet: what
+    /// each declares, and its span.
+    pub unread: Vec<(Declared, Span)>,
 
     /// Variables that `unlet` hid while this frame was parsed (see
     /// [`StateWorkingSet::hide_variable`](crate::engine::StateWorkingSet::hide_variable)). Only
@@ -364,6 +418,8 @@ impl ScopeFrame {
             removed_overlays: vec![],
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
+            pending: vec![],
+            unread: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }
@@ -376,9 +432,16 @@ impl ScopeFrame {
             removed_overlays: vec![],
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
+            pending: vec![],
+            unread: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }
+    }
+
+    /// Whether this frame's block has still to parse a statement that declares `declared`.
+    pub fn is_unread(&self, declared: Declared) -> bool {
+        self.unread.iter().any(|(unread, _)| *unread == declared)
     }
 
     pub fn get_var(&self, var_name: &[u8]) -> Option<&VarId> {
@@ -494,6 +557,8 @@ pub struct OverlayFrame {
     pub vars: HashMap<Vec<u8>, VarId>,
     pub predecls: DeclNameMap, // temporary storage for predeclarations
     pub decls: DeclNameMap,
+    /// `KnownExternal` declarations indexed by bound family head.
+    pub extern_families: HashMap<Vec<u8>, Vec<(Vec<u8>, DeclId)>>,
     pub modules: HashMap<Vec<u8>, ModuleId>,
     pub type_aliases: HashMap<Vec<u8>, TypeAliasId>,
     pub shadowed_vars: Vec<VarId>,
@@ -508,6 +573,7 @@ impl OverlayFrame {
             vars: HashMap::new(),
             predecls: DeclNameMap::new(),
             decls: DeclNameMap::new(),
+            extern_families: HashMap::new(),
             modules: HashMap::new(),
             type_aliases: HashMap::new(),
             shadowed_vars: Vec::new(),
@@ -519,6 +585,29 @@ impl OverlayFrame {
 
     pub fn insert_decl(&mut self, name: Vec<u8>, decl_id: DeclId) -> Option<DeclId> {
         self.decls.insert(name, decl_id)
+    }
+
+    /// Record a `KnownExternal` binding under `head` in [`Self::extern_families`], replacing an
+    /// earlier binding of the same name.
+    pub fn index_extern(&mut self, head: Vec<u8>, name: Vec<u8>, decl_id: DeclId) {
+        let entries = self.extern_families.entry(head).or_default();
+        if let Some((_, existing)) = entries.iter_mut().find(|(n, _)| *n == name) {
+            *existing = decl_id;
+        } else {
+            entries.push((name, decl_id));
+        }
+    }
+
+    /// Merge another overlay frame's extern family index into `self`.
+    pub fn merge_extern_families(
+        &mut self,
+        extern_families: HashMap<Vec<u8>, Vec<(Vec<u8>, DeclId)>>,
+    ) {
+        for (head, entries) in extern_families {
+            for (name, decl_id) in entries {
+                self.index_extern(head.clone(), name, decl_id);
+            }
+        }
     }
 
     pub fn insert_module(&mut self, name: Vec<u8>, module_id: ModuleId) -> Option<ModuleId> {

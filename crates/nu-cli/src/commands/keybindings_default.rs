@@ -20,11 +20,24 @@ impl Command for KeybindingsDefault {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Get list with default keybindings",
-            example: "keybindings default",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Find out what Ctrl+L does in emacs mode.",
+                example: r#"keybindings default | where mode == emacs | where modifier == "KeyModifiers(CONTROL)" | where code == "Char('l')" | get event | first"#,
+                result: Some(Value::test_string("ClearScreen")),
+            },
+            Example {
+                description: "List the edit modes that have default bindings.",
+                example: "keybindings default | get mode | uniq | sort",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("emacs"),
+                    Value::test_string("helix_insert"),
+                    Value::test_string("helix_normal"),
+                    Value::test_string("vi_insert"),
+                    Value::test_string("vi_normal"),
+                ])),
+            },
+        ]
     }
 
     fn run(

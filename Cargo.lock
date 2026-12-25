@@ -4862,6 +4862,7 @@ dependencies = [
  "itertools 0.15.0",
  "miette 7.6.0",
  "nu-cmd-base",
+ "nu-completion",
  "nu-engine",
  "nu-experimental",
  "nu-parser",
@@ -5025,6 +5026,14 @@ dependencies = [
  "win_uds",
  "windows 0.62.2",
  "winreg",
+]
+
+[[package]]
+name = "nu-completion"
+version = "0.118.1"
+dependencies = [
+ "nu-protocol",
+ "nu-utils",
 ]
 
 [[package]]
@@ -5240,6 +5249,7 @@ dependencies = [
  "jiff 1.1.0",
  "log",
  "memchr",
+ "nu-completion",
  "nu-engine",
  "nu-experimental",
  "nu-path",

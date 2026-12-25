@@ -23,6 +23,7 @@ repeating this process with row 1, and so on."
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("merge")
+            .follows(Follows::Merge)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

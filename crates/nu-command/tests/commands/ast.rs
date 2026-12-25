@@ -108,3 +108,12 @@ fn std_structure_leaves_out_alias_body_tokens() -> Result {
             {text: "-a", kind: "flag", span: {start: 2, end: 4}},
         ]))
 }
+
+#[test]
+fn flatten_shapes_the_flags_of_an_extern_call() -> Result {
+    let code = "ast --flatten 'extern git [--amend, ...rest]; git commit --amend' \
+        | where content == --amend | get shape";
+    test()
+        .run(code)
+        .expect_value_eq(["shape_flag", "shape_flag"])
+}

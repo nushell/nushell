@@ -80,6 +80,11 @@ impl Command for DecodeBase64 {
                 example: r#""_w==" | decode base64 --url"#,
                 result: Some(Value::test_binary(vec![0xFF])),
             },
+            Example {
+                description: "Decode a Base64 string that is missing its padding",
+                example: r#""YWI" | decode base64 --nopad | decode"#,
+                result: Some(Value::test_string("ab")),
+            },
         ]
     }
 

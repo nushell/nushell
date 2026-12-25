@@ -769,6 +769,12 @@ pub(crate) enum BraceKind {
     SpreadRecord,
     /// Any other non-empty `{...}` body; parsed as a block, match block, or parameterless closure.
     BlockOrClosure,
+    /// Nothing inside yet and no `}`: still being written, it is what its first word makes it,
+    /// which is a closure as `{ a` is (a record goes on with a key and a `:`).
+    OpenEmpty,
+    /// A first word with no `:` after it yet, and no `}`: a block, or a record's key that is
+    /// still being typed where only a record is taken.
+    OpenBlockOrKey,
 }
 
 /// Target parser or immediate error selected for a `(BraceKind, SyntaxShape)` pair.
@@ -799,7 +805,10 @@ pub(crate) fn classify_brace_expr(working_set: &StateWorkingSet, span: Span) -> 
     if span.end <= (span.start + 1) {
         return BraceKind::Invalid;
     }
-    let inner_span = Span::new(span.start + 1, span.end - 1);
+    // Text that is still being written has no `}` yet, and its last character is part of the
+    // body: `{ g` is not empty.
+    let closed = working_set.get_span_contents(span).ends_with(b"}");
+    let inner_span = Span::new(span.start + 1, span.end - usize::from(closed));
     // Only the first two tokens decide the kind of value, so lex just those instead of the
     // whole body: the body is lexed again by whichever parser is chosen below, and for nested
     // closures that repeated full scan dominated parse time. Newlines are additional whitespace
@@ -823,6 +832,8 @@ pub(crate) fn classify_brace_expr(working_set: &StateWorkingSet, span: Span) -> 
     let tokens = lex_state.output;
 
     match tokens.as_slice() {
+        // Still being written: what the first word makes it.
+        [] if !closed => BraceKind::OpenEmpty,
         [] => BraceKind::Empty,
         [
             Token {
@@ -841,6 +852,8 @@ pub(crate) fn classify_brace_expr(working_set: &StateWorkingSet, span: Span) -> 
                 BraceKind::EmptyRecordCellPath
             } else if extract_spread_record(second_bytes.into_spanned(second.span)).is_some() {
                 BraceKind::SpreadRecord
+            } else if !closed {
+                BraceKind::OpenBlockOrKey
             } else {
                 BraceKind::BlockOrClosure
             }
@@ -866,7 +879,11 @@ pub(crate) fn dispatch_brace_expr(kind: BraceKind, shape: &SyntaxShape) -> Brace
         (BraceKind::Empty, SyntaxShape::CellPath) => BraceDispatch::ExpectedNonBlock,
         (BraceKind::Empty | BraceKind::SpreadRecord, _) => BraceDispatch::Record,
         (BraceKind::EmptyRecordCellPath, _) => BraceDispatch::FullCellPath,
-        (BraceKind::BlockOrClosure, SyntaxShape::Any) => BraceDispatch::Closure,
+        (
+            BraceKind::BlockOrClosure | BraceKind::OpenEmpty | BraceKind::OpenBlockOrKey,
+            SyntaxShape::Any,
+        ) => BraceDispatch::Closure,
+        (BraceKind::OpenEmpty | BraceKind::OpenBlockOrKey, _) => BraceDispatch::Record,
         (BraceKind::BlockOrClosure, _) => BraceDispatch::ExpectedNonBlock,
     }
 }

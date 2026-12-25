@@ -83,10 +83,16 @@ impl Command for OverlayList {
                 example: r#"module spam { export def foo [] { "foo" } }
     overlay use spam
     overlay list"#,
-                result: Some(Value::test_list(vec![Value::test_record(record! {
-                    "name" => Value::test_string("spam"),
-                    "active" => Value::test_bool(true),
-                })])),
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "name" => Value::test_string("zero"),
+                        "active" => Value::test_bool(true),
+                    }),
+                    Value::test_record(record! {
+                        "name" => Value::test_string("spam"),
+                        "active" => Value::test_bool(true),
+                    }),
+                ])),
             },
             Example {
                 description: "Get overlay status after hiding.",

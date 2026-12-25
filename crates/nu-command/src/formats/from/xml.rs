@@ -131,6 +131,24 @@ string. This way content of every tag is always a table and is easier to parse"#
                     ),
                 })),
             },
+            Example {
+                description: "Keep comment nodes instead of discarding them.",
+                example: "'<a><!-- hi --></a>' | from xml --keep-comments",
+                result: Some(Value::test_record(record! {
+                    "tag" => Value::test_string("a"),
+                    "attributes" => Value::test_record(Record::new()),
+                    "content" => Value::test_list(vec![Value::test_record(record! {
+                        "tag" => Value::test_string("!"),
+                        "attributes" => Value::test_nothing(),
+                        "content" => Value::test_string(" hi "),
+                    })]),
+                })),
+            },
+            Example {
+                description: "Allow a document with a DTD and keep its processing instruction nodes.",
+                example: "open --raw note.xml | from xml --allow-dtd --keep-pi",
+                result: None,
+            },
         ]
     }
 }

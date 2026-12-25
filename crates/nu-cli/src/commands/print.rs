@@ -171,18 +171,28 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Print 'hello world'",
+                description: "Print a greeting from a script.",
                 example: r#"print "hello world""#,
                 result: None,
             },
             Example {
-                description: "Print the sum of 2 and 3",
-                example: "print (2 + 3)",
+                description: "Print a table without adding it to the pipeline.",
+                example: "[[name score]; [Ada 92] [Grace 97]] | print",
                 result: None,
             },
             Example {
-                description: "Print 'ABC' from binary data",
+                description: "Print raw bytes instead of their number formatting.",
                 example: "0x[41 42 43] | print --raw",
+                result: None,
+            },
+            Example {
+                description: "Show progress on one line, without a trailing newline.",
+                example: r#"print --no-newline "loading...""#,
+                result: None,
+            },
+            Example {
+                description: "Write a warning to stderr so stdout stays clean.",
+                example: r#"print --stderr "something went wrong""#,
                 result: None,
             },
         ]

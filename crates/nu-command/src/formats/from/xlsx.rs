@@ -60,6 +60,11 @@ impl Command for FromXlsx {
                 example: "open --raw test.xlsx | from xlsx --sheets [Spreadsheet1] --noheaders",
                 result: None,
             },
+            Example {
+                description: "Start reading at row 2 and report whole-number floats as integers.",
+                example: "open --raw sample_data.xlsx | from xlsx --sheets [SalesOrders] --first-row 2 --prefer-integers",
+                result: None,
+            },
         ]
     }
 }
