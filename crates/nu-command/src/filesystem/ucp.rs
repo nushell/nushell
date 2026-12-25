@@ -8,7 +8,7 @@ use nu_protocol::{
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{MAIN_SEPARATOR, Path, PathBuf},
 };
 use uu_cp::{BackupMode, CopyMode, UpdateMode};
@@ -381,14 +381,31 @@ fn should_copy_as_single_batch(
     if matches!(options.overwrite, uu_cp::OverwriteMode::Interactive(_)) {
         return false;
     }
-    // CHANGED: keep uu_cp's symlink history when recursive trees can overlap.
-    if options.recursive && sources.len() > 1 {
-        let mut destinations = HashSet::new();
-        if sources.iter().any(|source| {
-            ends_with_dot_path(source)
-                || !destinations.insert(destination_for(source, target, true))
-        }) {
-            return true;
+    // Keep uu_cp's symlink history when trees overlap or names can alias.
+    let fold_case = cfg!(any(windows, target_os = "macos"));
+    if sources.len() > 1 && (options.recursive || (fold_case && !options.dereference)) {
+        let mut destinations = HashMap::new();
+        for source in sources {
+            if ends_with_dot_path(source) {
+                return true;
+            }
+            let dest = destination_for(source, target, true);
+            let name = dest.file_name().unwrap_or_default();
+            // Filesystem Unicode normalization and folding vary by volume.
+            if fold_case && !name.as_encoded_bytes().is_ascii() {
+                return true;
+            }
+            let key = if fold_case {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_owned()
+            };
+            // Exact non-recursive duplicates get a specific error in copy_sources.
+            if let Some(previous) = destinations.insert(key, name.to_owned())
+                && (options.recursive || previous != name)
+            {
+                return true;
+            }
         }
     }
     // Preserve cross-source hard links (`uu_cp`'s inode map is per call) and
@@ -425,7 +442,7 @@ fn copy_sources(
             && source_path_is_dir(source, options.dereference)
             && (ends_with_dot_path(source) || is_directory(&dest));
 
-        // CHANGED: even --no-clobber must report collisions between new files.
+        // Even --no-clobber must report collisions between new files.
         if target_is_dir && !is_dir_merge && written_destinations.contains(&dest) {
             return Err(ShellError::Generic(GenericError::new(
                 format!(
@@ -442,7 +459,11 @@ fn copy_sources(
         let wrote_dest = if matches!(options.overwrite, uu_cp::OverwriteMode::Interactive(_)) {
             copy_source_interactive(source, target, options, signals, span, &mut created_links)?
         } else {
+            check_created_link(source, &dest, &created_links, span)?;
             copy_batch(std::slice::from_ref(source), target, options, span)?;
+            if !options.dereference && source.is_symlink() && !existed_before {
+                record_created_link(&dest, &mut created_links, span)?;
+            }
             !matches!(options.overwrite, uu_cp::OverwriteMode::NoClobber) || !existed_before
         };
 
@@ -453,11 +474,11 @@ fn copy_sources(
     })
 }
 
-// CHANGED: track only links written by this invocation, including approved replacements.
+// Track only links written by this invocation, including approved replacements.
 #[derive(Default)]
 struct CopyPlan {
     approved: Vec<(PathBuf, PathBuf)>,
-    links: Vec<PathBuf>,
+    missing_links: Vec<PathBuf>,
     visited: HashSet<PathBuf>,
 }
 
@@ -495,7 +516,11 @@ fn copy_source_interactive(
     )?;
     let approved = plan.approved;
     let approved_result = run_interruptible(&approved, signals, span, |(src, dst)| {
-        copy_approved_file(src, dst, options, span)
+        copy_approved_file(src, dst, options, span)?;
+        if !options.dereference && src.is_symlink() {
+            record_created_link(dst, created_links, span)?;
+        }
+        Ok(())
     });
     if let Err(err @ ShellError::Interrupted { .. }) = approved_result {
         return Err(err);
@@ -509,13 +534,8 @@ fn copy_source_interactive(
     let copied = copy_batch(std::slice::from_ref(&source), target, &no_clobber, span);
     signals.check(&span)?;
     // run_interruptible continues after errors, even if only part of a tree was copied.
-    for link in plan.links {
-        if link.is_symlink() {
-            created_links.insert(
-                FileInformation::from_path(&link, false)
-                    .map_err(|err| ShellError::Io(IoError::new(err, span, link)))?,
-            );
-        }
+    for link in plan.missing_links {
+        record_created_link(&link, created_links, span)?;
     }
 
     approved_result.and(copied)?;
@@ -541,6 +561,20 @@ fn destination_for(source: &Path, target: &Path, target_is_dir: bool) -> PathBuf
 fn ends_with_dot_path(path: &Path) -> bool {
     let bytes = path.as_os_str().as_encoded_bytes();
     bytes == b"." || bytes.ends_with(b"/.") || (cfg!(windows) && bytes.ends_with(b"\\."))
+}
+
+fn record_created_link(
+    dest: &Path,
+    created_links: &mut HashSet<FileInformation>,
+    span: Span,
+) -> Result<(), ShellError> {
+    if dest.is_symlink() {
+        created_links.insert(
+            FileInformation::from_path(dest, false)
+                .map_err(|err| ShellError::Io(IoError::new(err, span, dest.to_path_buf())))?,
+        );
+    }
+    Ok(())
 }
 
 fn check_created_link(
@@ -641,10 +675,10 @@ fn plan_file_overwrite(
     span: Span,
     plan: &mut CopyPlan,
 ) -> Result<(), ShellError> {
-    let copies_link = options.recursive && !options.dereference && source.is_symlink();
+    let copies_link = !options.dereference && source.is_symlink();
     if !entry_exists(dest) {
         if copies_link {
-            plan.links.push(dest.to_path_buf());
+            plan.missing_links.push(dest.to_path_buf());
         }
         return Ok(());
     }
@@ -666,9 +700,6 @@ fn plan_file_overwrite(
     }
     if should_prompt_for_overwrite(source, dest, options) && confirm_overwrite(dest, signals, span)?
     {
-        if copies_link {
-            plan.links.push(dest.to_path_buf());
-        }
         plan.approved
             .push((source.to_path_buf(), dest.to_path_buf()));
     }
@@ -710,11 +741,15 @@ fn is_same_copy_target(source: &Path, dest: &Path, options: &uu_cp::Options) -> 
 fn should_prompt_for_overwrite(source: &Path, dest: &Path, options: &uu_cp::Options) -> bool {
     match options.update {
         UpdateMode::IfOlder => {
-            let newer = source
-                .metadata()
+            let source_metadata = if options.dereference {
+                source.metadata()
+            } else {
+                source.symlink_metadata()
+            };
+            let newer = source_metadata
                 .and_then(|metadata| metadata.modified())
                 .and_then(|source_time| {
-                    // CHANGED: uu_cp compares the link's own timestamp.
+                    // uu_cp compares the link's own timestamp.
                     dest.symlink_metadata()
                         .and_then(|metadata| metadata.modified())
                         .map(|dest_time| source_time > dest_time)
@@ -742,7 +777,7 @@ fn copy_approved_file(
     options: &uu_cp::Options,
     span: Span,
 ) -> Result<(), ShellError> {
-    // CHANGED: -T follows a directory link during validation. Let uu_cp derive
+    // -T follows a directory link during validation. Let uu_cp derive
     // the same basename instead. Keep recursion for FIFOs and device nodes.
     let parent = dest
         .parent()
@@ -1056,7 +1091,7 @@ mod test {
         );
     }
 
-    // CHANGED: cover collisions across separate source copies.
+    // Cover collisions across separate source copies.
     #[test]
     fn no_clobber_only_rejects_a_just_created_destination() {
         let dir = tempfile::tempdir().unwrap();
@@ -1086,6 +1121,84 @@ mod test {
         std::fs::write(out.join("x"), "original").unwrap();
         copy().unwrap();
         assert_eq!(std::fs::read_to_string(out.join("x")).unwrap(), "original");
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn case_aliases_share_symlink_history() {
+        let dir = tempfile::tempdir().unwrap();
+        for (recursive, first, second) in [(true, "a/Sub", "b/sub"), (false, "a/L", "b/l")] {
+            let options = uu_cp::Options {
+                recursive,
+                dereference: false,
+                ..copy_options()
+            };
+            let sources = [dir.path().join(first), dir.path().join(second)];
+            assert!(should_copy_as_single_batch(&sources, dir.path(), &options));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interactive_no_dereference_tracks_case_aliased_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let dest = dir.path().join("L");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        assert!(create_dir_link(&outside, &source));
+        let mut plan = CopyPlan::default();
+        let span = Span::test_data();
+        let options = uu_cp::Options {
+            recursive: false,
+            dereference: false,
+            ..interactive_copy_options()
+        };
+        plan_file_overwrite(&source, &dest, &options, &Signals::empty(), span, &mut plan).unwrap();
+        assert_eq!(plan.missing_links, std::slice::from_ref(&dest));
+        assert!(create_dir_link(&outside, &dest));
+        let mut links = HashSet::new();
+        record_created_link(&plan.missing_links[0], &mut links, span).unwrap();
+        let alias = dir.path().join("l");
+        let path = if alias.is_symlink() { &alias } else { &dest };
+        assert!(check_created_link(&source, path, &links, span).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interactive_no_dereference_refuses_just_created_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        let link = dir.path().join("link");
+        let file = dir.path().join("file");
+        let dest = dir.path().join("dest");
+        std::fs::write(&outside, "precious").unwrap();
+        std::fs::write(&file, "B").unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let options = uu_cp::Options {
+            recursive: false,
+            dereference: false,
+            ..interactive_copy_options()
+        };
+        let mut links = HashSet::new();
+        let mut copy = |source: &Path| {
+            copy_source_interactive(
+                source,
+                &dest,
+                &options,
+                &signals_interrupted_later(),
+                Span::test_data(),
+                &mut links,
+            )
+        };
+        copy(&link).unwrap();
+        assert!(
+            copy(&file)
+                .unwrap_err()
+                .to_string()
+                .contains("just-created symlink")
+        );
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "precious");
     }
 
     #[test]
@@ -1200,7 +1313,7 @@ mod test {
 
     #[cfg(unix)]
     #[test]
-    fn update_prompt_uses_link_time_instead_of_target_time() {
+    fn update_prompt_uses_source_and_destination_link_times() {
         use filetime::{FileTime, set_file_mtime, set_symlink_file_times};
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("s");
@@ -1219,6 +1332,17 @@ mod test {
             set_file_mtime(&target, time(target_time)).unwrap();
             set_symlink_file_times(&link, time(link_time), time(link_time)).unwrap();
             assert_eq!(should_prompt_for_overwrite(&src, &link, &options), prompt);
+            for recursive in [false, true] {
+                let no_follow = uu_cp::Options {
+                    recursive,
+                    dereference: false,
+                    ..options.clone()
+                };
+                assert_eq!(
+                    should_prompt_for_overwrite(&link, &src, &no_follow),
+                    !prompt
+                );
+            }
         }
     }
 

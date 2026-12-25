@@ -507,10 +507,7 @@ fn move_sources(
             target_path.to_path_buf()
         };
 
-        if target_is_dir
-            && !matches!(options.overwrite, uu_mv::OverwriteMode::NoClobber)
-            && written_destinations.contains(&dest)
-        {
+        if target_is_dir && written_destinations.contains(&dest) {
             return Err(ShellError::Generic(GenericError::new(
                 format!(
                     "will not overwrite just-created '{}' with '{}'",
@@ -708,6 +705,42 @@ mod tests {
         assert!(matches!(result, Err(ShellError::Interrupted { .. })));
         assert!(source.exists());
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn no_clobber_only_rejects_a_just_created_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let sources = ["a", "b"].map(|name| {
+            let parent = dir.path().join(name);
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::write(parent.join("x"), name).unwrap();
+            parent.join("x")
+        });
+        let options = uu_mv::Options {
+            overwrite: uu_mv::OverwriteMode::NoClobber,
+            ..move_options()
+        };
+        let run = || {
+            move_sources(
+                &sources,
+                &out,
+                false,
+                &options,
+                &Signals::empty(),
+                Span::test_data(),
+            )
+        };
+        assert!(run().unwrap_err().to_string().contains("just-created"));
+        assert_eq!(std::fs::read_to_string(out.join("x")).unwrap(), "a");
+        assert!(!sources[0].exists());
+        assert_eq!(std::fs::read_to_string(&sources[1]).unwrap(), "b");
+        std::fs::write(&sources[0], "a").unwrap();
+        std::fs::write(out.join("x"), "original").unwrap();
+        run().unwrap();
+        assert!(sources.iter().all(|source| source.exists()));
+        assert_eq!(std::fs::read_to_string(out.join("x")).unwrap(), "original");
     }
 
     #[test]

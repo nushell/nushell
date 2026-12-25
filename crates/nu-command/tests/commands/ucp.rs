@@ -24,7 +24,7 @@ fn assert_hard_linked(original: impl AsRef<Path>, linked: impl AsRef<Path>) -> R
 
 const RUNNER: &str = "let commands = $in; nu -n -c $commands | complete";
 
-// CHANGED: a pre-existing link may be replaced, but its replacement is protected.
+// A pre-existing link may be replaced, but its replacement is protected.
 #[cfg(unix)]
 #[nu_test_support::test]
 #[deps(NU)]
