@@ -485,6 +485,7 @@ fn move_sources(
 
     if should_move_as_single_batch(source_files, target_path, exact, options) {
         move_batch(source_files, target_path, options)?;
+        signals.check(&span)?;
         return Ok(HashSet::new());
     }
 
@@ -752,11 +753,7 @@ fn confirm_overwrite(dest: &Path, signals: &Signals, span: Span) -> Result<bool,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-    use std::time::Duration;
+    use crate::filesystem::util::{interrupted_signals, signals_interrupted_later};
 
     fn move_options() -> uu_mv::Options {
         uu_mv::Options {
@@ -770,21 +767,6 @@ mod tests {
             overwrite: uu_mv::OverwriteMode::Interactive,
             ..uu_mv::Options::default()
         }
-    }
-
-    fn interrupted_signals() -> Signals {
-        Signals::new(Arc::new(AtomicBool::new(true)))
-    }
-
-    /// Fails a prompt quickly if one is shown, instead of blocking on the TTY.
-    fn signals_interrupted_later() -> Signals {
-        let flag = Arc::new(AtomicBool::new(false));
-        let signals = Signals::new(flag.clone());
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(1));
-            flag.store(true, Ordering::Relaxed);
-        });
-        signals
     }
 
     #[test]
@@ -1223,14 +1205,7 @@ mod tests {
         let created = std::os::unix::fs::symlink(&real_dir, &link_to_dir).is_ok();
         #[cfg(windows)]
         let created = std::os::windows::fs::symlink_dir(&real_dir, &link_to_dir).is_ok()
-            || std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(&link_to_dir)
-                .arg(&real_dir)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
+            || crate::filesystem::util::create_junction(&real_dir, &link_to_dir).is_ok();
         if !created {
             return;
         }

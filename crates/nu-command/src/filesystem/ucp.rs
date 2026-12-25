@@ -419,7 +419,8 @@ fn copy_sources(
     signals.check(&span)?;
 
     if should_copy_as_single_batch(sources, target, options) {
-        return copy_batch(sources, target, options, span);
+        copy_batch(sources, target, options, span)?;
+        return signals.check(&span);
     }
 
     let target_is_dir = target.is_dir();
@@ -451,7 +452,6 @@ fn copy_sources(
             )));
         }
 
-        let existed_before = entry_exists(&dest);
         let wrote_dest = if matches!(options.overwrite, uu_cp::OverwriteMode::Interactive(_)) {
             copy_source_interactive(
                 source,
@@ -463,11 +463,8 @@ fn copy_sources(
                 &mut copied_links,
             )?
         } else {
-            check_created_link(source, &dest, &created_links, span)?;
+            let existed_before = entry_exists(&dest);
             copy_batch(std::slice::from_ref(source), target, options, span)?;
-            if !options.dereference && source.is_symlink() && !existed_before {
-                record_created_link(&dest, &mut created_links, span)?;
-            }
             !matches!(options.overwrite, uu_cp::OverwriteMode::NoClobber) || !existed_before
         };
 
@@ -578,22 +575,22 @@ fn execute_interactive_plan(
         } else {
             None
         };
-        if let Some(info) = link_info {
-            if let Some(existing) = copied_links.get(&info).cloned() {
-                if !is_same_entry(&existing, dst) {
-                    invalidate_copied_link(copied_links, dst);
-                    link_entry_to_existing(&existing, dst, src, options, true, false, span)?;
-                }
-            } else {
+        if let Some(existing) = link_info
+            .as_ref()
+            .and_then(|info| copied_links.get(info).cloned())
+        {
+            if !is_same_entry(&existing, dst) {
                 invalidate_copied_link(copied_links, dst);
-                copy_approved_file(src, dst, options, span)?;
-                copied_links.insert(info, dst.to_path_buf());
+                link_entry_to_existing(&existing, dst, src, options, true, false, span)?;
             }
         } else {
             if preserve_links && !is_dst_dir {
                 invalidate_copied_link(copied_links, dst);
             }
             copy_approved_file(src, dst, options, span)?;
+            if let Some(info) = link_info {
+                copied_links.insert(info, dst.to_path_buf());
+            }
         }
         if dst == dest {
             wrote_approved_dest = true;
@@ -1233,10 +1230,8 @@ fn parse_and_set_attribute(
 #[cfg(test)]
 mod test {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use crate::filesystem::util::{interrupted_signals, signals_interrupted_later};
+    #[cfg(unix)]
     use std::time::Duration;
 
     fn copy_options() -> uu_cp::Options {
@@ -1251,21 +1246,6 @@ mod test {
             overwrite: uu_cp::OverwriteMode::Interactive(uu_cp::ClobberMode::Standard),
             ..uu_cp::Options::default()
         }
-    }
-
-    fn interrupted_signals() -> Signals {
-        Signals::new(Arc::new(AtomicBool::new(true)))
-    }
-
-    /// Fails a prompt quickly if one is shown, instead of blocking on the TTY.
-    fn signals_interrupted_later() -> Signals {
-        let flag = Arc::new(AtomicBool::new(false));
-        let signals = Signals::new(flag.clone());
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(1));
-            flag.store(true, Ordering::Relaxed);
-        });
-        signals
     }
 
     #[test]
@@ -1740,32 +1720,6 @@ mod test {
     }
 
     #[test]
-    fn no_dereference_copy_distinguishes_symlinks_with_same_target() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("file.txt");
-        std::fs::write(&file, "hello").expect("write file");
-        let link1 = dir.path().join("link1.txt");
-        let link2 = dir.path().join("link2.txt");
-
-        #[cfg(unix)]
-        let created = std::os::unix::fs::symlink(&file, &link1).is_ok()
-            && std::os::unix::fs::symlink(&file, &link2).is_ok();
-        #[cfg(windows)]
-        let created = std::os::windows::fs::symlink_file(&file, &link1).is_ok()
-            && std::os::windows::fs::symlink_file(&file, &link2).is_ok();
-        if !created {
-            return;
-        }
-
-        let options = uu_cp::Options {
-            dereference: false,
-            ..interactive_copy_options()
-        };
-        assert!(!is_same_copy_target(&link1, &link2, &options));
-        assert!(is_same_copy_target(&link1, &link1, &options));
-    }
-
-    #[test]
     fn single_batch_used_for_preserve_links_and_progress_when_not_interactive() {
         let dir = tempfile::tempdir().expect("temp dir");
         let target = dir.path().join("out");
@@ -1801,19 +1755,8 @@ mod test {
         }
         #[cfg(windows)]
         {
-            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
-                return true;
-            }
-            std::process::Command::new("cmd")
-                .arg("/C")
-                .arg("mklink")
-                .arg("/J")
-                .arg(link)
-                .arg(target)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
+            std::os::windows::fs::symlink_dir(target, link).is_ok()
+                || crate::filesystem::util::create_junction(target, link).is_ok()
         }
     }
 
@@ -2376,30 +2319,46 @@ mod test {
         let a = dir.path().join("a.txt");
         let b = dir.path().join("b.txt");
         std::fs::write(&a, "hello").expect("write a");
-        if std::fs::hard_link(&a, &b).is_err() {
-            return;
-        }
 
         let link_opts = uu_cp::Options {
             copy_mode: CopyMode::Link,
             dereference: true,
             ..interactive_copy_options()
         };
-        assert!(!is_same_copy_target(&a, &b, &link_opts));
-        assert!(!is_same_copy_target(&a, &a, &link_opts));
+        if std::fs::hard_link(&a, &b).is_ok() {
+            assert!(!is_same_copy_target(&a, &b, &link_opts));
+            assert!(!is_same_copy_target(&a, &a, &link_opts));
+        }
 
         let sym = dir.path().join("sym");
+        let sym_other = dir.path().join("sym_other");
         #[cfg(unix)]
         let sym_ok = std::os::unix::fs::symlink(&a, &sym).is_ok();
         #[cfg(windows)]
         let sym_ok = std::os::windows::fs::symlink_file(&a, &sym).is_ok();
-        if sym_ok {
-            assert!(is_same_copy_target(&sym, &a, &link_opts));
-            let link_no_deref = uu_cp::Options {
-                dereference: false,
-                ..link_opts
-            };
-            assert!(is_same_copy_target(&sym, &sym, &link_no_deref));
+        if !sym_ok {
+            return;
+        }
+
+        assert!(is_same_copy_target(&sym, &a, &link_opts));
+        let link_no_deref = uu_cp::Options {
+            dereference: false,
+            ..link_opts
+        };
+        assert!(is_same_copy_target(&sym, &sym, &link_no_deref));
+
+        let no_deref = uu_cp::Options {
+            dereference: false,
+            ..interactive_copy_options()
+        };
+        assert!(is_same_copy_target(&sym, &sym, &no_deref));
+
+        #[cfg(unix)]
+        let other_ok = std::os::unix::fs::symlink(&a, &sym_other).is_ok();
+        #[cfg(windows)]
+        let other_ok = std::os::windows::fs::symlink_file(&a, &sym_other).is_ok();
+        if other_ok {
+            assert!(!is_same_copy_target(&sym, &sym_other, &no_deref));
         }
 
         #[cfg(unix)]
@@ -2409,12 +2368,7 @@ mod test {
                 && sym2.is_symlink()
                 && is_same_entry(&sym, &sym2)
             {
-                let no_deref = uu_cp::Options {
-                    dereference: false,
-                    ..interactive_copy_options()
-                };
                 assert!(!is_same_copy_target(&sym, &sym2, &no_deref));
-                assert!(is_same_copy_target(&sym, &sym, &no_deref));
             }
         }
     }

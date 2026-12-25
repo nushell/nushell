@@ -335,6 +335,41 @@ fn key_outcome(key_event: &KeyEvent) -> KeyOutcome {
 }
 
 #[cfg(test)]
+pub(super) fn interrupted_signals() -> Signals {
+    Signals::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        true,
+    )))
+}
+
+/// Fails a prompt quickly if one is shown, instead of blocking on the TTY.
+#[cfg(test)]
+pub(super) fn signals_interrupted_later() -> Signals {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signals = Signals::new(flag.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    signals
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("failed to create a junction"))
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn create_dangling_symlink(link: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -348,20 +383,7 @@ pub(crate) fn create_dangling_symlink(link: &Path) -> io::Result<()> {
         }
         // A directory junction does not need the Windows symlink privilege and
         // can also point at a missing target.
-        let status = std::process::Command::new("cmd")
-            .arg("/C")
-            .arg("mklink")
-            .arg("/J")
-            .arg(link)
-            .arg(&target)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other("failed to create a dangling junction"))
-        }
+        create_junction(&target, link)
     }
 }
 
@@ -373,10 +395,6 @@ mod tests {
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
-    }
-
-    fn interrupted_signals() -> Signals {
-        Signals::new(Arc::new(AtomicBool::new(true)))
     }
 
     #[test]
