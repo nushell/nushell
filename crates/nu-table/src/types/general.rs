@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use nu_color_config::TextStyle;
 use nu_engine::column::get_columns;
 use nu_protocol::{Record, ShellError, Value};
@@ -107,13 +109,14 @@ fn create_table_with_header(
         opts.signals.check(&opts.span)?;
         check_value(&item)?;
 
-        for (col, header) in headers.iter().enumerate() {
-            let (text, style) = get_string_value_with_header(&item, header, opts);
-
-            let pos = (row + first_row, col);
-            table.insert(pos, text);
-            table.insert_style(pos, style);
-        }
+        insert_row_cells(
+            &mut table,
+            &item,
+            row + first_row,
+            0,
+            headers.iter().map(String::as_str),
+            opts,
+        );
     }
 
     if !opts.header_remove {
@@ -153,13 +156,14 @@ fn create_table_with_header_and_index(
         let text = get_table_row_index(&item, row, opts);
         table.insert((row + first_row, 0), text);
 
-        for (col, head) in head.iter().enumerate().skip(1) {
-            let (text, style) = get_string_value_with_header(&item, head.as_ref(), opts);
-
-            let pos = (row + first_row, col);
-            table.insert(pos, text);
-            table.insert_style(pos, style);
-        }
+        insert_row_cells(
+            &mut table,
+            &item,
+            row + first_row,
+            1,
+            head.iter().skip(1).map(AsRef::as_ref),
+            opts,
+        );
     }
 
     Ok(Some(table))
@@ -209,17 +213,66 @@ fn create_table_with_no_header_and_index(
     Ok(Some(table))
 }
 
-fn get_string_value_with_header(item: &Value, header: &str, opts: &TableOpts) -> NuText {
+const HASH_THRESHOLD: usize = 32;
+
+fn insert_row_cells<'a>(
+    table: &mut NuTable,
+    item: &Value,
+    row_idx: usize,
+    col_offset: usize,
+    headers: impl Iterator<Item = &'a str> + Clone,
+    opts: &TableOpts<'_>,
+) {
     match item {
-        Value::Record { val, .. } => match val.get(header) {
-            Some(value) => get_string_value(value, opts),
-            None => error_sign(
-                opts.config.table.missing_value_symbol.clone(),
-                &opts.style_computer,
-            ),
-        },
-        value => get_string_value(value, opts),
+        Value::Record { val, .. } => {
+            if val.columns().map(String::as_str).eq(headers.clone()) {
+                for (col, (_, value)) in val.iter().enumerate() {
+                    insert_cell(
+                        table,
+                        row_idx,
+                        col + col_offset,
+                        get_string_value(value, opts),
+                    );
+                }
+            } else if val.len() > HASH_THRESHOLD {
+                // Overwrite earlier entries so repeated keys keep their last value,
+                // matching `Record::get`.
+                let by_name: HashMap<&str, &Value> =
+                    val.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                for (col, header) in headers.enumerate() {
+                    let cell = get_opt_string_value(by_name.get(header).copied(), opts);
+                    insert_cell(table, row_idx, col + col_offset, cell);
+                }
+            } else {
+                for (col, header) in headers.enumerate() {
+                    let cell = get_opt_string_value(val.get(header), opts);
+                    insert_cell(table, row_idx, col + col_offset, cell);
+                }
+            }
+        }
+        value => {
+            let (text, style) = get_string_value(value, opts);
+            for (col, _) in headers.enumerate() {
+                insert_cell(table, row_idx, col + col_offset, (text.clone(), style));
+            }
+        }
     }
+}
+
+fn get_opt_string_value(value: Option<&Value>, opts: &TableOpts<'_>) -> NuText {
+    match value {
+        Some(value) => get_string_value(value, opts),
+        None => error_sign(
+            opts.config.table.missing_value_symbol.clone(),
+            &opts.style_computer,
+        ),
+    }
+}
+
+fn insert_cell(table: &mut NuTable, row: usize, col: usize, (text, style): NuText) {
+    let pos = (row, col);
+    table.insert(pos, text);
+    table.insert_style(pos, style);
 }
 
 fn get_string_value(item: &Value, opts: &TableOpts) -> NuText {
@@ -258,4 +311,77 @@ fn collect_headers(headers: Vec<String>, index: bool) -> Vec<NuRecordsValue> {
     }
 
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use nu_color_config::StyleComputer;
+    use nu_protocol::engine::{EngineState, Stack};
+    use nu_protocol::{Config, Record, Signals, Span, TableIndexMode, TableMode, Value};
+
+    use super::*;
+
+    fn test_opts<'a>(
+        engine_state: &'a EngineState,
+        stack: &'a Stack,
+        config: &'a Config,
+        signals: &'a Signals,
+        width: usize,
+    ) -> TableOpts<'a> {
+        let style_computer = StyleComputer::new(engine_state, stack, HashMap::new());
+        TableOpts::new(
+            config,
+            style_computer,
+            signals,
+            Span::test_data(),
+            width,
+            TableMode::Basic,
+            0,
+            false,
+            false,
+            vec![],
+        )
+    }
+
+    #[test]
+    fn wide_reordered_row_keeps_last_duplicate_key_and_missing_cells() {
+        let engine_state = EngineState::new();
+        let stack = Stack::new();
+        let mut config = Config::default();
+        config.table.index_mode = TableIndexMode::Never;
+        config.table.missing_value_symbol = "MISSING".into();
+        let signals = Signals::empty();
+        let opts = test_opts(&engine_state, &stack, &config, &signals, 1000);
+
+        let cols: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+        let mut first = Record::new();
+        for (i, c) in cols.iter().enumerate() {
+            first.push(c.clone(), Value::test_int(i as i64));
+        }
+
+        // Reversed order, missing `c0`, and repeated `c1` whose last value should win.
+        let mut second = Record::new();
+        second.push("c1", Value::test_int(100));
+        for c in cols.iter().skip(2).rev() {
+            second.push(c.clone(), Value::test_int(7));
+        }
+        second.push("c1", Value::test_int(999));
+
+        let mut table = create_table(
+            vec![Value::test_record(first), Value::test_record(second)],
+            &opts,
+        )
+        .unwrap()
+        .unwrap()
+        .table;
+
+        let records = table.get_records_mut();
+        // Row 0 is header, row 2 is `second`.
+        assert_eq!(records[2][0].as_ref(), "MISSING");
+        assert_eq!(records[2][1].as_ref(), "999");
+        assert_eq!(records[2][2].as_ref(), "7");
+        assert_eq!(records[2][39].as_ref(), "7");
+    }
 }
