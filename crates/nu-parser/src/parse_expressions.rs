@@ -857,26 +857,30 @@ pub fn parse_closure_expression(
 
     let mut parameter_patterns = vec![];
 
-    // Check to see if we have parameters
-    let (signature, amt_to_skip): (Option<(Box<Signature>, Span)>, usize) = match output.first() {
+    // Check to see if we have parameters. Comments can come before them.
+    let start_of_params = output
+        .iter()
+        .position(|token| !matches!(token.contents, TokenContents::Comment | TokenContents::Eol))
+        .unwrap_or(0);
+    let first_token = output.get(start_of_params);
+    let (signature, amt_to_skip): (Option<(Box<Signature>, Span)>, usize) = match first_token {
         Some(Token {
             contents: TokenContents::Pipe,
             span,
         }) => {
             // We've found a parameter list
             let start_point = span.start;
-            let closing_pipe =
-                output
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .find_map(|(idx, token)| match token {
-                        Token {
-                            contents: TokenContents::Pipe,
-                            span,
-                        } => Some((idx, *span)),
-                        _ => None,
-                    });
+            let closing_pipe = output
+                .iter()
+                .enumerate()
+                .skip(start_of_params + 1)
+                .find_map(|(idx, token)| match token {
+                    Token {
+                        contents: TokenContents::Pipe,
+                        span,
+                    } => Some((idx, *span)),
+                    _ => None,
+                });
 
             let (end_point, amt_to_skip) = if let Some((idx, span)) = closing_pipe {
                 (span.end, idx + 1)
@@ -905,7 +909,7 @@ pub fn parse_closure_expression(
             span,
         }) => (
             Some((Box::new(Signature::new("closure".to_string())), *span)),
-            1,
+            start_of_params + 1,
         ),
         _ => (None, 0),
     };
