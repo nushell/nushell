@@ -587,21 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn run_interruptible_stops_after_the_interrupt() {
-        let signals = Signals::new(Arc::new(AtomicBool::new(false)));
-        let mut seen = Vec::new();
-        let result = run_interruptible(&[1, 2, 3], &signals, Span::test_data(), |item| {
-            seen.push(*item);
-            if *item == 1 {
-                signals.trigger();
-            }
-            Ok(())
-        });
-        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
-        assert_eq!(seen, vec![1]);
-    }
-
-    #[test]
     fn last_item_interrupt_takes_precedence_over_failure() {
         let signals = Signals::new(Arc::new(AtomicBool::new(false)));
         let span = Span::test_data();

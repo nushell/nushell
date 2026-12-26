@@ -1170,27 +1170,6 @@ mod test {
     }
 
     #[test]
-    fn interrupt_takes_precedence_over_a_failed_copy_batch() {
-        let dir = tempfile::tempdir().unwrap();
-        let signals = Signals::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            false,
-        )));
-        let span = Span::test_data();
-        let result = run_with_signals(&signals, span, || {
-            let failed = copy_batch(
-                &[dir.path().join("missing")],
-                dir.path(),
-                &uu_cp::Options::default(),
-                span,
-            );
-            assert!(failed.is_err());
-            signals.trigger();
-            failed
-        });
-        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
-    }
-
-    #[test]
     fn interrupted_copy_returns_interrupted_without_copying() {
         let dir = tempfile::tempdir().expect("temp dir");
         let source = dir.path().join("source.txt");

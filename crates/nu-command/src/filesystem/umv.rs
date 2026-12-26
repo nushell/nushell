@@ -590,7 +590,8 @@ fn move_sources_interactive_batch(
     let mut seen_sources = HashSet::new();
     let mut reserved = HashSet::new();
     let mut names = HashSet::new();
-    let mut non_ascii = false;
+    let mut has_non_ascii = false;
+    let mut has_overwrite = false;
     let mut declined = HashSet::new();
     let mut accepted = Vec::new();
     let mut first_error = None;
@@ -604,17 +605,18 @@ fn move_sources_interactive_batch(
         let name = source.file_name().unwrap_or_default();
         let folded = name.to_ascii_lowercase();
         let ascii = name.as_encoded_bytes().is_ascii();
+        let missing = !entry_exists(&dest);
         // Resolve children after moving their parent. Do not let Force merge
         // names under filesystem case folding or Unicode normalization.
+        // NoClobber already refuses a name that an earlier one aliases.
         if !accepted.is_empty()
-            && (non_ascii
-                || !ascii
+            && (((has_overwrite || !missing) && (has_non_ascii || !ascii))
                 || names.contains(&folded)
                 || source.ancestors().skip(1).any(|p| seen_sources.contains(p)))
         {
-            let missing = !entry_exists(&dest);
             names.clear();
-            non_ascii = false;
+            has_non_ascii = false;
+            has_overwrite = false;
             let moves = std::mem::take(&mut accepted);
             let flush_result = move_accepted_sources(&moves, target_path, options, signals, span);
             if let Err(err @ ShellError::Interrupted { .. }) = flush_result {
@@ -655,7 +657,8 @@ fn move_sources_interactive_batch(
             OverwriteCheck::Prompt | OverwriteCheck::Missing => {}
         }
         accepted.push((source.as_path(), dest, check == OverwriteCheck::Missing));
-        non_ascii = !ascii;
+        has_non_ascii |= !ascii;
+        has_overwrite |= check == OverwriteCheck::Prompt;
         names.insert(folded);
         Ok(())
     });
@@ -727,17 +730,6 @@ enum OverwriteCheck {
     UpdateSkip,
     Missing,
     NoPrompt,
-}
-
-/// Whether `uu_mv` would ask before overwriting `dest` for `source`.
-#[cfg(test)]
-fn should_prompt_for_overwrite(
-    source: &Path,
-    dest: &Path,
-    target_is_dir: bool,
-    update: &UpdateMode,
-) -> bool {
-    overwrite_check(source, dest, target_is_dir, update) == OverwriteCheck::Prompt
 }
 
 /// Classifies whether moving `source` onto `dest` prompts, is skipped by `-u`,
@@ -913,18 +905,14 @@ mod tests {
         let existing_file = dir.path().join("existing.txt");
         std::fs::write(&existing_file, "old").expect("write existing file");
 
-        assert!(!should_prompt_for_overwrite(
-            &source,
-            &existing_dir,
-            false,
-            &UpdateMode::All
-        ));
-        assert!(should_prompt_for_overwrite(
-            &source,
-            &existing_file,
-            false,
-            &UpdateMode::All
-        ));
+        assert_ne!(
+            overwrite_check(&source, &existing_dir, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
+        assert_eq!(
+            overwrite_check(&source, &existing_file, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
     }
 
     #[cfg(any(unix, windows))]
@@ -940,12 +928,10 @@ mod tests {
 
         assert!(!link.exists());
         assert!(entry_exists(&link));
-        assert!(should_prompt_for_overwrite(
-            &source,
-            &link,
-            false,
-            &UpdateMode::All
-        ));
+        assert_eq!(
+            overwrite_check(&source, &link, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
     }
 
     #[test]
@@ -1047,24 +1033,18 @@ mod tests {
             return;
         }
 
-        assert!(should_prompt_for_overwrite(
-            &file,
-            &link1,
-            false,
-            &UpdateMode::All
-        ));
-        assert!(should_prompt_for_overwrite(
-            &link1,
-            &link2,
-            false,
-            &UpdateMode::All
-        ));
-        assert!(!should_prompt_for_overwrite(
-            &link1,
-            &link1,
-            false,
-            &UpdateMode::All
-        ));
+        assert_eq!(
+            overwrite_check(&file, &link1, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
+        assert_eq!(
+            overwrite_check(&link1, &link2, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
+        assert_ne!(
+            overwrite_check(&link1, &link1, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
     }
 
     #[test]
@@ -1080,35 +1060,27 @@ mod tests {
         }
 
         // Moving into a directory prompts even when `bar/a.txt` is a hard link to `a.txt`.
-        assert!(should_prompt_for_overwrite(
-            &source,
-            &dest,
-            true,
-            &UpdateMode::All
-        ));
+        assert_eq!(
+            overwrite_check(&source, &dest, true, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
         // Moving onto the exact same path in the same directory still skips prompting.
-        assert!(!should_prompt_for_overwrite(
-            &source,
-            &source,
-            true,
-            &UpdateMode::All
-        ));
+        assert_ne!(
+            overwrite_check(&source, &source, true, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
         // Non-directory target skips prompting for hard links on Unix (`assert_not_same_file`),
         // whereas Windows `uucore::fs::are_hardlinks_to_same_file` returns false so `uu_mv` prompts.
         #[cfg(unix)]
-        assert!(!should_prompt_for_overwrite(
-            &source,
-            &dest,
-            false,
-            &UpdateMode::All
-        ));
+        assert_ne!(
+            overwrite_check(&source, &dest, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
         #[cfg(not(unix))]
-        assert!(should_prompt_for_overwrite(
-            &source,
-            &dest,
-            false,
-            &UpdateMode::All
-        ));
+        assert_eq!(
+            overwrite_check(&source, &dest, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
     }
 
     #[cfg(any(unix, windows))]
@@ -1121,24 +1093,18 @@ mod tests {
         std::fs::write(foo.join("foo"), "inner").expect("write foo/foo");
         std::fs::write(foo_sub.join("foo"), "inner").expect("write foo/sub/foo");
 
-        assert!(!should_prompt_for_overwrite(
-            &foo,
-            &foo.join("foo"),
-            true,
-            &UpdateMode::All
-        ));
-        assert!(!should_prompt_for_overwrite(
-            &foo,
-            &foo_sub.join("foo"),
-            true,
-            &UpdateMode::All
-        ));
-        assert!(!should_prompt_for_overwrite(
-            &foo,
-            &foo_sub,
-            false,
-            &UpdateMode::All
-        ));
+        assert_ne!(
+            overwrite_check(&foo, &foo.join("foo"), true, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
+        assert_ne!(
+            overwrite_check(&foo, &foo_sub.join("foo"), true, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
+        assert_ne!(
+            overwrite_check(&foo, &foo_sub, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
 
         let bar = dir.path().join("bar");
         std::fs::create_dir(&bar).expect("create bar");
@@ -1150,12 +1116,10 @@ mod tests {
         #[cfg(windows)]
         let created = std::os::windows::fs::symlink_file(&target_file, &link).is_ok();
         if created {
-            assert!(!should_prompt_for_overwrite(
-                &link,
-                &target_file,
-                true,
-                &UpdateMode::All
-            ));
+            assert_ne!(
+                overwrite_check(&link, &target_file, true, &UpdateMode::All),
+                OverwriteCheck::Prompt
+            );
         }
     }
 
@@ -1201,12 +1165,10 @@ mod tests {
         let dest = dir.path().join("existing_dst");
         std::fs::write(&dest, "old").expect("write dest");
 
-        assert!(!should_prompt_for_overwrite(
-            &dangling,
-            &dest,
-            false,
-            &UpdateMode::IfOlder
-        ));
+        assert_ne!(
+            overwrite_check(&dangling, &dest, false, &UpdateMode::IfOlder),
+            OverwriteCheck::Prompt
+        );
     }
 
     #[cfg(any(unix, windows))]
@@ -1231,19 +1193,15 @@ mod tests {
         }
 
         // Two-path / `--exact` mode: `uu_mv` rejects non-dir over symlink-to-dir without prompting.
-        assert!(!should_prompt_for_overwrite(
-            &file,
-            &link_to_dir,
-            false,
-            &UpdateMode::All
-        ));
+        assert_ne!(
+            overwrite_check(&file, &link_to_dir, false, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
         // Moving into a directory prompts and replaces a symlink-to-dir entry inside it.
-        assert!(should_prompt_for_overwrite(
-            &file,
-            &link_to_dir,
-            true,
-            &UpdateMode::All
-        ));
+        assert_eq!(
+            overwrite_check(&file, &link_to_dir, true, &UpdateMode::All),
+            OverwriteCheck::Prompt
+        );
     }
 
     #[test]
@@ -1610,16 +1568,16 @@ mod tests {
         std::fs::create_dir(&out).expect("create out");
 
         let src_a = dir.path().join("a");
+        let src_c = src_a.join("c");
         let src_b = dir.path().join("b");
-        let src_non_ascii = dir.path().join("café.txt");
         let dest_a = out.join("a");
         let dest_b = out.join("b");
-        std::fs::write(&src_a, "from-a").expect("write a");
+        std::fs::create_dir(&src_a).expect("create a");
+        std::fs::write(&src_c, "from-c").expect("write a/c");
         std::fs::write(&src_b, "from-b").expect("write b");
         std::fs::write(&dest_b, "existing-b").expect("write out/b");
-        std::fs::write(&src_non_ascii, "from-cafe").expect("write non-ascii");
 
-        let sources = [src_a.clone(), src_b, src_non_ascii.clone()];
+        let sources = [src_a.clone(), src_b, src_c.clone()];
         let err = move_sources_interactive_batch(
             &sources,
             &out,
@@ -1641,10 +1599,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&dest_a).unwrap(), "appeared");
         assert!(src_a.exists());
-        assert!(!src_non_ascii.exists());
-        assert_eq!(
-            std::fs::read_to_string(out.join("café.txt")).unwrap(),
-            "from-cafe"
-        );
+        assert!(!src_c.exists());
+        assert_eq!(std::fs::read_to_string(out.join("c")).unwrap(), "from-c");
     }
 }
