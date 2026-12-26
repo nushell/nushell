@@ -32,9 +32,9 @@ mod terminal {
         time::Duration,
     };
 
-    /// Run `code` in a terminal, press ctrl+c once the output contains `until`, and return
-    /// everything that was written to the terminal.
-    fn run_until(code: &str, until: &str) -> io::Result<String> {
+    /// Run `code` in a terminal and return everything that was written to the terminal and the
+    /// exit code. Once the output contains `ctrl_c_after`, press ctrl+c.
+    fn run(code: &str, ctrl_c_after: Option<&str>) -> io::Result<(String, Option<i32>)> {
         let size = Winsize {
             ws_row: 8,
             ws_col: 60,
@@ -76,23 +76,23 @@ mod terminal {
         });
 
         let mut output = String::new();
-        let mut interrupted = false;
+        let mut ctrl_c_after = ctrl_c_after;
         let ended = loop {
             match receiver.recv_timeout(Duration::from_secs(15)) {
                 Ok(chunk) => output.push_str(&String::from_utf8_lossy(&chunk)),
                 Err(err) => break err == mpsc::RecvTimeoutError::Disconnected,
             }
-            if !interrupted && output.contains(until) {
-                interrupted = true;
+            if ctrl_c_after.is_some_and(|text| output.contains(text)) {
+                ctrl_c_after = None;
                 terminal.write_all(b"\x03")?;
             }
         };
         if !ended {
             child.kill()?;
         }
-        child.wait()?;
-        assert!(ended && interrupted, "output so far: {output:?}");
-        Ok(output)
+        let status = child.wait()?;
+        assert!(ended && ctrl_c_after.is_none(), "output so far: {output:?}");
+        Ok((output, status.code()))
     }
 
     const ENTER: &str = "\x1b[?1049h";
@@ -111,7 +111,7 @@ mod terminal {
             "#,
             playground.path().display()
         );
-        let output = run_until(&code, "run 3 done")?;
+        let (output, _) = run(&code, Some("run 3 done"))?;
         let (_, output) = output.split_once(ENTER).expect("enters the screen");
         let (screen, after) = output.split_once(LEAVE).expect("leaves the screen");
         assert_contains("Every 10ms: ", screen);
@@ -129,11 +129,20 @@ mod terminal {
                 error make {msg: "still running"}
             }
         "#;
-        let output = run_until(code, "still running")?;
+        let (output, _) = run(code, Some("still running"))?;
         let (screen, _) = output.split_once(LEAVE).expect("leaves the screen");
         assert_contains("\x1b[Kto stdout", screen);
         assert_contains("\x1b[Kto stderr", screen);
         assert!(!screen.contains("Every"));
+        Ok(())
+    }
+
+    #[test]
+    #[deps(NU)]
+    fn exit_in_the_closure_ends_the_command() -> Result {
+        let (output, code) = run("watch time { exit 3 }", None)?;
+        assert_contains(LEAVE, output);
+        assert_eq!(code, Some(3));
         Ok(())
     }
 }

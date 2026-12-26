@@ -11,7 +11,7 @@ use nu_protocol::{
     format_cli_error, ir,
     shell_error::{generic::GenericError, io::IoError},
 };
-use nu_utils::terminal_size;
+use nu_utils::{terminal_size, time::Instant};
 use std::{
     collections::HashMap,
     io::{IsTerminal, Read, Write},
@@ -237,8 +237,12 @@ fn run_closure(
             let mut chunk = [0; 8192];
             // Keep reading after the receiver is gone, so that a process left in the background
             // neither blocks on a full pipe nor dies from a closed one.
+            let mut sent = 0;
             while let Ok(len @ 1..) = reader.read(&mut chunk) {
-                let _ = sender.send(chunk[..len].to_vec());
+                if sent < MAX_EXTERNAL_OUTPUT {
+                    sent += len;
+                    let _ = sender.send(chunk[..len].to_vec());
+                }
             }
         })
         .map_err(&io_error)?;
@@ -254,15 +258,19 @@ fn run_closure(
     // Closes our ends of the pipe, so that reading it ends.
     drop(stack);
 
+    // A process left in the background can keep the pipe open and keep writing to it.
+    let deadline = Instant::now() + PIPE_TIMEOUT;
     let mut output = vec![];
-    while let Ok(chunk) = receiver.recv_timeout(PIPE_TIMEOUT) {
-        if output.len() < MAX_EXTERNAL_OUTPUT {
-            output.extend(chunk);
-        }
+    while let Some(left) = deadline.checked_duration_since(Instant::now())
+        && let Ok(chunk) = receiver.recv_timeout(left)
+    {
+        output.extend(chunk);
     }
     let mut output = String::from_utf8_lossy(&output).into_owned();
     match result {
         Ok(text) => output.push_str(&text),
+        // `exit`, or ctrl+c that only reached the external command, end `watch time` too.
+        Err(error) if error.is_exit() || error.is_interrupt() => return Err(error),
         // Like for `^false; ls`, the output of the command says what went wrong.
         Err(ShellError::NonZeroExitCode { .. }) => {}
         Err(error) => {
@@ -319,9 +327,9 @@ fn title_line(title: &str, time: &str, columns: usize) -> String {
     if left == 0 {
         return Frame::new(title, columns, 1).lines(None).concat();
     }
-    let frame = Frame::new(title, left, 1);
-    let padding = left - frame.lines[0].width() + 2;
-    format!("{}{:padding$}{time}", frame.lines(None).concat(), "")
+    let title = Frame::new(title, left, 1).lines(None).concat();
+    let padding = left - title.width() + 2;
+    format!("{title}{:padding$}{time}", "")
 }
 
 /// One screen of output, cut to the size of the terminal.
@@ -339,7 +347,6 @@ enum Piece {
     Text {
         text: String,
         column: usize,
-        width: usize,
     },
 }
 
@@ -416,22 +423,11 @@ impl Line {
                         text.into()
                     },
                     column,
-                    width,
                 });
                 column += width;
             }
         }
         Self(pieces)
-    }
-
-    fn width(&self) -> usize {
-        self.0
-            .iter()
-            .map(|piece| match piece {
-                Piece::Style(_) => 0,
-                Piece::Text { width, .. } => *width,
-            })
-            .sum()
     }
 
     /// `old` is `None` without highlighting, and `Some(None)` if there was no such line.
@@ -475,13 +471,19 @@ fn escape_len(text: &str) -> Option<usize> {
         Some('[') => after[1..]
             .find(|c| matches!(c, '@'..='~'))
             .map(|end| 1 + end + 1),
-        // OSC, such as links: ends with BEL or `ESC \`.
-        Some(']') => {
+        // OSC, such as links, and the other strings: end with BEL or `ESC \`.
+        Some(']' | 'P' | 'X' | '^' | '_') => {
             let bel = after.find('\x07').map(|end| end + 1);
             let st = after.find("\x1b\\").map(|end| end + 2);
             bel.into_iter().chain(st).min()
         }
-        Some(c) => Some(c.len_utf8()),
+        // Such as `ESC ( B` from `tput sgr0`: intermediate bytes, then a final byte.
+        Some(_) => {
+            let rest = after.trim_start_matches(|c| matches!(c, ' '..='/'));
+            rest.chars()
+                .next()
+                .map(|c| after.len() - rest.len() + c.len_utf8())
+        }
         None => Some(0),
     };
     // Without an end, all of it belongs to the sequence.
@@ -510,6 +512,7 @@ mod tests {
     #[case::colors_of_the_line_above("\x1b[31ma\nb", &["\x1b[31ma", "\x1b[31mb"])]
     #[case::cursor_movement_is_removed("a\x1b[2Jb\x1b[10;10Hc", &["abc", ""])]
     #[case::links_are_removed("\x1b]8;;file:///x\x1b\\ab\x1b]8;;\x07c", &["abc", ""])]
+    #[case::charset_and_dcs("a\x1b(Bb\x1bPq\x1b\\c", &["abc", ""])]
     #[case::unfinished_escape("ab\x1b[", &["ab", ""])]
     fn frame_fits(#[case] output: &str, #[case] expected: &[&str]) {
         assert_eq!(render(output, 4, 2), expected);
