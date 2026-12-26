@@ -7468,3 +7468,124 @@ fn missing_space_works_with_bracket_table_in_large_files() {
         ]
     );
 }
+
+#[test]
+fn multiline_type_annotations_parse_and_preserve_doc_comments() {
+    let mut engine_state = export_test_engine();
+    let mut setup_ws = StateWorkingSet::new(&engine_state);
+    setup_ws.add_decl(Box::new(mock::Let));
+    setup_ws.add_decl(Box::new(mock::Mut));
+    setup_ws.add_decl(Box::new(mock::Extern));
+    engine_state
+        .merge_delta(setup_ws.render())
+        .expect("merging mock declarations");
+
+    let valid_cases = [
+        // `let` / `mut` / `const` / destructuring
+        "let x: record<\n  a: int,\n  b: string\n> = {a: 1, b: \"hi\"}",
+        "mut x: table<\n  a: int,\n  b: string\n> = [[a b]; [1 \"hi\"]]",
+        "const x: list<\n  int\n> = [1, 2]",
+        "let {$a}: record<\n  a: int\n> = {a: 1}",
+        // `def` output, input+output, space before `:`, flags, `extern`
+        "def f []: nothing -> record<\n  a: int,\n  b: string\n> {\n  {a: 1, b: \"hi\"}\n}",
+        "def f []: record<\n  a: int\n> -> table<\n  b: string\n> {\n  [[b]; [\"ok\"]]\n}",
+        "def f [] : nothing -> list<\n  int\n> { [1] }",
+        "def f [x: int]: nothing -> oneof<\n  int,\n  string\n> { $x }",
+        "extern ext []: nothing -> table<\n  name: string,\n  size: filesize\n>",
+        // Quoted keys containing angle brackets and redirection-shaped column names
+        "let x: record<\n  \"a>b\": int,\n  'c<d': string,\n  `e>>f`: bool\n> = {\"a>b\": 1, 'c<d': \"x\", `e>>f`: true}",
+        "let x: table<\n  a,\n  o> = []",
+        "let x: table<\n  a,\n  e> = []",
+        "let x: list<table<\n  a,\n  o>> = []",
+        // Nested generic types with comments inside `<...>`
+        "let x: record<\n  # outer comment\n  a: list<\n    record<\n      x: int, # inline\n      y: string\n    >\n  >\n> = {a: [{x: 1, y: \"ok\"}]}",
+    ];
+
+    for source in valid_cases {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let _ = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            ws.parse_errors
+        );
+    }
+
+    // Comments inside a multiline type annotation must not overwrite or pollute a command's doc comment.
+    let doc_source = "\
+# Returns a record
+def documented []: nothing -> record<
+  # field comment
+  a: int, # inline comment
+  b: string
+> {
+  {a: 1, b: \"hi\"}
+}";
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, doc_source.as_bytes(), false);
+    assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+    let decl_id = ws
+        .find_decl(b"documented")
+        .expect("documented command should be declared");
+    assert_eq!(ws.get_decl(decl_id).description(), "Returns a record");
+}
+
+#[test]
+fn multiline_type_annotations_error_recovery_and_non_type_less_than() {
+    let mut engine_state = export_test_engine();
+    let mut setup_ws = StateWorkingSet::new(&engine_state);
+    setup_ws.add_decl(Box::new(mock::Let));
+    setup_ws.add_decl(Box::new(mock::Mut));
+    setup_ws.add_decl(Box::new(mock::Extern));
+    engine_state
+        .merge_delta(setup_ws.render())
+        .expect("merging mock declarations");
+
+    // Unclosed `<` in unfinished statements reports `Unclosed(">")` first (so REPL continues).
+    for incomplete in [
+        "let x: record<",
+        "let x: record<\n  a: int,",
+        "mut x: record<",
+        "const x: record<",
+        "def f []: nothing -> record<",
+        "def f []: record<",
+        "extern f []: nothing -> record<",
+    ] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let _ = parse(&mut ws, None, incomplete.as_bytes(), false);
+        assert!(
+            matches!(
+                ws.parse_errors.first(),
+                Some(ParseError::Unclosed(delim, ..)) if delim == ">"
+            ),
+            "expected Unclosed(\">\") first for `{incomplete}`, got {:?}",
+            ws.parse_errors
+        );
+    }
+
+    // Unclosed `<` before `=` or `{` recovers and does not swallow the following statement.
+    for recovery_case in [
+        "let x: record<\n  a: int\n= {a: 1}\nlet y = 2",
+        "def f []: nothing -> record<\n  a: int\n{ {a: 1} }\nlet y = 2",
+    ] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, recovery_case.as_bytes(), false);
+        assert_eq!(
+            block.pipelines.len(),
+            2,
+            "expected recovery to keep second statement separate for `{recovery_case}`"
+        );
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|e| matches!(e, ParseError::Unclosed(delim, ..) if delim == ">")),
+            "expected Unclosed(\">\") for `{recovery_case}`, got {:?}",
+            ws.parse_errors
+        );
+    }
+
+    // Ordinary `<` comparison at EOL in a binding value must not absorb the next line.
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, b"let x = 1 <\nlet y = 2", false);
+    assert_eq!(block.pipelines.len(), 2);
+}
