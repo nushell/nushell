@@ -328,3 +328,10 @@ def aggregate_stats_without_grouping [] {
 
     assert equal $out $expected
 }
+
+@test
+def aggregate_empty_input [] {
+  assert equal ([] | aggregate col-a) []
+  assert equal ([] | aggregate --ops {avg: {math avg}} col-a) []
+  assert equal ([] | group-by --to-table | aggregate items) []
+}

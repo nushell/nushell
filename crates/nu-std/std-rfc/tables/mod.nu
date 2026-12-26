@@ -54,6 +54,9 @@ export def aggregate [
     }
 
     let IN = $in
+    if ($IN | is-empty) {
+        return []
+    }
     let md = metadata $in
 
     let grouped = "items" in $IN.0
