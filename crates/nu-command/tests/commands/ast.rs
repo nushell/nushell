@@ -88,7 +88,7 @@ fn flatten_alias_from_sourced_file_has_no_position_for_its_body(playground: Play
         .cwd(playground.path())
         .run("ast 'source aliases.nu; l -a' --flatten")
         .expect_value_eq(test_value!([
-            {content: "source", shape: "shape_internalcall", span: {start: 0, end: 6}},
+            {content: "source", shape: "shape_keyword", span: {start: 0, end: 6}},
             {content: "aliases.nu", shape: "shape_filepath", span: {start: 7, end: 17}},
             {content: "l", shape: "shape_internalcall", span: {start: 19, end: 20}},
             {content: "-a", shape: "shape_flag", span: {start: 21, end: 23}},
