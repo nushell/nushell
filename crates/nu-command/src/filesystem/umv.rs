@@ -1,6 +1,6 @@
 use super::util::{
     confirm_overwrite, entry_exists, is_directory, is_same_entry, is_same_file, run_interruptible,
-    will_not_overwrite_just_created,
+    run_with_signals, will_not_overwrite_just_created,
 };
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
@@ -298,20 +298,19 @@ impl Command for UMv {
         let moves: Vec<(PathBuf, PathBuf)> = source_files
             .iter()
             .map(|src| {
-                let dest = if into_dir {
-                    abs_target_path.join(src.file_name().unwrap_or_default())
-                } else {
-                    abs_target_path.clone()
-                };
-                (src.clone(), dest)
+                (
+                    src.clone(),
+                    destination_for(src, &abs_target_path, into_dir),
+                )
             })
             .collect();
 
-        let mut declined = HashSet::new();
-        if case_only_rename {
+        let declined = if case_only_rename {
             engine_state.signals().check(&call.head)?;
             let src = &source_files[0];
-            std::fs::rename(src, &abs_target_path).map_err(|err| {
+            let renamed = std::fs::rename(src, &abs_target_path);
+            engine_state.signals().check(&call.head)?;
+            renamed.map_err(|err| {
                 ShellError::Generic(GenericError::new_internal(
                     format!(
                         "cannot move '{}' to '{}'",
@@ -321,6 +320,7 @@ impl Command for UMv {
                     err.to_string(),
                 ))
             })?;
+            HashSet::new()
         } else {
             let options = uu_mv::Options {
                 overwrite,
@@ -336,10 +336,9 @@ impl Command for UMv {
                 context: None,
                 exchange: false,
             };
-            declined = move_sources(
+            let declined = move_sources(
                 &source_files,
                 &abs_target_path,
-                exact,
                 &options,
                 engine_state.signals(),
                 call.head,
@@ -385,7 +384,8 @@ impl Command for UMv {
                     call.head,
                 )));
             }
-        }
+            declined
+        };
 
         if !verbose {
             return Ok(PipelineData::empty());
@@ -425,12 +425,11 @@ fn is_newer(src: &Path, dest: &Path) -> bool {
 fn should_move_as_single_batch(
     source_files: &[PathBuf],
     target_path: &Path,
-    exact: bool,
     options: &uu_mv::Options,
 ) -> bool {
-    // Without `--exact`, `uu_mv` only accepts several sources when the target
+    // `uu_mv` only accepts several sources when the target
     // is an existing directory. Let it produce the error for that case.
-    if source_files.len() > 1 && !exact && !target_path.is_dir() {
+    if source_files.len() > 1 && !target_path.is_dir() {
         return true;
     }
     if matches!(options.overwrite, uu_mv::OverwriteMode::Interactive) {
@@ -439,7 +438,8 @@ fn should_move_as_single_batch(
     // Draw a single unified progress bar when `--progress` is requested, and
     // keep hard-linked sources together so `uu_mv` preserves links across
     // filesystems.
-    options.progress_bar || sources_may_share_hard_links(source_files, target_path)
+    options.progress_bar
+        || (source_files.len() > 1 && sources_may_share_hard_links(source_files, target_path))
 }
 
 /// Returns whether `uu_mv` has to move `source_files` in one call to keep the
@@ -477,29 +477,43 @@ fn sources_may_share_hard_links(_: &[PathBuf], _: &Path) -> bool {
 fn move_sources(
     source_files: &[PathBuf],
     target_path: &Path,
-    exact: bool,
     options: &uu_mv::Options,
     signals: &Signals,
     span: Span,
 ) -> Result<HashSet<PathBuf>, ShellError> {
     signals.check(&span)?;
 
-    if should_move_as_single_batch(source_files, target_path, exact, options) {
+    if should_move_as_single_batch(source_files, target_path, options) {
         let mut files: Vec<OsString> = source_files
             .iter()
             .map(|p| p.as_os_str().to_owned())
             .collect();
         files.push(target_path.as_os_str().to_owned());
-        run_mv(&files, options)?;
-        signals.check(&span)?;
+        run_with_signals(signals, span, || run_mv(&files, options))?;
         return Ok(HashSet::new());
     }
 
     let interactive = matches!(options.overwrite, uu_mv::OverwriteMode::Interactive);
-    let target_is_dir = !exact && target_path.is_dir();
+    let multiple = source_files.len() > 1;
+    if interactive && multiple && sources_may_share_hard_links(source_files, target_path) {
+        return move_sources_interactive_batch(
+            source_files,
+            target_path,
+            options,
+            signals,
+            span,
+            |dest| confirm_overwrite("mv", dest, signals, span),
+        );
+    }
 
-    if interactive && sources_may_share_hard_links(source_files, target_path) {
-        return move_sources_interactive_batch(source_files, target_path, options, signals, span);
+    let target_is_dir = !options.no_target_dir && (multiple || target_path.is_dir());
+    let mut options = options.clone();
+    if multiple {
+        // Keep directory moves on uu_mv's non-fatal per-file error path.
+        options.target_dir = Some(target_path.as_os_str().to_owned());
+    }
+    if interactive {
+        options.overwrite = uu_mv::OverwriteMode::Force;
     }
 
     let mut seen_sources = HashSet::new();
@@ -507,7 +521,7 @@ fn move_sources(
     let mut declined = HashSet::new();
 
     run_interruptible(source_files, signals, span, |source| {
-        if !seen_sources.insert(source.clone()) {
+        if !seen_sources.insert(source.as_path()) {
             return Ok(());
         }
 
@@ -517,30 +531,30 @@ fn move_sources(
             return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
-        let mut options = options.clone();
-        let check = overwrite_check(source, &dest, target_is_dir, &options.update);
-        if interactive {
-            if check == OverwriteCheck::Prompt && !confirm_overwrite("mv", &dest, signals, span)? {
-                declined.insert(source.clone());
-                return Ok(());
-            }
-            // The overwrite was already confirmed with a `Signals`-aware prompt.
-            options.overwrite = uu_mv::OverwriteMode::Force;
+        let check = if interactive || options.update == UpdateMode::IfOlder {
+            overwrite_check(source, &dest, target_is_dir, &options.update)
+        } else {
+            OverwriteCheck::NoPrompt
+        };
+        if interactive
+            && check == OverwriteCheck::Prompt
+            && !confirm_overwrite("mv", &dest, signals, span)?
+        {
+            declined.insert(source.clone());
+            return Ok(());
         }
 
-        let source_existed = entry_exists(source);
-        let moved = move_one(
-            source,
-            target_path,
-            target_is_dir && source_files.len() > 1,
-            &options,
-        );
-        // `uu_mv` also reserves `dest` when `-u` skips an older source, but not
-        // when `move_one` fails (for example, same-file `mv -u out/x b/x out`)
-        // or when `source` did not exist before `move_one` (for example,
-        // `mv -u a a/x b/x out`).
+        let source_existed = multiple && entry_exists(source);
+        signals.check(&span)?;
+        let file = source.as_os_str().to_owned();
+        let moved = if multiple {
+            run_mv(&[file], &options)
+        } else {
+            run_mv(&[file, target_path.as_os_str().to_owned()], &options)
+        };
+        // A successful update skip reserves its destination. A missing source
+        // (e.g. a/x after moving a) or a failed move does not.
         if moved.is_ok()
-            && target_is_dir
             && source_existed
             && (source.symlink_metadata().is_err() || check == OverwriteCheck::UpdateSkip)
         {
@@ -573,38 +587,39 @@ fn move_sources_interactive_batch(
     options: &uu_mv::Options,
     signals: &Signals,
     span: Span,
+    mut confirm: impl FnMut(&Path) -> Result<bool, ShellError>,
 ) -> Result<HashSet<PathBuf>, ShellError> {
     let mut seen_sources = HashSet::new();
-    let mut written_destinations = HashSet::new();
+    let mut update_skips = HashSet::new();
     let mut declined = HashSet::new();
     let mut accepted = Vec::new();
-    let mut has_approved_overwrite = false;
 
     let prompt_result = run_interruptible(source_files, signals, span, |source| {
-        if !seen_sources.insert(source.clone()) {
+        if !seen_sources.insert(source.as_path()) {
             return Ok(());
         }
 
         let dest = destination_for(source, target_path, true);
-        if written_destinations.contains(&dest) {
+        if update_skips.contains(&dest) {
             return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
-        let existed = entry_exists(&dest);
         let check = overwrite_check(source, &dest, true, &options.update);
-        let will_prompt = check == OverwriteCheck::Prompt;
-        if will_prompt && !confirm_overwrite("mv", &dest, signals, span)? {
-            declined.insert(source.clone());
-            return Ok(());
+        match check {
+            OverwriteCheck::UpdateSkip => {
+                update_skips.insert(dest);
+                return Ok(());
+            }
+            // An earlier move may make a dangling source resolve. Never
+            // give it another entry's approval. The command checks leftovers.
+            OverwriteCheck::NoPrompt => return Ok(()),
+            OverwriteCheck::Prompt if !confirm(&dest)? => {
+                declined.insert(source.clone());
+                return Ok(());
+            }
+            OverwriteCheck::Prompt | OverwriteCheck::Missing => {}
         }
-
-        has_approved_overwrite |= will_prompt;
-        accepted.push((source.clone(), dest.clone(), !existed));
-        if source.symlink_metadata().is_ok()
-            && (!existed || will_prompt || check == OverwriteCheck::UpdateSkip)
-        {
-            written_destinations.insert(dest);
-        }
+        accepted.push((source.as_path(), dest, check == OverwriteCheck::Missing));
         Ok(())
     });
     if let Err(err @ ShellError::Interrupted { .. }) = prompt_result {
@@ -612,70 +627,59 @@ fn move_sources_interactive_batch(
     }
     signals.check(&span)?;
 
-    let batch_result = if accepted.is_empty() {
-        Ok(())
-    } else if let Err(err) = check_expected_missing(&accepted, span) {
-        Err(err)
-    } else {
-        let mut batch_options = options.clone();
-        batch_options.overwrite = if has_approved_overwrite {
-            uu_mv::OverwriteMode::Force
-        } else {
-            uu_mv::OverwriteMode::NoClobber
-        };
-        batch_options.target_dir = Some(target_path.to_path_buf().into_os_string());
-        let files: Vec<OsString> = accepted
-            .into_iter()
-            .map(|(source, _, _)| source.into_os_string())
-            .collect();
-        run_mv(&files, &batch_options)
-    };
+    let batch_result = move_accepted_sources(&accepted, target_path, options, signals, span);
     signals.check(&span)?;
     prompt_result.and(batch_result)?;
     Ok(declined)
 }
 
-/// Refuses to run a forced batch if a destination planned as missing now exists.
-fn check_expected_missing(
-    accepted: &[(PathBuf, PathBuf, bool)],
+/// Validate planned writes before sharing a single hard-link tracker. Only
+/// approved overwrites and destinations still missing may enter a forced batch.
+fn move_accepted_sources(
+    accepted: &[(&Path, PathBuf, bool)],
+    target_path: &Path,
+    options: &uu_mv::Options,
+    signals: &Signals,
     span: Span,
 ) -> Result<(), ShellError> {
-    if let Some((_, dest, _)) = accepted
-        .iter()
-        .find(|(_, dest, expected_missing)| *expected_missing && entry_exists(dest))
-    {
-        return Err(ShellError::Generic(GenericError::new(
-            format!(
-                "refusing to overwrite '{}' because it appeared after prompting",
-                dest.display()
-            ),
-            "destination appeared after prompting",
-            span,
-        )));
+    if accepted.is_empty() {
+        return Ok(());
+    }
+    let mut files = Vec::with_capacity(accepted.len());
+    let mut overwrite = uu_mv::OverwriteMode::NoClobber;
+    for &(source, ref dest, missing) in accepted {
+        signals.check(&span)?;
+        if !missing {
+            overwrite = uu_mv::OverwriteMode::Force;
+        } else if entry_exists(dest) {
+            return Err(ShellError::Generic(GenericError::new(
+                format!(
+                    "refusing to overwrite '{}' because it appeared after prompting",
+                    dest.display()
+                ),
+                "destination appeared after prompting",
+                span,
+            )));
+        }
+        files.push(source.as_os_str().to_owned());
+    }
+    let batch_options = uu_mv::Options {
+        overwrite,
+        target_dir: Some(target_path.as_os_str().to_owned()),
+        ..options.clone()
+    };
+    run_with_signals(signals, span, || run_mv(&files, &batch_options))?;
+
+    // uu_mv detects collisions in execution order but only sets a global exit
+    // code. Check repeated destinations after earlier moves can remove a source.
+    let mut destinations = HashSet::new();
+    for (source, dest, _) in accepted {
+        signals.check(&span)?;
+        if !destinations.insert(dest.as_path()) && entry_exists(source) {
+            return Err(will_not_overwrite_just_created(dest, source, span));
+        }
     }
     Ok(())
-}
-
-/// Moves one source with the same `uu_mv` entry point a batch move would use.
-fn move_one(
-    source: &Path,
-    target_path: &Path,
-    use_target_dir: bool,
-    options: &uu_mv::Options,
-) -> Result<(), ShellError> {
-    if use_target_dir {
-        // Passing the target as `target_dir` reaches `move_files_into_dir`, so
-        // per-file errors stay non-fatal like a batch move.
-        let mut options = options.clone();
-        options.target_dir = Some(target_path.to_path_buf().into_os_string());
-        run_mv(&[source.to_path_buf().into_os_string()], &options)
-    } else {
-        let files = [
-            source.to_path_buf().into_os_string(),
-            target_path.to_path_buf().into_os_string(),
-        ];
-        run_mv(&files, options)
-    }
 }
 
 /// Runs [`uu_mv::mv`], mapping errors to [`ShellError`].
@@ -694,6 +698,7 @@ fn run_mv(files: &[OsString], options: &uu_mv::Options) -> Result<(), ShellError
 enum OverwriteCheck {
     Prompt,
     UpdateSkip,
+    Missing,
     NoPrompt,
 }
 
@@ -720,17 +725,17 @@ fn overwrite_check(
         return OverwriteCheck::NoPrompt;
     };
     if !entry_exists(dest) {
-        return OverwriteCheck::NoPrompt;
+        return OverwriteCheck::Missing;
     }
-    let canonical_dest = dest
-        .parent()
-        .and_then(|p| p.canonicalize().ok())
-        .map(|p| dest.file_name().map_or_else(|| p.clone(), |n| p.join(n)));
+    let dest_parent = dest.parent().and_then(|p| p.canonicalize().ok());
+    let canonical_dest = dest_parent
+        .as_ref()
+        .map(|p| p.join(dest.file_name().unwrap_or_default()));
 
     // Mirror `uu_mv::assert_not_same_file`: a source that resolves to `dest`, or a
     // directory moved into itself or a subdirectory, fails without prompting.
     if let (Ok(src), Some(dst)) = (source.canonicalize(), canonical_dest)
-        && (src == dst || (!source.is_symlink() && dst.starts_with(&src)))
+        && (src == dst || (!source_metadata.is_symlink() && dst.starts_with(&src)))
     {
         return OverwriteCheck::NoPrompt;
     }
@@ -739,8 +744,7 @@ fn overwrite_check(
     // so hard links in different directories are not rejected as same-file and `uu_mv`
     // prompts before renaming.
     let same = if target_is_dir {
-        source.parent().and_then(|p| p.canonicalize().ok())
-            == dest.parent().and_then(|p| p.canonicalize().ok())
+        matches!((source.parent().and_then(|p| p.canonicalize().ok()), dest_parent), (Some(a), Some(b)) if a == b)
     } else if dest.is_symlink() {
         is_same_entry(source, dest)
     } else {
@@ -773,6 +777,8 @@ fn overwrite_check(
 mod tests {
     use super::*;
     use crate::filesystem::util::{interrupted_signals, signals_interrupted_later};
+    use filetime::{FileTime, set_file_mtime};
+    use nu_test_support::TestResultExt;
 
     fn move_options() -> uu_mv::Options {
         uu_mv::Options {
@@ -798,7 +804,6 @@ mod tests {
         let result = move_sources(
             std::slice::from_ref(&source),
             &dest,
-            false,
             &move_options(),
             &interrupted_signals(),
             Span::test_data(),
@@ -828,7 +833,6 @@ mod tests {
             move_sources(
                 &sources,
                 &out,
-                false,
                 &options,
                 &Signals::empty(),
                 Span::test_data(),
@@ -860,7 +864,6 @@ mod tests {
         assert!(should_move_as_single_batch(
             &sources,
             &target,
-            false,
             &progress_opts
         ));
 
@@ -869,7 +872,6 @@ mod tests {
         assert!(!should_move_as_single_batch(
             &sources,
             &target,
-            false,
             &interactive_progress
         ));
     }
@@ -928,7 +930,6 @@ mod tests {
         let result = move_sources(
             std::slice::from_ref(&source),
             &source,
-            false,
             &interactive_move_options(),
             &signals_interrupted_later(),
             Span::test_data(),
@@ -950,7 +951,6 @@ mod tests {
         let result = move_sources(
             &[src.clone(), src.clone()],
             &target,
-            false,
             &move_options(),
             &Signals::empty(),
             Span::test_data(),
@@ -978,7 +978,6 @@ mod tests {
         assert!(!should_move_as_single_batch(
             &[a.clone(), b],
             &target,
-            false,
             &move_options()
         ));
 
@@ -996,7 +995,7 @@ mod tests {
             let expect_batch = false;
 
             assert_eq!(
-                should_move_as_single_batch(&[a, link], &target, false, &move_options()),
+                should_move_as_single_batch(&[a, link], &target, &move_options()),
                 expect_batch
             );
         }
@@ -1144,15 +1143,24 @@ mod tests {
         let result = move_sources(
             std::slice::from_ref(&source),
             &target,
-            false,
             &interactive_move_options(),
             &signals_interrupted_later(),
             Span::test_data(),
         );
 
-        assert!(result.is_ok());
+        assert!(
+            result
+                .expect("uu_mv reports per-file errors separately")
+                .is_empty()
+        );
         assert!(source.exists());
         assert!(target.join("item").is_dir());
+        let err = nu_test_support::test()
+            .cwd(dir.path())
+            .run("mv -i item target")
+            .expect_error()
+            .unwrap();
+        assert!(err.to_string().contains("Not all files were moved"));
     }
 
     #[cfg(any(unix, windows))]
@@ -1232,6 +1240,7 @@ mod tests {
             &interactive_move_options(),
             &Signals::empty(),
             Span::test_data(),
+            |_| panic!("unexpected prompt"),
         );
 
         let err = result.expect_err("duplicate destination must fail");
@@ -1252,23 +1261,106 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn expected_missing_check_refuses_newly_appeared_destination() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let source = dir.path().join("src.txt");
-        let dest = dir.path().join("dst.txt");
-        std::fs::write(&dest, "appeared").expect("write dest");
+    fn approved_batch_does_not_overwrite_for_a_later_resolving_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let a = root.join("a");
+        let b = root.join("b");
+        let x = root.join("x");
+        std::fs::write(&a, "new").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        std::os::unix::fs::symlink(out.join("b"), &x).unwrap();
+        for name in ["a", "x"] {
+            std::fs::write(out.join(name), "original").unwrap();
+            set_file_mtime(out.join(name), FileTime::from_unix_time(100, 0)).unwrap();
+        }
+        let options = uu_mv::Options {
+            update: UpdateMode::IfOlder,
+            ..interactive_move_options()
+        };
+        let declined = move_sources_interactive_batch(
+            &[a, b, x.clone()],
+            &out,
+            &options,
+            &Signals::empty(),
+            Span::test_data(),
+            |dest| {
+                assert_eq!(dest, out.join("a"));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(declined.is_empty());
+        assert!(is_same_entry(&out.join("a"), &out.join("b")));
+        assert_eq!(std::fs::read(&x).unwrap(), b"new");
+        assert!(!out.join("x").is_symlink());
+        assert_eq!(std::fs::read(out.join("x")).unwrap(), b"original");
+    }
 
-        let accepted_missing = vec![(source.clone(), dest.clone(), true)];
-        let err = check_expected_missing(&accepted_missing, Span::test_data())
-            .expect_err("expected refusal for newly appeared destination");
-        assert!(
-            err.to_string().contains("refusing to overwrite"),
-            "unexpected error: {err}"
-        );
+    #[test]
+    fn approval_does_not_extend_to_an_update_skip_that_becomes_newer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let skipped = root.join("skipped");
+        for name in ["skipped", "approved"] {
+            std::fs::write(root.join(name), "new").unwrap();
+            std::fs::write(out.join(name), "old").unwrap();
+            set_file_mtime(out.join(name), FileTime::from_unix_time(200, 0)).unwrap();
+        }
+        set_file_mtime(&skipped, FileTime::from_unix_time(100, 0)).unwrap();
+        let options = uu_mv::Options {
+            update: UpdateMode::IfOlder,
+            ..interactive_move_options()
+        };
+        let declined = move_sources_interactive_batch(
+            &[skipped.clone(), root.join("approved")],
+            &out,
+            &options,
+            &Signals::empty(),
+            Span::test_data(),
+            |dest| {
+                assert_eq!(dest, out.join("approved"));
+                set_file_mtime(&skipped, FileTime::from_unix_time(300, 0)).unwrap();
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(declined.is_empty());
+        assert!(skipped.is_file());
+        assert_eq!(std::fs::read(out.join("skipped")).unwrap(), b"old");
+        assert_eq!(std::fs::read(out.join("approved")).unwrap(), b"new");
+    }
 
-        let accepted_approved = vec![(source, dest, false)];
-        assert!(check_expected_missing(&accepted_approved, Span::test_data()).is_ok());
+    #[test]
+    fn interactive_batch_refuses_a_destination_that_appeared_during_prompting() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(root.join("a"), "new").unwrap();
+        std::fs::write(root.join("b"), "new").unwrap();
+        std::fs::write(out.join("b"), "old").unwrap();
+        let err = move_sources_interactive_batch(
+            &[root.join("a"), root.join("b")],
+            &out,
+            &interactive_move_options(),
+            &Signals::empty(),
+            Span::test_data(),
+            |dest| {
+                assert_eq!(dest, out.join("b"));
+                std::fs::write(out.join("a"), "appeared").unwrap();
+                Ok(true)
+            },
+        )
+        .expect_err("newly appeared destination");
+        assert!(err.to_string().contains("refusing to overwrite"));
+        assert_eq!(std::fs::read(out.join("a")).unwrap(), b"appeared");
     }
 
     #[test]
@@ -1285,10 +1377,11 @@ mod tests {
         let src_b = dir_b.join("x");
         let dest = out.join("x");
         std::fs::write(&src_a, "older").expect("write a/x");
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        set_file_mtime(&src_a, FileTime::from_unix_time(100, 0)).unwrap();
         std::fs::write(&dest, "original").expect("write out/x");
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        set_file_mtime(&dest, FileTime::from_unix_time(200, 0)).unwrap();
         std::fs::write(&src_b, "newer").expect("write b/x");
+        set_file_mtime(&src_b, FileTime::from_unix_time(300, 0)).unwrap();
 
         let options = uu_mv::Options {
             update: UpdateMode::IfOlder,
@@ -1297,7 +1390,6 @@ mod tests {
         let err = move_sources(
             &[src_a.clone(), src_b.clone()],
             &out,
-            false,
             &options,
             &Signals::empty(),
             Span::test_data(),
@@ -1325,6 +1417,7 @@ mod tests {
             &interactive_update,
             &Signals::empty(),
             Span::test_data(),
+            |_| panic!("unexpected prompt"),
         )
         .expect_err("interactive batch must also reject later newer source after -u skip");
         assert!(
@@ -1348,8 +1441,9 @@ mod tests {
         let dest = out.join("x");
         let src_b = dir_b.join("x");
         std::fs::write(&dest, "original").expect("write out/x");
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        set_file_mtime(&dest, FileTime::from_unix_time(200, 0)).unwrap();
         std::fs::write(&src_b, "newer").expect("write b/x");
+        set_file_mtime(&src_b, FileTime::from_unix_time(300, 0)).unwrap();
 
         let options = uu_mv::Options {
             update: UpdateMode::IfOlder,
@@ -1358,7 +1452,6 @@ mod tests {
         move_sources(
             &[dest.clone(), src_b.clone()],
             &out,
-            false,
             &options,
             &Signals::empty(),
             Span::test_data(),
@@ -1373,42 +1466,55 @@ mod tests {
 
     #[test]
     fn update_missing_source_does_not_block_later_source() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let out = dir.path().join("out");
-        let dir_a = dir.path().join("a");
-        let dir_b = dir.path().join("b");
-        std::fs::create_dir_all(&out).expect("create out");
-        std::fs::create_dir_all(&dir_a).expect("create a");
-        std::fs::create_dir_all(&dir_b).expect("create b");
+        for batch in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let out = dir.path().join("out");
+            let dir_a = dir.path().join("a");
+            let dir_b = dir.path().join("b");
+            std::fs::create_dir_all(&out).expect("create out");
+            std::fs::create_dir_all(&dir_a).expect("create a");
+            std::fs::create_dir_all(&dir_b).expect("create b");
 
-        let a_x = dir_a.join("x");
-        let b_x = dir_b.join("x");
-        std::fs::write(&a_x, "from-a").expect("write a/x");
-        std::fs::write(&b_x, "from-b").expect("write b/x");
+            let a_x = dir_a.join("x");
+            let b_x = dir_b.join("x");
+            std::fs::write(&a_x, "from-a").expect("write a/x");
+            std::fs::write(&b_x, "from-b").expect("write b/x");
 
-        let options = uu_mv::Options {
-            update: UpdateMode::IfOlder,
-            ..move_options()
-        };
-        // Moving `a` first makes `a/x` disappear before the loop reaches it;
-        // the missing `a/x` must not reserve `out/x` and block `b/x`.
-        let result = move_sources(
-            &[dir_a.clone(), a_x, b_x.clone()],
-            &out,
-            false,
-            &options,
-            &Signals::empty(),
-            Span::test_data(),
-        );
-        assert!(
-            result.is_ok(),
-            "missing a/x must not block b/x from moving to out/x: {result:?}"
-        );
-        assert!(!dir_a.exists());
-        assert!(!b_x.exists());
-        assert_eq!(
-            std::fs::read_to_string(out.join("x")).expect("read out/x"),
-            "from-b"
-        );
+            let options = uu_mv::Options {
+                update: UpdateMode::IfOlder,
+                ..move_options()
+            };
+            // Moving `a` first makes `a/x` disappear before the loop reaches it;
+            // the missing `a/x` must not reserve `out/x` and block `b/x`.
+            let sources = [dir_a.clone(), a_x, b_x.clone()];
+            let result = if batch {
+                move_sources_interactive_batch(
+                    &sources,
+                    &out,
+                    &options,
+                    &Signals::empty(),
+                    Span::test_data(),
+                    |_| panic!("unexpected prompt"),
+                )
+            } else {
+                move_sources(
+                    &sources,
+                    &out,
+                    &options,
+                    &Signals::empty(),
+                    Span::test_data(),
+                )
+            };
+            assert!(
+                result.is_ok(),
+                "missing a/x must not block b/x from moving to out/x: {result:?}"
+            );
+            assert!(!dir_a.exists());
+            assert!(!b_x.exists());
+            assert_eq!(
+                std::fs::read_to_string(out.join("x")).expect("read out/x"),
+                "from-b"
+            );
+        }
     }
 }

@@ -18,7 +18,7 @@ type Interaction = Result<Option<bool>, Box<dyn Error>>;
 ///
 /// Returns [`ShellError::Interrupted`] if the user presses Ctrl+C, so that the caller stops
 /// instead of treating it as a "no" to this one question.
-pub fn try_interaction(
+pub(super) fn try_interaction(
     interactive: bool,
     prompt: String,
     span: Span,
@@ -121,12 +121,12 @@ fn get_interactive_confirmation(prompt: String) -> Result<Answer, Box<dyn Error>
 
 /// Returns whether `path` names an existing directory entry, including a
 /// symlink whose target does not exist.
-pub fn entry_exists(path: &Path) -> bool {
+pub(super) fn entry_exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
 /// Returns whether `path` is an existing directory, without following symlinks.
-pub fn is_directory(path: &Path) -> bool {
+pub(super) fn is_directory(path: &Path) -> bool {
     path.symlink_metadata()
         .is_ok_and(|metadata| metadata.is_dir())
 }
@@ -135,7 +135,7 @@ pub fn is_directory(path: &Path) -> bool {
 /// entry without following symlinks (`paths_refer_to_same_file(..., false)`),
 /// returning `true` for identical paths, case aliases, and hard links to the
 /// same inode.
-pub fn is_same_entry(source: &Path, dest: &Path) -> bool {
+pub(super) fn is_same_entry(source: &Path, dest: &Path) -> bool {
     source == dest || uucore::fs::paths_refer_to_same_file(source, dest, false)
 }
 
@@ -143,7 +143,7 @@ pub fn is_same_entry(source: &Path, dest: &Path) -> bool {
 ///
 /// Reads metadata only: `same_file` opens both paths, and opening a FIFO blocks.
 #[cfg(unix)]
-pub fn is_same_file(source: &Path, dest: &Path) -> bool {
+pub(super) fn is_same_file(source: &Path, dest: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     match (source.metadata(), dest.metadata()) {
         (Ok(source), Ok(dest)) => (source.dev(), source.ino()) == (dest.dev(), dest.ino()),
@@ -153,31 +153,8 @@ pub fn is_same_file(source: &Path, dest: &Path) -> bool {
 
 /// Returns whether `source` and `dest` refer to the same file.
 #[cfg(not(unix))]
-pub fn is_same_file(source: &Path, dest: &Path) -> bool {
+pub(super) fn is_same_file(source: &Path, dest: &Path) -> bool {
     source == dest || same_file::is_same_file(source, dest).unwrap_or(false)
-}
-
-/// Shows `prompt` and returns whether the user confirmed.
-///
-/// Aborts with [`ShellError::Interrupted`] when Ctrl+C is pressed or `signals`
-/// is interrupted, so the calling command stops instead of skipping one file.
-pub fn confirm(
-    prompt: impl Into<String>,
-    signals: &Signals,
-    span: Span,
-) -> Result<bool, ShellError> {
-    if signals.interrupted() {
-        return Err(ShellError::Interrupted { span });
-    }
-    match confirm_interactive(&prompt.into(), signals) {
-        Ok(Answer::Yes) => Ok(true),
-        Ok(Answer::No) => Ok(false),
-        Ok(Answer::Interrupted) => Err(ShellError::Interrupted { span }),
-        Err(error) => Err(ShellError::Generic(GenericError::new_internal(
-            format!("Error during interaction: {error}"),
-            "could not read confirmation",
-        ))),
-    }
 }
 
 /// Prompts the user to confirm overwriting `dest` for `command`.
@@ -187,11 +164,17 @@ pub(super) fn confirm_overwrite(
     signals: &Signals,
     span: Span,
 ) -> Result<bool, ShellError> {
-    confirm(
-        format!("{command}: overwrite '{}'?", dest.display()),
-        signals,
-        span,
-    )
+    signals.check(&span)?;
+    let prompt = format!("{command}: overwrite '{}'?", dest.display());
+    match confirm_interactive(&prompt, signals) {
+        Ok(Answer::Yes) => Ok(true),
+        Ok(Answer::No) => Ok(false),
+        Ok(Answer::Interrupted) => Err(ShellError::Interrupted { span }),
+        Err(error) => Err(ShellError::Generic(GenericError::new_internal(
+            format!("Error during interaction: {error}"),
+            "could not read confirmation",
+        ))),
+    }
 }
 
 /// Builds the error returned when a later source would overwrite a file
@@ -212,30 +195,38 @@ pub(super) fn will_not_overwrite_just_created(
     ))
 }
 
+/// Check both sides of a synchronous operation so a failure cannot mask Ctrl+C.
+pub(super) fn run_with_signals(
+    signals: &Signals,
+    span: Span,
+    op: impl FnOnce() -> Result<(), ShellError>,
+) -> Result<(), ShellError> {
+    signals.check(&span)?;
+    let result = op();
+    signals.check(&span)?;
+    result
+}
+
 /// Calls `op` for every item, checking `signals` before and after each call.
 ///
 /// An interrupt is reported as [`ShellError::Interrupted`] at `span` and stops
 /// the remaining items immediately. Any other error is recorded and the
 /// remaining items still run; the first non-interrupt error is returned at the
 /// end.
-pub fn run_interruptible<T>(
-    items: &[T],
+pub(super) fn run_interruptible<'a, T>(
+    items: &'a [T],
     signals: &Signals,
     span: Span,
-    mut op: impl FnMut(&T) -> Result<(), ShellError>,
+    mut op: impl FnMut(&'a T) -> Result<(), ShellError>,
 ) -> Result<(), ShellError> {
     let mut first_error = None;
     for item in items {
-        signals.check(&span)?;
-        if let Err(err) = op(item) {
+        if let Err(err) = run_with_signals(signals, span, || op(item)) {
             if matches!(err, ShellError::Interrupted { .. }) {
                 return Err(err);
             }
-            if first_error.is_none() {
-                first_error = Some(err);
-            }
+            first_error.get_or_insert(err);
         }
-        signals.check(&span)?;
     }
     first_error.map_or(Ok(()), Err)
 }
@@ -279,17 +270,11 @@ fn confirm_from_reader(
     out.flush()?;
 
     let mut line = String::new();
-    let bytes_read = match reader.read_line(&mut line) {
-        Ok(n) => n,
-        Err(_) if signals.interrupted() => return Ok(Answer::Interrupted),
-        Err(err) => return Err(err),
-    };
+    let result = reader.read_line(&mut line);
     if signals.interrupted() {
         return Ok(Answer::Interrupted);
     }
-    if bytes_read == 0 {
-        return Ok(Answer::No);
-    }
+    result?;
     if matches!(line.chars().next(), Some('y' | 'Y')) {
         Ok(Answer::Yes)
     } else {
@@ -323,6 +308,8 @@ fn confirm_loop(
         if let Some((answer, echo)) = key_outcome(&key_event) {
             if answer == Answer::Interrupted {
                 signals.trigger();
+            } else if signals.interrupted() {
+                break (Answer::Interrupted, "");
             }
             break (answer, echo);
         }
@@ -388,7 +375,7 @@ pub(super) fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
 
 /// Creates a dangling symlink (or Windows junction) at `link`.
 #[cfg(all(test, any(unix, windows)))]
-pub(crate) fn create_dangling_symlink(link: &Path) -> io::Result<()> {
+pub(super) fn create_dangling_symlink(link: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("missing-target", link)
@@ -416,52 +403,40 @@ mod tests {
     }
 
     #[test]
-    fn key_outcomes_match_expected_semantics() {
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            Some((Answer::Interrupted, ""))
-        );
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
-            Some((Answer::Yes, "y"))
-        );
-        assert_eq!(key_outcome(&key(KeyCode::Enter, KeyModifiers::NONE)), None);
-        assert_eq!(
-            key_outcome(&key(KeyCode::Char('y'), KeyModifiers::CONTROL)),
-            None
-        );
-    }
-
-    #[test]
-    fn prompt_declines_on_ctrl_d_and_esc_without_echoing_n() {
-        for key_event in [
-            key(KeyCode::Char('d'), KeyModifiers::CONTROL),
-            key(KeyCode::Esc, KeyModifiers::NONE),
+    fn prompt_answers_and_echoes() {
+        use KeyCode::{Char, Esc};
+        use KeyModifiers as Mod;
+        for (code, modifiers, expected, echo) in [
+            (Char('c'), Mod::CONTROL, Answer::Interrupted, ""),
+            (Char('d'), Mod::CONTROL, Answer::No, ""),
+            (Esc, Mod::NONE, Answer::No, ""),
+            (Char('y'), Mod::NONE, Answer::Yes, "y"),
+            (Char('Y'), Mod::SHIFT, Answer::Yes, "y"),
+            (Char('n'), Mod::NONE, Answer::No, "n"),
         ] {
             let mut out = Vec::new();
-            let result = confirm_loop("overwrite?", &Signals::empty(), &mut out, || {
-                Ok(Some(key_event))
+            let signals = Signals::new(Arc::new(AtomicBool::new(false)));
+            let result = confirm_loop("overwrite?", &signals, &mut out, || {
+                Ok(Some(key(code, modifiers)))
             });
-            assert_eq!(result.ok(), Some(Answer::No));
-            assert_eq!(out, b"overwrite? [Y/N]: \r\n");
+            assert_eq!(result.ok(), Some(expected));
+            assert_eq!(signals.interrupted(), expected == Answer::Interrupted);
+            assert_eq!(out, format!("overwrite? [Y/N]: {echo}\r\n").as_bytes());
         }
+        assert_eq!(key_outcome(&key(KeyCode::Enter, Mod::NONE)), None);
+        assert_eq!(key_outcome(&key(Char('y'), Mod::CONTROL)), None);
     }
 
     #[test]
-    fn prompt_echoes_y_and_n_on_char_keys() {
+    fn interrupt_takes_precedence_over_simultaneous_yes() {
+        let signals = Signals::new(Arc::new(AtomicBool::new(false)));
         let mut out = Vec::new();
-        let result = confirm_loop("overwrite?", &Signals::empty(), &mut out, || {
+        let answer = confirm_loop("overwrite?", &signals, &mut out, || {
+            signals.trigger();
             Ok(Some(key(KeyCode::Char('y'), KeyModifiers::NONE)))
         });
-        assert_eq!(result.ok(), Some(Answer::Yes));
-        assert_eq!(out, b"overwrite? [Y/N]: y\r\n");
-
-        let mut out = Vec::new();
-        let result = confirm_loop("overwrite?", &Signals::empty(), &mut out, || {
-            Ok(Some(key(KeyCode::Char('n'), KeyModifiers::NONE)))
-        });
-        assert_eq!(result.ok(), Some(Answer::No));
-        assert_eq!(out, b"overwrite? [Y/N]: n\r\n");
+        assert_eq!(answer.ok(), Some(Answer::Interrupted));
+        assert_eq!(out, b"overwrite? [Y/N]: \r\n");
     }
 
     #[test]
@@ -602,7 +577,12 @@ mod tests {
 
     #[test]
     fn confirm_reports_interrupt_as_shell_interrupted() {
-        let result = confirm("overwrite?", &interrupted_signals(), Span::test_data());
+        let result = confirm_overwrite(
+            "cp",
+            Path::new("x"),
+            &interrupted_signals(),
+            Span::test_data(),
+        );
         assert!(matches!(result, Err(ShellError::Interrupted { .. })));
     }
 
@@ -622,20 +602,49 @@ mod tests {
     }
 
     #[test]
-    fn run_interruptible_continues_after_non_interrupt_error() {
-        let mut seen = Vec::new();
-        let result = run_interruptible(&[1, 2, 3], &Signals::empty(), Span::test_data(), |item| {
-            seen.push(*item);
-            if *item == 2 {
-                return Err(ShellError::Generic(GenericError::new(
-                    "boom",
-                    "boom",
-                    Span::test_data(),
-                )));
+    fn last_item_interrupt_takes_precedence_over_failure() {
+        let signals = Signals::new(Arc::new(AtomicBool::new(false)));
+        let span = Span::test_data();
+        let result = run_interruptible(&[1, 2], &signals, span, |item| {
+            if *item == 1 {
+                return Ok(());
             }
-            Ok(())
+            signals.trigger();
+            Err(ShellError::Generic(GenericError::new(
+                "failure", "batch", span,
+            )))
         });
-        assert!(result.is_err());
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+    }
+
+    #[test]
+    fn explicit_interrupt_stops_even_without_a_signal() {
+        let span = Span::test_data();
+        let result = run_interruptible(&[1, 2], &Signals::empty(), span, |item| {
+            assert_eq!(*item, 1);
+            Err(ShellError::Interrupted { span })
+        });
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+    }
+
+    #[test]
+    fn run_interruptible_continues_and_reports_the_first_error() {
+        let mut seen = Vec::new();
+        let span = Span::test_data();
+        let result = run_interruptible(&[1, 2, 3], &Signals::empty(), span, |item| {
+            seen.push(*item);
+            Err(ShellError::Generic(GenericError::new(
+                format!("failure {item}"),
+                "test",
+                span,
+            )))
+        });
+        assert!(
+            result
+                .expect_err("first error")
+                .to_string()
+                .contains("failure 1")
+        );
         assert_eq!(seen, vec![1, 2, 3]);
     }
 }

@@ -1,6 +1,6 @@
 use super::util::{
     confirm_overwrite, entry_exists, is_directory, is_same_entry, is_same_file, run_interruptible,
-    will_not_overwrite_just_created,
+    run_with_signals, will_not_overwrite_just_created,
 };
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
@@ -390,14 +390,16 @@ fn should_copy_as_single_batch(
             if ends_with_dot_path(source) {
                 return true;
             }
-            let dest = destination_for(source, target, true);
-            let name = dest.file_name().unwrap_or_default();
+            let name = source
+                .file_name()
+                .or_else(|| target.file_name())
+                .unwrap_or_default();
             // Filesystem Unicode normalization and folding vary by volume.
             if !name.as_encoded_bytes().is_ascii() {
                 return true;
             }
             // Exact non-recursive duplicates get a specific error in copy_sources.
-            if let Some(previous) = destinations.insert(name.to_ascii_lowercase(), name.to_owned())
+            if let Some(previous) = destinations.insert(name.to_ascii_lowercase(), name)
                 && (options.recursive || previous != name)
             {
                 return true;
@@ -406,7 +408,7 @@ fn should_copy_as_single_batch(
     }
     // Preserve cross-source hard links (`uu_cp`'s inode map is per call) and
     // draw a single unified progress bar when `--progress` is requested.
-    options.progress_bar || matches!(options.attributes.links, uu_cp::Preserve::Yes { .. })
+    options.progress_bar || preserve_hard_links(options)
 }
 
 /// Copies every source to `target`, polling `signals` between files.
@@ -420,10 +422,16 @@ fn copy_sources(
     signals.check(&span)?;
 
     if should_copy_as_single_batch(sources, target, options) {
-        copy_batch(sources, target, options, span)?;
-        return signals.check(&span);
+        return run_with_signals(signals, span, || copy_batch(sources, target, options, span));
     }
 
+    let approved_options = match options.overwrite {
+        uu_cp::OverwriteMode::Interactive(mode) => Some(uu_cp::Options {
+            overwrite: uu_cp::OverwriteMode::Clobber(mode),
+            ..options.clone()
+        }),
+        _ => None,
+    };
     let target_is_dir = target.is_dir();
     let mut seen_sources = HashSet::new();
     let mut written_destinations = HashSet::new();
@@ -431,7 +439,7 @@ fn copy_sources(
     let mut copied_links = HashMap::new();
 
     run_interruptible(sources, signals, span, |source| {
-        if !seen_sources.insert(source.clone()) {
+        if !seen_sources.insert(source.as_path()) {
             return Ok(());
         }
 
@@ -446,7 +454,7 @@ fn copy_sources(
         }
 
         let existed_before = entry_exists(&dest);
-        let wrote_dest = if matches!(options.overwrite, uu_cp::OverwriteMode::Interactive(_)) {
+        let wrote_dest = if let Some(options) = &approved_options {
             let mut plan = CopyPlan::default();
             collect_approved_overwrites(
                 source,
@@ -470,6 +478,7 @@ fn copy_sources(
                 &mut copied_links,
             )?
         } else {
+            signals.check(&span)?;
             copy_batch(std::slice::from_ref(source), target, options, span)?;
             !matches!(options.overwrite, uu_cp::OverwriteMode::NoClobber) || !existed_before
         };
@@ -496,7 +505,7 @@ struct CopyPlan {
     needs_no_clobber: bool,
 }
 
-/// Returns whether interactive copies need explicit hard-link tracking.
+/// Returns whether copies need hard-link tracking across sources.
 fn preserve_hard_links(options: &uu_cp::Options) -> bool {
     matches!(options.attributes.links, uu_cp::Preserve::Yes { .. })
         && options.copy_mode != CopyMode::Link
@@ -509,7 +518,7 @@ fn preserve_hard_links(options: &uu_cp::Options) -> bool {
 /// Returns `Ok(true)` if the top-level destination was created or overwritten.
 #[allow(clippy::too_many_arguments)]
 fn execute_interactive_plan(
-    source: &Path,
+    source: &PathBuf,
     target: &Path,
     dest: &Path,
     existed_before: bool,
@@ -521,6 +530,12 @@ fn execute_interactive_plan(
     copied_links: &mut HashMap<FileInformation, PathBuf>,
 ) -> Result<bool, ShellError> {
     let preserve_links = preserve_hard_links(options);
+    // A regular copy through a symlink changes its referent. Linking the
+    // symlink itself later would reproduce the wrong file type.
+    let can_cache = |src: &Path, dst: &Path| {
+        dst.symlink_metadata()
+            .is_ok_and(|meta| !meta.is_symlink() || (!options.dereference && src.is_symlink()))
+    };
     let mut refused = plan.refused;
     let mut wrote_approved_dest = false;
     let approved_result = run_interruptible(&plan.approved, signals, span, |(src, dst)| {
@@ -528,9 +543,11 @@ fn execute_interactive_plan(
             refused.get_or_insert(err);
             return Ok(());
         }
-        let is_dst_dir = is_directory(dst);
-        let link_info = if preserve_links && !is_dst_dir {
-            FileInformation::from_path(src, options.dereference).ok()
+        let track_links = preserve_links && !is_directory(dst);
+        let link_info = if track_links {
+            FileInformation::from_path(src, options.dereference)
+                .ok()
+                .filter(|info| info.number_of_links() > 1)
         } else {
             None
         };
@@ -540,14 +557,18 @@ fn execute_interactive_plan(
         {
             if !is_same_entry(&existing, dst) {
                 invalidate_copied_link(copied_links, dst);
+                signals.check(&span)?;
                 link_entry_to_existing(&existing, dst, src, options, true, span)?;
             }
         } else {
-            if preserve_links && !is_dst_dir {
+            if track_links {
                 invalidate_copied_link(copied_links, dst);
             }
+            signals.check(&span)?;
             copy_approved_file(src, dst, options, span)?;
-            if let Some(info) = link_info {
+            if let Some(info) = link_info
+                && can_cache(src, dst)
+            {
                 copied_links.insert(info, dst.to_path_buf());
             }
         }
@@ -581,21 +602,19 @@ fn execute_interactive_plan(
                 {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                if dst.parent().is_some_and(|p| {
-                    p.is_dir() && (!p.is_symlink() || (p == target && target.is_dir()))
-                }) {
+                if dst
+                    .parent()
+                    .is_some_and(|p| p.is_dir() && (!p.is_symlink() || p == target))
+                {
                     link_entry_to_existing(existing, dst, src, options, false, span)?;
                     has_handled_existing = true;
-                    if !options.dereference && src.is_symlink() {
-                        record_created_link(dst, created_links, span)?;
-                    }
-                    if dst == dest && !source_path_is_dir(source, options.dereference) {
+                    if dst == dest {
                         needs_no_clobber = false;
                     }
                     return Ok(());
                 }
             }
-            deferred_hard_links.push((dst.clone(), info.clone()));
+            deferred_hard_links.push((src, dst, info));
             Ok(())
         },
     );
@@ -604,15 +623,10 @@ fn execute_interactive_plan(
     }
 
     signals.check(&span)?;
-    // Drop deferred hard-link candidates that already exist before Pass 2 runs:
-    // they appeared during a later prompt and must not be recorded as copied
-    // representatives after Pass 2.
-    if needs_no_clobber {
-        deferred_hard_links.retain(|(dst, _)| !entry_exists(dst));
-    } else {
-        deferred_hard_links.clear();
-    }
     let copied = if needs_no_clobber {
+        // Files that appeared during later prompts are not our representatives.
+        deferred_hard_links.retain(|(_, dst, _)| !entry_exists(dst));
+        signals.check(&span)?;
         let no_clobber = uu_cp::Options {
             overwrite: uu_cp::OverwriteMode::NoClobber,
             copy_mode: if options.copy_mode == CopyMode::Update {
@@ -624,12 +638,7 @@ fn execute_interactive_plan(
             debug: options.debug && !has_handled_existing,
             ..options.clone()
         };
-        copy_batch(
-            std::slice::from_ref(&source.to_path_buf()),
-            target,
-            &no_clobber,
-            span,
-        )
+        copy_batch(std::slice::from_ref(source), target, &no_clobber, span)
     } else {
         Ok(())
     };
@@ -641,9 +650,11 @@ fn execute_interactive_plan(
 
     // Never unlink an unapproved file that may have appeared during Pass 2;
     // only record newly copied representatives for later sources.
-    for (dst, info) in deferred_hard_links {
-        if entry_exists(&dst) {
-            copied_links.entry(info).or_insert(dst);
+    for (src, dst, info) in deferred_hard_links {
+        if copied.is_ok() && can_cache(src, dst) {
+            copied_links
+                .entry(info.clone())
+                .or_insert_with(|| dst.clone());
         }
     }
 
@@ -675,12 +686,12 @@ fn invalidate_copied_link(copied_links: &mut HashMap<FileInformation, PathBuf>, 
     if copied_links.is_empty() {
         return;
     }
-    let dest_info = FileInformation::from_path(dest, false).ok();
+    let entry = FileInformation::from_path(dest, false).ok();
+    let target = FileInformation::from_path(dest, true).ok();
     copied_links.retain(|_, cached| {
         cached != dest
-            && dest_info.as_ref().is_none_or(|info| {
-                FileInformation::from_path(cached, false).ok().as_ref() != Some(info)
-            })
+            && FileInformation::from_path(cached, false)
+                .is_ok_and(|info| Some(&info) != entry.as_ref() && Some(&info) != target.as_ref())
     });
 }
 
@@ -697,18 +708,17 @@ fn link_entry_to_existing(
     allow_overwrite: bool,
     span: Span,
 ) -> Result<(), ShellError> {
-    if is_same_entry(existing, dest) {
-        return Ok(());
-    }
     let do_link = || -> std::io::Result<()> {
         if allow_overwrite && entry_exists(dest) {
             #[cfg(windows)]
             if matches!(
                 options.overwrite,
-                uu_cp::OverwriteMode::Interactive(uu_cp::ClobberMode::Force)
-            ) && let Ok(mut perms) = std::fs::metadata(dest).map(|m| m.permissions())
-                && perms.readonly()
+                uu_cp::OverwriteMode::Clobber(uu_cp::ClobberMode::Force)
+            ) && let Ok(meta) = std::fs::symlink_metadata(dest)
+                && !meta.file_type().is_symlink()
+                && meta.permissions().readonly()
             {
+                let mut perms = meta.permissions();
                 #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 let _ = std::fs::set_permissions(dest, perms);
@@ -719,8 +729,10 @@ fn link_entry_to_existing(
     };
     do_link().map_err(|err| ShellError::Io(IoError::new(err, span, dest.to_path_buf())))?;
     if options.verbose {
+        use std::io::Write;
         use uucore::display::Quotable;
-        println!("{} -> {}", source.quote(), dest.quote());
+        writeln!(std::io::stdout(), "{} -> {}", source.quote(), dest.quote())
+            .map_err(|err| ShellError::Io(IoError::new(err, span, None)))?;
     }
     Ok(())
 }
@@ -869,6 +881,7 @@ fn plan_file_overwrite(
         }
         if preserve_hard_links(options)
             && let Ok(info) = FileInformation::from_path(source, options.dereference)
+            && info.number_of_links() > 1
         {
             plan.missing_hard_links
                 .push((source.to_path_buf(), dest.to_path_buf(), info));
@@ -890,7 +903,7 @@ fn plan_file_overwrite(
     }
     if dest.is_symlink()
         && !dest.exists()
-        && (options.dereference || !source.is_symlink())
+        && !copies_link
         && !uucore::fs::is_symlink_loop(dest)
         && std::env::var_os("POSIXLY_CORRECT").is_none()
     {
@@ -958,32 +971,28 @@ fn is_same_copy_target(source: &Path, dest: &Path, options: &uu_cp::Options) -> 
 
 /// Whether `uu_cp` would ask before overwriting `dest` for `source`.
 fn should_prompt_for_overwrite(source: &Path, dest: &Path, options: &uu_cp::Options) -> bool {
-    match options.update {
-        UpdateMode::IfOlder => {
-            let source_metadata = if options.dereference {
-                source.metadata()
-            } else {
-                source.symlink_metadata()
-            };
-            let newer = source_metadata
-                .and_then(|metadata| metadata.modified())
-                .and_then(|source_time| {
-                    // uu_cp compares the link's own timestamp.
-                    dest.symlink_metadata()
-                        .and_then(|metadata| metadata.modified())
-                        .map(|dest_time| source_time > dest_time)
-                });
-            newer.unwrap_or(true)
-        }
-        // Nushell's `cp` only builds `All` or `IfOlder` (`--update`).
-        UpdateMode::All => true,
-        _ => false,
+    if options.update != UpdateMode::IfOlder {
+        return true;
     }
+    let source_metadata = if options.dereference {
+        source.metadata()
+    } else {
+        source.symlink_metadata()
+    };
+    let newer = source_metadata
+        .and_then(|metadata| metadata.modified())
+        .and_then(|source_time| {
+            // uu_cp compares the link's own timestamp.
+            dest.symlink_metadata()
+                .and_then(|metadata| metadata.modified())
+                .map(|dest_time| source_time > dest_time)
+        });
+    newer.unwrap_or(true)
 }
 
 /// Copies a single file whose overwrite the user confirmed.
 fn copy_approved_file(
-    source: &Path,
+    source: &PathBuf,
     dest: &Path,
     options: &uu_cp::Options,
     span: Span,
@@ -993,20 +1002,13 @@ fn copy_approved_file(
     let parent = dest
         .parent()
         .filter(|_| source.file_name() == dest.file_name() && dest.is_symlink() && dest.is_dir());
-    let overwrite = match options.overwrite {
-        uu_cp::OverwriteMode::Interactive(clobber) => uu_cp::OverwriteMode::Clobber(clobber),
-        overwrite => overwrite,
-    };
     let options = uu_cp::Options {
-        overwrite,
         no_target_dir: parent.is_none(),
-        parents: false,
         progress_bar: false,
         ..options.clone()
     };
-    let source = source.to_path_buf();
     copy_batch(
-        std::slice::from_ref(&source),
+        std::slice::from_ref(source),
         parent.unwrap_or(dest),
         &options,
         span,
@@ -1151,13 +1153,6 @@ mod test {
     #[cfg(unix)]
     use std::time::Duration;
 
-    fn copy_options() -> uu_cp::Options {
-        uu_cp::Options {
-            overwrite: uu_cp::OverwriteMode::Clobber(uu_cp::ClobberMode::Standard),
-            ..uu_cp::Options::default()
-        }
-    }
-
     fn interactive_copy_options() -> uu_cp::Options {
         uu_cp::Options {
             overwrite: uu_cp::OverwriteMode::Interactive(uu_cp::ClobberMode::Standard),
@@ -1171,6 +1166,27 @@ mod test {
     }
 
     #[test]
+    fn interrupt_takes_precedence_over_a_failed_copy_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let signals = Signals::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )));
+        let span = Span::test_data();
+        let result = run_with_signals(&signals, span, || {
+            let failed = copy_batch(
+                &[dir.path().join("missing")],
+                dir.path(),
+                &uu_cp::Options::default(),
+                span,
+            );
+            assert!(failed.is_err());
+            signals.trigger();
+            failed
+        });
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+    }
+
+    #[test]
     fn interrupted_copy_returns_interrupted_without_copying() {
         let dir = tempfile::tempdir().expect("temp dir");
         let source = dir.path().join("source.txt");
@@ -1180,7 +1196,7 @@ mod test {
         let result = copy_sources(
             std::slice::from_ref(&source),
             &dest,
-            &copy_options(),
+            &uu_cp::Options::default(),
             &interrupted_signals(),
             Span::test_data(),
         );
@@ -1288,7 +1304,7 @@ mod test {
         });
         let options = uu_cp::Options {
             overwrite: uu_cp::OverwriteMode::NoClobber,
-            ..copy_options()
+            ..uu_cp::Options::default()
         };
         let copy = || {
             copy_sources(
@@ -1314,7 +1330,7 @@ mod test {
             let options = uu_cp::Options {
                 recursive,
                 dereference: false,
-                ..copy_options()
+                ..uu_cp::Options::default()
             };
             let sources = [dir.path().join(first), dir.path().join(second)];
             assert!(should_copy_as_single_batch(&sources, dir.path(), &options));
@@ -1347,9 +1363,10 @@ mod test {
         assert!(check_created_link(&source, path, &links, span).is_err());
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn recursive_merge_refuses_just_created_links() {
-        for options in [copy_options(), interactive_copy_options()] {
+        for options in [uu_cp::Options::default(), interactive_copy_options()] {
             for (first, second) in [
                 ("a/sub/", "b/sub"),
                 ("a/sub/.", "b/sub/."),
@@ -1406,7 +1423,7 @@ mod test {
         }
         let options = uu_cp::Options {
             recursive: true,
-            ..interactive_copy_options()
+            ..uu_cp::Options::default()
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let dest = dst.clone();
@@ -1418,6 +1435,7 @@ mod test {
         assert!(dst.symlink_metadata().unwrap().file_type().is_fifo());
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn approved_recursive_directory_link_overwrite_replaces_link() {
         let dir = tempfile::tempdir().unwrap();
@@ -1438,7 +1456,7 @@ mod test {
         }
         let options = uu_cp::Options {
             recursive: true,
-            ..interactive_copy_options()
+            ..uu_cp::Options::default()
         };
         let result = copy_approved_file(&src, &dst, &options, Span::test_data());
         // Windows uu_cp uses remove_file, which can reject directory reparse
@@ -1470,7 +1488,7 @@ mod test {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let options = uu_cp::Options {
             update: UpdateMode::IfOlder,
-            ..interactive_copy_options()
+            ..uu_cp::Options::default()
         };
         let time = |sec| FileTime::from_unix_time(sec, 0);
         set_file_mtime(&src, time(200)).unwrap();
@@ -1478,17 +1496,7 @@ mod test {
             set_file_mtime(&target, time(target_time)).unwrap();
             set_symlink_file_times(&link, time(link_time), time(link_time)).unwrap();
             assert_eq!(should_prompt_for_overwrite(&src, &link, &options), prompt);
-            for recursive in [false, true] {
-                let no_follow = uu_cp::Options {
-                    recursive,
-                    dereference: false,
-                    ..options.clone()
-                };
-                assert_eq!(
-                    should_prompt_for_overwrite(&link, &src, &no_follow),
-                    !prompt
-                );
-            }
+            assert_eq!(should_prompt_for_overwrite(&link, &src, &options), !prompt);
         }
     }
 
@@ -1506,7 +1514,7 @@ mod test {
 
         let options = uu_cp::Options {
             recursive: true,
-            ..copy_options()
+            ..uu_cp::Options::default()
         };
         let result = copy_sources(
             &[sub_a, sub_b],
@@ -1538,7 +1546,7 @@ mod test {
         let result = copy_sources(
             &[src.clone(), src],
             &target,
-            &copy_options(),
+            &uu_cp::Options::default(),
             &Signals::empty(),
             Span::test_data(),
         );
@@ -1573,7 +1581,7 @@ mod test {
 
         let options = uu_cp::Options {
             recursive: true,
-            ..copy_options()
+            ..uu_cp::Options::default()
         };
         let result = copy_sources(
             &[a.join("."), b.join(".")],
@@ -1601,17 +1609,21 @@ mod test {
         std::fs::create_dir_all(&target).expect("create target");
         let sources = vec![dir.path().join("a.txt"), dir.path().join("b.txt")];
 
-        let mut progress_opts = copy_options();
-        progress_opts.progress_bar = true;
+        let progress_opts = uu_cp::Options {
+            progress_bar: true,
+            ..uu_cp::Options::default()
+        };
         assert!(should_copy_as_single_batch(
             &sources,
             &target,
             &progress_opts
         ));
 
-        let mut links_opts = copy_options();
+        let mut links_opts = uu_cp::Options::default();
         links_opts.attributes.links = ATTR_SET;
         assert!(should_copy_as_single_batch(&sources, &target, &links_opts));
+        links_opts.copy_mode = CopyMode::Link;
+        assert!(!should_copy_as_single_batch(&sources, &target, &links_opts));
 
         let mut interactive_progress = interactive_copy_options();
         interactive_progress.progress_bar = true;
@@ -1751,7 +1763,7 @@ mod test {
             copy_mode: CopyMode::Update,
             update: UpdateMode::IfOlder,
             dereference: false,
-            ..interactive_copy_options()
+            ..uu_cp::Options::default()
         };
         let plan = CopyPlan {
             needs_no_clobber: true,
@@ -1839,9 +1851,11 @@ mod test {
         std::fs::hard_link(src.join("a"), src.join("sub/c")).expect("link src/sub/c");
         std::fs::write(dst.join("src/a"), "old-content").expect("write dst/src/a");
 
-        let mut rec_opts = opts;
-        rec_opts.recursive = true;
-        rec_opts.dereference = false;
+        let rec_opts = uu_cp::Options {
+            recursive: true,
+            overwrite: uu_cp::OverwriteMode::default(),
+            ..opts
+        };
         let info = FileInformation::from_path(src.join("a"), false).expect("src/a info");
         let plan = CopyPlan {
             approved: vec![(src.join("a"), dst.join("src/a"))],
@@ -1875,6 +1889,55 @@ mod test {
         assert!(is_same_entry(&dst.join("src/a"), &dst.join("src/sub/c")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn writing_through_a_symlink_invalidates_its_target_without_caching_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out");
+        std::fs::create_dir(&out).unwrap();
+        for (name, sibling, bytes) in [("x", "y", "A"), ("b", "c", "B")] {
+            std::fs::write(root.join(name), bytes).unwrap();
+            std::fs::hard_link(root.join(name), root.join(sibling)).unwrap();
+        }
+        for name in ["x", "y", "c"] {
+            std::fs::write(out.join(name), "old").unwrap();
+        }
+        std::os::unix::fs::symlink("x", out.join("b")).unwrap();
+        let mut opts = uu_cp::Options {
+            dereference: true,
+            ..uu_cp::Options::default()
+        };
+        opts.attributes.links = ATTR_SET;
+        let plan = CopyPlan {
+            approved: ["x", "b", "y", "c"]
+                .into_iter()
+                .map(|name| (root.join(name), out.join(name)))
+                .collect(),
+            ..CopyPlan::default()
+        };
+        execute_interactive_plan(
+            &root.join("."),
+            &out,
+            &out,
+            true,
+            plan,
+            &opts,
+            &Signals::empty(),
+            Span::test_data(),
+            &mut HashSet::new(),
+            &mut HashMap::new(),
+        )
+        .unwrap();
+        assert!(out.join("b").is_symlink());
+        assert_eq!(std::fs::read(out.join("x")).unwrap(), b"B");
+        for (name, expected) in [("y", b"A"), ("c", b"B")] {
+            let dst = out.join(name);
+            assert!(dst.symlink_metadata().unwrap().is_file());
+            assert_eq!(std::fs::read(dst).unwrap(), expected);
+        }
+    }
+
     #[test]
     fn interactive_preserve_links_invalidates_overwritten_representative() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1898,9 +1961,10 @@ mod test {
         }
         std::fs::write(&b_x, "from-B").expect("write B/x");
 
-        let mut opts = interactive_copy_options();
-        opts.recursive = true;
-        opts.dereference = false;
+        let mut opts = uu_cp::Options {
+            recursive: true,
+            ..uu_cp::Options::default()
+        };
         opts.attributes.links = ATTR_SET;
 
         let mut created_links = HashSet::new();
@@ -2067,6 +2131,7 @@ mod test {
         }
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn interactive_pass1_rechecks_created_links_before_each_approved_copy() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -2093,7 +2158,7 @@ mod test {
         let options = uu_cp::Options {
             recursive: true,
             dereference: false,
-            ..interactive_copy_options()
+            ..uu_cp::Options::default()
         };
         let plan = CopyPlan {
             approved: vec![(src_link, dst_link.clone()), (src_file, dst_link.clone())],
@@ -2133,16 +2198,19 @@ mod test {
         std::fs::write(&existing, "b").expect("write existing");
 
         let mut missing_plan = CopyPlan::default();
+        let mut opts = interactive_copy_options();
+        opts.attributes.links = ATTR_SET;
         plan_file_overwrite(
             &src,
             &missing,
-            &interactive_copy_options(),
+            &opts,
             &Signals::empty(),
             Span::test_data(),
             &mut missing_plan,
         )
         .expect("plan missing");
         assert!(missing_plan.needs_no_clobber);
+        assert!(missing_plan.missing_hard_links.is_empty());
         assert!(!missing_plan.has_handled_existing);
 
         let update_opts = uu_cp::Options {
@@ -2272,11 +2340,14 @@ mod test {
 
         let existing = dir.path().join("existing.txt");
         std::fs::write(&existing, "from-existing").expect("write existing");
-        let unexpected = dst_dir.join("b.txt");
+        let unexpected = dst_dir.join("src/b.txt");
+        std::fs::create_dir(dst_dir.join("src")).expect("create dst/src");
         std::fs::write(&unexpected, "unexpected").expect("write unexpected");
 
-        let mut opts = interactive_copy_options();
-        opts.recursive = true;
+        let mut opts = uu_cp::Options {
+            recursive: true,
+            ..uu_cp::Options::default()
+        };
         opts.attributes.links = ATTR_SET;
 
         let mut copied_links = HashMap::new();
@@ -2306,7 +2377,7 @@ mod test {
         execute_interactive_plan(
             &src_dir,
             &dst_dir,
-            &dst_dir,
+            &dst_dir.join("src"),
             true,
             plan,
             &opts,
@@ -2316,6 +2387,7 @@ mod test {
             &mut copied_links,
         )
         .expect("execute interactive plan");
+        assert!(dst_dir.join("src/a.txt").is_file());
 
         assert_eq!(
             std::fs::read_to_string(&unexpected).expect("read unexpected after plan"),
