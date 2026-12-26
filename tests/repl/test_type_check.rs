@@ -362,6 +362,59 @@ fn runtime_mismatch_names_failing_fields(
     Ok(())
 }
 
+#[rstest]
+#[case::record_new_field(r#"mut x = { a: 1 }; $x.b = 1; $x.b = "s""#)]
+#[case::record_nested_field(r#"mut x = { a: { b: 1 } }; $x.a.c = 1; $x.a.c = "s""#)]
+#[case::record_optional_field(r#"mut x = {}; $x.a? = 1; $x.a? = "s""#)]
+#[case::table_new_column(r#"mut t = [[a]; [1]]; $t.b = 1; $t.b = "s""#)]
+#[case::list_new_column(r#"mut l = [{a: 1}]; $l.b = 1; $l.b = "s""#)]
+#[nu_test_support::test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn mutable_cell_path_rejects_type_change_after_upsert(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+
+    assert_eq!(err.code().unwrap().to_string(), "nu::shell::type_mismatch");
+
+    let labels = err
+        .labels()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label.label().map(String::from))
+        .collect::<Vec<_>>();
+    assert_contains("expected int, got string".to_string(), &labels);
+
+    Ok(())
+}
+
+#[rstest]
+#[case::record_new_field(
+    "mut x = { a: 1 }; $x.b = 1; $x.b = 2; $x | describe",
+    "record<a: int, b: int>"
+)]
+#[case::record_nested_field(
+    "mut x = { a: { b: 1 } }; $x.a.c = 1; $x.a.c = 2; $x | describe",
+    "record<a: record<b: int, c: int>>"
+)]
+#[case::record_optional_field("mut x = {}; $x.a? = 1; $x | describe", "record<a: int>")]
+#[case::table_new_column(
+    "mut t = [[a]; [1]]; $t.b = 1; $t.b = 2; $t | describe",
+    "table<a: int, b: int>"
+)]
+#[case::list_new_column(
+    "mut l = [{a: 1}]; $l.b = 1; $l.b = 2; $l | describe",
+    "table<a: int, b: int>"
+)]
+#[case::optional_list_append("mut l = [1 2 3]; $l.3? = 4; $l | describe", "list<int>")]
+#[case::any_annotation(
+    r#"mut x: any = { a: 1 }; $x.a = "s"; $x | describe"#,
+    "record<a: string>"
+)]
+#[nu_test_support::test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn mutable_cell_path_accepts_matching_type(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn transpose_into_load_env() -> TestResult {
     run_test(
