@@ -29,6 +29,13 @@ fn const_to_nuon() -> Result {
 }
 
 #[test]
+fn const_to_nuon_serializes_closure_source() -> Result {
+    test()
+        .run("const text = attr structured [-x] { from json } | to nuon --serialize; $text | from nuon | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[test]
 fn const_to_nuon_rejects_closures_at_parse_time() -> Result {
     let err = test()
         .run("const text = attr structured [-x] { from json } | to nuon; 'unused'")
