@@ -573,6 +573,22 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
             highlighter.highlight(&mut value);
             Ok(value.into_pipeline_data())
         }
+        PipelineData::Value(value, metadata) => {
+            if input.cfg.use_ansi_coloring {
+                let config = input.stack.get_config(input.engine_state);
+                let style_computer = StyleComputer::from_config(input.engine_state, &*input.stack);
+                let (text, style) =
+                    nu_table::common::nu_value_to_string(&value, &config, &style_computer);
+                if let Some(color) = style.color_style
+                    && !color.is_plain()
+                    && color != nu_ansi_term::Color::Default.normal()
+                {
+                    let value = Value::string(color.paint(text).to_string(), span);
+                    return Ok(value.into_pipeline_data_with_metadata(metadata));
+                }
+            }
+            Ok(PipelineData::Value(value, metadata))
+        }
         x => Ok(x),
     }
 }
