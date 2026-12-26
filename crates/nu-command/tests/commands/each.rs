@@ -184,6 +184,8 @@ fn each_flatten_dont_collect(playground: Playground) -> Result {
 #[case::flatten_later_item("[1 2] | each --flatten {|i| if $i == 2 { fail } }; 'continued'")]
 #[case::flatten_byte_stream("'a' | relay | each --flatten { fail }; 'continued'")]
 #[case::flatten_inside_let("let x = [1] | each --flatten { fail }; 'continued'")]
+#[case::single_value("1 | each { fail | relay }; 'continued'")]
+#[case::single_value_keep_empty("1 | each --keep-empty { fail | relay }; 'continued'")]
 #[nu_test_support::test]
 #[exp(PIPE_FAIL)]
 #[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
@@ -207,9 +209,10 @@ fn last_external_in_closure_is_checked_without_pipefail(#[case] code: &str) -> R
 
 #[rstest]
 #[case::flatten("[1] | each --flatten { do -i { fail } }; 'continued'")]
+#[case::single_value("1 | each { do -i { fail | relay } }; 'continued'")]
 #[nu_test_support::test]
 #[exp(PIPE_FAIL)]
-#[deps(TESTBIN_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
 fn do_ignore_errors_in_closure_ignores_failed_external(#[case] code: &str) -> Result {
     test().run(code).expect_value_eq("continued")
 }
@@ -224,6 +227,15 @@ fn do_ignore_errors_in_closure_ignores_failed_external(#[case] code: &str) -> Re
 #[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
 fn list_items_ignore_failure_before_the_last_command(#[case] code: &str) -> Result {
     test().run(code).expect_value_eq("continued")
+}
+
+#[test]
+#[exp(PIPE_FAIL = false)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn single_value_ignores_earlier_failure_without_pipefail() -> Result {
+    test()
+        .run("1 | each { fail | relay }; 'continued'")
+        .expect_value_eq("continued")
 }
 
 #[cfg(unix)]
