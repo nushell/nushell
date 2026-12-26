@@ -1405,7 +1405,7 @@ pub fn parse_assignment_expression(
 
 /// The binary operator spelled by `bytes`, if it is one. Unlike [`parse_operator`], this reports
 /// nothing, so it can look ahead at tokens.
-fn operator_from_bytes(bytes: &[u8]) -> Option<Operator> {
+pub(crate) fn operator_from_bytes(bytes: &[u8]) -> Option<Operator> {
     Some(match bytes {
         b"==" => Operator::Comparison(Comparison::Equal),
         b"!=" => Operator::Comparison(Comparison::NotEqual),
@@ -2148,9 +2148,7 @@ pub fn parse_builtin_commands(
                     .parser_info
                     .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
                 {
-                    return Pipeline {
-                        elements: vec![element],
-                    };
+                    return Pipeline::from_elements(vec![element]);
                 }
 
                 // Apply parse keyword side effects
@@ -2162,9 +2160,7 @@ pub fn parse_builtin_commands(
                     _ => { /* this alias is not a parser keyword */ }
                 }
             }
-            Pipeline {
-                elements: vec![element],
-            }
+            Pipeline::from_elements(vec![element])
         }
     }
 }

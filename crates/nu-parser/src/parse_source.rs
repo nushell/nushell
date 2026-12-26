@@ -682,9 +682,7 @@ pub fn parse_where(working_set: &mut StateWorkingSet, lite_command: &LiteCommand
         redirection,
     };
 
-    Pipeline {
-        elements: vec![element],
-    }
+    Pipeline::from_elements(vec![element])
 }
 
 #[cfg(feature = "plugin")]

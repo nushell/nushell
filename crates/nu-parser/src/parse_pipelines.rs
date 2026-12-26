@@ -10,7 +10,7 @@ use crate::{
         ChainOperator, LiteCommand, LitePipeline, LiteRedirection, LiteRedirectionTarget,
         lite_parse,
     },
-    parse_expressions::is_env_variable_name,
+    parse_expressions::{is_env_variable_name, operator_from_bytes},
     parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
     parse_keywords::parse_def_predecl,
     parser::{
@@ -173,7 +173,7 @@ pub fn parse_pipeline(
 
             elements.extend(rest_elements);
 
-            Pipeline { elements }
+            Pipeline::from_elements(elements)
         }
     }
 }
@@ -270,45 +270,38 @@ fn ignores_input(expr: &Expr) -> bool {
     }
 }
 
-/// Whether the pipeline looks like `name == x`, which would call a command `name`.
-fn starts_with_comparison(working_set: &StateWorkingSet, pipeline: &LitePipeline) -> bool {
-    pipeline
-        .commands
-        .first()
-        .and_then(|command| command.command_parts().get(1))
-        .is_some_and(|part| {
-            matches!(
-                working_set.get_span_contents(*part),
-                b"=="
-                    | b"!="
-                    | b"<"
-                    | b">"
-                    | b"<="
-                    | b">="
-                    | b"=~"
-                    | b"!~"
-                    | b"in"
-                    | b"not-in"
-                    | b"has"
-                    | b"not-has"
-                    | b"starts-with"
-                    | b"ends-with"
-            )
-        })
-}
-
-/// Whether one of the commands takes a condition that `&&` or `||` can cut in two.
-fn has_keyword_with_condition(working_set: &StateWorkingSet, pipelines: &[LitePipeline]) -> bool {
-    pipelines
-        .iter()
-        .flat_map(|pipeline| &pipeline.commands)
-        .filter_map(|command| command.command_parts().first())
-        .any(|head| {
-            matches!(
-                working_set.get_span_contents(*head),
-                b"if" | b"while" | b"where" | b"match"
-            )
-        })
+/// Whether an operator between `left` and `right` cuts a condition in two, as in
+/// `if $a && $b { ... }` or `where a == 1 && b == 2`. The pieces make no sense on their own.
+fn is_cut_condition(
+    working_set: &StateWorkingSet,
+    left: &LitePipeline,
+    lite_right: &LitePipeline,
+    right: &Pipeline,
+) -> bool {
+    let Some([head, .., last]) = left.commands.last().map(|command| command.command_parts()) else {
+        return false;
+    };
+    match working_set.get_span_contents(*head) {
+        // The block comes after the condition.
+        b"if" | b"while" | b"match" => !working_set.get_span_contents(*last).starts_with(b"{"),
+        b"where" => {
+            let right_parts = lite_right.commands.first().map(|c| c.command_parts());
+            let part = |n: usize| {
+                let part = right_parts.and_then(|parts| parts.get(n));
+                part.map(|part| working_set.get_span_contents(*part))
+            };
+            // `name == x` alone would call a command `name`.
+            let is_comparison = part(1)
+                .and_then(operator_from_bytes)
+                .is_some_and(|operator| matches!(operator, Operator::Comparison(_)));
+            let is_bool = right
+                .elements
+                .first()
+                .is_some_and(|element| element.expr.ty == Type::Bool);
+            is_comparison || is_bool || part(0).is_some_and(|part| part.starts_with(b"$it"))
+        }
+        _ => false,
+    }
 }
 
 /// Report operands of `&&` and `||` that are conditions. The operators look at whether a command
@@ -322,7 +315,8 @@ fn check_chained_pipelines(
 ) {
     fn is_condition(expr: &Expression, is_left: bool) -> bool {
         match &expr.expr {
-            Expr::BinaryOp(..) | Expr::UnaryNot(_) => true,
+            // An assignment or a calculation on the right side is fine.
+            Expr::BinaryOp(..) | Expr::UnaryNot(_) => is_left || expr.ty == Type::Bool,
             Expr::ExternalCall(..) | Expr::Garbage => false,
             Expr::Call(_) | Expr::Collect(..) => is_left && expr.ty == Type::Bool,
             Expr::FullCellPath(path)
@@ -345,20 +339,12 @@ fn check_chained_pipelines(
     let Some(operand) = left.or(right) else {
         return;
     };
-    let (operator, word) = match operator {
-        ChainOperator::And => ("&&", "and"),
-        ChainOperator::Or => ("||", "or"),
+    let span = if operand.span.is_empty() {
+        operator_span
+    } else {
+        operand.span
     };
-    working_set.error(ParseError::LabeledErrorWithHelp {
-        error: format!("`{operator}` connects commands"),
-        label: "this is a value, not a command that can fail".into(),
-        help: format!("Use `{word}` for conditions, or `if` to run a command depending on one."),
-        span: if operand.span.is_empty() {
-            operator_span
-        } else {
-            operand.span
-        },
-    });
+    working_set.error(operator.connects_commands(span));
 }
 
 /// `left || right` runs like `try { left } catch { right }`.
@@ -467,26 +453,19 @@ pub fn parse_block(
         let pipeline = parse_pipeline(working_set, first, input_type);
         // The pipelines of the current statement. There can be more than one with `&&`.
         let mut statement = vec![pipeline];
-        let mut statement_start = 0;
 
         for (idx, lite_pipeline) in rest.iter().enumerate() {
             let Some((operator, operator_span)) = lite_pipeline.chained_with else {
                 block.pipelines.append(&mut statement);
-                statement_start = idx + 1;
                 starting_error_count = working_set.parse_errors.len();
                 statement.push(parse_pipeline(working_set, lite_pipeline, None));
                 continue;
             };
-            let pipeline = parse_pipeline(working_set, lite_pipeline, None);
-            // `if $a && $b { ... }` and `where a == 1 && b == 2` are cut into two pieces that make
-            // no sense on their own.
-            let statement_so_far = &lite_block.block[statement_start..=idx];
-            if (working_set.parse_errors.len() > starting_error_count
-                || starts_with_comparison(working_set, lite_pipeline))
-                && has_keyword_with_condition(working_set, statement_so_far)
-            {
+            let mut pipeline = parse_pipeline(working_set, lite_pipeline, None);
+            let left = &lite_block.block[idx];
+            if is_cut_condition(working_set, left, lite_pipeline, &pipeline) {
                 working_set.parse_errors.truncate(starting_error_count);
-                working_set.error(operator.not_supported(operator_span));
+                working_set.error(operator.connects_commands(operator_span));
             } else if working_set.parse_errors.len() == starting_error_count {
                 check_chained_pipelines(
                     working_set,
@@ -497,7 +476,10 @@ pub fn parse_block(
                 );
             }
             match operator {
-                ChainOperator::And => statement.push(pipeline),
+                ChainOperator::And => {
+                    pipeline.and = Some(operator_span);
+                    statement.push(pipeline)
+                }
                 ChainOperator::Or => {
                     statement = vec![or_pipeline(working_set, statement, operator_span, pipeline)]
                 }
@@ -526,13 +508,13 @@ pub fn parse_block(
         let subexpression = Expression::new(working_set, Expr::Subexpression(block_id), span, ty);
         let collect = wrap_expr_with_collect(working_set, subexpression, input_type);
 
-        block.pipelines.push(Pipeline {
-            elements: vec![PipelineElement {
+        block
+            .pipelines
+            .push(Pipeline::from_elements(vec![PipelineElement {
                 pipe: None,
                 expr: collect,
                 redirection: None,
-            }],
-        });
+            }]));
     }
 
     if scoped {

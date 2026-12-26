@@ -14,6 +14,7 @@ use rstest::rstest;
 #[case::error("error make {msg: oops} || 'b'", "b")]
 #[case::value_of_let("let x = ^fail || 'b'; $x", "b")]
 #[case::value_of_an_assignment("mut x = 'a'; $x = ^fail || 'b'; $x", "b")]
+#[case::assignment_on_the_right("mut x = 'a'; ^fail || $x = 'b'; $x", "b")]
 #[case::return_("def f [] { ^fail || return 'b'; 'c' }; f", "b")]
 #[case::continue_("for x in [a b] { if $x == a { ^fail || continue }; return $x }", "b")]
 #[case::in_variable("def f [] { ^fail || $in }; 'b' | f", "b")]
@@ -52,6 +53,8 @@ fn and_fails_like_a_semicolon() -> Result {
 #[case::if_("if true && false { 1 }", "and")]
 #[case::while_("while true || false { }", "or")]
 #[case::where_("[[a]; [1]] | where a == 1 && a == 2", "and")]
+#[case::where_with_a_variable("let b = false; [[a]; [1]] | where a == 1 && $b", "and")]
+#[case::where_with_a_word("[[a]; [x]] | where a == x || a not-like y", "or")]
 #[case::list("[a || b]", "or")]
 #[nu_test_support::test]
 #[exp(COMMAND_CHAINING)]
@@ -80,4 +83,23 @@ fn both_sides_are_needed(#[case] code: &str) -> Result {
 #[exp(COMMAND_CHAINING = false)]
 fn are_errors_without_the_option(#[case] code: &str, #[case] error: &str) -> Result {
     test().run(code).expect_error_code_eq(error)
+}
+
+#[rstest]
+#[case::in_a_block("if true { $undefined } && 'b'")]
+#[case::after_where("[[a]; [1]] | where a == 1 && print $undefined")]
+#[nu_test_support::test]
+#[exp(COMMAND_CHAINING)]
+fn other_errors_are_kept(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::parser::variable_not_found")
+}
+
+#[test]
+#[exp(COMMAND_CHAINING)]
+fn operators_are_highlighted() -> Result {
+    test()
+        .run("ast --flatten 'ls && ls || ls' | where shape == shape_operator | get content")
+        .expect_value_eq(["&&", "||"])
 }

@@ -173,6 +173,8 @@ impl PipelineElement {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pipeline {
     pub elements: Vec<PipelineElement>,
+    /// The `&&` before this pipeline, if it's connected to the one before it like that
+    pub and: Option<Span>,
 }
 
 impl Default for Pipeline {
@@ -183,12 +185,19 @@ impl Default for Pipeline {
 
 impl Pipeline {
     pub fn new() -> Self {
-        Self { elements: vec![] }
+        Self::from_elements(vec![])
+    }
+
+    pub fn from_elements(elements: Vec<PipelineElement>) -> Self {
+        Self {
+            elements,
+            and: None,
+        }
     }
 
     pub fn from_vec(expressions: Vec<Expression>) -> Pipeline {
-        Self {
-            elements: expressions
+        Self::from_elements(
+            expressions
                 .into_iter()
                 .enumerate()
                 .map(|(idx, expr)| PipelineElement {
@@ -197,7 +206,7 @@ impl Pipeline {
                     redirection: None,
                 })
                 .collect(),
-        }
+        )
     }
 
     pub fn len(&self) -> usize {

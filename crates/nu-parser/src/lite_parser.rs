@@ -203,6 +203,22 @@ impl ChainOperator {
             ChainOperator::Or => ParseError::ShellOrOr(span),
         }
     }
+
+    /// The error for a condition, like `$a && $b`.
+    pub fn connects_commands(self, span: Span) -> ParseError {
+        let (operator, word) = match self {
+            ChainOperator::And => ("&&", "and"),
+            ChainOperator::Or => ("||", "or"),
+        };
+        ParseError::LabeledErrorWithHelp {
+            error: format!("`{operator}` connects commands"),
+            label: "this is a condition, not a command that can fail".into(),
+            help: format!(
+                "Use `{word}` for conditions, or `if` to run a command depending on one."
+            ),
+            span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

@@ -147,6 +147,9 @@ fn flatten_pipeline_into(
     pipeline: &Pipeline,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    if let Some(span) = pipeline.and {
+        output.push((span, FlatShape::Operator));
+    }
     for expr in &pipeline.elements {
         flatten_pipeline_element_into(working_set, expr, output)
     }
