@@ -51,6 +51,12 @@ export def "date ceil" [
 ]: [
     datetime -> datetime
 ] {
-    date floor (assert-duration-positive $period (metadata $period))
-    | $in + $period
+    let input = $in
+    let period = assert-duration-positive $period (metadata $period)
+    let floored = $input | date floor $period
+    if $floored == $input {
+        $input
+    } else {
+        $floored + $period
+    }
 }
