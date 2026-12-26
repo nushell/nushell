@@ -2250,6 +2250,21 @@ fn module_file_scope_hide(playground: Playground) -> Result {
 
 #[test]
 #[deps(NU)]
+fn module_file_scope_extern_example_ignores_importer_command(playground: Playground) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        "@example 'call sub' { mymod ext --flag }\nexport extern ext [--flag]\nexport def sub [] { 'sub' }\n",
+    )?;
+    check_module_scope(
+        &playground,
+        "def mymod [] {}; use mymod; mymod sub",
+        "sub",
+        None,
+    )
+}
+
+#[test]
+#[deps(NU)]
 fn module_file_scope_type_alias(playground: Playground) -> Result {
     playground.file("ty.nu", "export def go [x: myint] { $x + 1 }")?;
     check_module_scope(

@@ -3,6 +3,33 @@ use pretty_assertions::assert_matches;
 use rstest::rstest;
 
 #[test]
+fn custom_command_takes_precedence_over_multiword_extern() -> Result {
+    // https://github.com/nushell/nushell/issues/13453
+    // `extern "foo bar"` only gives the external program a signature; it must not
+    // stop `foo bar` from calling a custom command named `foo`.
+    test()
+        .run(r#"def --wrapped foo [...rest: string] { $rest | str join '|' }; extern "foo bar" [--baz: string]; foo bar"#)
+        .expect_value_eq("bar")
+}
+
+#[test]
+fn inner_longer_extern_shadows_outer_longer_extern() -> Result {
+    // The innermost extern decides whether a custom command from an outer scope is shadowed.
+    test()
+        .run("extern 'a b c' []; do { def --wrapped a [...rest: string] { 'a' }; do { extern 'a b' []; a b c } }")
+        .expect_error_code_eq("nu::shell::external_command")
+}
+
+#[test]
+fn alias_of_custom_command_takes_precedence_over_multiword_extern() -> Result {
+    // https://github.com/nushell/nushell/issues/13453
+    // An alias of the custom command follows the same rule as the command itself.
+    test()
+        .run(r#"def --wrapped foo [...rest: string] { $rest | str join '|' }; extern "foo bar" [--baz: string]; alias g = foo; g bar"#)
+        .expect_value_eq("bar")
+}
+
+#[test]
 fn strict_extern_rejects_unknown_long_flag() -> Result {
     let err = test()
         .run(r#"extern --strict "git status" [--short(-s)]; git status --shrt"#)

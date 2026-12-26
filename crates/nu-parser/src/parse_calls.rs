@@ -2598,14 +2598,57 @@ pub fn find_longest_decl_with_prefix(
     }
     let mut pos = word_ends.len() - 1;
 
+    // An `extern` only declares the signature of an external command. If a
+    // shorter candidate names a real command visible at the same or a more
+    // inner scope, prefer it so that `foo bar` calls `foo` with an argument
+    // instead of jumping to the external program declared by `extern "foo bar"`.
+    // A longer extern in an inner scope still shadows a shorter command from an
+    // outer one. Keep the longest external candidate as a fallback when no
+    // internal command matches.
+    let mut extern_fallback: Option<(usize, DeclId, usize, Vec<u8>)> = None;
     let maybe_decl_id = loop {
-        let id =
-            working_set.find_command_decl(&name, Span::concat(&spans[..pos]), &word_ends[..pos]);
-        if id.is_some() || pos <= 1 {
-            break id;
+        // Once an extern matched, don't fall back to the importer for shorter
+        // names: that lookup warns, and its ranks don't follow lookup order.
+        let found = if extern_fallback.is_some() {
+            working_set.find_decl_with_rank(&name)
+        } else {
+            working_set.find_command_decl_with_rank(
+                &name,
+                Span::concat(&spans[..pos]),
+                &word_ends[..pos],
+            )
+        };
+        if let Some((decl_id, rank)) = found {
+            if working_set.get_decl(decl_id).is_known_external() {
+                // Keep the longest extern, but shadow with the innermost one.
+                match &mut extern_fallback {
+                    Some((_, _, extern_rank, _)) => *extern_rank = (*extern_rank).min(rank),
+                    None => extern_fallback = Some((pos, decl_id, rank, name.clone())),
+                }
+            } else {
+                let shadowed_by_extern = extern_fallback
+                    .as_ref()
+                    .is_some_and(|(_, _, extern_rank, _)| rank > *extern_rank);
+                if !shadowed_by_extern {
+                    break Some(decl_id);
+                }
+            }
+        }
+        if pos <= 1 {
+            break None;
         }
         pos -= 1;
         name.truncate(word_ends[pos]);
+    };
+    let (pos, maybe_decl_id) = match maybe_decl_id {
+        Some(decl_id) => (pos, Some(decl_id)),
+        None => match extern_fallback {
+            Some((fallback_pos, decl_id, _, fallback_name)) => {
+                name = fallback_name;
+                (fallback_pos, Some(decl_id))
+            }
+            None => (pos, None),
+        },
     };
 
     // If there is a declaration and there are remaining spans, check if it's an alias.
@@ -2632,8 +2675,13 @@ pub fn find_longest_decl_with_prefix(
                     aliased_name.as_bytes(),
                 );
 
-                // If we find a sub command, use it instead.
-                if new_decl_id.is_some() && new_pos > 0 {
+                // If we find a sub command, use it instead, unless it is an extern and
+                // the aliased command is not (the same rule as the loop above).
+                if let Some(new_id) = new_decl_id
+                    && new_pos > 0
+                    && (!working_set.get_decl(new_id).is_known_external()
+                        || working_set.get_decl(aliased_decl_id).is_known_external())
+                {
                     let total_pos = pos + new_pos;
                     return (cmd_start, total_pos, new_name, new_decl_id);
                 }
