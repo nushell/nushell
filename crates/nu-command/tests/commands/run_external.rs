@@ -65,13 +65,35 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     playground.empty_file("D&D_volume_2.txt")?;
     playground.empty_file("foo.sh")?;
 
-    let actual: String = test()
-        .cwd(playground.path())
-        .run(format!("{prefix}cococo *.txt"))?;
+    for arg in ["*.txt", "(pwd)/*.txt"] {
+        let actual: String = test()
+            .cwd(playground.path())
+            .run(format!("{prefix}cococo {arg}"))?;
 
-    assert_contains("D&D_volume_1.txt", &actual);
-    assert_contains("D&D_volume_2.txt", actual);
+        assert_contains("D&D_volume_1.txt", &actual);
+        assert_contains("D&D_volume_2.txt", actual);
+    }
     Ok(())
+}
+
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn empty_subexpression_before_slash_stays_literal(prefix: &str) -> Result {
+    for (arg, expected) in [("(\"\")/*", "/*"), ("(null)/*", "/*"), ("('')*", "*")] {
+        test()
+            .run(format!("{prefix}cococo {arg}"))
+            .expect_value_eq(expected)?;
+    }
+    Ok(())
+}
+
+#[nu_test_support::test]
+fn empty_subexpression_does_not_break_internal_glob(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    let path = playground.path().to_string_lossy().replace('\\', "/");
+    let code = format!("ls (''){path}/*.txt | length");
+    test().run(code).expect_value_eq(1)
 }
 
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,

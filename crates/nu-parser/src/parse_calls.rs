@@ -396,7 +396,9 @@ pub(crate) fn parse_regular_external_arg(
 ) -> Expression {
     match working_set.get_span_contents(span) {
         [b'$', ..] => crate::parser::parse_dollar_expr(working_set, span, &SyntaxShape::Any, None),
-        [b'(', ..] => crate::parser::parse_paren_expr(working_set, span, &SyntaxShape::Any),
+        [b'(', ..] => {
+            crate::parser::parse_paren_expr(working_set, span, &SyntaxShape::ExternalArgument)
+        }
         [b'[', ..] => crate::parser::parse_list_expression(working_set, span, &SyntaxShape::Any),
         [b'{', ..] => crate::parser::parse_brace_expr(working_set, span, &SyntaxShape::Any, None),
         _ => parse_external_string(working_set, span),

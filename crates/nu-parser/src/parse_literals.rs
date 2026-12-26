@@ -721,10 +721,14 @@ pub fn parse_paren_expr(
             while working_set.delta.scope.len() > starting_scope_count {
                 working_set.exit_scope();
             }
-            if matches!(shape, SyntaxShape::GlobPattern) {
-                parse_glob_pattern(working_set, span)
-            } else {
-                parse_string_interpolation(working_set, span)
+            match shape {
+                SyntaxShape::GlobPattern => parse_glob_pattern(working_set, span),
+                // `Type::Any` tells the compiler that this isn't the glob of an internal command
+                SyntaxShape::ExternalArgument => Expression {
+                    ty: Type::Any,
+                    ..parse_glob_pattern(working_set, span)
+                },
+                _ => parse_string_interpolation(working_set, span),
             }
         } else {
             fcp_expr
@@ -1527,11 +1531,13 @@ impl PathLikeKind {
         }
     }
 
-    /// Constructs the appropriate interpolation `Expr` for a path containing subexpressions.
-    fn to_interpolation_expr(&self, exprs: Vec<Expression>, quoted: bool) -> Expr {
+    /// Constructs the appropriate interpolation `Expr` and `Type` for a path containing subexpressions.
+    fn to_interpolation_expr(&self, exprs: Vec<Expression>, quoted: bool) -> (Expr, Type) {
         match self {
-            PathLikeKind::Directory | PathLikeKind::Filepath => Expr::StringInterpolation(exprs),
-            PathLikeKind::Glob => Expr::GlobInterpolation(exprs, quoted),
+            PathLikeKind::Directory | PathLikeKind::Filepath => {
+                (Expr::StringInterpolation(exprs), Type::String)
+            }
+            PathLikeKind::Glob => (Expr::GlobInterpolation(exprs, quoted), Type::Glob),
         }
     }
 }
@@ -1564,12 +1570,8 @@ fn parse_path_like(
 
         // Convert StringInterpolation to the appropriate interpolation type
         if let Expr::StringInterpolation(exprs) = interpolation_expr.expr {
-            return Expression::new(
-                working_set,
-                kind.to_interpolation_expr(exprs, quoted),
-                span,
-                interpolation_expr.ty.clone(),
-            );
+            let (expr, ty) = kind.to_interpolation_expr(exprs, quoted);
+            return Expression::new(working_set, expr, span, ty);
         }
 
         return interpolation_expr;
