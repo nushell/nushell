@@ -11,6 +11,7 @@ use std::{
 use nu_ansi_term::Style;
 use nu_parser::parse;
 use nu_protocol::{
+    Signals,
     ast::Expr,
     engine::{EngineState, Stack, StateWorkingSet},
 };
@@ -69,10 +70,12 @@ fn reedline_hint_closers_pty() {
     cwd_whole.wait_success();
 
     // A hint from the external closure continues the text before the cursor, so it can replace
-    // an auto-paired closer after it and insert its own closing quote instead.
+    // an auto-paired closer after it and insert its own closing quote instead. The external
+    // hinter answers on a background thread, so each step waits for the frame carrying the
+    // answer to that query before asserting on the hint or sending the next key.
     let mut external = spawn_pty_child("external-quote");
-    send_and_expect(&mut external, b"", r#"print "pa"#, 9, r#"ir test one""#);
-    send_and_expect(&mut external, b"\x06", "print \"pair test one\"", 21, "");
+    send_and_expect_answer(&mut external, b"", r#"print "pa"#, 9, r#"ir test one""#);
+    send_and_expect_answer(&mut external, b"\x06", "print \"pair test one\"", 21, "");
     send_and_wait(
         &mut external,
         b"\r",
@@ -192,14 +195,20 @@ fn run_read_line_child(scenario: &str) {
             .expect("seed history");
     }
 
+    let mut editor = Reedline::create();
     let hinter: Box<dyn Hinter> = if external {
-        Box::new(make_external_hinter())
+        Box::new(RecordingHinter {
+            inner: make_external_hinter(editor.repaint_signal()),
+            answered: ExternalHinter::answers_current_query,
+        })
     } else {
-        Box::new(CwdAwareHinter::default())
+        Box::new(RecordingHinter {
+            inner: CwdAwareHinter::default(),
+            answered: |_| false,
+        })
     };
-    let hinter = RecordingHinter { inner: hinter };
 
-    let mut editor = Reedline::create()
+    let mut editor = editor
         .with_edit_mode(Box::<Emacs>::default())
         .with_history(Box::new(history))
         .with_auto_pairs(AutoPairs::new(PAIRS))
@@ -207,7 +216,7 @@ fn run_read_line_child(scenario: &str) {
             Arc::new(nu_cmd_lang::create_default_context()),
             Arc::new(Stack::new()),
         )))
-        .with_hinter(Box::new(hinter))
+        .with_hinter(hinter)
         .with_cwd(Some("/tmp".to_owned()))
         .with_ansi_colors(false);
     editor.run_edit_commands(&[
@@ -261,7 +270,7 @@ fn quote_case(quote: char) -> (String, usize, String, bool) {
     (source, cursor, candidate, false)
 }
 
-fn make_external_hinter() -> ExternalHinter {
+fn make_external_hinter(repaint: reedline::RepaintSignal) -> ExternalHinter {
     let mut engine_state = nu_cmd_lang::create_default_context();
     let closure = parse_closure(
         &mut engine_state,
@@ -278,6 +287,8 @@ fn make_external_hinter() -> ExternalHinter {
         Arc::new(Stack::new()),
         closure,
         Style::new(),
+        repaint,
+        Signals::empty(),
     )
 }
 
@@ -303,11 +314,13 @@ fn parse_closure(engine_state: &mut EngineState, source: &str) -> nu_protocol::e
     closure
 }
 
-struct RecordingHinter {
-    inner: Box<dyn Hinter>,
+struct RecordingHinter<H> {
+    inner: H,
+    /// Whether the hint on display is the answer to the current query.
+    answered: fn(&H) -> bool,
 }
 
-impl Hinter for RecordingHinter {
+impl<H: Hinter> Hinter for RecordingHinter<H> {
     fn handle(
         &mut self,
         line: &str,
@@ -319,7 +332,11 @@ impl Hinter for RecordingHinter {
         let rendered = self
             .inner
             .handle(line, pos, history, use_ansi_coloring, cwd);
-        let marker = format!("\r\n__REEDLINE_QUERY__{line:?}@{pos}\r\n");
+        let marker = if (self.answered)(&self.inner) {
+            format!("\r\n__REEDLINE_QUERY__{line:?}@{pos} answered\r\n")
+        } else {
+            format!("\r\n__REEDLINE_QUERY__{line:?}@{pos}\r\n")
+        };
         std::io::stderr()
             .write_all(marker.as_bytes())
             .expect("write query marker to PTY");
@@ -338,7 +355,6 @@ impl Hinter for RecordingHinter {
         self.inner.continues_text_before_cursor()
     }
 }
-
 struct PtyChild {
     child: Child,
     master: File,
@@ -520,5 +536,21 @@ fn send_and_expect(
 ) {
     child.write_keys(keys);
     let marker = format!("__REEDLINE_QUERY__{query_line:?}@{query_pos}");
+    child.wait_for(&marker, true, Some(visible_hint));
+}
+
+/// Wait for the frame painted from the external hinter's answer to the query.
+/// The frame painted when the query is first made can only carry the hint over
+/// from the previous query, so the answer has to arrive before the hint is
+/// asserted on or the next key is sent.
+fn send_and_expect_answer(
+    child: &mut PtyChild,
+    keys: &[u8],
+    query_line: &str,
+    query_pos: usize,
+    visible_hint: &str,
+) {
+    child.write_keys(keys);
+    let marker = format!("__REEDLINE_QUERY__{query_line:?}@{query_pos} answered");
     child.wait_for(&marker, true, Some(visible_hint));
 }
