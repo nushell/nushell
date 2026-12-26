@@ -7175,44 +7175,6 @@ fn engine_for_missing_space_tests() -> EngineState {
     }
 
     #[derive(Clone)]
-    struct ForMocked;
-
-    impl Command for ForMocked {
-        fn name(&self) -> &str {
-            "for"
-        }
-
-        fn description(&self) -> &str {
-            "Mock for command."
-        }
-
-        fn signature(&self) -> Signature {
-            Signature::build("for")
-                .required("var_name", SyntaxShape::VarWithOptType, "Loop variable.")
-                .required(
-                    "range",
-                    SyntaxShape::Keyword(b"in".to_vec(), Box::new(SyntaxShape::Any)),
-                    "Values to iterate.",
-                )
-                .required("block", SyntaxShape::Block, "Loop block.")
-        }
-
-        fn run(
-            &self,
-            _engine_state: &EngineState,
-            _stack: &mut Stack,
-            _call: &nu_protocol::engine::Call,
-            _input: nu_protocol::PipelineData,
-        ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
-            todo!()
-        }
-
-        fn command_type(&self) -> nu_protocol::engine::CommandType {
-            nu_protocol::engine::CommandType::Keyword
-        }
-    }
-
-    #[derive(Clone)]
     struct ClosureWithFlagMocked;
 
     impl Command for ClosureWithFlagMocked {
@@ -7284,7 +7246,7 @@ fn engine_for_missing_space_tests() -> EngineState {
     working_set.add_decl(Box::new(TryMocked));
     working_set.add_decl(Box::new(MatchMocked));
     working_set.add_decl(Box::new(TimeitMocked));
-    working_set.add_decl(Box::new(ForMocked));
+    working_set.add_decl(Box::new(mock::For));
     working_set.add_decl(Box::new(Where));
     working_set.add_decl(Box::new(ClosureWithFlagMocked));
     working_set.add_decl(Box::new(NonBlockKeywordMocked));
