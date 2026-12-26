@@ -1,4 +1,5 @@
-use fancy_regex::{Captures, NoExpand, Regex};
+use super::Matcher;
+use fancy_regex::{Captures, NoExpand};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::{ClosureEval, command_prelude::*};
 use std::sync::Arc;
@@ -19,32 +20,6 @@ struct Arguments {
 impl CmdArgument for Arguments {
     fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
         self.cell_paths.take()
-    }
-}
-
-pub(super) enum Matcher {
-    Literal(Spanned<String>),
-    Regex(Regex),
-}
-
-impl Matcher {
-    pub(super) fn new(
-        engine_state: &EngineState,
-        find: Spanned<String>,
-        regex: bool,
-        multiline: bool,
-    ) -> Result<Self, ShellError> {
-        if !regex && !multiline {
-            Ok(Self::Literal(find))
-        } else {
-            let Spanned { item, span } = find;
-            let pattern = if multiline {
-                format!("(?m){item}")
-            } else {
-                item
-            };
-            engine_state.compile_regex(&pattern, span).map(Self::Regex)
-        }
     }
 }
 

@@ -1,6 +1,6 @@
 use std::ops::Bound;
 
-use super::replace::Matcher;
+use super::Matcher;
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
@@ -296,8 +296,9 @@ fn regex_index(
     from_end: bool,
     graphemes: bool,
 ) -> Result<Option<usize>, fancy_regex::Error> {
-    let text = &input[range.clone()];
-    let mut matches = regex.find_iter(text);
+    // Restrict matches without creating new string or word boundaries at the edges.
+    let search = fancy_regex::RegexInput::new(input).range(range.clone());
+    let mut matches = regex.find_iter_input(search);
     let mut boundaries = input.grapheme_indices(true).map(|(i, _)| i).peekable();
     let mut index = 0;
     let mut hit = None;
@@ -310,7 +311,7 @@ fn regex_index(
             break;
         }
         previous = Some(found.range());
-        let offset = range.start + found.start();
+        let offset = found.start();
         if graphemes {
             while boundaries.next_if(|&i| i < offset).is_some() {
                 index += 1;
@@ -319,11 +320,10 @@ fn regex_index(
             if boundary != offset {
                 // A rejected match must not mask a valid start, including an
                 // empty match at its end. Keep the original text for anchors.
-                let next = boundary - range.start;
-                if next <= found.end() {
+                if boundary <= found.end() {
                     matches = regex.find_iter_input(
-                        fancy_regex::RegexInput::new(text)
-                            .range(next..text.len())
+                        fancy_regex::RegexInput::new(input)
+                            .range(boundary..range.end)
                             .continue_from_previous_match_end(false),
                     );
                 }

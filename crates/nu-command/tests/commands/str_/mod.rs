@@ -508,6 +508,7 @@ fn substring_range_stepping_down_is_an_error() -> Result {
 
 #[rstest]
 #[case::regex_from_end(r"'a1 b23 c456' | str index-of --regex --end --range 0..<7 '\d+'", 4)]
+#[case::word_boundary(r"'foobar' | str index-of --regex --range 3.. '\bbar'", -1)]
 #[case::regex_graphemes("'🇯🇵🇵🇵' | str index-of --regex -g '🇵🇵'", 1)]
 #[case::const_regex(r"const idx = 'abc' | str index-of --regex '\d+'; $idx", -1)]
 fn index_of_regex(#[case] code: &str, #[case] expected: i64) -> Result {
