@@ -17,15 +17,15 @@ pub struct ChildPipeReader {
     interrupt: Option<OpenPipeInterrupt>,
 }
 
-/// Lets an interrupt end the reads from a pipe that is still open after the child has exited.
+/// Lets an interrupt end reads after exit or handoff to a stopped job.
 ///
-/// While the child runs, an interrupt doesn't end them: the child gets the Ctrl+C itself, and what
+/// While the pipeline still owns the child, it gets Ctrl+C itself, and what
 /// it writes in response still has to be read. Only implemented on Unix.
 #[derive(Debug, Clone)]
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(super) struct OpenPipeInterrupt {
     pub signals: Signals,
-    pub child_exited: Arc<AtomicBool>,
+    pub pipeline_done: Arc<AtomicBool>,
     pub span: Span,
     /// How much was read since the interrupt.
     pub read_since: usize,
@@ -71,7 +71,7 @@ impl OpenPipeInterrupt {
     /// The child can't have left more than this behind.
     const MAX_LEFT_IN_PIPE: usize = 1024 * 1024;
 
-    /// Wait until `pipe` has data or is closed. Fails if interrupted after the child has exited,
+    /// Wait until `pipe` has data or is closed. Fails if interrupted after exit or handoff,
     /// once everything the child wrote has been read.
     fn wait_readable(&self, pipe: &PipeReader) -> io::Result<()> {
         use crate::shell_error::bridge::ShellErrorBridge;
@@ -114,7 +114,10 @@ impl OpenPipeInterrupt {
     }
 
     fn is_interrupted(&self) -> bool {
-        self.signals.interrupted() && self.child_exited.load(std::sync::atomic::Ordering::Acquire)
+        self.signals.interrupted()
+            && self
+                .pipeline_done
+                .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -124,11 +127,11 @@ mod tests {
     use crate::{ShellError, shell_error::bridge::ShellErrorBridge};
     use std::{io::Write, sync::atomic::Ordering, thread, time::Duration};
 
-    fn pipe(child_exited: bool) -> (ChildPipeReader, os_pipe::PipeWriter, OpenPipeInterrupt) {
+    fn pipe(pipeline_done: bool) -> (ChildPipeReader, os_pipe::PipeWriter, OpenPipeInterrupt) {
         let (reader, writer) = os_pipe::pipe().expect("pipe");
         let interrupt = OpenPipeInterrupt {
             signals: Signals::new(Arc::new(AtomicBool::new(false))),
-            child_exited: Arc::new(AtomicBool::new(child_exited)),
+            pipeline_done: Arc::new(AtomicBool::new(pipeline_done)),
             span: Span::test_data(),
             read_since: 0,
         };
@@ -171,7 +174,7 @@ mod tests {
         let child = thread::spawn(move || {
             thread::sleep(Duration::from_millis(200));
             writer.write_all(b"summary").expect("write");
-            interrupt.child_exited.store(true, Ordering::Release);
+            interrupt.pipeline_done.store(true, Ordering::Release);
         });
 
         let mut output = Vec::new();

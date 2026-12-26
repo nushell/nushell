@@ -269,8 +269,8 @@ pub struct ChildProcess {
     /// that stops reading early (an interactive viewer) kill a producer that
     /// would otherwise keep the pipeline waiting on its exit status.
     pid: Option<u32>,
-    /// Set once the process has exited, even if others still have its output pipes open.
-    exited: Arc<AtomicBool>,
+    /// The original pipeline has its result. A stopped child still has a waiter.
+    pipeline_done: Arc<AtomicBool>,
     stdin: Option<StdinFeed>,
     span: Span,
 }
@@ -304,7 +304,7 @@ impl JobControl {
         mut self,
         mut child: ForegroundChild,
         sender: mpsc::Sender<io::Result<ExitStatus>>,
-        exited: &AtomicBool,
+        pipeline_done: &AtomicBool,
     ) {
         let pid = child.pid();
         let mut sender = Some(sender);
@@ -381,6 +381,9 @@ impl JobControl {
                     // Return the lease before waking the pipeline, outside Jobs.
                     child.release_pipeline();
                     if let Some(sender) = sender.take() {
+                        // Ctrl+C now goes to Nu, not the stopped writer. Allow
+                        // the original pipeline to interrupt its open reads.
+                        pipeline_done.store(true, Ordering::Release);
                         if let (Some(announce), Some(id)) = (self.announce.take(), id) {
                             announce(id);
                         }
@@ -389,9 +392,7 @@ impl JobControl {
                     continue;
                 }
                 Ok(Some(Some(ForegroundWaitStatus::Finished(status)))) => {
-                    // OpenPipeInterrupt needs actual exit, not the synthetic
-                    // pipeline result delivered on the first stop.
-                    exited.store(true, Ordering::Release);
+                    pipeline_done.store(true, Ordering::Release);
                     jobs.reaped(id, pid, status);
                     Ok(status)
                 }
@@ -522,8 +523,8 @@ impl ChildProcess {
 
         // Create a thread to wait for the exit status.
         let (exit_status_sender, exit_status) = mpsc::channel();
-        let exited = Arc::new(AtomicBool::new(false));
-        let set_exited = exited.clone();
+        let pipeline_done = Arc::new(AtomicBool::new(false));
+        let set_done = pipeline_done.clone();
 
         // Keep ownership on the creator's side if the waiter cannot start.
         #[cfg(unix)]
@@ -544,7 +545,7 @@ impl ChildProcess {
                 let mut callback = callback;
                 #[cfg(unix)]
                 if let Some(control) = callback.as_mut().and_then(|cb| cb.control.take()) {
-                    control.monitor(child, exit_status_sender, &set_exited);
+                    control.monitor(child, exit_status_sender, &set_done);
                     return;
                 }
                 let matched = match child.wait() {
@@ -559,7 +560,7 @@ impl ChildProcess {
                         let next = match &wait_status {
                             ForegroundWaitStatus::Frozen(_) => ExitStatus::Exited(0),
                             ForegroundWaitStatus::Finished(exit_status) => {
-                                set_exited.store(true, Ordering::Release);
+                                set_done.store(true, Ordering::Release);
                                 *exit_status
                             }
                         };
@@ -616,7 +617,7 @@ impl ChildProcess {
 
         let mut this = Self::from_raw(stdout, stderr, Some(exit_status), span);
         this.pid = Some(pid);
-        this.exited = exited;
+        this.pipeline_done = pipeline_done;
         Ok(this)
     }
 
@@ -636,7 +637,7 @@ impl ChildProcess {
             )),
             ignore_error: Arc::new(Mutex::new(false)),
             pid: None,
-            exited: Arc::new(AtomicBool::new(false)),
+            pipeline_done: Arc::new(AtomicBool::new(false)),
             stdin: None,
             span,
         }
@@ -647,14 +648,14 @@ impl ChildProcess {
         self.pid
     }
 
-    /// Lets an interrupt end reads of stdout and stderr once the process has exited.
+    /// Lets an interrupt end reads after exit or handoff to a stopped job.
     ///
     /// Something the process left running in the background can keep the pipes open for as long as
     /// it likes. Without this, there is no way to stop waiting for it. Only works on Unix.
     pub fn with_signals(mut self, signals: &Signals) -> Self {
         let interrupt = OpenPipeInterrupt {
             signals: signals.clone(),
-            child_exited: self.exited.clone(),
+            pipeline_done: self.pipeline_done.clone(),
             span: self.span,
             read_since: 0,
         };
@@ -839,7 +840,7 @@ impl ChildProcess {
             exit_status: self.exit_status.clone(),
             ignore_error: self.ignore_error.clone(),
             pid: None,
-            exited: self.exited.clone(),
+            pipeline_done: self.pipeline_done.clone(),
             stdin: self.stdin.clone(),
             span: self.span,
         })
@@ -951,22 +952,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn pipeline_stop_is_not_exit_for_pipe_interrupts() {
-        use std::{process::Command, time::Duration};
+    fn interrupt_stopped_writer_without_reaping_it() {
+        use std::{
+            process::{Command, Stdio},
+            time::Duration,
+        };
 
         let engine = EngineState::new();
         let mut command = Command::new("sh");
-        command.args(["-c", "kill -STOP $$; exit 0"]);
+        command
+            .stdout(Stdio::piped())
+            .args(["-c", "kill -STOP $$; exit 0"]);
         let child = ForegroundChild::spawn(command, false, true, &Arc::default()).unwrap();
         let pid = child.pid();
         let callback = PostWaitCallback::for_job_control(&engine, Some(pid), None);
-        let process =
-            ChildProcess::new(child, None, false, Span::test_data(), Some(callback)).unwrap();
-        let exited = process.exited.clone();
+        let signals = Signals::new(Arc::new(AtomicBool::new(false)));
+        let mut process = ChildProcess::new(child, None, false, Span::test_data(), Some(callback))
+            .unwrap()
+            .with_signals(&signals);
+        let mut stdout = process.stdout.take().unwrap();
         process.wait().unwrap();
-        let stopped = exited.load(Ordering::Acquire);
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let _ = tx.send(stdout.read(&mut [0; 1]));
+        });
+        signals.trigger();
+        let read = rx.recv_timeout(Duration::from_secs(5));
         let jobs = engine.jobs.lock().unwrap();
         let id = jobs.most_recent_frozen_job_id().unwrap();
+        let still_frozen = jobs.is_frozen(id);
         let removed = jobs.job_removed();
         drop(jobs);
         assert!(
@@ -984,8 +998,16 @@ mod tests {
             )
             .unwrap();
         assert!(jobs.lookup(id).is_none());
-        assert!(!stopped);
-        assert!(exited.load(Ordering::Acquire));
+        drop(jobs);
+        reader.join().unwrap();
+        assert!(still_frozen);
+        let err = read
+            .expect("read blocked until CONT")
+            .expect_err("interrupt");
+        assert!(matches!(
+            ShellErrorBridge::unpack(err, Span::test_data()),
+            ShellError::Interrupted { .. }
+        ));
     }
 
     #[cfg(unix)]

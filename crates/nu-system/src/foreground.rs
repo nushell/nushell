@@ -40,6 +40,8 @@ struct ForegroundInner {
     // A resumed group belongs to a fixed set of waiters. A late spawn
     // cannot join their barrier or replace the group behind their guard.
     resuming: bool,
+    // Launch identity only; the selected PID may be gone at final release.
+    selected: Option<UnfreezeHandle>,
     anchor: Option<Arc<Mutex<bool>>>,
     cancelled: Option<CancelledReturn>,
 }
@@ -86,7 +88,7 @@ impl ForegroundState {
         }
     }
 
-    /// Spawn `command` in the process group of this pipeline and count it, also if it fails.
+    /// Reserve a lease before spawning. Rejections before reservation need no release.
     ///
     /// The first child creates the group. That and recording the group happen under the lock,
     /// otherwise externals spawned at the same time, as in `par-each`, each create their own group
@@ -97,20 +99,25 @@ impl ForegroundState {
         command: &mut Command,
         background: bool,
         may_join: bool,
+        reserved: &mut bool,
     ) -> io::Result<(Child, Option<Arc<Pid>>)> {
         use std::os::fd::AsFd;
         // The child reads the group from here, so that `command` can be spawned again.
         let group = Arc::new(AtomicU32::new(0));
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // ThreadJob::try_spawn holds its PID lock. Such callers must never
+        // become the last lease and enter the cancellation callback under it.
+        if inner.resuming && (!may_join || background || inner.anchor.is_none()) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        *reserved = true;
         inner.count += 1;
         if inner.resuming {
             let target = inner.pgrp;
             let origin = inner.origin.clone();
             let anchor = inner.anchor.clone();
             drop(inner);
-            let anchor = anchor
-                .filter(|_| may_join && !background)
-                .ok_or(io::ErrorKind::WouldBlock)?;
+            let anchor = anchor.ok_or(io::ErrorKind::WouldBlock)?;
             // Reserve only the leader's unreaped PID through pre_exec.
             // The caller releases the lease on any error, without retry.
             let open = anchor.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
@@ -174,18 +181,25 @@ impl ForegroundState {
             if let Some(return_terminal) = inner.cancelled.take() {
                 // The last lease may belong to a late joiner. Do not use
                 // the ordinary unconditional reset after an uncertain stop.
-                let leader = UnfreezeHandle {
-                    child_pid: Pid::from_raw(inner.pgrp as i32),
-                    origin: inner.origin.clone(),
-                };
-                if let Err(err) = (return_terminal.0)(&leader) {
+                // Reserve the terminal, but release the mutex before taking
+                // Jobs. No spawn, guard or idle waiter can pass this lease.
+                inner.count = 1;
+                inner.anchor = None;
+                let selected = inner.selected.take();
+                drop(inner);
+                if let Some(selected) = selected
+                    && let Err(err) = (return_terminal.0)(&selected)
+                {
                     log::warn!("cannot return terminal after cancelled resume: {err}");
                 }
+                inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.count = 0;
             } else if reset_terminal || inner.resuming {
                 child_pgroup::reset();
             }
             inner.pgrp = 0;
             inner.origin = None;
+            inner.selected = None;
             inner.resuming = false;
             inner.anchor = None;
             self.idle.notify_all();
@@ -305,8 +319,14 @@ impl ForegroundChild {
         let uses_dedicated_process_group = interactive || background;
 
         if uses_dedicated_process_group {
-            let child = pipeline_state.spawn(&mut command, background, interactive && may_join);
-            if child.is_err() {
+            let mut reserved = false;
+            let child = pipeline_state.spawn(
+                &mut command,
+                background,
+                interactive && may_join,
+                &mut reserved,
+            );
+            if reserved && child.is_err() {
                 pipeline_state.release(interactive);
             }
             child.map(|(child, origin)| Self {
@@ -503,7 +523,7 @@ impl UnfreezeHandle {
         }
     }
 
-    /// Called with the original leader pinned by the jobs table.
+    /// Called with a real member pinned by the jobs table.
     #[cfg(unix)]
     pub fn return_cancelled_terminal(&self) -> io::Result<()> {
         use nix::unistd::{getpgrp, tcgetpgrp, tcsetpgrp};
@@ -515,7 +535,7 @@ impl UnfreezeHandle {
         if current == shell {
             return Ok(());
         }
-        if current != self.child_pid || current.as_raw() != group {
+        if current.as_raw() != group {
             return Err(io::Error::other("terminal changed hands"));
         }
         tcsetpgrp(&tty, shell)?;
@@ -558,44 +578,63 @@ impl UnfreezeHandle {
     ) -> io::Result<Option<ForegroundGuard>> {
         use nix::unistd::{getpgrp, tcgetpgrp};
         let target = Pid::from_raw(group);
-        if group <= 1 || target == getpgrp() || self.original_group()? != group {
+        if group <= 1
+            || target == getpgrp()
+            || self.original_group()? != group
+            || self.change_pending()?
+        {
             return Err(io::Error::other("invalid foreground process group"));
         }
-        let guard = if let Some(state) = state {
-            // SAFETY: only used for terminal process group queries.
-            let terminal = unsafe { stdin_fd() };
-            // Jobs and possibly the owner's PID lock are held. Never wait
-            // for a concurrent creator to finish spawning under this lock.
-            let mut inner = state
-                .inner
-                .try_lock()
-                .map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))?;
-            if inner.count != 0 || tcgetpgrp(&terminal)? != getpgrp() {
-                return Err(io::Error::other("terminal already in use"));
+        let Some(state) = state else {
+            signal::killpg(target, signal::SIGCONT)?;
+            return Ok(None);
+        };
+        // SAFETY: borrowed only for terminal ioctls.
+        let terminal = unsafe { stdin_fd() };
+        // Jobs and possibly the owner's PID lock are held. Never wait
+        // for a concurrent creator to finish spawning under this lock.
+        let mut inner = state
+            .inner
+            .try_lock()
+            .map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))?;
+        if inner.count != 0 || tcgetpgrp(&terminal)? != getpgrp() {
+            return Err(io::Error::other("terminal already in use"));
+        }
+        nix::unistd::tcsetpgrp(&terminal, target)?;
+        // Publish the lease only on success. An ordinary guard drop
+        // would reclaim the terminal even if another group took over.
+        let handoff = || -> io::Result<()> {
+            if self.original_group()? != group || self.change_pending()? {
+                return Err(io::Error::other("process group or state changed"));
             }
-            nix::unistd::tcsetpgrp(&terminal, target)?;
-            inner.pgrp = group as u32;
-            inner.origin = self.origin.clone();
-            inner.count = 1;
-            inner.resuming = true;
-            inner.anchor = anchor;
-            drop(inner);
-            let guard = ForegroundGuard {
-                pgrp: None,
-                pipeline_state: state.clone(),
-            };
             if tcgetpgrp(&terminal)? != target {
                 return Err(io::Error::other("failed to acquire foreground group"));
             }
-            Some(guard)
-        } else {
-            None
+            signal::killpg(target, signal::SIGCONT)?;
+            Ok(())
         };
-        if self.original_group()? != group {
-            return Err(io::Error::other("process group changed"));
+        if let Err(error) = handoff() {
+            if let Err(rollback) = self.return_cancelled_terminal() {
+                return Err(io::Error::other(format!(
+                    "{error}; terminal rollback: {rollback}"
+                )));
+            }
+            return Err(error);
         }
-        signal::killpg(target, signal::SIGCONT)?;
-        Ok(guard)
+        inner.pgrp = group as u32;
+        inner.origin = self.origin.clone();
+        inner.selected = Some(UnfreezeHandle {
+            child_pid: self.child_pid,
+            origin: self.origin.clone(),
+        });
+        inner.count = 1;
+        inner.resuming = true;
+        inner.anchor = anchor;
+        drop(inner);
+        Ok(Some(ForegroundGuard {
+            pgrp: None,
+            pipeline_state: state.clone(),
+        }))
     }
 
     pub fn pid(&self) -> u32 {
@@ -649,7 +688,7 @@ pub struct ForegroundGuard {
 
 impl ForegroundGuard {
     /// Install the conservative return policy before releasing this lease.
-    /// The callback must not block acquiring Jobs under the foreground lock.
+    /// The final release invokes the callback outside the foreground lock.
     #[cfg(unix)]
     pub fn on_cancel(
         &self,
@@ -660,6 +699,7 @@ impl ForegroundGuard {
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        inner.anchor = None;
         inner.cancelled = Some(CancelledReturn(Box::new(action)));
     }
 
@@ -1037,10 +1077,12 @@ mod tests {
             inner.anchor = Some(anchor.clone());
         }
         let rejected = || {
+            let mut reserved = false;
             assert!(matches!(
-                state.spawn(&mut Command::new("true"), false, true),
+                state.spawn(&mut Command::new("true"), false, true, &mut reserved),
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock
             ));
+            assert!(reserved);
             state.release(false);
             let inner = state.inner.lock().unwrap();
             assert_eq!((inner.pgrp, inner.count), (42, 1));
@@ -1050,6 +1092,41 @@ mod tests {
         *reservation = false;
         drop(reservation);
         rejected();
+    }
+
+    #[test]
+    fn cancelled_return_reserves_the_last_lease_without_holding_the_mutex() {
+        let state = Arc::new(ForegroundState::new());
+        let guard = ForegroundGuard {
+            pgrp: None,
+            pipeline_state: state.clone(),
+        };
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.resuming = true;
+            inner.pgrp = 42;
+            inner.count = 2;
+            inner.selected = Some(UnfreezeHandle {
+                child_pid: Pid::from_raw(43),
+                origin: Some(Arc::new(Pid::from_raw(42))),
+            });
+        }
+        let check = state.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        guard.on_cancel(move |selected| {
+            let inner = check.inner.try_lock().unwrap();
+            assert_eq!((inner.count, inner.pgrp, selected.pid()), (1, 42, 43));
+            assert!(inner.resuming && inner.anchor.is_none());
+            drop(inner);
+            assert!(ForegroundGuard::new(44, &check).is_err());
+            tx.send(()).unwrap();
+            Ok(())
+        });
+        drop(guard);
+        assert!(rx.try_recv().is_err());
+        state.release(false);
+        rx.try_recv().unwrap();
+        assert_eq!(state.pgrp(), 0);
     }
 
     #[test]

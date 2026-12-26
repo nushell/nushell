@@ -97,14 +97,14 @@ impl Command for JobUnfreeze {
             // A late joiner may release the last lease after we return.
             // Never block on Jobs while holding the foreground lock.
             let table = std::sync::Arc::downgrade(&engine_state.jobs);
-            guard.on_cancel(move |leader| {
+            guard.on_cancel(move |selected| {
                 let table = table
                     .upgrade()
                     .ok_or_else(|| std::io::Error::other("jobs unavailable"))?;
                 let jobs = table
-                    .try_lock()
-                    .map_err(|_| std::io::ErrorKind::WouldBlock)?;
-                jobs.return_cancelled_terminal(leader)
+                    .lock()
+                    .map_err(|_| std::io::Error::other("jobs lock poisoned"))?;
+                jobs.return_cancelled_terminal(selected)
             });
         }
         drop(guard);

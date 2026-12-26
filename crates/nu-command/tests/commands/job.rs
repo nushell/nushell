@@ -102,7 +102,7 @@ mod unfreeze {
     #[case("job unfreeze")]
     #[nu_test_support::test]
     #[cfg_attr(ci, serial)]
-    fn refrozen_member_without_leader_remains_manageable(#[case] command: &str) -> Result {
+    fn refrozen_member_resumes_after_leader_reaped(#[case] command: &str) -> Result {
         let mut tester = test();
         let _group = FrozenProcess::group(&mut tester, &[1, 2, 1, 1], 0)?;
         tester.run::<()>(command)?;
@@ -111,9 +111,6 @@ mod unfreeze {
             .run("job list | get description | first")
             .expect_value_eq("sh")?;
         let other = FrozenProcess::new(&mut tester, 1)?;
-        tester
-            .run("try { job unfreeze 2; false } catch { |e| $e.msg | str contains 'launch group leader is no longer managed' }")
-            .expect_value_eq(true)?;
         {
             let jobs = other.jobs.lock().unwrap();
             assert!(jobs.is_frozen(JobId::new(2)));
@@ -121,10 +118,7 @@ mod unfreeze {
         }
         tester.run::<()>("job unfreeze")?;
         tester.run("job list | get id").expect_value_eq([2])?;
-        tester
-            .run("try { job unfreeze; false } catch { |e| $e.msg | str contains 'launch group leader is no longer managed' }")
-            .expect_value_eq(true)?;
-        tester.run::<()>("job kill 2; job wait 2")?;
+        tester.run::<()>("job unfreeze")?;
         tester.run("job list | is-empty").expect_value_eq(true)
     }
 

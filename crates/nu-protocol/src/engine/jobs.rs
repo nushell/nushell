@@ -266,17 +266,62 @@ impl Jobs {
         }
     }
 
-    /// Jobs pins the original leader through the terminal ioctl.
+    /// The launch token can outlive its PID. Use a current managed member
+    /// for the ioctl, never a reconstructed handle for a recycled leader.
     #[cfg(unix)]
-    pub fn return_cancelled_terminal(&self, leader: &UnfreezeHandle) -> std::io::Result<()> {
-        if !self
+    pub fn return_cancelled_terminal(&self, selected: &UnfreezeHandle) -> std::io::Result<()> {
+        let member = self
             .managed
-            .get(&leader.pid())
-            .is_some_and(|h| h.same_origin(leader))
-        {
-            return Err(std::io::Error::other("resume leader no longer managed"));
+            .values()
+            .filter(|h| h.same_origin(selected))
+            .find(|h| {
+                // A leader cannot leave its group. For a nonleader require
+                // a published stop, not a running or uncertain member.
+                h.original_group().is_ok_and(|group| {
+                    group as u32 == h.pid()
+                        || (!self.uncertain.contains(&h.pid())
+                            && self.frozen_job_ids.iter().any(|id| {
+                                matches!(self.lookup(*id), Some(Job::Frozen(job))
+                                    if job.unfreeze.pid() == h.pid() && h.same_origin(&job.unfreeze))
+                            })
+                            && matches!(h.change_pending(), Ok(false)))
+                })
+            })
+            .ok_or_else(|| std::io::Error::other("no verified resume member"))?;
+        member.return_cancelled_terminal()
+    }
+
+    // Darwin can hide a zombie from getpgid before its waiter reaps it.
+    // Only discount a lookup failure if the kernel confirms a terminal event
+    // under the jobs lock. A pending stop or continuation isn't sufficient.
+    #[cfg(unix)]
+    fn live_group(
+        handle: &UnfreezeHandle,
+        group: std::io::Result<i32>,
+    ) -> std::io::Result<Option<i32>> {
+        use nix::libc;
+        match group {
+            Err(err) if err.raw_os_error() == Some(libc::ESRCH) => {
+                let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+                // SAFETY: waitid receives writable storage. WNOWAIT leaves
+                // consumption to the original waiter; no event leaves signo zero.
+                let exited = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        handle.pid() as _,
+                        info.as_mut_ptr(),
+                        libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                    ) == 0
+                        && (*info.as_ptr()).si_signo == libc::SIGCHLD
+                        && matches!(
+                            (*info.as_ptr()).si_code,
+                            libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+                        )
+                };
+                if exited { Ok(None) } else { Err(err) }
+            }
+            result => result.map(Some),
         }
-        leader.return_cancelled_terminal()
     }
 
     /// Hold the table across selection, SIGCONT and publication, never while
@@ -297,25 +342,35 @@ impl Jobs {
         if !self.frozen_job_ids.contains(&id) || !self.managed.contains_key(&selected) {
             return Err(Error::other("no available stopped process"));
         }
-        // Only the original, still managed leader pins this group number.
-        // Its waiter cannot consume exit until we release Jobs after SIGCONT.
-        let group = job.unfreeze.original_group()?;
-        let leader = self
+        // An exec'd, stopped member cannot move itself, and its parent can
+        // no longer move it. Jobs excludes reaping, not an external CONT.
+        let member = self
             .managed
-            .get(&(group as u32))
-            .filter(|leader| leader.same_origin(&job.unfreeze))
-            .ok_or_else(|| Error::other("launch group leader is no longer managed"))?;
+            .get(&selected)
+            .filter(|h| h.same_origin(&job.unfreeze))
+            .ok_or_else(|| Error::other("unverified launch group"))?;
+        let group = member.original_group()?;
+        if member.change_pending()? {
+            return Err(Error::other("selected process has a pending state change"));
+        }
         let mut pending = HashSet::new();
+        let mut can_join = false;
         for handle in self.managed.values() {
-            if leader.same_origin(handle) {
+            if member.same_origin(handle) {
                 if self.uncertain.contains(&handle.pid()) {
                     return Err(Error::other(
                         "waiting for a new process state after cancellation",
                     ));
                 }
-                handle.original_group()?;
+                // Even a confirmed zombie stays in the barrier until its
+                // original waiter publishes exit. It cannot anchor new joins.
+                if Self::live_group(handle, handle.original_group())?.is_some()
+                    && handle.pid() == group as u32
+                {
+                    can_join = true;
+                }
                 pending.insert(handle.pid());
-            } else if handle.group()? == group {
+            } else if Self::live_group(handle, handle.group())? == Some(group) {
                 return Err(Error::other("foreign process joined launch group"));
             }
         }
@@ -340,9 +395,8 @@ impl Jobs {
         }
         // Only an unreaped, managed leader can pin the numeric PGID.
         // Keep admission closed until SIGCONT has actually succeeded.
-        let anchor = (state.is_some() && pending.contains(&(group as u32)))
-            .then(|| Arc::new(Mutex::new(false)));
-        let guard = job.unfreeze.resume_group(group, state, anchor.clone())?;
+        let anchor = (state.is_some() && can_join).then(|| Arc::new(Mutex::new(false)));
+        let guard = member.resume_group(group, state, anchor.clone())?;
         if let Some(anchor) = &anchor {
             *anchor.lock().unwrap_or_else(|e| e.into_inner()) = true;
         }
@@ -823,6 +877,76 @@ impl IgnoredMail {
 mod tests {
     use super::*;
     use std::sync::{atomic::AtomicBool, mpsc};
+
+    #[cfg(unix)]
+    #[test]
+    fn group_lookup_requires_an_unconsumed_exit_to_ignore_esrch() -> std::io::Result<()> {
+        use nix::libc;
+        use std::process::Command;
+
+        let mut child = ForegroundChild::spawn(Command::new("true"), false, true, &Arc::default())?;
+        let handle = child.wait_handle();
+        child.await_change()?;
+        // Inject Darwin's lookup result, but use the real pending exit.
+        let lookup = |code| Jobs::live_group(&handle, Err(std::io::Error::from_raw_os_error(code)));
+        let gone = lookup(libc::ESRCH);
+        let denied = lookup(libc::EPERM);
+        assert!(child.as_mut().wait()?.success());
+        assert_eq!(gone?, None);
+        assert_eq!(denied.unwrap_err().raw_os_error(), Some(libc::EPERM));
+        assert_eq!(
+            lookup(libc::ESRCH).unwrap_err().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_leader_stays_in_barrier_until_reaped() -> std::io::Result<()> {
+        use nu_system::ForegroundWaitStatus;
+        use std::process::{Command, Stdio};
+
+        let state = Arc::default();
+        let mut producer = Command::new("sh");
+        producer
+            .stdin(Stdio::piped())
+            .args(["-c", "read line; exit 0"]);
+        let mut leader = ForegroundChild::spawn(producer, false, true, &state)?;
+        let mut consumer = Command::new("sh");
+        consumer.args(["-c", "kill -STOP $$; exit 7"]);
+        let mut member = ForegroundChild::spawn(consumer, false, true, &state)?;
+        let mut jobs = Jobs::default();
+        jobs.track(leader.wait_handle());
+        jobs.track(member.wait_handle());
+        member.await_change()?;
+        assert!(matches!(
+            member.consume_change()?,
+            Some(Some(ForegroundWaitStatus::Frozen(_)))
+        ));
+        let id = jobs.add_job(Job::Frozen(FrozenJob {
+            unfreeze: member.wait_handle(),
+            description: None,
+        }));
+        drop(leader.as_mut().stdin.take());
+        leader.await_change()?;
+        let (tx, rx) = mpsc::channel();
+        if let Err(err) = jobs.resume_group(id, None, None, tx) {
+            member.abort_start()?;
+            leader.as_mut().wait()?;
+            return Err(err);
+        }
+        assert_eq!(member.as_mut().wait()?.code(), Some(7));
+        jobs.reaped(Some(id), member.pid(), ExitStatus::Exited(7));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(leader.as_mut().wait()?.success());
+        jobs.reaped(None, leader.pid(), ExitStatus::Exited(0));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ok((Some(ExitStatus::Exited(7)), _)))
+        ));
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

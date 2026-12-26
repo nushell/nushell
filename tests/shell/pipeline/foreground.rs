@@ -443,7 +443,7 @@ fn sigterm_runs_finally_with_interactive_flag() -> Result {
 #[test]
 #[deps(NU)]
 #[cfg(target_os = "linux")]
-fn refuse_migrated_or_leaderless_group() -> Result {
+fn refuse_migrated_member_but_resume_original_group_without_leader() -> Result {
     // with_nu creates a separate session. The first stopped group is a
     // sentinel: even a successful but misdirected CONT must fail this test.
     for migrate in [true, false] {
@@ -459,7 +459,10 @@ assert os.getpgrp()==(int(sys.argv[1]) if int(sys.argv[2]) else leader)
 print("member",os.getpid(),leader,os.getpgrp(),file=sys.stderr,flush=True)
 os.kill(leader,signal.SIGUSR1)
 os.close(1)
-os.kill(os.getpid(),signal.SIGSTOP)' $sentinel MIGRATE
+os.kill(os.getpid(),signal.SIGSTOP)
+with open("/dev/tty") as tty:
+    assert os.tcgetpgrp(tty.fileno()) == leader
+print("resumed",file=sys.stderr,flush=True)' $sentinel MIGRATE
             for _ in 1..500 {
                 if (job list | length) == 3 { break }
                 sleep 10ms
@@ -476,9 +479,14 @@ os.kill(os.getpid(),signal.SIGSTOP)' $sentinel MIGRATE
                 job wait $leader
             }
             let ids = (job list | get id | sort)
-            try { job unfreeze $member; print unexpected } catch { |err| print $err.msg; print rejected }
-            print ((job list | get id | sort) == $ids)
-            for id in $ids { job kill $id; job wait $id }
+            if MIGRATE == 1 {
+                try { job unfreeze $member; print unexpected } catch { |err| print $err.msg; print rejected }
+                print ((job list | get id | sort) == $ids)
+            } else {
+                job unfreeze $member
+                print ((job list | get id | sort) == ($ids | where {|id| $id != $member}))
+            }
+            for id in (job list | get id) { job kill $id; job wait $id }
             print (job list | is-empty)
         "#.replace("MIGRATE", if migrate { "1" } else { "0" });
         with_nu_exit(
@@ -489,13 +497,11 @@ os.kill(os.getpid(),signal.SIGSTOP)' $sentinel MIGRATE
                 output.read_to_string(&mut text)?;
                 assert!(text.contains("member "), "{text}");
                 assert!(!text.contains("unexpected"), "{text}");
-                assert!(has_line(&text, "rejected"), "{text}");
-                let reason = if migrate {
-                    "process changed group or session"
-                } else {
-                    "launch group leader is no longer managed"
-                };
-                assert!(text.contains(reason), "{text}");
+                assert_eq!(has_line(&text, "rejected"), migrate, "{text}");
+                assert_eq!(has_line(&text, "resumed"), !migrate, "{text}");
+                if migrate {
+                    assert!(text.contains("process changed group or session"), "{text}");
+                }
                 assert_eq!(text.lines().filter(|s| *s == "true").count(), 2, "{text}");
                 Ok(())
             },
