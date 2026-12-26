@@ -32,6 +32,20 @@ export def choice [
 	let return_list = $n != null;
 	let n = $n | default 1;
 
+	if $n < 0 {
+		error make {
+			msg: "Can't sample a negative number of elements"
+			label: {
+				text: $"Tried to sample ($n) elements"
+				span: (metadata $n).span
+			}
+		}
+	}
+
+	if $n == 0 {
+		return []
+	}
+
 	let len = $input | length
 	if $n > ($input | length) {
 		error make {
