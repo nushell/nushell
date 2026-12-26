@@ -4,6 +4,11 @@
 export def set [
     percentage: int # percentage to set, must be between 0 and 100
 ] {
+    if ($percentage < 0) or ($percentage > 100) {
+        error make {
+            msg: $"Invalid percentage ($percentage): expected an integer between 0 and 100"
+        }
+    }
     print -n $"(ansi osc)9;4;1;($percentage)(ansi st)"
 }
 
@@ -12,6 +17,16 @@ export def set-idx [
     index: int # the current index
     total: int # the total value
 ] {
+    if $total <= 0 {
+        error make {
+            msg: $"Invalid total ($total): expected a positive integer"
+        }
+    }
+    if ($index < 0) or ($index > $total) {
+        error make {
+            msg: $"Invalid index ($index): expected an integer between 0 and ($total)"
+        }
+    }
     print -n $"(ansi osc)9;4;1;($index / $total * 100 | into int)(ansi st)"
 }
 
