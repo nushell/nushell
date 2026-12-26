@@ -197,17 +197,17 @@ fn collection_supertype_inference(
 fn pipeline_oneof() -> TestResult {
     // Empty is compatible with oneof<nothing, ..>
     run_test(
-        "def f []: [oneof<int, nothing> -> nothing] { describe }; f",
+        "def f []: [oneof<int, nothing> -> string] { describe }; f",
         "nothing",
     )?;
     // ByteStream is compatible with oneof<binary, ..>
     run_test(
-        "def f []: [oneof<int, binary> -> nothing] { describe }; [0x[01]] | bytes collect | f",
+        "def f []: [oneof<int, binary> -> string] { describe }; [0x[01]] | bytes collect | f",
         "binary (stream)",
     )?;
     // ListStream is compatible with oneof<list, ..>>
     run_test(
-        "def f []: [oneof<string, list<int>> -> nothing] { describe }; [1] | each {} | f",
+        "def f []: [oneof<string, list<int>> -> string] { describe }; [1] | each {} | f",
         "list<int> (stream)",
     )
 }
@@ -558,4 +558,89 @@ fn closure_body_input_type_not_inherited_from_surrounding_command() -> Result {
 
     let () = tester.run(code)?;
     tester.run("cmd foo").expect_value_eq("foobar")
+}
+
+#[test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn output_type_rejects_value_with_erased_type() -> Result {
+    // `let result: any` erases the type of the record, so the parser accepts the body and only
+    // the runtime check can reject the returned value.
+    let code = "
+        def get-record []: nothing -> record<b: int> {
+            let result: any = { a: 3 }
+            $result
+        }
+        get-record
+    ";
+
+    let err = test().run(code).expect_shell_error()?;
+    let err = err.into_labeled()?;
+    assert_eq!(err.code.as_deref(), Some("nu::shell::type_mismatch"));
+    let labels = err
+        .labels
+        .iter()
+        .map(|label| label.text.clone())
+        .collect::<Vec<_>>();
+    assert_contains(
+        "expected record<b: int>, got record<a: int>".to_string(),
+        &labels,
+    );
+    assert_eq!(err.help.as_deref(), Some("missing field `b: int`"));
+
+    Ok(())
+}
+
+#[test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn output_type_rejects_early_return_value() -> Result {
+    // `return` bypasses the parser's output check for the tail expression.
+    let code = r#"def answer []: nothing -> int { return "a" }; answer"#;
+
+    let err = test().run(code).expect_shell_error()?;
+    let err = err.into_labeled()?;
+    assert_eq!(err.code.as_deref(), Some("nu::shell::type_mismatch"));
+    let labels = err
+        .labels
+        .iter()
+        .map(|label| label.text.clone())
+        .collect::<Vec<_>>();
+    assert_contains("expected int, got string".to_string(), &labels);
+
+    Ok(())
+}
+
+#[test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn output_type_accepts_matching_values() -> Result {
+    let code = "
+        def scalar []: nothing -> int { let x: any = 42; $x }
+        def rows []: nothing -> table<a: int> { let x: any = [[a]; [1]]; $x }
+        def stream []: nothing -> list<int> { 1..3 | each { $in } }
+        [(scalar) (rows | length) (stream | math sum)]
+    ";
+
+    test().run(code).expect_value_eq([42, 1, 6])
+}
+
+#[test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn output_type_checks_only_declarations_matching_the_input() -> Result {
+    let def = r#"
+        def pick []: [nothing -> int, string -> string] {
+            if $in == "s" { "str" } else { 1 }
+        }
+    "#;
+
+    test().run(format!("{def} pick")).expect_value_eq(1)?;
+    test()
+        .run(format!(r#"{def} "s" | pick"#))
+        .expect_value_eq("str")
+}
+
+#[test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn output_type_accepts_custom_value_as_table() -> Result {
+    let code = "def db []: nothing -> table { stor open }; db | describe";
+
+    test().run(code).expect_value_eq("SQLiteDatabase")
 }
