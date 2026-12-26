@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashSet,
     io::{self, Cursor, Write},
 };
@@ -14,7 +15,6 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const ODS_MIME_TYPE: &str = "application/vnd.oasis.opendocument.spreadsheet";
 const DEFAULT_SHEET_NAME: &str = "Sheet1";
-const MAX_CUSTOM_VALUE_DEPTH: usize = 16;
 
 const MANIFEST_XML: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
 
@@ -136,16 +136,18 @@ Using `save file.ods` automatically converts structured data with `to ods`."
 
         let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
         let columns: Option<Vec<String>> = call.get_flag(engine_state, stack, "columns")?;
-        let sheet_flag: Option<Spanned<String>> = call.get_flag(engine_state, stack, "sheet")?;
+        let mut sheet_flag: Option<Spanned<String>> =
+            call.get_flag(engine_state, stack, "sheet")?;
 
-        if let Some(sheet) = &sheet_flag
-            && sheet.item.is_empty()
-        {
-            return Err(ShellError::IncorrectValue {
-                msg: "sheet name cannot be empty".to_string(),
-                val_span: sheet.span,
-                call_span: head,
-            });
+        if let Some(sheet) = &mut sheet_flag {
+            sheet.item = sanitize_xml_text(&sheet.item).into_owned();
+            if sheet.item.is_empty() {
+                return Err(ShellError::IncorrectValue {
+                    msg: "sheet name cannot be empty".to_string(),
+                    val_span: sheet.span,
+                    call_span: head,
+                });
+            }
         }
 
         let sheets = collect_sheets(input, sheet_flag, head)?;
@@ -166,48 +168,29 @@ fn collect_sheets(
     head: Span,
 ) -> Result<Vec<SheetData>, ShellError> {
     let input_span = input.span().unwrap_or(head);
-    let default_sheet_name = || {
-        sheet_flag
-            .as_ref()
-            .map_or_else(|| DEFAULT_SHEET_NAME.to_string(), |s| s.item.clone())
-    };
 
     match input {
         PipelineData::Empty => Err(unsupported_input_error("nothing", head, input_span)),
         PipelineData::ByteStream(..) => {
             Err(unsupported_input_error("byte stream", head, input_span))
         }
-        PipelineData::ListStream(stream, ..) => {
-            let mut rows = Vec::new();
-            for item in stream {
-                rows.push(ensure_row_record(item)?);
-            }
-            Ok(vec![SheetData {
-                name: default_sheet_name(),
-                rows,
-            }])
+        input @ (PipelineData::ListStream(..) | PipelineData::Value(Value::List { .. }, ..)) => {
+            let name = sheet_flag.map_or_else(|| DEFAULT_SHEET_NAME.to_string(), |s| s.item);
+            let rows = input
+                .into_iter()
+                .map(ensure_row_record)
+                .collect::<Result<_, _>>()?;
+            Ok(vec![SheetData { name, rows }])
         }
-        PipelineData::Value(value, ..) => match value {
-            Value::Error { error, .. } => Err(*error),
-            Value::List { vals, .. } => {
-                let mut rows = Vec::with_capacity(vals.len());
-                for item in vals {
-                    rows.push(ensure_row_record(item)?);
-                }
-                Ok(vec![SheetData {
-                    name: default_sheet_name(),
-                    rows,
-                }])
-            }
-            Value::Record { val, .. } => {
-                collect_record_sheets(val.into_owned(), sheet_flag, input_span, head)
-            }
-            other => Err(unsupported_input_error(
-                other.get_type(),
-                head,
-                other.span(),
-            )),
-        },
+        PipelineData::Value(Value::Record { val, .. }, ..) => {
+            collect_record_sheets(val.into_owned(), sheet_flag, input_span, head)
+        }
+        PipelineData::Value(Value::Error { error, .. }, ..) => Err(*error),
+        PipelineData::Value(other, ..) => Err(unsupported_input_error(
+            other.get_type(),
+            head,
+            other.span(),
+        )),
     }
 }
 
@@ -252,7 +235,8 @@ fn collect_record_sheets(
 
     let mut seen_names = HashSet::with_capacity(record.len());
     let mut sheets = Vec::with_capacity(record.len());
-    for (name, value) in record {
+    for (raw_name, value) in record {
+        let name = sanitize_xml_text(&raw_name).into_owned();
         if name.is_empty() {
             return Err(ShellError::IncorrectValue {
                 msg: "sheet name cannot be empty".to_string(),
@@ -473,18 +457,14 @@ fn write_sheet<W: Write>(
 
     if !columns.is_empty() {
         for row in &sheet.rows {
-            let record = match row {
-                Value::Record { val, .. } => val,
-                Value::Error { error, .. } => return Err(*error.clone()),
-                _ => continue,
-            };
+            let record = row.as_record()?;
 
             writer
                 .write_event(Event::Start(BytesStart::new("table:table-row")))
                 .map_err(|err| ods_write_error(err, head))?;
             for col in columns {
                 match record.get(col) {
-                    Some(val) => write_cell_value(writer, val, head, 0)?,
+                    Some(val) => write_cell_value(writer, val, head)?,
                     None => write_empty_cell(writer).map_err(|err| ods_write_error(err, head))?,
                 }
             }
@@ -520,7 +500,6 @@ fn write_cell_value<W: Write>(
     writer: &mut Writer<W>,
     value: &Value,
     head: Span,
-    depth: usize,
 ) -> Result<(), ShellError> {
     match value {
         Value::Nothing { .. } => write_empty_cell(writer).map_err(|err| ods_write_error(err, head)),
@@ -578,16 +557,8 @@ fn write_cell_value<W: Write>(
             write_string_cell(writer, &val.to_string()).map_err(|err| ods_write_error(err, head))
         }
         Value::Custom { val, .. } => {
-            if depth >= MAX_CUSTOM_VALUE_DEPTH {
-                return Err(ShellError::CantConvert {
-                    to_type: "ODS".into(),
-                    from_type: value.get_type().to_string(),
-                    span: value.span(),
-                    help: Some("nested custom value exceeded depth limit".into()),
-                });
-            }
             let base = val.to_base_value(value.span())?;
-            write_cell_value(writer, &base, head, depth + 1)
+            write_cell_value(writer, &base, head)
         }
         Value::List { .. }
         | Value::Record { .. }
@@ -623,11 +594,12 @@ fn write_typed_cell<W: Write>(
 }
 
 fn write_string_cell<W: Write>(writer: &mut Writer<W>, text: &str) -> io::Result<()> {
+    let sanitized = sanitize_xml_text(text);
     let mut cell = BytesStart::new("table:table-cell");
     cell.push_attribute(("office:value-type", "string"));
     writer.write_event(Event::Start(cell))?;
 
-    for line in text.split('\n') {
+    for line in sanitized.split('\n') {
         if line.is_empty() {
             writer.write_event(Event::Empty(BytesStart::new("text:p")))?;
         } else {
@@ -638,6 +610,45 @@ fn write_string_cell<W: Write>(writer: &mut Writer<W>, text: &str) -> io::Result
     }
 
     writer.write_event(Event::End(BytesEnd::new("table:table-cell")))
+}
+
+fn is_valid_xml_char(c: char) -> bool {
+    !matches!(
+        c,
+        '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}'
+    )
+}
+
+/// Strips ANSI escape sequences and any remaining characters disallowed in XML 1.0
+/// while preserving `\t`, `\n`, and `\r`.
+fn sanitize_xml_text(text: &str) -> Cow<'_, str> {
+    let needs_sanitization = text
+        .bytes()
+        .any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
+        || text.contains(['\u{FFFE}', '\u{FFFF}']);
+    if !needs_sanitization {
+        return Cow::Borrowed(text);
+    }
+
+    // Strip ANSI sequences on slices outside tabs and CRs because `strip_ansi_likely`
+    // drops `\t` and `\r`.
+    let mut sanitized = String::with_capacity(text.len());
+    for piece in text.split_inclusive(['\t', '\r']) {
+        let (segment, delim) = match piece.chars().next_back() {
+            Some(c @ ('\t' | '\r')) => (&piece[..piece.len() - c.len_utf8()], Some(c)),
+            _ => (piece, None),
+        };
+        let stripped = if segment.contains('\x1b') {
+            nu_utils::strip_ansi_likely(segment)
+        } else {
+            Cow::Borrowed(segment)
+        };
+        sanitized.extend(stripped.chars().filter(|&c| is_valid_xml_char(c)));
+        if let Some(d) = delim {
+            sanitized.push(d);
+        }
+    }
+    Cow::Owned(sanitized)
 }
 
 /// Writes a single line inside `<text:p>`, preserving tabs and leading, trailing, or repeated

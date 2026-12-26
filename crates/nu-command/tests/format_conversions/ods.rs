@@ -290,6 +290,38 @@ fn to_ods_writes_valid_odf_zip_structure() -> Result {
 }
 
 #[test]
+fn to_ods_strips_ansi_and_invalid_xml_control_chars() -> Result {
+    let bytes: Vec<u8> = test().run(
+        r#"
+            let sheet = $"(ansi red)Sheet\u{1}One(ansi reset)"
+            let header = $"(ansi green)col\u{1}Name(ansi reset)"
+            let cell = $"(ansi red)left\t(ansi green)right(ansi reset)\u{1}\u{FFFF}"
+            { ($sheet): [{ ($header): $cell }] } | to ods
+        "#,
+    )?;
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).expect("valid zip archive");
+    let mut content_xml = String::new();
+    archive
+        .by_name("content.xml")
+        .expect("content.xml entry")
+        .read_to_string(&mut content_xml)
+        .expect("utf-8 content.xml");
+
+    roxmltree::Document::parse(&content_xml).expect("strict XML 1.0 valid content.xml");
+    assert!(content_xml.contains(r#"table:name="SheetOne""#));
+    assert!(!content_xml.contains('\x1b'));
+
+    test()
+        .run_with_data("from ods", Value::test_binary(bytes))
+        .expect_value_eq(test_value!({
+            "SheetOne": [
+                { "colName": "left\tright" },
+            ]
+        }))
+}
+
+#[test]
 fn to_ods_error_cases() -> Result {
     let parse_err = test().run("'hello' | to ods").expect_parse_error()?;
     assert!(matches!(parse_err, ParseError::InputMismatch(..)));
@@ -304,7 +336,11 @@ fn to_ods_error_cases() -> Result {
         "{Sheet1: [[a]; [1]], bad: 42} | to ods",
         "{Sheet1: [[a]; [1]]} | to ods --sheet Foo",
         "[[a]; [1]] | to ods --sheet ''",
+        r#"[[a]; [1]] | to ods --sheet "\u{1}""#,
+        r#"[[a]; [1]] | to ods --sheet $"(ansi red)""#,
         "{\"\": [[a]; [1]]} | to ods",
+        r#"{"\u{1}": [[a]; [1]]} | to ods"#,
+        r#"{"\u{1}a": [[a]; [1]], a: [[a]; [2]]} | to ods"#,
     ] {
         test().run(bad_runtime).expect_shell_error()?;
     }
