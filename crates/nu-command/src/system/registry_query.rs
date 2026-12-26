@@ -345,14 +345,20 @@ fn reg_value_to_nu_int(reg_value: winreg::RegValue, call_span: Span) -> nu_proto
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn lists_immediate_subkeys() -> nu_test_support::Result {
-        use nu_test_support::TestResultExt;
-
         nu_test_support::test()
             .run("registry query --hklm --subkeys SOFTWARE | get subkey | 'Microsoft' in $in")
             .expect_value_eq(true)
+    }
+
+    #[test]
+    fn subkeys_rejects_a_value_name() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("registry query --hklm --subkeys SOFTWARE some_value")
+            .expect_error_code_eq("nu::shell::incompatible_parameters")
     }
 
     #[test]
