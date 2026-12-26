@@ -593,6 +593,7 @@ fn move_sources_interactive_batch(
     let mut non_ascii = false;
     let mut declined = HashSet::new();
     let mut accepted = Vec::new();
+    let mut first_error = None;
 
     let prompt_result = run_interruptible(source_files, signals, span, |source| {
         if !seen_sources.insert(source.as_path()) {
@@ -615,18 +616,27 @@ fn move_sources_interactive_batch(
             names.clear();
             non_ascii = false;
             let moves = std::mem::take(&mut accepted);
-            move_accepted_sources(&moves, target_path, options, signals, span)?;
+            let flush_result = move_accepted_sources(&moves, target_path, options, signals, span);
+            if let Err(err @ ShellError::Interrupted { .. }) = flush_result {
+                return Err(err);
+            }
             for (src, dst, _) in moves {
                 if !entry_exists(src) && entry_exists(&dst) {
                     reserved.insert(dst);
                 }
             }
+            if let Err(err) = flush_result {
+                first_error.get_or_insert(err);
+            }
             if missing && entry_exists(&dest) {
-                return Err(will_not_overwrite_just_created(&dest, source, span));
+                first_error
+                    .get_or_insert_with(|| will_not_overwrite_just_created(&dest, source, span));
+                return Ok(());
             }
         }
         if reserved.contains(&dest) {
-            return Err(will_not_overwrite_just_created(&dest, source, span));
+            first_error.get_or_insert_with(|| will_not_overwrite_just_created(&dest, source, span));
+            return Ok(());
         }
 
         let check = overwrite_check(source, &dest, true, &options.update);
@@ -654,7 +664,10 @@ fn move_sources_interactive_batch(
     }
     let batch_result = move_accepted_sources(&accepted, target_path, options, signals, span);
     signals.check(&span)?;
-    prompt_result.and(batch_result)?;
+    first_error
+        .map_or(Ok(()), Err)
+        .and(prompt_result)
+        .and(batch_result)?;
     Ok(declined)
 }
 
@@ -1588,5 +1601,50 @@ mod tests {
                 "from-b"
             );
         }
+    }
+
+    #[test]
+    fn interactive_batch_flush_error_still_moves_current_source() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).expect("create out");
+
+        let src_a = dir.path().join("a");
+        let src_b = dir.path().join("b");
+        let src_non_ascii = dir.path().join("café.txt");
+        let dest_a = out.join("a");
+        let dest_b = out.join("b");
+        std::fs::write(&src_a, "from-a").expect("write a");
+        std::fs::write(&src_b, "from-b").expect("write b");
+        std::fs::write(&dest_b, "existing-b").expect("write out/b");
+        std::fs::write(&src_non_ascii, "from-cafe").expect("write non-ascii");
+
+        let sources = [src_a.clone(), src_b, src_non_ascii.clone()];
+        let err = move_sources_interactive_batch(
+            &sources,
+            &out,
+            &interactive_move_options(),
+            &Signals::empty(),
+            Span::test_data(),
+            |path| {
+                assert_eq!(path, dest_b);
+                // Make earlier expected-missing destination appear before flush.
+                std::fs::write(&dest_a, "appeared").expect("write out/a");
+                Ok(false)
+            },
+        )
+        .expect_err("flush must fail when expected-missing destination appeared");
+
+        assert!(
+            err.to_string().contains("appeared after prompting"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(std::fs::read_to_string(&dest_a).unwrap(), "appeared");
+        assert!(src_a.exists());
+        assert!(!src_non_ascii.exists());
+        assert_eq!(
+            std::fs::read_to_string(out.join("café.txt")).unwrap(),
+            "from-cafe"
+        );
     }
 }

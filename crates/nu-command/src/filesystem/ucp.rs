@@ -484,7 +484,6 @@ fn copy_sources(
                 &mut copied_links,
             )?
         } else {
-            signals.check(&span)?;
             copy_batch(std::slice::from_ref(source), target, options, span)?;
             !matches!(options.overwrite, uu_cp::OverwriteMode::NoClobber) || !existed_before
         };
@@ -563,7 +562,6 @@ fn execute_interactive_plan(
         {
             if !is_same_entry(&existing, dst) {
                 invalidate_copied_link(copied_links, dst, false);
-                signals.check(&span)?;
                 link_entry_to_existing(&existing, dst, src, options, true, span)?;
             }
         } else {
@@ -572,7 +570,6 @@ fn execute_interactive_plan(
                 let writes_through = options.dereference || !src.is_symlink();
                 invalidate_copied_link(copied_links, dst, writes_through);
             }
-            signals.check(&span)?;
             copy_approved_file(src, dst, options, span)?;
             if let Some(info) = link_info
                 && can_cache(src, dst)
@@ -629,7 +626,6 @@ fn execute_interactive_plan(
         return Err(err);
     }
 
-    signals.check(&span)?;
     let copied = if needs_no_clobber {
         // Files that appeared during later prompts are not our representatives.
         deferred_hard_links.retain(|(_, dst, _)| !entry_exists(dst));
