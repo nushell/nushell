@@ -29,6 +29,15 @@ fn const_to_nuon() -> Result {
 }
 
 #[test]
+fn const_to_nuon_rejects_closures_at_parse_time() -> Result {
+    let err = test()
+        .run("const text = attr structured [-x] { from json } | to nuon; 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}
+
+#[test]
 fn to_nuon_correct_compaction() -> Result {
     let code = "
         open appveyor.yml

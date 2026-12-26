@@ -72,7 +72,11 @@ impl Command for ToNuon {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        self.run(working_set.permanent(), stack, call, input)
+        // A failed conversion must fail the declaration even if the constant is never read.
+        match self.run(working_set.permanent(), stack, call, input)? {
+            PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
+            data => Ok(data),
+        }
     }
 
     fn run(
@@ -82,7 +86,8 @@ impl Command for ToNuon {
         call: &Call,
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        // During const evaluation the declaration may only exist in the working set.
+        // An embedder can register ToNuon in the working set before merging it.
+        // Looking up its declaration in the permanent engine would panic in that case.
         let has_flag = |name| call_has_flag(call, stack, self, name);
         let serialize_types = has_flag("serialize")?;
         let raw_strings = has_flag("raw-strings")?;
