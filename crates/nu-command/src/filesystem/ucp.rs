@@ -511,12 +511,11 @@ fn copy_source_interactive(
 ) -> Result<bool, ShellError> {
     signals.check(&span)?;
 
-    let source = source.to_path_buf();
     let existed_before = entry_exists(dest);
 
     let mut plan = CopyPlan::default();
     collect_approved_overwrites(
-        &source,
+        source,
         dest,
         options,
         signals,
@@ -526,7 +525,7 @@ fn copy_source_interactive(
     )?;
 
     execute_interactive_plan(
-        &source,
+        source,
         target,
         dest,
         existed_before,
@@ -603,47 +602,40 @@ fn execute_interactive_plan(
     let mut needs_no_clobber = plan.needs_no_clobber;
     let mut has_handled_existing = plan.has_handled_existing;
     let mut deferred_hard_links = Vec::new();
-    let mut pre_link_result = Ok(());
-    if preserve_links && !plan.missing_hard_links.is_empty() {
-        pre_link_result = run_interruptible(
-            &plan.missing_hard_links,
-            signals,
-            span,
-            |(src, dst, info)| {
-                if let Some(existing) = copied_links.get(info)
-                    && !entry_exists(dst)
+    let pre_link_result = run_interruptible(
+        &plan.missing_hard_links,
+        signals,
+        span,
+        |(src, dst, info)| {
+            if let Some(existing) = copied_links.get(info)
+                && !entry_exists(dst)
+            {
+                if let Some(parent) = dst.parent()
+                    && !parent.exists()
+                    && can_create_parent_dir(dest, parent)
                 {
-                    if let Err(err) = check_created_link(src, dst, created_links, span) {
-                        refused.get_or_insert(err);
-                        return Ok(());
-                    }
-                    if let Some(parent) = dst.parent()
-                        && !parent.exists()
-                        && can_create_parent_dir(dest, parent)
-                    {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if dst.parent().is_some_and(|p| {
-                        p.is_dir() && (!p.is_symlink() || (p == target && target.is_dir()))
-                    }) {
-                        link_entry_to_existing(existing, dst, src, options, false, span)?;
-                        has_handled_existing = true;
-                        if !options.dereference && src.is_symlink() {
-                            record_created_link(dst, created_links, span)?;
-                        }
-                        if dst == dest && !source_path_is_dir(source, options.dereference) {
-                            needs_no_clobber = false;
-                        }
-                        return Ok(());
-                    }
+                    let _ = std::fs::create_dir_all(parent);
                 }
-                deferred_hard_links.push((src.clone(), dst.clone(), info.clone()));
-                Ok(())
-            },
-        );
-        if let Err(err @ ShellError::Interrupted { .. }) = pre_link_result {
-            return Err(err);
-        }
+                if dst.parent().is_some_and(|p| {
+                    p.is_dir() && (!p.is_symlink() || (p == target && target.is_dir()))
+                }) {
+                    link_entry_to_existing(existing, dst, src, options, false, span)?;
+                    has_handled_existing = true;
+                    if !options.dereference && src.is_symlink() {
+                        record_created_link(dst, created_links, span)?;
+                    }
+                    if dst == dest && !source_path_is_dir(source, options.dereference) {
+                        needs_no_clobber = false;
+                    }
+                    return Ok(());
+                }
+            }
+            deferred_hard_links.push((dst.clone(), info.clone()));
+            Ok(())
+        },
+    );
+    if let Err(err @ ShellError::Interrupted { .. }) = pre_link_result {
+        return Err(err);
     }
 
     signals.check(&span)?;
@@ -651,7 +643,7 @@ fn execute_interactive_plan(
     // they appeared during a later prompt and must not be recorded as copied
     // representatives after Pass 2.
     if needs_no_clobber {
-        deferred_hard_links.retain(|(_, dst, _)| !entry_exists(dst));
+        deferred_hard_links.retain(|(dst, _)| !entry_exists(dst));
     } else {
         deferred_hard_links.clear();
     }
@@ -684,7 +676,7 @@ fn execute_interactive_plan(
 
     // Never unlink an unapproved file that may have appeared during Pass 2;
     // only record newly copied representatives for later sources.
-    for (_, dst, info) in deferred_hard_links {
+    for (dst, info) in deferred_hard_links {
         if entry_exists(&dst) {
             copied_links.entry(info).or_insert(dst);
         }
