@@ -1846,6 +1846,11 @@ impl PathColumnRenderer {
     fn render_path(&mut self, path: &str, type_col: Option<&Value>) -> String {
         let stripped_path = nu_utils::strip_ansi_unlikely(path);
         let cached = self.lookup_cached(stripped_path.as_ref(), type_col);
+        // Short-name listings of other directories keep the full entry paths in the
+        // cache so styling, icons, and clickable links use the real entries.
+        let cached_fullpath = self
+            .path_metadata_cache
+            .get_full_path(stripped_path.as_ref());
 
         let Self {
             cwd,
@@ -1875,7 +1880,9 @@ impl PathColumnRenderer {
 
         let mut resolved_fullpath: Option<Cow<'_, Path>> = None;
         let (ansi_style, has_metadata, is_known_dir) = if let Some(packed) = cached {
-            if packed.file_type == PathFileType::Symlink && ansi.needs_orphan_check {
+            if let Some(full_path) = cached_fullpath.as_deref() {
+                resolved_fullpath = Some(Cow::Owned(full_path.as_path().to_path_buf()));
+            } else if packed.file_type == PathFileType::Symlink && ansi.needs_orphan_check {
                 resolved_fullpath = Some(join_with_cwd(
                     Path::new(stripped_path.as_ref()),
                     cwd.as_deref(),
@@ -1954,8 +1961,14 @@ impl PathColumnRenderer {
         // URI format based on https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
         if show_clickable_links {
             out.push_str("\x1b]8;;");
-            ansi.clickable_links
-                .write_url(&mut out, stripped_path.as_ref(), cwd.as_deref());
+            if let Some(full_path) = cached_fullpath.as_deref() {
+                let full_path = full_path.to_string_lossy();
+                ansi.clickable_links
+                    .write_url(&mut out, full_path.as_ref(), None);
+            } else {
+                ansi.clickable_links
+                    .write_url(&mut out, stripped_path.as_ref(), cwd.as_deref());
+            }
             out.push_str("\x1b\\");
             out.push_str(path);
             out.push_str("\x1b]8;;\x1b\\");

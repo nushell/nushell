@@ -83,9 +83,22 @@ struct EntryKey {
 struct PathMetadataCacheInner {
     cwd: PathBuf,
     check_type_column: bool,
+    /// Whether the cached display names can be resolved relative to `cwd`.
+    ///
+    /// Short-name listings of other directories (`ls -s subdir`, `ls -Ds`) still
+    /// carry accurate per-entry metadata, but their bare basenames do not name
+    /// the entries under `cwd`; for those, the listing's full entry paths are kept
+    /// alongside the metadata so viewers can still style and link each row.
+    paths_resolvable_from_cwd: bool,
     hash_state: (RandomState, RandomState),
     full: AtomicBool,
     entries: Mutex<HashMap<EntryKey, PackedPathMeta, FxBuildHasher>>,
+    /// Full entry paths for names that do not resolve relative to `cwd`.
+    ///
+    /// `None` marks a display name that was inserted with two different full
+    /// paths, so viewers cannot tell which entry a row refers to and must not
+    /// use either path or the cached metadata.
+    unresolved_paths: Mutex<HashMap<EntryKey, Option<Arc<PathBuf>>, FxBuildHasher>>,
 }
 
 impl PathMetadataCacheInner {
@@ -113,12 +126,31 @@ impl PathMetadataCache {
     /// Set `check_type_column` to `true` for standard `ls` output and `false`
     /// when `"type"` carries MIME types (`ls -m`).
     pub fn new(cwd: PathBuf, check_type_column: bool) -> Self {
+        Self::new_with_path_resolution(cwd, check_type_column, true)
+    }
+
+    /// Creates an active cache whose display names are not resolvable relative to `cwd`.
+    ///
+    /// Used by short-name listings of other directories, where the cached metadata
+    /// describes the listed entries but their displayed basenames do not point to
+    /// entries inside `cwd`.
+    pub fn new_with_unresolved_names(cwd: PathBuf, check_type_column: bool) -> Self {
+        Self::new_with_path_resolution(cwd, check_type_column, false)
+    }
+
+    fn new_with_path_resolution(
+        cwd: PathBuf,
+        check_type_column: bool,
+        paths_resolvable_from_cwd: bool,
+    ) -> Self {
         Self(Some(Arc::new(PathMetadataCacheInner {
             cwd,
             check_type_column,
+            paths_resolvable_from_cwd,
             hash_state: (RandomState::new(), RandomState::new()),
             full: AtomicBool::new(false),
             entries: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
+            unresolved_paths: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
         })))
     }
 
@@ -177,22 +209,61 @@ impl PathMetadataCache {
 
     /// Inserts metadata for `display_name` if the cache is active and below capacity.
     pub fn insert(&self, display_name: &str, meta: PackedPathMeta) {
+        self.insert_with_path_inner(display_name, meta, None);
+    }
+
+    /// Inserts metadata together with the entry's full filesystem path.
+    ///
+    /// The path is retained only for caches whose display names do not resolve
+    /// relative to `cwd`, allowing viewers to style and link short-name listings
+    /// of other directories without guessing from the bare basename.
+    pub fn insert_with_path(&self, display_name: &str, meta: PackedPathMeta, full_path: &Path) {
+        self.insert_with_path_inner(display_name, meta, Some(full_path));
+    }
+
+    fn insert_with_path_inner(
+        &self,
+        display_name: &str,
+        meta: PackedPathMeta,
+        full_path: Option<&Path>,
+    ) {
         let Some(inner) = &self.0 else {
             return;
         };
-        if inner.full.load(Ordering::Relaxed) {
+        let full_path = full_path.filter(|_| !inner.paths_resolvable_from_cwd);
+        if full_path.is_none() && inner.full.load(Ordering::Relaxed) {
             return;
         }
         let key = inner.key_for(display_name);
         let mut map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_CACHED_ENTRIES {
+        // Once the cache has been full it stays full: dropping an ambiguous
+        // entry must not free a slot for a name that was skipped earlier.
+        let at_capacity = inner.full.load(Ordering::Relaxed) || map.len() >= MAX_CACHED_ENTRIES;
+        if let Some(full_path) = full_path {
+            let mut paths = inner
+                .unresolved_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match paths.get(&key) {
+                // The same short name came from a second directory: neither path
+                // identifies the row reliably, so drop both the path and metadata.
+                Some(Some(previous)) if previous.as_path() != full_path => {
+                    paths.insert(key, None);
+                    map.remove(&key);
+                    return;
+                }
+                Some(None) => return,
+                _ => {}
+            }
+            if !at_capacity {
+                paths.insert(key, Some(Arc::new(full_path.to_path_buf())));
+            }
+        }
+        if at_capacity {
             inner.full.store(true, Ordering::Relaxed);
             return;
         }
         map.insert(key, meta);
-        if map.len() >= MAX_CACHED_ENTRIES {
-            inner.full.store(true, Ordering::Relaxed);
-        }
     }
 
     /// Looks up cached metadata for `display_name`.
@@ -201,6 +272,19 @@ impl PathMetadataCache {
         let key = inner.key_for(display_name);
         let map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.get(&key).copied()
+    }
+
+    /// Looks up the full entry path stored for an unresolved display name.
+    pub fn get_full_path(&self, display_name: &str) -> Option<Arc<PathBuf>> {
+        let inner = self.0.as_ref()?;
+        let key = inner.key_for(display_name);
+        inner
+            .unresolved_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+            .flatten()
     }
 }
 
@@ -483,6 +567,40 @@ mod tests {
     }
 
     #[test]
+    fn path_metadata_cache_unresolved_names_store_metadata_and_reject_ambiguous_names() {
+        let cache = PathMetadataCache::new_with_unresolved_names(PathBuf::from("/tmp/work"), true);
+        assert!(cache.is_active());
+        assert!(cache.cwd().is_some());
+
+        let dir_meta = sample_meta(PathFileType::Dir);
+        cache.insert_with_path("subdir", dir_meta, Path::new("/tmp/other/subdir"));
+        assert_eq!(cache.get("subdir"), Some(dir_meta));
+        assert_eq!(
+            cache
+                .get_full_path("subdir")
+                .as_deref()
+                .map(PathBuf::as_path),
+            Some(Path::new("/tmp/other/subdir"))
+        );
+
+        // The same display name from a different path is ambiguous: neither the
+        // cached metadata nor either full path can identify a row reliably.
+        let file_meta = sample_meta(PathFileType::File);
+        cache.insert_with_path("subdir", file_meta, Path::new("/tmp/elsewhere/subdir"));
+        assert_eq!(cache.get("subdir"), None);
+        assert!(cache.get_full_path("subdir").is_none());
+        cache.insert_with_path("subdir", file_meta, Path::new("/tmp/third/subdir"));
+        assert_eq!(cache.get("subdir"), None);
+        assert!(cache.get_full_path("subdir").is_none());
+
+        let resolved = PathMetadataCache::new(PathBuf::from("/tmp/work"), true);
+        resolved.insert_with_path("a.txt", dir_meta, Path::new("/tmp/work/a.txt"));
+        assert!(resolved.get_full_path("a.txt").is_none());
+        let inactive = PathMetadataCache::default();
+        assert!(inactive.get_full_path("a.txt").is_none());
+    }
+
+    #[test]
     fn path_metadata_cache_cap_reserve_clamping_and_full_fast_reject() {
         let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true);
         // Huge reservation must clamp to MAX_CACHED_ENTRIES instead of OOMing.
@@ -504,6 +622,28 @@ mod tests {
         // Entries beyond the cap were rejected.
         assert_eq!(cache.get(&format!("entry_{MAX_CACHED_ENTRIES}")), None);
         assert_eq!(cache.get("entry_0"), Some(meta));
+    }
+
+    #[test]
+    fn path_metadata_cache_rejects_ambiguous_names_after_capacity() {
+        let cache = PathMetadataCache::new_with_unresolved_names(PathBuf::from("/tmp/work"), true);
+        let meta = sample_meta(PathFileType::File);
+        cache.insert_with_path("early", meta, Path::new("/tmp/first/early"));
+        for i in 0..MAX_CACHED_ENTRIES {
+            cache.insert(&format!("entry_{i}"), meta);
+        }
+        assert_eq!(cache.len(), MAX_CACHED_ENTRIES);
+
+        // Even after the cache is full, seeing `early` from another directory must
+        // invalidate the cached path and metadata instead of keeping the first path.
+        cache.insert_with_path("early", meta, Path::new("/tmp/second/early"));
+        assert_eq!(cache.get("early"), None);
+        assert!(cache.get_full_path("early").is_none());
+
+        // A name skipped while the cache was full is not cached afterwards either.
+        cache.insert_with_path("late", meta, Path::new("/tmp/third/late"));
+        assert_eq!(cache.get("late"), None);
+        assert!(cache.get_full_path("late").is_none());
     }
 
     #[test]
