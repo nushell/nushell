@@ -111,8 +111,14 @@ fn registry_query(
     }
 
     let reg_hive = get_reg_hive(engine_state, stack, call)?;
+    // A key can allow enumeration without allowing its values to be read.
+    let access = if subkeys {
+        KEY_ENUMERATE_SUB_KEYS
+    } else {
+        KEY_READ
+    };
     let reg_key = reg_hive
-        .open_subkey(registry_key.item)
+        .open_subkey_with_flags(registry_key.item, access)
         .map_err(|err| IoError::new(err, *registry_key_span, None))?;
 
     if subkeys {
