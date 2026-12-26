@@ -224,6 +224,9 @@ impl PathMetadataCache {
         }
         let key = inner.key_for(display_name);
         let mut map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // Once the cache has been full it stays full: dropping an ambiguous
+        // entry must not free a slot for a name that was skipped earlier.
+        let at_capacity = inner.full.load(Ordering::Relaxed) || map.len() >= MAX_CACHED_ENTRIES;
         if let Some(full_path) = full_path {
             let mut paths = inner
                 .unresolved_paths
@@ -240,11 +243,11 @@ impl PathMetadataCache {
                 Some(None) => return,
                 _ => {}
             }
-            if map.len() < MAX_CACHED_ENTRIES {
+            if !at_capacity {
                 paths.insert(key, Some(Arc::new(full_path.to_path_buf())));
             }
         }
-        if map.len() >= MAX_CACHED_ENTRIES {
+        if at_capacity {
             inner.full.store(true, Ordering::Relaxed);
             return;
         }
@@ -573,6 +576,11 @@ mod tests {
         cache.insert_with_path("early", meta, Path::new("/tmp/second/early"));
         assert_eq!(cache.get("early"), None);
         assert!(cache.get_full_path("early").is_none());
+
+        // A name skipped while the cache was full is not cached afterwards either.
+        cache.insert_with_path("late", meta, Path::new("/tmp/third/late"));
+        assert_eq!(cache.get("late"), None);
+        assert!(cache.get_full_path("late").is_none());
     }
 
     #[test]
