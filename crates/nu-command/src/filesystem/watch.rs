@@ -297,8 +297,8 @@ impl Command for Watch {
                 result: None,
             },
             Example {
-                description: "Note: if you are looking to run a command every N units of time, this can be accomplished with a loop and sleep.",
-                example: "loop { command; sleep duration }",
+                description: "Note: to run a command every N units of time instead, use `watch time`.",
+                example: "watch time --interval 5sec { command }",
                 result: None,
             },
             Example {
