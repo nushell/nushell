@@ -2803,12 +2803,25 @@ impl NuCompleter {
     }
 
     fn request_completion(&mut self, line: &str, pos: usize) -> CompletionResult {
+        // Diff menus pass just the changed text, but `pos` is its end in the full buffer.
+        // Keep cached spans relative to the query and shift only the edits sent to reedline.
+        let offset = pos.saturating_sub(line.len());
+        let fresh = |mut suggestions: Suggestions| {
+            if offset > 0 {
+                for suggestion in Arc::make_mut(&mut suggestions) {
+                    suggestion.span.start += offset;
+                    suggestion.span.end += offset;
+                }
+            }
+            CompletionResult::fresh(suggestions)
+        };
+
         let query = CompletionQuery::new(line, pos);
         self.drain_completed();
 
         if let Some(suggestions) = self.fresh_for(&query) {
             self.settle_pending(&query);
-            return CompletionResult::fresh(suggestions);
+            return fresh(suggestions);
         }
 
         // Interactive completers run on UI thread to own terminal.
@@ -2826,9 +2839,10 @@ impl NuCompleter {
                 suggestions: suggestions.clone(),
                 cacheable: false,
             });
-            return CompletionResult::fresh(suggestions);
+            return fresh(suggestions);
         }
 
+        // Stale spans stay relative to their origin, which can be just the diff fragment.
         let fallback = self.stale_fallback(&query);
 
         let worker = self.worker.get_or_insert_with(|| {
@@ -3319,6 +3333,39 @@ mod completer_tests {
             .expect("merge_delta");
         eval_block::<WithoutDebug>(engine, stack, &block, PipelineData::empty())
             .expect("eval source");
+    }
+
+    /// Diff menus pass just the changed text, with its end position in the full line.
+    #[test]
+    fn diff_menu_shifts_fresh_spans_only_once() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        // Reuse the cached answer at the same position and then at a different one.
+        for pos in [8, 8, 10] {
+            let answer = completer.complete_blocking("descr", pos);
+            assert!(!answer.is_empty());
+            for suggestion in answer.iter() {
+                assert_eq!(suggestion.span, reedline::Span::new(pos - 5, pos));
+            }
+        }
+    }
+
+    #[test]
+    fn diff_menu_narrows_stale_results_within_the_fragment() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        let initial = completer.complete_blocking("de", 5);
+        assert!(initial.iter().any(|s| s.value == "def"));
+
+        let answer = completer.complete("descr", 8);
+        let CompletionResult::Stale { origin, .. } = &answer else {
+            panic!("expected a narrowed fallback, got {answer:?}");
+        };
+        assert!(origin.matches("descr", 8));
+        assert!(!origin.matches("é descr", 8));
+        assert!(answer.suggestions().iter().any(|s| s.value == "describe"));
+        for suggestion in answer.suggestions() {
+            assert_ne!(suggestion.value, "def");
+            assert_eq!(suggestion.span, reedline::Span::new(0, 5));
+        }
     }
 
     /// The worker runs on an isolated stack and must still produce identical results.
