@@ -180,6 +180,38 @@ pub fn confirm(
     }
 }
 
+/// Prompts the user to confirm overwriting `dest` for `command`.
+pub(super) fn confirm_overwrite(
+    command: &str,
+    dest: &Path,
+    signals: &Signals,
+    span: Span,
+) -> Result<bool, ShellError> {
+    confirm(
+        format!("{command}: overwrite '{}'?", dest.display()),
+        signals,
+        span,
+    )
+}
+
+/// Builds the error returned when a later source would overwrite a file
+/// already created by the same `cp` or `mv` invocation.
+pub(super) fn will_not_overwrite_just_created(
+    dest: &Path,
+    source: &Path,
+    span: Span,
+) -> ShellError {
+    ShellError::Generic(GenericError::new(
+        format!(
+            "will not overwrite just-created '{}' with '{}'",
+            dest.display(),
+            source.display()
+        ),
+        "will not overwrite just-created file",
+        span,
+    ))
+}
+
 /// Calls `op` for every item, checking `signals` before and after each call.
 ///
 /// An interrupt is reported as [`ShellError::Interrupted`] at `span` and stops
@@ -208,6 +240,7 @@ pub fn run_interruptible<T>(
     first_error.map_or(Ok(()), Err)
 }
 
+/// Prompts interactively via the terminal, or reads a single line when stdin is not a TTY.
 fn confirm_interactive(prompt: &str, signals: &Signals) -> io::Result<Answer> {
     let mut out = io::stderr();
     if !io::stdin().is_terminal() {
@@ -316,6 +349,7 @@ fn key_outcome(key_event: &KeyEvent) -> Option<(Answer, &'static str)> {
     }
 }
 
+/// Returns a [`Signals`] handle that is already interrupted.
 #[cfg(test)]
 pub(super) fn interrupted_signals() -> Signals {
     Signals::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
@@ -335,6 +369,7 @@ pub(super) fn signals_interrupted_later() -> Signals {
     signals
 }
 
+/// Creates a Windows directory junction pointing `link` at `target`.
 #[cfg(all(test, windows))]
 pub(super) fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
     let status = std::process::Command::new("cmd")
@@ -351,7 +386,8 @@ pub(super) fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+/// Creates a dangling symlink (or Windows junction) at `link`.
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) fn create_dangling_symlink(link: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -460,6 +496,7 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn entry_exists_includes_dangling_symlinks() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -491,6 +528,7 @@ mod tests {
         assert!(!is_same_file(&source, &other));
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn same_entry_compares_non_followed_identity() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -519,6 +557,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn is_directory_does_not_follow_symlinks() {
         let dir = tempfile::tempdir().expect("temp dir");

@@ -1,5 +1,6 @@
 use super::util::{
-    confirm, entry_exists, is_directory, is_same_entry, is_same_file, run_interruptible,
+    confirm_overwrite, entry_exists, is_directory, is_same_entry, is_same_file, run_interruptible,
+    will_not_overwrite_just_created,
 };
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
@@ -515,21 +516,13 @@ fn move_sources(
         let dest = destination_for(source, target_path, target_is_dir);
 
         if target_is_dir && written_destinations.contains(&dest) {
-            return Err(ShellError::Generic(GenericError::new(
-                format!(
-                    "will not overwrite just-created '{}' with '{}'",
-                    dest.display(),
-                    source.display()
-                ),
-                "will not overwrite just-created file",
-                span,
-            )));
+            return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
         let mut options = options.clone();
         if interactive {
             if should_prompt_for_overwrite(source, &dest, target_is_dir, &options.update)
-                && !confirm_overwrite(&dest, signals, span)?
+                && !confirm_overwrite("mv", &dest, signals, span)?
             {
                 declined.insert(source.clone());
                 return Ok(());
@@ -544,7 +537,10 @@ fn move_sources(
             target_is_dir && source_files.len() > 1,
             &options,
         )?;
-        if target_is_dir && source.symlink_metadata().is_err() {
+        // `uu_mv` also reserves `dest` when `-u` skips an older source.
+        if target_is_dir
+            && (options.update == UpdateMode::IfOlder || source.symlink_metadata().is_err())
+        {
             written_destinations.insert(dest);
         }
         Ok(())
@@ -587,27 +583,22 @@ fn move_sources_interactive_batch(
 
         let dest = destination_for(source, target_path, target_is_dir);
         if target_is_dir && written_destinations.contains(&dest) {
-            return Err(ShellError::Generic(GenericError::new(
-                format!(
-                    "will not overwrite just-created '{}' with '{}'",
-                    dest.display(),
-                    source.display()
-                ),
-                "will not overwrite just-created file",
-                span,
-            )));
+            return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
         let existed = entry_exists(&dest);
         let will_prompt =
             should_prompt_for_overwrite(source, &dest, target_is_dir, &options.update);
-        if will_prompt && !confirm_overwrite(&dest, signals, span)? {
+        if will_prompt && !confirm_overwrite("mv", &dest, signals, span)? {
             declined.insert(source.clone());
             return Ok(());
         }
 
-        accepted.push(source.clone());
-        if target_is_dir && source.symlink_metadata().is_ok() && (!existed || will_prompt) {
+        accepted.push((source.clone(), dest.clone(), !existed));
+        if target_is_dir
+            && source.symlink_metadata().is_ok()
+            && (!existed || will_prompt || options.update == UpdateMode::IfOlder)
+        {
             written_destinations.insert(dest);
         }
         Ok(())
@@ -619,20 +610,44 @@ fn move_sources_interactive_batch(
 
     let batch_result = if accepted.is_empty() {
         Ok(())
+    } else if let Err(err) = check_expected_missing(&accepted, span) {
+        Err(err)
     } else {
         let mut force_options = options.clone();
         force_options.overwrite = uu_mv::OverwriteMode::Force;
+        let sources: Vec<PathBuf> = accepted.into_iter().map(|(source, _, _)| source).collect();
         if target_is_dir {
             force_options.target_dir = Some(target_path.to_path_buf().into_os_string());
-            let files: Vec<OsString> = accepted.into_iter().map(PathBuf::into_os_string).collect();
+            let files: Vec<OsString> = sources.into_iter().map(PathBuf::into_os_string).collect();
             run_mv(&files, &force_options)
         } else {
-            move_batch(&accepted, target_path, &force_options)
+            move_batch(&sources, target_path, &force_options)
         }
     };
     signals.check(&span)?;
     prompt_result.and(batch_result)?;
     Ok(declined)
+}
+
+/// Refuses to run a forced batch if a destination planned as missing now exists.
+fn check_expected_missing(
+    accepted: &[(PathBuf, PathBuf, bool)],
+    span: Span,
+) -> Result<(), ShellError> {
+    if let Some((_, dest, _)) = accepted
+        .iter()
+        .find(|(_, dest, expected_missing)| *expected_missing && entry_exists(dest))
+    {
+        return Err(ShellError::Generic(GenericError::new(
+            format!(
+                "refusing to overwrite '{}' because it appeared after prompting",
+                dest.display()
+            ),
+            "destination appeared after prompting",
+            span,
+        )));
+    }
+    Ok(())
 }
 
 /// Moves one source with the same `uu_mv` entry point a batch move would use.
@@ -672,6 +687,7 @@ fn move_batch(
     run_mv(&files, options)
 }
 
+/// Runs [`uu_mv::mv`], mapping errors to [`ShellError`].
 fn run_mv(files: &[OsString], options: &uu_mv::Options) -> Result<(), ShellError> {
     if let Err(error) = uu_mv::mv(files, options) {
         return Err(ShellError::Generic(GenericError::new_internal(
@@ -740,14 +756,6 @@ fn should_prompt_for_overwrite(
         }
     }
     true
-}
-
-fn confirm_overwrite(dest: &Path, signals: &Signals, span: Span) -> Result<bool, ShellError> {
-    confirm(
-        format!("mv: overwrite '{}'?", dest.display()),
-        signals,
-        span,
-    )
 }
 
 #[cfg(test)]
@@ -918,6 +926,7 @@ mod tests {
         ));
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn dangling_symlink_destination_prompts() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1172,6 +1181,7 @@ mod tests {
         assert!(target.join("item").is_dir());
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn update_prompt_is_skipped_for_dangling_symlink_source() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1190,6 +1200,7 @@ mod tests {
         ));
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn exact_prompt_is_skipped_for_file_over_symlink_to_dir() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1265,6 +1276,92 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(target.join("y.txt")).expect("read y"),
             "from-c"
+        );
+    }
+
+    #[test]
+    fn expected_missing_check_refuses_newly_appeared_destination() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("src.txt");
+        let dest = dir.path().join("dst.txt");
+        std::fs::write(&dest, "appeared").expect("write dest");
+
+        let accepted_missing = vec![(source.clone(), dest.clone(), true)];
+        let err = check_expected_missing(&accepted_missing, Span::test_data())
+            .expect_err("expected refusal for newly appeared destination");
+        assert!(
+            err.to_string().contains("refusing to overwrite"),
+            "unexpected error: {err}"
+        );
+
+        let accepted_approved = vec![(source, dest, false)];
+        assert!(check_expected_missing(&accepted_approved, Span::test_data()).is_ok());
+    }
+
+    #[test]
+    fn update_skip_reserves_destination_against_later_source() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let out = dir.path().join("out");
+        let dir_a = dir.path().join("a");
+        let dir_b = dir.path().join("b");
+        std::fs::create_dir_all(&out).expect("create out");
+        std::fs::create_dir_all(&dir_a).expect("create a");
+        std::fs::create_dir_all(&dir_b).expect("create b");
+
+        let src_a = dir_a.join("x");
+        let src_b = dir_b.join("x");
+        let dest = out.join("x");
+        std::fs::write(&src_a, "older").expect("write a/x");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&dest, "original").expect("write out/x");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&src_b, "newer").expect("write b/x");
+
+        let options = uu_mv::Options {
+            update: UpdateMode::IfOlder,
+            ..move_options()
+        };
+        let err = move_sources(
+            &[src_a.clone(), src_b.clone()],
+            &out,
+            false,
+            &options,
+            &Signals::empty(),
+            Span::test_data(),
+        )
+        .expect_err("later newer source must be rejected after -u skip");
+        assert!(
+            err.to_string().contains("will not overwrite just-created"),
+            "unexpected error: {err}"
+        );
+        assert!(src_a.exists());
+        assert!(src_b.exists());
+        assert_eq!(
+            std::fs::read_to_string(&dest).expect("read out/x"),
+            "original"
+        );
+
+        // Same reservation applies to interactive batch mode.
+        let interactive_update = uu_mv::Options {
+            update: UpdateMode::IfOlder,
+            ..interactive_move_options()
+        };
+        let err = move_sources_interactive_batch(
+            &[src_a, src_b],
+            &out,
+            true,
+            &interactive_update,
+            &Signals::empty(),
+            Span::test_data(),
+        )
+        .expect_err("interactive batch must also reject later newer source after -u skip");
+        assert!(
+            err.to_string().contains("will not overwrite just-created"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dest).expect("read out/x"),
+            "original"
         );
     }
 }
