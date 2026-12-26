@@ -356,6 +356,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             ToMsgpack,
             ToMsgpackz,
             ToNuon,
+            ToOds,
             TO_TEXT,
             TO_TXT,
             ToToml,

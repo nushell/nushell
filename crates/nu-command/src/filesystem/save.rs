@@ -332,7 +332,7 @@ fn find_converter(
     match (raw, input) {
         (true, _)
         | (_, PipelineData::ByteStream(..))
-        | (_, PipelineData::Value(Value::String { .. }, ..)) => None,
+        | (_, PipelineData::Value(Value::String { .. } | Value::Binary { .. }, ..)) => None,
         _ => {
             let find = |ext: &str| engine_state.find_decl(format!("to {ext}").as_bytes(), &[]);
             let ext = path

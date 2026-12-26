@@ -56,3 +56,4 @@ Nd = "Nd"
 [default.extend-words]
 ratatui = "ratatui"
 abd = "abd"
+odf = "odf"
