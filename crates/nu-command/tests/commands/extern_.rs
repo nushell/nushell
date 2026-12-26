@@ -13,6 +13,15 @@ fn custom_command_takes_precedence_over_multiword_extern() -> Result {
 }
 
 #[test]
+fn alias_of_custom_command_takes_precedence_over_multiword_extern() -> Result {
+    // https://github.com/nushell/nushell/issues/13453
+    // An alias of the custom command follows the same rule as the command itself.
+    test()
+        .run(r#"def --wrapped foo [...rest: string] { $rest | str join '|' }; extern "foo bar" [--baz: string]; alias g = foo; g bar"#)
+        .expect_value_eq("bar")
+}
+
+#[test]
 fn strict_extern_rejects_unknown_long_flag() -> Result {
     let err = test()
         .run(r#"extern --strict "git status" [--short(-s)]; git status --shrt"#)

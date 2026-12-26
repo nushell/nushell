@@ -804,6 +804,13 @@ impl<'a> StateWorkingSet<'a> {
         self.lookup_decl(name, self.delta.scope.iter().rev(), true)
     }
 
+    /// Like [`Self::find_decl`], also returning the scope rank of the declaration:
+    /// 0 is the innermost scope, larger ranks are outer scopes, and permanent
+    /// declarations get `usize::MAX`.
+    pub fn find_decl_with_rank(&self, name: &[u8]) -> Option<(DeclId, usize)> {
+        self.lookup_decl_with_rank(name, self.delta.scope.iter().rev(), true)
+    }
+
     /// Suspend the importer while parsing a file module.
     pub fn enter_module_file(&mut self, module_file: Span) {
         let frames = std::mem::replace(&mut self.delta.scope, vec![ScopeFrame::new()]);
@@ -831,8 +838,12 @@ impl<'a> StateWorkingSet<'a> {
 
     /// Resolve a hide target without warning about a command invocation.
     pub fn find_importer_decl(&self, name: &[u8]) -> Option<DeclId> {
+        self.find_importer_decl_with_rank(name).map(|(id, _)| id)
+    }
+
+    fn find_importer_decl_with_rank(&self, name: &[u8]) -> Option<(DeclId, usize)> {
         self.importer_scopes.last()?;
-        self.lookup_decl(name, self.module_and_importer_frames(), false)
+        self.lookup_decl_with_rank(name, self.module_and_importer_frames(), false)
     }
 
     /// Record the hide locally without changing the suspended importer.
@@ -863,10 +874,22 @@ impl<'a> StateWorkingSet<'a> {
         span: Span,
         shorter_names: &[usize],
     ) -> Option<DeclId> {
-        if let Some(id) = self.find_decl(name) {
-            return Some(id);
+        self.find_command_decl_with_rank(name, span, shorter_names)
+            .map(|(id, _)| id)
+    }
+
+    /// Like [`Self::find_command_decl`], also returning the scope rank of the
+    /// declaration (see [`Self::find_decl_with_rank`]).
+    pub fn find_command_decl_with_rank(
+        &mut self,
+        name: &[u8],
+        span: Span,
+        shorter_names: &[usize],
+    ) -> Option<(DeclId, usize)> {
+        if let Some(found) = self.find_decl_with_rank(name) {
+            return Some(found);
         }
-        let id = self.find_importer_decl(name)?;
+        let (id, rank) = self.find_importer_decl_with_rank(name)?;
         // Let the caller keep shortening the call if a module-local command owns
         // its prefix. Permanent commands like `str` do not hide importer subcommands.
         if shorter_names.iter().any(|&end| {
@@ -878,7 +901,7 @@ impl<'a> StateWorkingSet<'a> {
             return None;
         }
         self.warn_importer_name(name, span);
-        Some(id)
+        Some((id, rank))
     }
 
     fn warn_importer_name(&mut self, name: &[u8], span: Span) {
@@ -908,14 +931,24 @@ impl<'a> StateWorkingSet<'a> {
         frames: impl Iterator<Item = &'frame ScopeFrame>,
         permanent: bool,
     ) -> Option<DeclId> {
+        self.lookup_decl_with_rank(name, frames, permanent)
+            .map(|(decl_id, _)| decl_id)
+    }
+
+    fn lookup_decl_with_rank<'frame>(
+        &self,
+        name: &[u8],
+        frames: impl Iterator<Item = &'frame ScopeFrame>,
+        permanent: bool,
+    ) -> Option<(DeclId, usize)> {
         let mut removed_overlays = vec![];
         let mut visibility = VisibilityStack::default();
-        for scope_frame in frames {
+        for (rank, scope_frame) in frames.enumerate() {
             if self.search_predecls
                 && let Some(decl_id) = scope_frame.predecls.get(name)
                 && visibility.is_decl_id_visible(decl_id)
             {
-                return Some(*decl_id);
+                return Some((*decl_id, rank));
             }
 
             // check overlay in delta
@@ -926,20 +959,22 @@ impl<'a> StateWorkingSet<'a> {
                     && let Some(decl_id) = overlay_frame.predecls.get(name)
                     && visibility.is_decl_id_visible(decl_id)
                 {
-                    return Some(*decl_id);
+                    return Some((*decl_id, rank));
                 }
 
                 if let Some(decl_id) = overlay_frame.get_decl(name)
                     && visibility.is_decl_id_visible(&decl_id)
                 {
-                    return Some(decl_id);
+                    return Some((decl_id, rank));
                 }
             }
         }
 
         // check overlay in perma
         if permanent {
-            self.permanent_state.find_decl(name, &removed_overlays)
+            self.permanent_state
+                .find_decl(name, &removed_overlays)
+                .map(|decl_id| (decl_id, usize::MAX))
         } else {
             None
         }
