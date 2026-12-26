@@ -28,7 +28,8 @@ also printed with their values.
 
 The commands and closures that the closure calls are traced too, but not the standard library. The
 result of the closure is returned. A stream is collected first, because its closures only run when
-it's read. The content of a file and the output of an external command still stream."
+it's read, so an endless stream such as `open --follow` doesn't return. The content of other files
+and the output of an external command still stream."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -56,8 +57,9 @@ it's read. The content of a file and the output of an external command still str
                     PipelineData::ListStream(stream, metadata) => {
                         Ok(PipelineData::value(stream.into_value()?, metadata))
                     }
-                    // `to text` and `str join` turn a list stream into bytes, closures and all. Files
-                    // and the output of external commands still stream.
+                    // `to text` and `str join` turn a list stream into bytes, closures and all, so this
+                    // collects such a stream. `open --follow` looks the same. Other files and the output of
+                    // external commands still stream.
                     PipelineData::ByteStream(stream, metadata)
                         if matches!(stream.source(), ByteStreamSource::Read(_)) =>
                     {
