@@ -74,6 +74,30 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     Ok(())
 }
 
+/// A glob written with a leading `./` keeps it in the expanded arguments. Expanding the literal
+/// prefix used to drop it, so `./src/*.rs` arrived as `src/lib.rs` and tools like `go build`
+/// couldn't tell it from a package name.
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn glob_keeps_leading_dot_slash(prefix: &str, #[ignore] playground: Playground) -> Result {
+    playground.dir("sub")?;
+    playground.empty_file("sub/a.txt")?;
+
+    let actual: String = test()
+        .cwd(playground.path())
+        .run(format!("{prefix}cococo ./sub/*"))?;
+
+    assert_eq!(
+        actual,
+        cfg_select! {
+            windows => r".\sub\a.txt",
+            _ => "./sub/a.txt",
+        }
+    );
+    Ok(())
+}
+
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,
 /// `?` or `[` isn't a glob, so it reaches the program unchanged. Glob matches come in
 /// filesystem order, so the arguments are sorted before comparing.
