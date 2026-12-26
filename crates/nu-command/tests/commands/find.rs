@@ -233,3 +233,27 @@ fn nothing_to_highlight(#[case] find: &str) -> Result {
         ))
         .expect_value_eq(true)
 }
+
+#[rstest]
+#[case::dotall("find --dotall --regex 'One.*Two'")]
+#[case::dotall_with_multiline("find --dotall --multiline --regex 'One.*Two'")]
+#[case::inline_flag("find --multiline --regex '(?s)One.*Two'")]
+#[nu_test_support::test]
+#[deps(TESTBIN_MEOW)]
+fn matches_across_lines(#[case] find: &str, #[ignore] playground: Playground) -> Result {
+    playground.file("text.txt", "One\nTwo")?;
+    for input in ["\"One\\nTwo\"", "open --raw text.txt", "^meow text.txt"] {
+        let () = test()
+            .cwd(playground.path())
+            .run(format!("{input} | {find} | str replace \"\\r\" ''"))
+            .expect_value_eq("One\nTwo")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn dotall_without_a_match_gives_nothing() -> Result {
+    test()
+        .run("\"One\\nTwo\" | find --dotall --regex 'Two.*One'")
+        .expect_value_eq(())
+}
