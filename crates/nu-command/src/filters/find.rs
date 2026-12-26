@@ -1,6 +1,7 @@
 use fancy_regex::{Regex, escape};
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, SearchHighlight};
+use std::collections::HashSet;
 
 #[derive(Clone)]
 pub struct Find;
@@ -464,6 +465,9 @@ fn find_in_pipelinedata(
         );
     }
 
+    let columns_to_search: Option<HashSet<String>> =
+        (!columns_to_search.is_empty()).then(|| columns_to_search.into_iter().collect());
+
     let found = match input {
         PipelineData::ByteStream(stream, ..) => {
             let span = stream.span();
@@ -481,7 +485,7 @@ fn find_in_pipelinedata(
         }
         input => input.filter(
             move |value| {
-                value_should_be_printed(&pattern, value, &columns_to_search, &config)
+                value_should_be_printed(&pattern, value, columns_to_search.as_ref(), &config)
                     != pattern.invert
             },
             engine_state.signals(),
@@ -524,9 +528,13 @@ fn find_only_matching_in_pipelinedata(
         return Ok(input);
     }
 
+    let columns_to_search: Option<HashSet<String>> =
+        (!columns_to_search.is_empty()).then(|| columns_to_search.into_iter().collect());
     let config = config.clone();
     input.flat_map(
-        move |value| only_matching_matches_in_value(&pattern, value, &columns_to_search, &config),
+        move |value| {
+            only_matching_matches_in_value(&pattern, value, columns_to_search.as_ref(), &config)
+        },
         engine_state.signals(),
     )
 }
@@ -534,7 +542,7 @@ fn find_only_matching_in_pipelinedata(
 fn only_matching_matches_in_value(
     pattern: &MatchPattern,
     value: Value,
-    columns_to_search: &[String],
+    columns_to_search: Option<&HashSet<String>>,
     config: &Config,
 ) -> Vec<Value> {
     let span = value.span();
@@ -543,17 +551,14 @@ fn only_matching_matches_in_value(
         Value::String { val, .. } => only_matching_matches_in_string(pattern, &val, span),
         Value::List { vals, .. } => vals
             .into_iter()
-            .flat_map(|item| only_matching_matches_in_value(pattern, item, &[], config))
+            .flat_map(|item| only_matching_matches_in_value(pattern, item, None, config))
             .collect(),
-        Value::Record { val: record, .. } => {
-            let col_select = !columns_to_search.is_empty();
-            record
-                .into_owned()
-                .into_iter()
-                .filter(|(col, _)| !col_select || columns_to_search.contains(col))
-                .flat_map(|(_, val)| only_matching_matches_in_value(pattern, val, &[], config))
-                .collect()
-        }
+        Value::Record { val: record, .. } => record
+            .into_owned()
+            .into_iter()
+            .filter(|(col, _)| columns_to_search.is_none_or(|cols| cols.contains(col)))
+            .flat_map(|(_, val)| only_matching_matches_in_value(pattern, val, None, config))
+            .collect(),
         Value::Bool { .. }
         | Value::Int { .. }
         | Value::Filesize { .. }
@@ -582,7 +587,7 @@ fn only_matching_matches_in_scalar(
     // Reuse `value_should_be_printed` for the exact-match rule so `find` and
     // `find -o` agree on what counts as a scalar match.
     if !pattern.search_terms.is_empty() {
-        return if value_should_be_printed(pattern, &value, &[], config) {
+        return if value_should_be_printed(pattern, &value, None, config) {
             vec![Value::string(value_as_string, span)]
         } else {
             Vec::new()
@@ -638,15 +643,9 @@ fn string_should_be_printed(pattern: &MatchPattern, value: &str) -> bool {
 fn value_should_be_printed(
     pattern: &MatchPattern,
     value: &Value,
-    columns_to_search: &[String],
+    columns_to_search: Option<&HashSet<String>>,
     config: &Config,
 ) -> bool {
-    let value_as_string = if pattern.ignore_case {
-        value.to_expanded_string("", config).to_lowercase()
-    } else {
-        value.to_expanded_string("", config)
-    };
-
     match value {
         Value::Bool { .. }
         | Value::Int { .. }
@@ -657,32 +656,33 @@ fn value_should_be_printed(
         | Value::Float { .. }
         | Value::Closure { .. }
         | Value::Nothing { .. } => {
+            let value_as_string = value.to_expanded_string("", config);
             if !pattern.search_terms.is_empty() {
                 // look for exact match when searching with terms
-                pattern
-                    .search_terms
-                    .iter()
-                    .any(|term: &String| term == &value_as_string)
+                if pattern.ignore_case {
+                    let lower = value_as_string.to_lowercase();
+                    pattern.search_terms.iter().any(|term| term == &lower)
+                } else {
+                    pattern
+                        .search_terms
+                        .iter()
+                        .any(|term| term == &value_as_string)
+                }
             } else {
                 string_should_be_printed(pattern, &value_as_string)
             }
         }
         Value::Glob { .. } | Value::CellPath { .. } | Value::Custom { .. } => {
-            string_should_be_printed(pattern, &value_as_string)
+            string_should_be_printed(pattern, &value.to_expanded_string("", config))
         }
         Value::String { val, .. } => string_should_be_printed(pattern, val),
         Value::List { vals, .. } => vals
             .iter()
-            .any(|item| value_should_be_printed(pattern, item, &[], config)),
-        Value::Record { val: record, .. } => {
-            let col_select = !columns_to_search.is_empty();
-            record.iter().any(|(col, val)| {
-                if col_select && !columns_to_search.contains(col) {
-                    return false;
-                }
-                value_should_be_printed(pattern, val, &[], config)
-            })
-        }
+            .any(|item| value_should_be_printed(pattern, item, None, config)),
+        Value::Record { val: record, .. } => record.iter().any(|(col, val)| {
+            columns_to_search.is_none_or(|cols| cols.contains(col))
+                && value_should_be_printed(pattern, val, None, config)
+        }),
         Value::Binary { .. } => false,
         Value::Error { .. } => true,
     }
@@ -768,7 +768,7 @@ mod tests {
             Span::test_data(),
         );
 
-        let matches = only_matching_matches_in_value(&pattern, error, &[], &Config::default());
+        let matches = only_matching_matches_in_value(&pattern, error, None, &Config::default());
 
         assert!(matches[0].is_error());
     }
@@ -788,7 +788,7 @@ mod tests {
         let matches = only_matching_matches_in_value(
             &pattern,
             Value::test_glob("ABC"),
-            &[],
+            None,
             &Config::default(),
         );
 
@@ -809,12 +809,12 @@ mod tests {
 
         // An exact scalar match (e.g. an expanded range element) is returned.
         assert_eq!(
-            only_matching_matches_in_value(&pattern, Value::test_int(5), &[], &Config::default()),
+            only_matching_matches_in_value(&pattern, Value::test_int(5), None, &Config::default()),
             vec![Value::test_string("5")]
         );
         // A substring like 35 is not an exact scalar match, so nothing is returned.
         assert!(
-            only_matching_matches_in_value(&pattern, Value::test_int(35), &[], &Config::default())
+            only_matching_matches_in_value(&pattern, Value::test_int(35), None, &Config::default())
                 .is_empty()
         );
     }
@@ -837,14 +837,10 @@ mod tests {
         });
 
         // Only the `name` column is searched, so the match in `desc` is skipped.
+        let cols = HashSet::from(["name".to_string()]);
         assert!(
-            only_matching_matches_in_value(
-                &pattern,
-                record,
-                &["name".to_string()],
-                &Config::default()
-            )
-            .is_empty()
+            only_matching_matches_in_value(&pattern, record, Some(&cols), &Config::default())
+                .is_empty()
         );
     }
 }
