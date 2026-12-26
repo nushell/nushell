@@ -24,6 +24,44 @@ fn assert_hard_linked(original: impl AsRef<Path>, linked: impl AsRef<Path>) -> R
 
 const RUNNER: &str = "let commands = $in; nu -n -c $commands | complete";
 
+// A pre-existing link may be replaced, but its replacement is protected.
+#[cfg(unix)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_recursive_copy_protects_approved_link_replacement(playground: Playground) -> Result {
+    let root = playground.path();
+    for name in ["a", "b", "out"] {
+        fs::create_dir(root.join(name))?;
+    }
+    fs::write(root.join("outside"), "precious")?;
+    fs::write(root.join("old"), "original")?;
+    fs::write(root.join("b/l"), "B")?;
+    fs::write(root.join("b/m"), "M")?;
+    std::os::unix::fs::symlink(root.join("outside"), root.join("a/l"))?;
+    std::os::unix::fs::symlink(root.join("old"), root.join("out/l"))?;
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""y\ny\n" | nu -n -c "cp -i -r a/. b/. out" | complete"#)?;
+    assert_ne!(result.exit_code, 0);
+    assert_eq!(
+        result.stderr.matches("overwrite").count(),
+        1,
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("just-created symlink"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(fs::read_link(root.join("out/l"))?, root.join("outside"));
+    assert_eq!(fs::read_to_string(root.join("outside"))?, "precious");
+    assert_eq!(fs::read_to_string(root.join("old"))?, "original");
+    assert_eq!(fs::read_to_string(root.join("out/m"))?, "M");
+    Ok(())
+}
+
 #[rstest]
 #[case::without_progress("")]
 #[case::with_progress("--progress")]
@@ -1516,5 +1554,299 @@ fn copies_directory_contents_for_source_ending_with_dots(
     assert_eq!(fs::read_to_string(dst.join(".hidden"))?, "hidden");
     assert_eq!(fs::read_to_string(dst.join("sub/a.txt"))?, "a");
     assert_eq!(fs::read_dir(&dst)?.count(), 2);
+    Ok(())
+}
+
+#[rstest]
+#[case::declined("n", "old")]
+#[case::confirmed("y", "new")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_recursive_copy_asks_only_about_existing_files(
+    #[ignore] playground: Playground,
+    #[case] answer: &str,
+    #[case] expected: &str,
+) -> Result {
+    let root = playground.path();
+    fs::create_dir_all(root.join("src/sub"))?;
+    fs::create_dir_all(root.join("dst/src/sub"))?;
+    fs::write(root.join("src/sub/existing"), "new")?;
+    fs::write(root.join("src/sub/missing"), "new")?;
+    fs::write(root.join("dst/src/sub/existing"), "old")?;
+
+    let code = format!(r#""{answer}\n" | nu -n -c "cp -i -r src dst" | complete"#);
+    let result: CompleteResult = test().cwd(root).run(code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stderr.matches("overwrite").count(), 1);
+    let copied = root.join("dst/src/sub");
+    assert_eq!(fs::read_to_string(copied.join("existing"))?, expected);
+    assert_eq!(fs::read_to_string(copied.join("missing"))?, "new");
+    Ok(())
+}
+
+// `cp -i -r` copies each confirmed file with its own `uu_cp` call. That has to work like one call
+// for the whole tree.
+#[cfg(unix)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_recursive_copy_replaces_special_files(playground: Playground) -> Result {
+    use std::os::unix::fs::{FileTypeExt, symlink};
+    let root = playground.path();
+    for dir in ["src", "dst/src", "new", "old"] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    symlink(root.join("new"), root.join("src/link"))?;
+    symlink(root.join("old"), root.join("dst/src/link"))?;
+    fs::write(root.join("dst/src/fifo"), "old")?;
+
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.join("src/fifo"))
+        .status()?;
+    assert!(made.success());
+
+    let code = r#""y\ny\n" | nu -n -c "cp -i -r src dst" | complete"#;
+    let result: CompleteResult = test().cwd(root).run(code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(fs::read_link(root.join("dst/src/link"))?, root.join("new"));
+    let fifo = fs::symlink_metadata(root.join("dst/src/fifo"))?;
+    assert!(fifo.file_type().is_fifo());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_recursive_copy_does_not_follow_links_in_the_destination(
+    playground: Playground,
+) -> Result {
+    let root = playground.path();
+    for dir in ["src/sub", "dst/src", "outside"] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    fs::write(root.join("src/sub/file"), "new")?;
+    fs::write(root.join("outside/file"), "old")?;
+    std::os::unix::fs::symlink(root.join("outside"), root.join("dst/src/sub"))?;
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""y\n" | nu -n -c "cp -i -r src dst" | complete"#)?;
+    assert!(!result.stderr.contains("overwrite '"), "{}", result.stderr);
+    assert_eq!(fs::read_to_string(root.join("outside/file"))?, "old");
+    Ok(())
+}
+
+// Both sources end up at `out/sub`, so the second one meets the link that the first one created.
+#[cfg(unix)]
+#[rstest]
+#[case::same_name("sub", "sub")]
+#[case::other_case("Sub", "sub")]
+#[case::other_unicode_form("caf\u{e9}", "cafe\u{301}")]
+#[case::folds_to_ascii("stra\u{df}e", "strasse")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn recursive_copy_does_not_write_through_a_link_it_created(
+    #[ignore] playground: Playground,
+    #[case] first: &str,
+    #[case] second: &str,
+) -> Result {
+    let root = playground.path();
+    let (first, second) = (format!("a/{first}"), format!("b/{second}"));
+    for dir in [&first, &second, "out"] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    fs::write(root.join("outside"), "precious")?;
+    fs::write(root.join(&second).join("l"), "B")?;
+    std::os::unix::fs::symlink(root.join("outside"), root.join(&first).join("l"))?;
+
+    let code = format!("cp -r '{first}' '{second}' out");
+    let _: CompleteResult = test().cwd(root).run_with_data(RUNNER, code)?;
+    assert_eq!(fs::read_to_string(root.join("outside"))?, "precious");
+    Ok(())
+}
+
+#[rstest]
+#[case::cp("cp")]
+#[case::mv("mv")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_update_asks_only_about_older_destinations(
+    #[ignore] playground: Playground,
+    #[case] command: &str,
+) -> Result {
+    let root = playground.path();
+    fs::create_dir(root.join("out"))?;
+    let write = |file: &str, seconds| -> std::io::Result<()> {
+        fs::write(root.join(file), file)?;
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        fs::File::options()
+            .write(true)
+            .open(root.join(file))?
+            .set_modified(time)
+    };
+    write("a", 100)?;
+    write("b", 300)?;
+    write("out/a", 200)?;
+    write("out/b", 200)?;
+
+    let code = format!(r#""y\n" | nu -n -c "{command} -i -u a b out" | complete"#);
+    let result: CompleteResult = test().cwd(root).run(code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stderr.matches("overwrite").count(), 1);
+    assert_eq!(fs::read_to_string(root.join("out/a"))?, "out/a");
+    assert_eq!(fs::read_to_string(root.join("out/b"))?, "b");
+    Ok(())
+}
+
+// `sub/file` already is the link that this asks for. `uu_cp` would remove it before linking to it.
+#[test]
+#[deps(NU)]
+fn interactive_link_keeps_a_file_that_is_already_there(playground: Playground) -> Result {
+    let root = playground.path();
+    let file = root.join("sub/file");
+    fs::create_dir(root.join("sub"))?;
+    fs::write(&file, "keep")?;
+    let writable = fs::metadata(&file)?.permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only)?;
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""n\n" | nu -n -c "cp -i -f -l sub/file sub" | complete"#)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(fs::read_to_string(&file)?, "keep");
+    fs::set_permissions(&file, writable)?;
+    Ok(())
+}
+
+// Going on after an error like a full disk would empty every file that the user confirms.
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn interactive_recursive_copy_stops_at_the_first_error(playground: Playground) -> Result {
+    let root = playground.path();
+    fs::create_dir(root.join("src"))?;
+    for name in ["a", "b", "c", "missing"] {
+        fs::write(root.join("src").join(name), "new")?;
+    }
+    for name in ["a", "b", "c"] {
+        fs::create_dir_all(root.join("dst/src").join(name))?;
+    }
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""" | nu -n -c "cp -i -r src dst" | complete"#)?;
+    assert_ne!(result.exit_code, 0);
+    let errors = result.stderr.matches("Is a directory").count();
+    assert_eq!(errors, 1, "stderr: {}", result.stderr);
+    assert!(!root.join("dst/src/missing").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn interactive_recursive_copy_goes_on_after_a_permission_error(playground: Playground) -> Result {
+    let root = playground.path();
+    fs::create_dir(root.join("src"))?;
+    fs::create_dir_all(root.join("dst/src"))?;
+    for name in ["a", "b", "c", "missing"] {
+        fs::write(root.join("src").join(name), "new")?;
+    }
+    for name in ["a", "b", "c"] {
+        fs::write(root.join("dst/src").join(name), "old")?;
+    }
+    let denied = root.join("dst/src/b");
+    let writable = fs::metadata(&denied)?.permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&denied, read_only)?;
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""y\ny\ny\n" | nu -n -c "cp -i -r src dst" | complete"#)?;
+    assert_ne!(result.exit_code, 0);
+    assert_eq!(fs::read_to_string(&denied)?, "old");
+    for name in ["a", "c", "missing"] {
+        let copied = fs::read_to_string(root.join("dst/src").join(name))?;
+        assert_eq!(copied, "new", "{name}, stderr: {}", result.stderr);
+    }
+    fs::set_permissions(&denied, writable)?;
+    Ok(())
+}
+
+// `uu_cp` has to copy `sub` in one call, because two of its files meet the same existing file. Its
+// prompt reads a line and nushell's a key, so the Enter after a `y` would answer the next prompt.
+#[test]
+#[deps(NU)]
+fn interactive_copy_never_mixes_two_kinds_of_prompt(playground: Playground) -> Result {
+    let root = playground.path();
+    for dir in ["sub", "out/sub"] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    for file in ["one", "sub/a", "sub/b", "out/one", "out/sub/a"] {
+        fs::write(root.join(file), file)?;
+    }
+    fs::hard_link(root.join("out/sub/a"), root.join("out/sub/b"))?;
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""y\ny\ny\n" | nu -n -c "cp -i -r one sub out" | complete"#)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stderr.matches("overwrite").count(), 3);
+    assert!(!result.stderr.contains("cp: "), "{}", result.stderr);
+    Ok(())
+}
+
+// On a drive with short names, `out/LONGFI~1` is the folder that the first source just created.
+#[cfg(windows)]
+#[test]
+#[deps(NU)]
+fn recursive_copy_does_not_write_through_a_link_by_its_short_name(
+    playground: Playground,
+) -> Result {
+    let root = playground.path();
+    for dir in ["a/longfilename1", "b", "out"] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    fs::write(root.join("outside"), "precious")?;
+    let link = root.join("a/longfilename1/l");
+    let has_short_names = root.join("a/LONGFI~1").exists();
+    if !has_short_names || std::os::windows::fs::symlink_file(root.join("outside"), link).is_err() {
+        return Ok(());
+    }
+    fs::create_dir(root.join("b/LONGFI~1"))?;
+    fs::write(root.join("b/LONGFI~1/l"), "B")?;
+
+    let code = "cp -r a/longfilename1 `b/LONGFI~1` out";
+    let _: CompleteResult = test().cwd(root).run_with_data(RUNNER, code)?;
+    assert_eq!(fs::read_to_string(root.join("outside"))?, "precious");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::cp("cp")]
+#[case::mv("mv")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn overwrite_prompt_escapes_the_name_and_shows_a_read_only_mode(
+    #[ignore] playground: Playground,
+    #[case] command: &str,
+) -> Result {
+    use std::os::unix::fs::PermissionsExt;
+    let root = playground.path();
+    fs::create_dir(root.join("out"))?;
+    fs::write(root.join("a\u{1b}[31m"), "new")?;
+    let dest = root.join("out/a\u{1b}[31m");
+    fs::write(&dest, "old")?;
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o444))?;
+
+    let code = format!(r#""n\n" | nu -n -c "{command} -i a* out" | complete"#);
+    let result: CompleteResult = test().cwd(root).run(code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert!(!result.stderr.contains('\u{1b}'), "{:?}", result.stderr);
+    assert_contains(r"a\x1B[31m", &result.stderr);
+    assert_contains("overriding mode 0444 (r--r--r--)?", &result.stderr);
+    assert_eq!(fs::read_to_string(&dest)?, "old");
     Ok(())
 }

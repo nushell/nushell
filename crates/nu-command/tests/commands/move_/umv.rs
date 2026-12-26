@@ -294,10 +294,18 @@ fn errors_if_moving_to_itself(playground: Playground) -> Result {
 
     let code = "mv mydir mydir/mydir_2/";
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
     let msg = result.stderr;
 
     assert_contains("cannot move", &msg);
     assert_contains("to a subdirectory", msg);
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run_with_data(RUNNER, "mv mydir mydir")?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("cannot move", &result.stderr);
+    assert_contains("to a subdirectory", &result.stderr);
     Ok(())
 }
 
@@ -953,5 +961,64 @@ fn mv_symlink_to_the_target_errors_when_not_moved(playground: Playground) -> Res
         .run("mv link bar")
         .expect_error()?;
     assert_contains("Not all files were moved", err.to_string());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_interactive_hard_link_into_directory(playground: Playground) -> Result {
+    playground.dir("bar")?;
+    let source = playground.path().join("a.txt");
+    let dest = playground.path().join("bar/a.txt");
+    std::fs::write(&source, "hello")?;
+    std::fs::hard_link(&source, &dest)?;
+
+    let declined: CompleteResult = test()
+        .cwd(playground.path())
+        .run(r#""n\n" | nu -n -c "mv -i -v a.txt bar | length" | complete"#)?;
+    assert_eq!(declined.exit_code, 0, "stderr: {}", declined.stderr);
+    assert_eq!(declined.stdout.trim(), "0", "stderr: {}", declined.stderr);
+    assert!(source.exists());
+    assert_eq!(std::fs::read_to_string(&dest)?, "hello");
+
+    let accepted: CompleteResult = test()
+        .cwd(playground.path())
+        .run(r#""y\n" | nu -n -c "mv -i -v a.txt bar | length" | complete"#)?;
+    #[cfg(windows)]
+    {
+        assert_eq!(accepted.exit_code, 0, "stderr: {}", accepted.stderr);
+        assert_eq!(accepted.stdout.trim(), "1", "stderr: {}", accepted.stderr);
+        assert!(!source.exists());
+        assert_eq!(std::fs::read_to_string(&dest)?, "hello");
+    }
+    #[cfg(not(windows))]
+    {
+        assert_ne!(accepted.exit_code, 0, "stdout: {}", accepted.stdout);
+        assert!(source.exists());
+        assert_eq!(std::fs::read_to_string(&dest)?, "hello");
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_interactive_moves_only_confirmed_files(playground: Playground) -> Result {
+    let root = playground.path();
+    playground.dir("bar")?;
+    for name in ["a", "b", "c"] {
+        std::fs::write(root.join(name), "new")?;
+    }
+    std::fs::write(root.join("bar/a"), "old")?;
+    std::fs::write(root.join("bar/b"), "old")?;
+
+    let result: CompleteResult = test()
+        .cwd(root)
+        .run(r#""n\ny\n" | nu -n -c "mv -i -v a b c bar | length" | complete"#)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stdout.trim(), "2", "stderr: {}", result.stderr);
+    assert!(root.join("a").exists() && !root.join("b").exists() && !root.join("c").exists());
+    assert_eq!(std::fs::read_to_string(root.join("bar/a"))?, "old");
+    assert_eq!(std::fs::read_to_string(root.join("bar/b"))?, "new");
+    assert_eq!(std::fs::read_to_string(root.join("bar/c"))?, "new");
     Ok(())
 }

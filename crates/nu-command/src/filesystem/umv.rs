@@ -1,11 +1,15 @@
+use super::util::{
+    confirm_overwrite, entry_exists, is_directory, names_may_collide, run_interruptible,
+};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_path::expand_path_with;
 use nu_protocol::{
-    NuGlob, record,
+    NuGlob, Signals, record,
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::{
+    collections::HashSet,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -302,6 +306,7 @@ impl Command for UMv {
             })
             .collect();
 
+        let mut declined = HashSet::new();
         if case_only_rename {
             let src = &source_files[0];
             std::fs::rename(src, &abs_target_path).map_err(|err| {
@@ -315,12 +320,6 @@ impl Command for UMv {
                 ))
             })?;
         } else {
-            let mut files_for_mv = source_files;
-            files_for_mv.push(abs_target_path.clone());
-            let files_for_mv = files_for_mv
-                .into_iter()
-                .map(|p| p.into_os_string())
-                .collect::<Vec<OsString>>();
             let options = uu_mv::Options {
                 overwrite,
                 progress_bar: progress,
@@ -335,12 +334,13 @@ impl Command for UMv {
                 context: None,
                 exchange: false,
             };
-            if let Err(error) = uu_mv::mv(&files_for_mv, &options) {
-                return Err(ShellError::Generic(GenericError::new_internal(
-                    format!("{error}"),
-                    translate!(&error.to_string()),
-                )));
-            }
+            declined = move_sources(
+                &moves,
+                &abs_target_path,
+                options,
+                engine_state.signals(),
+                call.head,
+            )?;
 
             // When moving into a directory, uutils prints the error for each file it can't move,
             // but still returns `Ok`. It only notes the failure in a process-wide exit code, which
@@ -352,7 +352,7 @@ impl Command for UMv {
                 .filter(|(src, dest)| {
                     let skipped = || {
                         let is_older = || update_if_older && !is_newer(src, dest);
-                        dest.exists() && (no_clobber || is_older())
+                        declined.contains(src) || (dest.exists() && (no_clobber || is_older()))
                     };
                     // In `mv * dir` the glob also matches `dir`. Compare canonical paths, since
                     // the case can differ, but a symlink to `dir` is a source like any other.
@@ -390,6 +390,7 @@ impl Command for UMv {
 
         let output: Vec<Value> = moves
             .into_iter()
+            .filter(|(src, _)| !declined.contains(src))
             .map(|(src, dest)| {
                 record! {
                     "source" => Value::string(src.display().to_string(), call.head),
@@ -414,5 +415,139 @@ fn is_newer(src: &Path, dest: &Path) -> bool {
         (Ok(src), Ok(dest)) => src > dest,
         // `mv` reports an error in this case
         _ => true,
+    }
+}
+
+/// Moves each source to its destination, one at a time, so that Ctrl+C stops between them and at an
+/// overwrite prompt. Returns the sources that the user declined to move.
+///
+/// `uu_mv` keeps some state per call: what it already moved, hard links and the progress bar.
+/// Sources that need it go to `uu_mv` in one call, and `uu_mv` then asks its own questions.
+fn move_sources(
+    moves: &[(PathBuf, PathBuf)],
+    target: &Path,
+    mut options: uu_mv::Options,
+    signals: &Signals,
+    span: Span,
+) -> Result<HashSet<PathBuf>, ShellError> {
+    let sources: Vec<PathBuf> = moves.iter().map(|(source, _)| source.clone()).collect();
+    let interactive = matches!(options.overwrite, uu_mv::OverwriteMode::Interactive);
+    let one_call = (sources.len() > 1 && !target.is_dir())
+        || names_may_collide(&sources)
+        || (options.progress_bar && !interactive)
+        || may_share_hard_links(&sources, target);
+    let ask = interactive && !one_call;
+    if ask {
+        options.overwrite = uu_mv::OverwriteMode::Force;
+    }
+    if sources.len() > 1 && !one_call {
+        // With one source and no `target_dir`, `uu_mv` returns some errors that it otherwise prints.
+        options.target_dir = Some(target.into());
+    }
+
+    let mut declined = HashSet::new();
+    let batch_size = if one_call { moves.len().max(1) } else { 1 };
+    run_interruptible(moves.chunks(batch_size), signals, span, |batch| {
+        if let [(source, dest)] = batch
+            && ask
+            && would_overwrite(source, dest, &options)
+            && !confirm_overwrite("mv", dest, span)?
+        {
+            declined.insert(source.clone());
+            return Ok(());
+        }
+        let target = options.target_dir.is_none().then_some(target);
+        let files: Vec<OsString> = batch
+            .iter()
+            .map(|(source, _)| source.as_path())
+            .chain(target)
+            .map(OsString::from)
+            .collect();
+        uu_mv::mv(&files, &options).map_err(|error| {
+            ShellError::Generic(GenericError::new_internal(
+                format!("{error}"),
+                translate!(&error.to_string()),
+            ))
+        })
+    })?;
+    Ok(declined)
+}
+
+/// Whether moving `source` replaces `dest`. `uu_mv` skips or refuses the other cases by itself.
+fn would_overwrite(source: &Path, dest: &Path, options: &uu_mv::Options) -> bool {
+    let is_older =
+        options.update == UpdateMode::IfOlder && dest.exists() && !is_newer(source, dest);
+    let file_over_dir = is_directory(dest) && !is_directory(source);
+    entry_exists(dest) && source != dest && !is_older && !file_over_dir
+}
+
+/// Whether `uu_mv` has to move `sources` in one call to keep the hard links between them. It only
+/// tracks links when it copies to another filesystem.
+#[cfg(unix)]
+fn may_share_hard_links(sources: &[PathBuf], target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(target) = target.metadata() else {
+        return false;
+    };
+    let sources: Vec<_> = sources
+        .iter()
+        .filter_map(|source| source.symlink_metadata().ok())
+        .collect();
+    // Bind mounts share a device number, but moving between them copies. So don't rely on it here.
+    let mut seen = HashSet::new();
+    let has_linked_files = sources
+        .iter()
+        .any(|meta| !meta.is_dir() && !seen.insert((meta.dev(), meta.ino())));
+    // The other link can also be in a directory.
+    let may_hold_links = |meta: &&std::fs::Metadata| {
+        meta.dev() != target.dev() && (meta.is_dir() || meta.nlink() > 1)
+    };
+    has_linked_files || sources.iter().filter(may_hold_links).nth(1).is_some()
+}
+
+/// `uu_mv` only keeps hard links on Unix.
+#[cfg(not(unix))]
+fn may_share_hard_links(_: &[PathBuf], _: &Path) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_move_moves_nothing() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (source, dest) = (dir.path().join("source"), dir.path().join("dest"));
+        std::fs::write(&source, "hello")?;
+        let signals = Signals::new(std::sync::Arc::new(true.into()));
+
+        let moves = [(source.clone(), dest.clone())];
+        let result = move_sources(
+            &moves,
+            &dest,
+            uu_mv::Options::default(),
+            &signals,
+            Span::test_data(),
+        );
+
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+        assert!(source.exists() && !dest.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_sources_that_are_hard_links_to_each_other() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = |name| dir.path().join(name);
+        for (file, link) in [("a", "b"), ("c", "d")] {
+            std::fs::write(path(file), "")?;
+            std::fs::hard_link(path(file), path(link))?;
+        }
+        assert!(may_share_hard_links(&[path("a"), path("b")], dir.path()));
+        // Each has a second link, but it isn't moved.
+        assert!(!may_share_hard_links(&[path("a"), path("c")], dir.path()));
+        Ok(())
     }
 }
