@@ -140,6 +140,8 @@ pub fn parse_alias(
         let (command_spans, rest_spans) = spans.split_at(split_id);
 
         let original_starting_error_count = working_set.parse_errors.len();
+        // The blocks of the `alias` call's own arguments count as the alias's too.
+        let first_block = working_set.num_blocks();
 
         let ParsedInternalCall {
             call: alias_call,
@@ -391,7 +393,9 @@ pub fn parse_alias(
             };
 
             let decl_id = working_set.add_decl(Box::new(decl));
-            working_set.alias_blocks_end = working_set.num_blocks();
+            working_set
+                .alias_blocks
+                .push(first_block..working_set.num_blocks());
 
             // Leave the signature's arguments intact for completion. A copy of the
             // wrapped call would share blocks with the alias, so rewriting `$in`

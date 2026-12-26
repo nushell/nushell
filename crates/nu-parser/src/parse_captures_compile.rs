@@ -9,6 +9,7 @@ use nu_protocol::{
 };
 use rustc_hash::FxBuildHasher;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     ops::ControlFlow,
     sync::Arc,
@@ -709,6 +710,165 @@ pub(crate) fn wrap_element_with_collect(
     }
 }
 
+/// Let `$in` in the blocks of `if`, `match`, `try` and loops inside `expr` be the `$in` of the
+/// block that `expr` is in.
+///
+/// Each of these blocks has bound its `$in` to its own input when it was parsed. That input is only
+/// the one of the surrounding block if nothing comes before the statement, and never in a loop or
+/// in an argument. So the binding is removed here, and the surrounding block binds `$in` instead.
+///
+/// With `gets_input`, `expr` receives the input of the surrounding block. Blocks that it passes the
+/// input on to are left alone then, so that the input can still be streamed.
+pub(crate) fn unbind_in_variable_of_nested_blocks(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+    gets_input: bool,
+) {
+    let mut blocks = Vec::new();
+    BlocksWithoutInput {
+        working_set,
+        found: &mut blocks,
+    }
+    .visit(expr, gets_input);
+
+    // The blocks of an alias keep their own `$in`.
+    blocks.retain(|block| !working_set.is_shared_block(block.block_id));
+
+    for block in blocks {
+        let mut contents = Block::clone(working_set.get_block(block.contents));
+        contents.replace_variable(working_set, block.var_id, IN_VARIABLE_ID);
+        working_set.get_block_mut(block.block_id).pipelines = contents.pipelines;
+    }
+}
+
+/// A block whose whole contents are in an [`Expr::Collect`] that binds `$in` as `var_id`
+struct BindsInVariable {
+    block_id: BlockId,
+    var_id: VarId,
+    contents: BlockId,
+}
+
+/// Finds the blocks of control flow keywords that bind `$in`, but don't get the input of the
+/// surrounding block.
+struct BlocksWithoutInput<'a> {
+    working_set: &'a StateWorkingSet<'a>,
+    found: &'a mut Vec<BindsInVariable>,
+}
+
+impl BlocksWithoutInput<'_> {
+    fn visit(&mut self, expr: &Expression, gets_input: bool) {
+        match &expr.expr {
+            // These have their own `$in`. A block that isn't visited by `visit_call` is the body of
+            // a definition or a module.
+            Expr::Closure(_) | Expr::RowCondition(_) | Expr::Collect(..) | Expr::Block(_) => {}
+            Expr::Subexpression(block_id) => self.visit_first_element(*block_id, gets_input),
+            Expr::FullCellPath(path) => self.visit(&path.head, gets_input),
+            Expr::Call(call) => self.visit_call(call, gets_input),
+            Expr::MatchBlock(arms) => {
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.visit(guard, false);
+                    }
+                    self.visit_body(&arm.body, gets_input);
+                }
+            }
+            // Nothing else passes its input on.
+            _ => {
+                let working_set = self.working_set;
+                let this = RefCell::new(self);
+                expr.find_map(working_set, &|nested| match &nested.expr {
+                    Expr::Closure(_)
+                    | Expr::RowCondition(_)
+                    | Expr::Collect(..)
+                    | Expr::Block(_)
+                    | Expr::Subexpression(_)
+                    | Expr::FullCellPath(_)
+                    | Expr::Call(_)
+                    | Expr::MatchBlock(_) => {
+                        this.borrow_mut().visit(nested, false);
+                        ControlFlow::<Option<()>>::Break(None)
+                    }
+                    _ => ControlFlow::Continue(()),
+                });
+            }
+        }
+    }
+
+    fn visit_call(&mut self, call: &Call, gets_input: bool) {
+        let args = call.arguments.iter().filter_map(|arg| arg.expr());
+        let args = args.map(|arg| arg.as_keyword().unwrap_or(arg));
+        // A dynamic percent dispatch (`%$cmd`) has only a placeholder declaration here.
+        let is_dynamic = call
+            .parser_info
+            .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO);
+        let name = if is_dynamic {
+            ""
+        } else {
+            self.working_set.get_decl(call.decl_id).name()
+        };
+        match name {
+            "if" | "match" => {
+                for (i, arg) in args.enumerate() {
+                    // The first one is the condition or the value to match.
+                    self.visit_body(arg, gets_input && i > 0);
+                }
+            }
+            "try" => args.for_each(|arg| self.visit_body(arg, gets_input)),
+            "for" | "while" | "loop" => args.for_each(|arg| self.visit_body(arg, false)),
+            "let" | "mut" | "const" => {
+                for arg in args {
+                    match arg.expr {
+                        Expr::Block(block_id) => self.visit_first_element(block_id, gets_input),
+                        _ => self.visit(arg, gets_input),
+                    }
+                }
+            }
+            _ => args.for_each(|arg| self.visit(arg, false)),
+        }
+    }
+
+    /// Visit an argument of a control flow keyword, which may be one of its blocks.
+    fn visit_body(&mut self, expr: &Expression, gets_input: bool) {
+        let Expr::Block(block_id) = expr.expr else {
+            return self.visit(expr, gets_input);
+        };
+        match self.in_variable_of(block_id) {
+            Some(_) if gets_input => {}
+            Some(block) => self.found.push(block),
+            None => self.visit_first_element(block_id, gets_input),
+        }
+    }
+
+    /// The other pipelines were already handled when the block was parsed, and the other elements
+    /// of a pipeline have their own input.
+    fn visit_first_element(&mut self, block_id: BlockId, gets_input: bool) {
+        let block = self.working_set.get_block(block_id);
+        if let Some(element) = block.pipelines.first().and_then(|p| p.elements.first()) {
+            self.visit(&element.expr, gets_input);
+        }
+    }
+
+    fn in_variable_of(&self, block_id: BlockId) -> Option<BindsInVariable> {
+        let [pipeline] = self.working_set.get_block(block_id).pipelines.as_slice() else {
+            return None;
+        };
+        let [element] = pipeline.elements.as_slice() else {
+            return None;
+        };
+        let Expr::Collect(var_id, contents) = &element.expr.expr else {
+            return None;
+        };
+        let Expr::Subexpression(contents) = contents.expr else {
+            return None;
+        };
+        Some(BindsInVariable {
+            block_id,
+            var_id: *var_id,
+            contents,
+        })
+    }
+}
+
 pub(crate) fn wrap_expr_with_collect(
     working_set: &mut StateWorkingSet,
     mut expr: Expression,
@@ -724,7 +884,7 @@ pub(crate) fn wrap_expr_with_collect(
         input_type.cloned().unwrap_or(Type::Any),
         false,
     );
-    expr.replace_in_variable(working_set, var_id);
+    expr.replace_variable(working_set, IN_VARIABLE_ID, var_id);
 
     // Bind the custom `$in` variable for that particular expression
     let ty = expr.ty.clone();

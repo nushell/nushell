@@ -115,14 +115,15 @@ impl Block {
     }
 
     /// Replace any `$in` variables in the initial element of pipelines within the block
-    pub fn replace_in_variable(
+    pub fn replace_variable(
         &mut self,
         working_set: &mut StateWorkingSet<'_>,
+        old_var_id: VarId,
         new_var_id: VarId,
     ) {
         for pipeline in self.pipelines.iter_mut() {
             if let Some(element) = pipeline.elements.first_mut() {
-                element.replace_in_variable(working_set, new_var_id);
+                element.replace_variable(working_set, old_var_id, new_var_id);
             }
         }
     }
