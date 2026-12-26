@@ -445,11 +445,24 @@ fn copy_sources(
             return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
+        let existed_before = entry_exists(&dest);
         let wrote_dest = if matches!(options.overwrite, uu_cp::OverwriteMode::Interactive(_)) {
-            copy_source_interactive(
+            let mut plan = CopyPlan::default();
+            collect_approved_overwrites(
+                source,
+                &dest,
+                options,
+                signals,
+                span,
+                &created_links,
+                &mut plan,
+            )?;
+            execute_interactive_plan(
                 source,
                 target,
                 &dest,
+                existed_before,
+                plan,
                 options,
                 signals,
                 span,
@@ -457,7 +470,6 @@ fn copy_sources(
                 &mut copied_links,
             )?
         } else {
-            let existed_before = entry_exists(&dest);
             copy_batch(std::slice::from_ref(source), target, options, span)?;
             !matches!(options.overwrite, uu_cp::OverwriteMode::NoClobber) || !existed_before
         };
@@ -490,57 +502,11 @@ fn preserve_hard_links(options: &uu_cp::Options) -> bool {
         && options.copy_mode != CopyMode::Link
 }
 
-/// Copies one source interactively, asking a [`Signals`]-aware prompt before
-/// overwriting existing files.
-///
-/// Confirmed overwrites are copied first. When needed, the source tree is then
-/// copied with `--no-clobber`, which fills in destinations that do not exist
-/// yet while skipping already-confirmed and declined entries.
-///
-/// Returns `Ok(true)` if the top-level destination was created or overwritten.
-#[allow(clippy::too_many_arguments)]
-fn copy_source_interactive(
-    source: &Path,
-    target: &Path,
-    dest: &Path,
-    options: &uu_cp::Options,
-    signals: &Signals,
-    span: Span,
-    created_links: &mut HashSet<FileInformation>,
-    copied_links: &mut HashMap<FileInformation, PathBuf>,
-) -> Result<bool, ShellError> {
-    signals.check(&span)?;
-
-    let existed_before = entry_exists(dest);
-
-    let mut plan = CopyPlan::default();
-    collect_approved_overwrites(
-        source,
-        dest,
-        options,
-        signals,
-        span,
-        created_links,
-        &mut plan,
-    )?;
-
-    execute_interactive_plan(
-        source,
-        target,
-        dest,
-        existed_before,
-        plan,
-        options,
-        signals,
-        span,
-        created_links,
-        copied_links,
-    )
-}
-
 /// Executes a collected interactive [`CopyPlan`]: approved overwrites first,
 /// followed by `--no-clobber` for remaining missing entries while preserving
 /// hard links across passes and sources when requested.
+///
+/// Returns `Ok(true)` if the top-level destination was created or overwritten.
 #[allow(clippy::too_many_arguments)]
 fn execute_interactive_plan(
     source: &Path,
@@ -555,10 +521,9 @@ fn execute_interactive_plan(
     copied_links: &mut HashMap<FileInformation, PathBuf>,
 ) -> Result<bool, ShellError> {
     let preserve_links = preserve_hard_links(options);
-    let approved = plan.approved;
     let mut refused = plan.refused;
     let mut wrote_approved_dest = false;
-    let approved_result = run_interruptible(&approved, signals, span, |(src, dst)| {
+    let approved_result = run_interruptible(&plan.approved, signals, span, |(src, dst)| {
         if let Err(err) = check_created_link(src, dst, created_links, span) {
             refused.get_or_insert(err);
             return Ok(());
@@ -828,8 +793,6 @@ fn collect_approved_overwrites(
     created_links: &HashSet<FileInformation>,
     plan: &mut CopyPlan,
 ) -> Result<(), ShellError> {
-    signals.check(&span)?;
-
     if let Err(err) = check_created_link(source, dest, created_links, span) {
         // Refuse only this entry, as uu_cp does. The no-clobber pass leaves the link alone.
         plan.refused.get_or_insert(err);
@@ -1030,11 +993,16 @@ fn copy_approved_file(
     let parent = dest
         .parent()
         .filter(|_| source.file_name() == dest.file_name() && dest.is_symlink() && dest.is_dir());
+    let overwrite = match options.overwrite {
+        uu_cp::OverwriteMode::Interactive(clobber) => uu_cp::OverwriteMode::Clobber(clobber),
+        overwrite => overwrite,
+    };
     let options = uu_cp::Options {
+        overwrite,
         no_target_dir: parent.is_none(),
         parents: false,
         progress_bar: false,
-        ..clobber_options(options)
+        ..options.clone()
     };
     let source = source.to_path_buf();
     copy_batch(
@@ -1043,18 +1011,6 @@ fn copy_approved_file(
         &options,
         span,
     )
-}
-
-/// Turns the interactive overwrite mode into plain clobbering.
-fn clobber_options(options: &uu_cp::Options) -> uu_cp::Options {
-    let overwrite = match options.overwrite {
-        uu_cp::OverwriteMode::Interactive(clobber) => uu_cp::OverwriteMode::Clobber(clobber),
-        overwrite => overwrite,
-    };
-    uu_cp::Options {
-        overwrite,
-        ..options.clone()
-    }
 }
 
 /// Runs [`uu_cp::copy`], mapping errors to [`ShellError`].
@@ -1239,15 +1195,12 @@ mod test {
         let source = dir.path().join("source.txt");
         std::fs::write(&source, "hello").expect("write source");
 
-        let result = copy_source_interactive(
-            &source,
-            &source,
+        let result = copy_sources(
+            std::slice::from_ref(&source),
             &source,
             &interactive_copy_options(),
             &signals_interrupted_later(),
             Span::test_data(),
-            &mut HashSet::new(),
-            &mut HashMap::new(),
         );
 
         let err = result.expect_err("copying a file onto itself must fail");
@@ -1266,16 +1219,12 @@ mod test {
         let target = dir.path().join("target");
         std::fs::create_dir_all(target.join("item")).expect("create destination directory");
 
-        let dest = target.join("item");
-        let result = copy_source_interactive(
-            &source,
+        let result = copy_sources(
+            std::slice::from_ref(&source),
             &target,
-            &dest,
             &interactive_copy_options(),
             &signals_interrupted_later(),
             Span::test_data(),
-            &mut HashSet::new(),
-            &mut HashMap::new(),
         );
 
         let err = result.expect_err("copying a file over a directory must fail");
@@ -1298,15 +1247,12 @@ mod test {
             return;
         }
 
-        let result = copy_source_interactive(
-            &source,
-            &link,
+        let result = copy_sources(
+            std::slice::from_ref(&source),
             &link,
             &interactive_copy_options(),
             &signals_interrupted_later(),
             Span::test_data(),
-            &mut HashSet::new(),
-            &mut HashMap::new(),
         );
 
         assert!(
