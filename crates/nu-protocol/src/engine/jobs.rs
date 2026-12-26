@@ -457,19 +457,6 @@ impl Jobs {
         self.frozen_job_ids.last().copied()
     }
 
-    // this is useful when you want to remove a job from the list and add it back later
-    pub fn add_job_with_id(&mut self, id: JobId, job: Job) -> Result<(), &'static str> {
-        if let Entry::Vacant(e) = self.jobs.entry(id) {
-            if let Job::Frozen(_) = job {
-                self.frozen_job_ids.push(id);
-            }
-            e.insert(job);
-            Ok(())
-        } else {
-            Err("job already exists")
-        }
-    }
-
     /// Kill a job. A managed external remains in the table until its waiter
     /// reaps it; thread jobs are removed even when signaling fails.
     pub fn kill_and_remove(&mut self, id: JobId) -> shell_error::io::Result<()> {
@@ -584,22 +571,6 @@ impl ThreadJob {
         let child = spawn()?;
         pids.insert(child.pid());
         Ok(Some(child))
-    }
-
-    /// Tries to add the provided pid to the active pid set of the current job.
-    ///
-    /// Returns true if the pid was added successfully, or false if the
-    /// current job is interrupted.
-    pub fn try_add_pid(&self, pid: u32) -> bool {
-        let mut pids = self.pids.lock().expect("PIDs lock was poisoned");
-
-        // note: this signals check must occur after the pids lock has been locked.
-        if self.signals.interrupted() {
-            false
-        } else {
-            pids.insert(pid);
-            true
-        }
     }
 
     pub fn collect_pids(&self) -> Vec<u32> {
@@ -995,7 +966,7 @@ mod tests {
                 false,
                 mpsc::channel().0,
             );
-            assert!(owner.try_add_pid(pid));
+            assert!(owner.pids.lock().unwrap().insert(pid));
             let (done, rx) = mpsc::channel();
             // Synthetic B has no kernel operations. A is a real child; this
             // thread is its only waiter, paused after the nonconsuming wake.
