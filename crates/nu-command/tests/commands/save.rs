@@ -996,3 +996,21 @@ fn save_streaming_list_stream_to_csv(playground: Playground) -> Result {
     assert_contains("5,50", &actual);
     Ok(())
 }
+
+#[test]
+fn save_and_open_ods_round_trip(playground: Playground) -> Result {
+    test()
+        .cwd(playground.path())
+        .run("[[a b]; [1 'x'] [2 'y']] | save out.ods; open out.ods | get Sheet1.1.b")
+        .expect_value_eq("y")?;
+
+    test()
+        .cwd(playground.path())
+        .run("{First: [[k v]; [a 1]], Second: [[k v]; [b 2]]} | save book.ODS; open book.ODS | get Second.0.k")
+        .expect_value_eq("b")?;
+
+    test()
+        .cwd(playground.path())
+        .run("1..3 | each {|i| {n: $i}} | save stream.ods; open stream.ods | get Sheet1.2.n")
+        .expect_value_eq(3.0)
+}

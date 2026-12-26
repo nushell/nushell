@@ -77,6 +77,7 @@ const RECOVER: &str = "each {|c| try { $c | ignore; $c } catch { 'caught' } }";
 #[case::combinations("failing 1 | combinations 2")]
 #[case::permutations("failing 1 | permutations")]
 #[case::to_md("failing 1 | to md")]
+#[case::to_ods("failing 1 | wrap a | to ods")]
 #[case::to_html("failing 1 | to html")]
 #[case::to_text("failing 1 | to text")]
 #[case::to_text_no_newline("failing 1 | to text --no-newline")]
