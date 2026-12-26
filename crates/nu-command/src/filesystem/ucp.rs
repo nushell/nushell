@@ -612,21 +612,30 @@ fn execute_interactive_plan(
             |(src, dst, info)| {
                 if let Some(existing) = copied_links.get(info)
                     && !entry_exists(dst)
-                    && dst.parent().is_some_and(Path::is_dir)
                 {
                     if let Err(err) = check_created_link(src, dst, created_links, span) {
                         refused.get_or_insert(err);
                         return Ok(());
                     }
-                    link_entry_to_existing(existing, dst, src, options, true, false, false, span)?;
-                    has_handled_existing = true;
-                    if !options.dereference && src.is_symlink() {
-                        record_created_link(dst, created_links, span)?;
+                    if let Some(parent) = dst.parent()
+                        && !parent.exists()
+                        && can_create_parent_dir(dest, parent)
+                    {
+                        let _ = std::fs::create_dir_all(parent);
                     }
-                    if dst == dest && !source_path_is_dir(source, options.dereference) {
-                        needs_no_clobber = false;
+                    if dst.parent().is_some_and(|p| p.is_dir() && !p.is_symlink()) {
+                        link_entry_to_existing(
+                            existing, dst, src, options, true, false, false, span,
+                        )?;
+                        has_handled_existing = true;
+                        if !options.dereference && src.is_symlink() {
+                            record_created_link(dst, created_links, span)?;
+                        }
+                        if dst == dest && !source_path_is_dir(source, options.dereference) {
+                            needs_no_clobber = false;
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
                 deferred_hard_links.push((src.clone(), dst.clone(), info.clone()));
                 Ok(())
@@ -675,20 +684,15 @@ fn execute_interactive_plan(
     let mut post_link_result = Ok(());
     if preserve_links && !deferred_hard_links.is_empty() {
         post_link_result =
-            run_interruptible(&deferred_hard_links, signals, span, |(src, dst, info)| {
+            run_interruptible(&deferred_hard_links, signals, span, |(_, dst, info)| {
                 if !entry_exists(dst) {
                     return Ok(());
                 }
-                if let Some(existing) = copied_links.get(info).cloned() {
-                    if !is_same_entry(&existing, dst) {
-                        invalidate_copied_link(copied_links, dst);
-                        link_entry_to_existing(
-                            &existing, dst, src, options, false, true, true, span,
-                        )?;
-                    }
-                } else {
-                    copied_links.insert(info.clone(), dst.clone());
-                }
+                // Never unlink an unapproved file that may have appeared during Pass 2;
+                // only record newly copied representatives for later sources.
+                copied_links
+                    .entry(info.clone())
+                    .or_insert_with(|| dst.clone());
                 Ok(())
             });
         if let Err(err @ ShellError::Interrupted { .. }) = post_link_result {
@@ -706,6 +710,19 @@ fn execute_interactive_plan(
 
     let wrote_dest = (!existed_before && entry_exists(dest)) || wrote_approved_dest;
     Ok(wrote_dest)
+}
+
+/// Returns whether `parent` is inside `dest` with no symlink ancestors below `dest`.
+fn can_create_parent_dir(dest: &Path, parent: &Path) -> bool {
+    parent.starts_with(dest)
+        && !parent
+            .ancestors()
+            .take_while(|ancestor| *ancestor != dest)
+            .any(|ancestor| {
+                ancestor
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+            })
 }
 
 /// Drops any cached hard-link representative referring to `dest`, so a later
@@ -1763,6 +1780,11 @@ mod test {
             std::os::windows::fs::symlink_dir(target, link).is_ok()
                 || crate::filesystem::util::create_junction(target, link).is_ok()
         }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link);
+            false
+        }
     }
 
     #[test]
@@ -2318,6 +2340,7 @@ mod test {
         );
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn same_copy_target_handles_link_mode_and_hard_linked_symlinks() {
         let dir = tempfile::tempdir().expect("temp dir");

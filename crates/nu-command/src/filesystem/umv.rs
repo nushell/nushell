@@ -520,10 +520,9 @@ fn move_sources(
         }
 
         let mut options = options.clone();
+        let check = overwrite_check(source, &dest, target_is_dir, &options.update);
         if interactive {
-            if should_prompt_for_overwrite(source, &dest, target_is_dir, &options.update)
-                && !confirm_overwrite("mv", &dest, signals, span)?
-            {
+            if check == OverwriteCheck::Prompt && !confirm_overwrite("mv", &dest, signals, span)? {
                 declined.insert(source.clone());
                 return Ok(());
             }
@@ -531,19 +530,21 @@ fn move_sources(
             options.overwrite = uu_mv::OverwriteMode::Force;
         }
 
-        move_one(
+        let moved = move_one(
             source,
             target_path,
             target_is_dir && source_files.len() > 1,
             &options,
-        )?;
-        // `uu_mv` also reserves `dest` when `-u` skips an older source.
-        if target_is_dir
-            && (options.update == UpdateMode::IfOlder || source.symlink_metadata().is_err())
+        );
+        // `uu_mv` also reserves `dest` when `-u` skips an older source, but not
+        // when `move_one` fails (for example, same-file `mv -u out/x b/x out`).
+        if moved.is_ok()
+            && target_is_dir
+            && (source.symlink_metadata().is_err() || check == OverwriteCheck::UpdateSkip)
         {
             written_destinations.insert(dest);
         }
-        Ok(())
+        moved
     })?;
 
     Ok(declined)
@@ -575,6 +576,7 @@ fn move_sources_interactive_batch(
     let mut written_destinations = HashSet::new();
     let mut declined = HashSet::new();
     let mut accepted = Vec::new();
+    let mut has_approved_overwrite = false;
 
     let prompt_result = run_interruptible(source_files, signals, span, |source| {
         if !seen_sources.insert(source.clone()) {
@@ -587,17 +589,18 @@ fn move_sources_interactive_batch(
         }
 
         let existed = entry_exists(&dest);
-        let will_prompt =
-            should_prompt_for_overwrite(source, &dest, target_is_dir, &options.update);
+        let check = overwrite_check(source, &dest, target_is_dir, &options.update);
+        let will_prompt = check == OverwriteCheck::Prompt;
         if will_prompt && !confirm_overwrite("mv", &dest, signals, span)? {
             declined.insert(source.clone());
             return Ok(());
         }
 
+        has_approved_overwrite |= will_prompt;
         accepted.push((source.clone(), dest.clone(), !existed));
         if target_is_dir
             && source.symlink_metadata().is_ok()
-            && (!existed || will_prompt || options.update == UpdateMode::IfOlder)
+            && (!existed || will_prompt || check == OverwriteCheck::UpdateSkip)
         {
             written_destinations.insert(dest);
         }
@@ -613,15 +616,19 @@ fn move_sources_interactive_batch(
     } else if let Err(err) = check_expected_missing(&accepted, span) {
         Err(err)
     } else {
-        let mut force_options = options.clone();
-        force_options.overwrite = uu_mv::OverwriteMode::Force;
+        let mut batch_options = options.clone();
+        batch_options.overwrite = if has_approved_overwrite {
+            uu_mv::OverwriteMode::Force
+        } else {
+            uu_mv::OverwriteMode::NoClobber
+        };
         let sources: Vec<PathBuf> = accepted.into_iter().map(|(source, _, _)| source).collect();
         if target_is_dir {
-            force_options.target_dir = Some(target_path.to_path_buf().into_os_string());
+            batch_options.target_dir = Some(target_path.to_path_buf().into_os_string());
             let files: Vec<OsString> = sources.into_iter().map(PathBuf::into_os_string).collect();
-            run_mv(&files, &force_options)
+            run_mv(&files, &batch_options)
         } else {
-            move_batch(&sources, target_path, &force_options)
+            move_batch(&sources, target_path, &batch_options)
         }
     };
     signals.check(&span)?;
@@ -698,18 +705,38 @@ fn run_mv(files: &[OsString], options: &uu_mv::Options) -> Result<(), ShellError
     Ok(())
 }
 
+/// Outcome of checking whether moving `source` onto `dest` would prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverwriteCheck {
+    Prompt,
+    UpdateSkip,
+    NoPrompt,
+}
+
 /// Whether `uu_mv` would ask before overwriting `dest` for `source`.
+#[cfg(test)]
 fn should_prompt_for_overwrite(
     source: &Path,
     dest: &Path,
     target_is_dir: bool,
     update: &UpdateMode,
 ) -> bool {
+    overwrite_check(source, dest, target_is_dir, update) == OverwriteCheck::Prompt
+}
+
+/// Classifies whether moving `source` onto `dest` prompts, is skipped by `-u`,
+/// or proceeds/fails without prompting.
+fn overwrite_check(
+    source: &Path,
+    dest: &Path,
+    target_is_dir: bool,
+    update: &UpdateMode,
+) -> OverwriteCheck {
     let Ok(source_metadata) = source.symlink_metadata() else {
-        return false;
+        return OverwriteCheck::NoPrompt;
     };
     if !entry_exists(dest) {
-        return false;
+        return OverwriteCheck::NoPrompt;
     }
     let canonical_dest = dest
         .parent()
@@ -721,7 +748,7 @@ fn should_prompt_for_overwrite(
     if let (Ok(src), Some(dst)) = (source.canonicalize(), canonical_dest)
         && (src == dst || (!source.is_symlink() && dst.starts_with(&src)))
     {
-        return false;
+        return OverwriteCheck::NoPrompt;
     }
 
     // `move_files_into_dir` passes `target_dir` (not `dest`) to `assert_not_same_file`,
@@ -742,20 +769,20 @@ fn should_prompt_for_overwrite(
         dest.is_dir() && !source.is_dir()
     };
     if same || file_over_dir {
-        return false;
+        return OverwriteCheck::NoPrompt;
     }
     if update == &UpdateMode::IfOlder && dest.exists() {
         let Ok(source_time) = source.metadata().and_then(|metadata| metadata.modified()) else {
-            return false;
+            return OverwriteCheck::NoPrompt;
         };
         let Ok(dest_time) = dest.metadata().and_then(|metadata| metadata.modified()) else {
-            return false;
+            return OverwriteCheck::NoPrompt;
         };
         if source_time <= dest_time {
-            return false;
+            return OverwriteCheck::UpdateSkip;
         }
     }
-    true
+    OverwriteCheck::Prompt
 }
 
 #[cfg(test)]
@@ -1030,6 +1057,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn prompt_is_shown_for_symlink_destination_pointing_to_source() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1112,6 +1140,7 @@ mod tests {
         ));
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
     fn prompt_is_skipped_for_self_subdirectory_and_symlink_into_target_dir() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1362,6 +1391,40 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&dest).expect("read out/x"),
             "original"
+        );
+    }
+
+    #[test]
+    fn update_same_file_does_not_block_later_newer_source() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let out = dir.path().join("out");
+        let dir_b = dir.path().join("b");
+        std::fs::create_dir_all(&out).expect("create out");
+        std::fs::create_dir_all(&dir_b).expect("create b");
+
+        let dest = out.join("x");
+        let src_b = dir_b.join("x");
+        std::fs::write(&dest, "original").expect("write out/x");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&src_b, "newer").expect("write b/x");
+
+        let options = uu_mv::Options {
+            update: UpdateMode::IfOlder,
+            ..move_options()
+        };
+        move_sources(
+            &[dest.clone(), src_b.clone()],
+            &out,
+            false,
+            &options,
+            &Signals::empty(),
+            Span::test_data(),
+        )
+        .expect("same-file out/x must not block newer b/x from updating out/x");
+        assert!(!src_b.exists());
+        assert_eq!(
+            std::fs::read_to_string(&dest).expect("read updated out/x"),
+            "newer"
         );
     }
 }
