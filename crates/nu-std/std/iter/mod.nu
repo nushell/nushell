@@ -56,10 +56,13 @@ export def intersperse [
 }
 
 def scan-with-init [init: any, closure: closure] {
+    # `generate` reads a `null` initial value as a missing argument, so the value
+    # travels in a record and only the closure sees it unwrapped. this keeps
+    # `--fold null` usable.
     generate {|e, acc|
-        let out = $acc | do $closure $e $acc
-        {next: $out, out: $out}
-    } $init
+        let out = $acc.value | do $closure $e $acc.value
+        {next: {value: $out}, out: $out}
+    } {value: $init}
     | prepend [$init]
 }
 
@@ -92,17 +95,27 @@ export def scan [
         $fold == null and not (if true {
             let span = (metadata $fold).span
             let src = view span $span.start $span.end
-            ($src starts-with "--foo" or $src starts-with "-f")
+            ($src starts-with "--fold" or $src starts-with "-f")
         })
     ) {
         # --fold
         false => { scan-with-init $fold $closure }
         # no --fold
         true => {
-            peek 1 | metadata access {|md| match $md.peek.value {
-                [] => []
-                [$init] => { skip 1 | scan-with-init $init $closure }
-            }}
+            peek 1 | metadata access {|md|
+                # `peek` only buffers an item of a list, so a range is walked to
+                # get its first item as the initial value
+                if $md.peek.type == "range" {
+                    let items = ($in | each {|e| $e })
+                    if ($items | is-empty) { return [] }
+                    $items | skip 1 | scan-with-init ($items | first) $closure
+                } else {
+                    match $md.peek.value {
+                        [] => []
+                        [$init] => { skip 1 | scan-with-init $init $closure }
+                    }
+                }
+            }
         }
     }
 }
