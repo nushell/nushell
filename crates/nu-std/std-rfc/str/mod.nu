@@ -153,30 +153,54 @@ export def align [
     if ($in | is-empty) { return "" }
     let $input = $in | to text | lines
 
-    let $indexes = (
+    let $entries = (
         $input
         | enumerate
         | each {|x|
             if $x.index in ($range | default 0..) {
-                $x.item | str index-of $target
+                let $idx = $x.item | str index-of $target
+                if $idx == -1 {
+                    {line: $x.item, idx: -1, width: 0}
+                } else {
+                    let $prefix = $x.item | str substring ..<$idx
+                    {
+                        line: $x.item
+                        idx: $idx
+                        width: ($prefix | str stats | get unicode-width)
+                    }
+                }
             } else {
-                -1
+                {line: $x.item, idx: -1, width: 0}
             }
         }
     )
-    let $max = $indexes | math max
+    let $in_range = $entries | where idx >= 0
+    let $max = if ($in_range | is-empty) {
+        0
+    } else {
+        $in_range | get width | math max
+    }
 
-    $input
-    | zip $indexes
-    | each {|x|
-        # Fold adding a `$char` at the index until they are in the same column
-        # If the substring is not in the line, the index is -1 and it is left as it is
-        seq 1 (if $x.1 == -1 { 0 } else { $max - $x.1 })
-        | reduce -f ($x.0 | split chars) {|_, acc|
-            let $idx = if $center { 0 } else { $x.1 }
-            $acc | insert $idx $char
+    $entries
+    | each {|entry|
+        if $entry.idx == -1 {
+            $entry.line
+        } else {
+            # `str index-of` returns a byte offset while columns are display widths.
+            let $padding_len = $max - $entry.width
+            let $padding = if $padding_len > 0 {
+                seq 1 $padding_len | each { $char } | str join
+            } else {
+                ""
+            }
+            if $center {
+                $"($padding)($entry.line)"
+            } else {
+                let $left = $entry.line | str substring ..<$entry.idx
+                let $right = $entry.line | str substring $entry.idx..
+                $"($left)($padding)($right)"
+            }
         }
-        | str join
     }
     | str join (char nl)
 }
