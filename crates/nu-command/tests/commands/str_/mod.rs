@@ -507,6 +507,18 @@ fn substring_range_stepping_down_is_an_error() -> Result {
 }
 
 #[rstest]
+#[case::regex_from_end(r"'a1 b23 c456' | str index-of --regex --end --range 0..<7 '\d+'", 4)]
+#[case::word_boundary(r"'foobar' | str index-of --regex --range 3.. '\bbar'", -1)]
+#[case::lookbehind_at_range_end(r"'a123' | str index-of --regex --range ..1 '(?<=a)\d+'", 1)]
+#[case::non_overlapping(r"'aaa' | str index-of --regex --end '(?<=\Ka)'", 2)]
+#[case::grapheme_restart(r"'🇯🇵x' | str index-of --regex -g '🇵x|\Gx'", -1)]
+#[case::regex_graphemes("'🇯🇵🇵🇵' | str index-of --regex -g '🇵🇵'", 1)]
+#[case::const_regex(r"const idx = 'abc' | str index-of --regex '\d+'; $idx", -1)]
+fn index_of_regex(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
 #[case::forward("'abcabc' | str index-of --range 1..3 c", 2)]
 #[case::from_the_end("'abcabc' | str index-of --range 1..-1 c", 2)]
 #[case::ends_cross("'abcabc' | str index-of --range (-1)..0 c", -1)]
