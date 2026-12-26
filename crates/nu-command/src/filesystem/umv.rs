@@ -491,16 +491,24 @@ fn may_share_hard_links(sources: &[PathBuf], target: &Path) -> bool {
     };
     let sources: Vec<_> = sources
         .iter()
-        .filter_map(|source| source.symlink_metadata().ok())
+        .filter_map(|source| Some((source, source.symlink_metadata().ok()?)))
         .collect();
     // Bind mounts share a device number, but moving between them copies. So don't rely on it here.
     let mut seen = HashSet::new();
     let has_linked_files = sources
         .iter()
-        .any(|meta| !meta.is_dir() && !seen.insert((meta.dev(), meta.ino())));
+        .any(|(_, meta)| !meta.is_dir() && !seen.insert((meta.dev(), meta.ino())));
     // The other link can also be in a directory.
-    let may_hold_links = |meta: &&std::fs::Metadata| {
-        meta.dev() != target.dev() && (meta.is_dir() || meta.nlink() > 1)
+    let may_hold_links = |(source, meta): &&(&PathBuf, std::fs::Metadata)| {
+        // On overlayfs, which containers use, a file can have another device number than the
+        // directory it's in. So compare directories only.
+        let directory = if meta.is_dir() {
+            Some(source.as_path())
+        } else {
+            source.parent()
+        };
+        let device = directory.and_then(|directory| Some(directory.metadata().ok()?.dev()));
+        (meta.is_dir() || meta.nlink() > 1) && device != Some(target.dev())
     };
     has_linked_files || sources.iter().filter(may_hold_links).nth(1).is_some()
 }

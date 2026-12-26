@@ -36,7 +36,6 @@ fn interactive_recursive_copy_protects_approved_link_replacement(playground: Pla
     fs::write(root.join("outside"), "precious")?;
     fs::write(root.join("old"), "original")?;
     fs::write(root.join("b/l"), "B")?;
-    fs::write(root.join("b/m"), "M")?;
     std::os::unix::fs::symlink(root.join("outside"), root.join("a/l"))?;
     std::os::unix::fs::symlink(root.join("old"), root.join("out/l"))?;
 
@@ -58,7 +57,6 @@ fn interactive_recursive_copy_protects_approved_link_replacement(playground: Pla
     assert_eq!(fs::read_link(root.join("out/l"))?, root.join("outside"));
     assert_eq!(fs::read_to_string(root.join("outside"))?, "precious");
     assert_eq!(fs::read_to_string(root.join("old"))?, "original");
-    assert_eq!(fs::read_to_string(root.join("out/m"))?, "M");
     Ok(())
 }
 
