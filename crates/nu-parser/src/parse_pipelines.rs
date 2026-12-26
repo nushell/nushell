@@ -1,6 +1,7 @@
 use log::trace;
 use nu_protocol::{
-    ParseError, ParseWarning, Span, SyntaxShape, Type, ast::*, engine::StateWorkingSet,
+    BlockId, Category, ParseError, ParseWarning, Span, SyntaxShape, Type, ast::*,
+    engine::StateWorkingSet,
 };
 use std::sync::Arc;
 
@@ -286,6 +287,76 @@ fn bind_in_variable_here(working_set: &mut StateWorkingSet, block: &Block) -> bo
     uses_in || first_elements().any(|element| element.has_in_variable(working_set))
 }
 
+/// Warn if the first command of a block needs the input that `$in` takes in a later statement.
+fn warn_if_in_takes_the_input(working_set: &mut StateWorkingSet, block: &Block) {
+    let first = block.pipelines.first().and_then(|p| p.elements.first());
+    let Some(element) = first.filter(|element| !element.has_in_variable(working_set)) else {
+        return;
+    };
+    let Some(call) = first_command(working_set, &element.expr) else {
+        return;
+    };
+    // A dynamic percent dispatch (`%$cmd`) has only a placeholder declaration here.
+    if call
+        .parser_info
+        .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
+    {
+        return;
+    }
+    let decl = working_set.get_decl(call.decl_id);
+    let signature = decl.signature();
+    // Of the commands that take any input, only these kinds are of no use without it. Others, like
+    // `print`, often run without.
+    let needs_any_input = matches!(
+        signature.category,
+        Category::Conversions
+            | Category::Filters
+            | Category::Formats
+            | Category::Hash
+            | Category::Math
+            | Category::Strings
+    );
+    // `where` is a keyword
+    let needs_input = (decl.is_builtin() || decl.is_keyword())
+        && !signature.input_output_types.is_empty()
+        && signature
+            .input_output_types
+            .iter()
+            .all(|(input, _)| match input {
+                Type::Nothing => false,
+                Type::Any => needs_any_input,
+                _ => true,
+            });
+    if needs_input {
+        let name = decl.name().to_string();
+        let help = format!("Write `$in | {name}` to give it the input as well.");
+        working_set.warning(ParseWarning::InputTakenByIn {
+            span: call.head,
+            name,
+            help,
+        });
+    }
+}
+
+/// The command in `expr` that would get its input.
+fn first_command<'a>(working_set: &'a StateWorkingSet, expr: &'a Expression) -> Option<&'a Call> {
+    let first_of_block = |block_id: BlockId| {
+        let block = working_set.get_block(block_id);
+        let element = block.pipelines.first()?.elements.first()?;
+        first_command(working_set, &element.expr)
+    };
+    match &expr.expr {
+        Expr::Call(call) if matches!(working_set.get_decl(call.decl_id).name(), "let" | "mut") => {
+            let value = call.positional_iter().nth(1)?;
+            first_of_block(value.as_keyword().unwrap_or(value).as_block()?)
+        }
+        Expr::Call(call) => Some(call),
+        Expr::Subexpression(block_id) => first_of_block(*block_id),
+        Expr::FullCellPath(path) => first_command(working_set, &path.head),
+        _ => None,
+    }
+}
+
 pub fn parse_block(
     working_set: &mut StateWorkingSet,
     tokens: &[Token],
@@ -338,6 +409,9 @@ pub fn parse_block(
     // If this is not a subexpression and there are any pipelines where the first element has $in,
     // we can wrap the whole block in collect so that they all reference the same $in
     if !is_subexpression && bind_in_variable_here(working_set, &block) {
+        if input_type != Some(&Type::Nothing) {
+            warn_if_in_takes_the_input(working_set, &block);
+        }
         // Move the block out to prepare it to become a subexpression
         let inner_block = std::mem::take(&mut block);
         block.span = inner_block.span;
