@@ -247,8 +247,8 @@ enum TypeAnnotationKind {
 
 /// Update the nesting depth of `<...>` in a type annotation token.
 ///
-/// Ignores `<` and `>` inside quoted strings (`"..."`, `'...'`, `` `...` ``,
-/// `r#'...'#`), `#` comments, and bracketed groups (`(...)`, `[...]`, `{...}`),
+/// Ignores `<` and `>` inside quoted strings (`"..."`, `'...'`, `` `...` ``),
+/// `#` comments, and bracketed groups (`(...)`, `[...]`, `{...}`),
 /// which are already kept together as single tokens by the lexer.
 pub(crate) fn update_type_angle_depth(bytes: &[u8], depth: &mut usize) {
     let mut i = 0;
@@ -282,36 +282,6 @@ pub(crate) fn update_type_angle_depth(bytes: &[u8], depth: &mut usize) {
                         i += 1;
                         break;
                     }
-                    i += 1;
-                }
-            }
-            b'r' if i + 1 < bytes.len()
-                && bytes[i + 1] == b'#'
-                && (i == 0
-                    || matches!(
-                        bytes[i - 1],
-                        b'<' | b',' | b':' | b' ' | b'\t' | b'\n' | b'\r'
-                    )) =>
-            {
-                let mut hashes = 0;
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j] == b'#' {
-                    hashes += 1;
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'\'' {
-                    i = j + 1;
-                    while i < bytes.len() {
-                        if bytes[i] == b'\''
-                            && i + hashes < bytes.len()
-                            && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
-                        {
-                            i += 1 + hashes;
-                            break;
-                        }
-                        i += 1;
-                    }
-                } else {
                     i += 1;
                 }
             }
@@ -505,75 +475,39 @@ pub fn lite_parse(
                 }
             }
             Mode::Normal => {
-                if type_angle_depth > 0 {
-                    match &token.contents {
-                        TokenContents::Eol | TokenContents::Comment => {}
-                        TokenContents::Semicolon => {
-                            type_angle_depth = 0;
-                            pipeline.push(&mut command);
-                            block.push(&mut pipeline);
-                        }
-                        TokenContents::AssignmentOperator
-                            if type_annotation_kind(working_set, &command, &mode)
-                                == Some(TypeAnnotationKind::Binding) =>
-                        {
-                            // Unclosed `<` before `=` in `let`/`mut`/`const`: leave the type
-                            // annotation so `=` still starts the value and the rest of the file
-                            // isn't swallowed.
-                            type_angle_depth = 0;
-                            mode = Mode::Assignment;
-                            command.push(token.span);
-                        }
-                        TokenContents::Pipe
+                // An unclosed `<` ends at `;`, a pipe, the `=` of `let`/`mut`/`const`, `in` of
+                // `for`, or the body of a `def`. The normal handling below takes that token, so
+                // the rest of the file isn't swallowed.
+                if type_angle_depth > 0
+                    && match token.contents {
+                        TokenContents::Semicolon
+                        | TokenContents::Pipe
                         | TokenContents::PipePipe
                         | TokenContents::ErrGreaterPipe
-                        | TokenContents::OutErrGreaterPipe => {
-                            // Unclosed `<` before a pipe: stop absorbing lines and hand the pipe
-                            // to normal pipeline handling.
-                            type_angle_depth = 0;
-                            if matches!(token.contents, TokenContents::PipePipe) {
-                                error = error.or(Some(ParseError::ShellOrOr(token.span)));
-                                command.push(token.span);
-                            } else {
-                                if matches!(token.contents, TokenContents::ErrGreaterPipe) {
-                                    let target = LiteRedirectionTarget::Pipe {
-                                        connector: token.span,
-                                    };
-                                    if let Err(err) = command
-                                        .try_add_redirection(RedirectionSource::Stderr, target)
-                                    {
-                                        error = error.or(Some(err));
-                                    }
-                                } else if matches!(token.contents, TokenContents::OutErrGreaterPipe)
-                                {
-                                    let target = LiteRedirectionTarget::Pipe {
-                                        connector: token.span,
-                                    };
-                                    if let Err(err) = command.try_add_redirection(
-                                        RedirectionSource::StdoutAndStderr,
-                                        target,
-                                    ) {
-                                        error = error.or(Some(err));
-                                    }
-                                }
-                                command.pipe = Some(token.span);
-                                pipeline.push(&mut command);
-                            }
+                        | TokenContents::OutErrGreaterPipe => true,
+                        TokenContents::AssignmentOperator => {
+                            type_annotation_kind(working_set, &command, &mode)
+                                == Some(TypeAnnotationKind::Binding)
                         }
-                        _ => {
+                        TokenContents::Item => {
                             let bytes = working_set.get_span_contents(token.span);
-                            if bytes.starts_with(b"{")
-                                && type_annotation_kind(working_set, &command, &mode)
-                                    == Some(TypeAnnotationKind::CommandSignature)
-                            {
-                                // Unclosed `<` before `def` body `{ ... }`: close type tracking
-                                // so the command still ends after the body.
-                                type_angle_depth = 0;
-                            } else {
-                                update_type_angle_depth(bytes, &mut type_angle_depth);
-                            }
-                            command.push(token.span);
+                            let kind = type_annotation_kind(working_set, &command, &mode);
+                            (bytes.starts_with(b"{")
+                                && kind == Some(TypeAnnotationKind::CommandSignature))
+                                || (bytes == b"in" && kind == Some(TypeAnnotationKind::ForVar))
                         }
+                        _ => false,
+                    }
+                {
+                    type_angle_depth = 0;
+                }
+                if type_angle_depth > 0 {
+                    if !matches!(token.contents, TokenContents::Eol | TokenContents::Comment) {
+                        update_type_angle_depth(
+                            working_set.get_span_contents(token.span),
+                            &mut type_angle_depth,
+                        );
+                        command.push(token.span);
                     }
                 } else if let Some((source, append, span)) = file_redirection.take() {
                     match &token.contents {

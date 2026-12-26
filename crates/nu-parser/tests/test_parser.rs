@@ -3260,6 +3260,44 @@ mod mock {
             todo!()
         }
     }
+
+    #[derive(Clone)]
+    pub struct For;
+
+    impl Command for For {
+        fn name(&self) -> &str {
+            "for"
+        }
+
+        fn description(&self) -> &str {
+            "Mock for command."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            Signature::build("for")
+                .required("var_name", SyntaxShape::VarWithOptType, "Loop variable.")
+                .required(
+                    "range",
+                    SyntaxShape::Keyword(b"in".to_vec(), Box::new(SyntaxShape::Any)),
+                    "Values to iterate.",
+                )
+                .required("block", SyntaxShape::Block, "Loop block.")
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+
+        fn command_type(&self) -> nu_protocol::engine::CommandType {
+            nu_protocol::engine::CommandType::Keyword
+        }
+    }
     /// Counts how often its signature is built.
     #[derive(Clone)]
     pub struct CountsSignatures(pub Arc<AtomicUsize>);
@@ -7536,6 +7574,7 @@ fn multiline_type_annotations_error_recovery_and_non_type_less_than() {
     let mut setup_ws = StateWorkingSet::new(&engine_state);
     setup_ws.add_decl(Box::new(mock::Let));
     setup_ws.add_decl(Box::new(mock::Mut));
+    setup_ws.add_decl(Box::new(mock::For));
     setup_ws.add_decl(Box::new(mock::Extern));
     engine_state
         .merge_delta(setup_ws.render())
@@ -7547,6 +7586,7 @@ fn multiline_type_annotations_error_recovery_and_non_type_less_than() {
         "let x: record<\n  a: int,",
         "mut x: record<",
         "const x: record<",
+        "for x: list<",
         "def f []: nothing -> record<",
         "def f []: record<",
         "extern f []: nothing -> record<",
@@ -7563,9 +7603,10 @@ fn multiline_type_annotations_error_recovery_and_non_type_less_than() {
         );
     }
 
-    // Unclosed `<` before `=` or `{` recovers and does not swallow the following statement.
+    // Unclosed `<` before `=`, `in`, or `{` recovers and does not swallow the following statement.
     for recovery_case in [
         "let x: record<\n  a: int\n= {a: 1}\nlet y = 2",
+        "for x: list<int in [[1]] { }\nlet y = 2",
         "def f []: nothing -> record<\n  a: int\n{ {a: 1} }\nlet y = 2",
     ] {
         let mut ws = StateWorkingSet::new(&engine_state);
