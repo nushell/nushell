@@ -4,7 +4,7 @@ use nu_protocol::{ShellError, shell_error::generic::GenericError};
 use std::{
     ffi::{OsStr, OsString},
     path::PathBuf,
-    process::Stdio,
+    process::{Command as ProcessCommand, Stdio},
 };
 
 #[derive(Clone)]
@@ -139,7 +139,7 @@ fn open_path(
 }
 
 fn try_commands(
-    commands: Vec<std::process::Command>,
+    commands: Vec<ProcessCommand>,
     engine_state: &EngineState,
     stack: &Stack,
     span: Span,
@@ -148,29 +148,14 @@ fn try_commands(
     let mut last_err = None;
 
     for mut cmd in commands {
-        let status = cmd
-            .envs(&env_vars_str)
+        cmd.envs(&env_vars_str)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
 
-        match status {
-            Ok(status) if status.success() => return Ok(()),
-            Ok(status) => {
-                last_err = Some(format!(
-                    "Command `{}` failed with exit code: {}",
-                    format_command(&cmd),
-                    status.code().unwrap_or(-1)
-                ));
-            }
-            Err(err) => {
-                last_err = Some(format!(
-                    "Command `{}` failed with error: {}",
-                    format_command(&cmd),
-                    err
-                ));
-            }
+        match run_command(&mut cmd) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
         }
     }
 
@@ -184,7 +169,49 @@ fn try_commands(
     })
 }
 
-fn format_command(command: &std::process::Command) -> String {
+fn run_command(cmd: &mut ProcessCommand) -> Result<(), String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::process::CommandExt;
+
+        // Openers such as xdg-open may keep running until the launched application exits.
+        // Start them in their own process group and reap them in the background so `start`
+        // returns immediately without leaving a zombie process.
+        cmd.process_group(0);
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let _ = std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok(())
+            }
+            Err(err) => Err(format!(
+                "Command `{}` failed with error: {}",
+                format_command(cmd),
+                err
+            )),
+        }
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        match cmd.status() {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!(
+                "Command `{}` failed with exit code: {}",
+                format_command(cmd),
+                status.code().unwrap_or(-1)
+            )),
+            Err(err) => Err(format!(
+                "Command `{}` failed with error: {}",
+                format_command(cmd),
+                err
+            )),
+        }
+    }
+}
+
+fn format_command(command: &ProcessCommand) -> String {
     let parts_iter = std::iter::once(command.get_program()).chain(command.get_args());
     Itertools::intersperse(parts_iter, OsStr::new(" "))
         .collect::<OsString>()
@@ -261,5 +288,32 @@ mod tests {
             open_target("https://example.com/ö"),
             OpenTarget::Url(url) if url == "https://example.com/%C3%B6"
         ));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn start_does_not_wait_for_opener_to_exit() {
+        use super::try_commands;
+        use nu_protocol::{
+            Span,
+            engine::{EngineState, Stack},
+        };
+        use nu_utils::time::Instant;
+        use std::{process::Command, time::Duration};
+
+        let mut command = Command::new("sleep");
+        command.arg("2");
+        let started = Instant::now();
+        try_commands(
+            vec![command],
+            &EngineState::new(),
+            &Stack::new(),
+            Span::new(0, 0),
+        )
+        .expect("opener should start");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "start waited for the opener to exit"
+        );
     }
 }
