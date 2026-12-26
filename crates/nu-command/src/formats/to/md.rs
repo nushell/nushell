@@ -633,18 +633,23 @@ fn get_output_string(
 ) -> String {
     let mut output_string = String::new();
 
-    let mut to_center: HashSet<String> = HashSet::new();
-    if let Some(center_vec) = center.as_ref() {
-        for cell_path in center_vec {
-            if let Some(PathMember::String { val, .. }) = cell_path
-                .members
-                .iter()
-                .find(|member| matches!(member, PathMember::String { .. }))
-            {
-                to_center.insert(val.clone());
-            }
-        }
-    }
+    let centered: Vec<bool> = if let Some(center_vec) = center.as_ref() {
+        let to_center: HashSet<&str> = center_vec
+            .iter()
+            .filter_map(|cell_path| {
+                cell_path.members.iter().find_map(|member| match member {
+                    PathMember::String { val, .. } => Some(val.as_str()),
+                    _ => None,
+                })
+            })
+            .collect();
+        column_names
+            .iter()
+            .map(|col| to_center.contains(col.as_str()))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     if !headers.is_empty() {
         output_string.push('|');
@@ -652,18 +657,10 @@ fn get_output_string(
         for i in 0..headers.len() {
             output_string.push(' ');
             if pretty {
-                if center.is_some() && to_center.contains(&column_names[i]) {
-                    output_string.push_str(&get_centered_string(
-                        headers[i].clone(),
-                        column_widths[i],
-                        ' ',
-                    ));
+                if centered.get(i).copied().unwrap_or(false) {
+                    push_centered_str(&mut output_string, &headers[i], column_widths[i], ' ');
                 } else {
-                    output_string.push_str(&get_padded_string(
-                        headers[i].clone(),
-                        column_widths[i],
-                        ' ',
-                    ));
+                    push_padded_str(&mut output_string, &headers[i], column_widths[i], ' ');
                 }
             } else {
                 output_string.push_str(&headers[i]);
@@ -675,15 +672,11 @@ fn get_output_string(
         output_string.push_str("\n|");
 
         for i in 0..headers.len() {
-            let centered_column = center.is_some() && to_center.contains(&column_names[i]);
+            let centered_column = centered.get(i).copied().unwrap_or(false);
             let border_char = if centered_column { ':' } else { ' ' };
-            if pretty {
+            if pretty && let Some(&width) = column_widths.get(i) {
                 output_string.push(border_char);
-                output_string.push_str(&get_padded_string(
-                    String::from("-"),
-                    column_widths[i],
-                    '-',
-                ));
+                push_padded_str(&mut output_string, "-", width, '-');
                 output_string.push(border_char);
             } else if centered_column {
                 output_string.push_str(":---:");
@@ -708,18 +701,10 @@ fn get_output_string(
             }
 
             if pretty && column_widths.get(i).is_some() {
-                if center.is_some() && to_center.contains(&column_names[i]) {
-                    output_string.push_str(&get_centered_string(
-                        row[i].clone(),
-                        column_widths[i],
-                        ' ',
-                    ));
+                if centered.get(i).copied().unwrap_or(false) {
+                    push_centered_str(&mut output_string, &row[i], column_widths[i], ' ');
                 } else {
-                    output_string.push_str(&get_padded_string(
-                        row[i].clone(),
-                        column_widths[i],
-                        ' ',
-                    ));
+                    push_padded_str(&mut output_string, &row[i], column_widths[i], ' ');
                 }
             } else {
                 output_string.push_str(&row[i]);
@@ -736,30 +721,34 @@ fn get_output_string(
     output_string
 }
 
-fn get_centered_string(text: String, desired_length: usize, padding_character: char) -> String {
+fn push_centered_str(
+    output: &mut String,
+    text: &str,
+    desired_length: usize,
+    padding_character: char,
+) {
     let width = text.width();
     let total_padding = desired_length.saturating_sub(width);
 
     let repeat_left = total_padding / 2;
     let repeat_right = total_padding - repeat_left;
 
-    format!(
-        "{}{}{}",
-        padding_character.to_string().repeat(repeat_left),
-        text,
-        padding_character.to_string().repeat(repeat_right)
-    )
+    output.extend(std::iter::repeat_n(padding_character, repeat_left));
+    output.push_str(text);
+    output.extend(std::iter::repeat_n(padding_character, repeat_right));
 }
 
-fn get_padded_string(text: String, desired_length: usize, padding_character: char) -> String {
+fn push_padded_str(
+    output: &mut String,
+    text: &str,
+    desired_length: usize,
+    padding_character: char,
+) {
     let width = text.width();
     let repeat_length = desired_length.saturating_sub(width);
 
-    format!(
-        "{}{}",
-        text,
-        padding_character.to_string().repeat(repeat_length)
-    )
+    output.push_str(text);
+    output.extend(std::iter::repeat_n(padding_character, repeat_length));
 }
 
 #[cfg(test)]
