@@ -7,13 +7,37 @@ use nu_protocol::{
 const HELP_MSG: &str = "Nushell's config files can be found with the commands: $nu.config-path and $nu.env-path. \
 For more help: (https://www.nushell.sh/book/configuration.html#quickstart)";
 
+/// Removes the quotes around each quoted part of `word`, without unescaping.
+fn unquote_word(word: &str) -> String {
+    let mut quote = None;
+    word.chars()
+        .filter(|&c| match quote {
+            Some(q) if c == q => {
+                quote = None;
+                false
+            }
+            None if matches!(c, '"' | '\'' | '`') => {
+                quote = Some(c);
+                false
+            }
+            _ => true,
+        })
+        .collect()
+}
+
 fn get_editor_commandline(
     value: &Value,
     var_name: &str,
 ) -> Result<(String, Vec<String>), ShellError> {
     match value {
         Value::String { val, .. } if !val.trim().is_empty() => {
-            let (tokens, err) = nu_parser::lex(val.as_bytes(), 0, &[], &[], true);
+            let val = val.trim();
+            let path = std::path::Path::new(val);
+            if path.is_absolute() && path.is_file() {
+                return Ok((val.to_string(), Vec::new()));
+            }
+
+            let (tokens, err) = nu_parser::lex(val.as_bytes(), 0, &[], &[], false);
             if let Some(err) = err {
                 return Err(ShellError::Generic(
                     GenericError::new(
@@ -25,9 +49,26 @@ fn get_editor_commandline(
                 ));
             }
 
+            if let Some(token) = tokens
+                .iter()
+                .find(|t| t.contents != nu_parser::TokenContents::Item)
+            {
+                let text = val
+                    .get(token.span.start..token.span.end)
+                    .unwrap_or("<token>");
+                return Err(ShellError::Generic(
+                    GenericError::new(
+                        format!("Invalid {var_name} command"),
+                        format!("Unexpected token `{text}` in editor command"),
+                        value.span(),
+                    )
+                    .with_help(HELP_MSG),
+                ));
+            }
+
             let mut parts = tokens.into_iter().filter_map(|token| {
                 let slice = val.get(token.span.start..token.span.end)?;
-                Some(nu_parser::trim_quotes_str(slice).to_string())
+                Some(unquote_word(slice))
             });
 
             match parts.next() {
@@ -127,14 +168,6 @@ mod tests {
     }
 
     #[test]
-    fn editor_string_with_multiple_args() {
-        let (cmd, args) =
-            get_editor_commandline(&str_val("emacsclient -s light -t"), "$env.EDITOR").unwrap();
-        assert_eq!(cmd, "emacsclient");
-        assert_eq!(args, vec!["-s", "light", "-t"]);
-    }
-
-    #[test]
     fn editor_string_with_quoted_path_and_args() {
         let (cmd, args) = get_editor_commandline(
             &str_val(r#""C:\Program Files\Vim\vim.exe" -u NONE -c "set number""#),
@@ -146,12 +179,38 @@ mod tests {
     }
 
     #[test]
-    fn editor_string_with_single_quoted_executable() {
+    fn editor_string_with_inline_quotes_in_arg() {
         let (cmd, args) =
-            get_editor_commandline(&str_val("'/usr/local/bin/my editor' --wait"), "$env.EDITOR")
-                .unwrap();
-        assert_eq!(cmd, "/usr/local/bin/my editor");
-        assert_eq!(args, vec!["--wait"]);
+            get_editor_commandline(&str_val(r#"fakeed --flag="a b""#), "$env.EDITOR").unwrap();
+        assert_eq!(cmd, "fakeed");
+        assert_eq!(args, vec!["--flag=a b"]);
+    }
+
+    #[test]
+    fn editor_string_unquoted_existing_path_with_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let subdir = dir.path().join("with space");
+        std::fs::create_dir(&subdir).unwrap();
+        let editor_path = subdir.join("fakeed");
+        std::fs::write(&editor_path, "").unwrap();
+
+        let path_str = editor_path.to_str().unwrap();
+        let (cmd, args) = get_editor_commandline(&str_val(path_str), "$env.EDITOR").unwrap();
+        assert_eq!(cmd, path_str);
+        assert!(args.is_empty());
+    }
+
+    #[test]
+    fn editor_string_trailing_newline_is_trimmed() {
+        let (cmd, args) = get_editor_commandline(&str_val("fakeed -n\n"), "$env.EDITOR").unwrap();
+        assert_eq!(cmd, "fakeed");
+        assert_eq!(args, vec!["-n"]);
+    }
+
+    #[test]
+    fn editor_string_rejects_separator_and_comment_tokens() {
+        assert!(get_editor_commandline(&str_val("fakeed a|b"), "$env.EDITOR").is_err());
+        assert!(get_editor_commandline(&str_val("fakeed -c #x"), "$env.EDITOR").is_err());
     }
 
     #[test]

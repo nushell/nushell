@@ -4825,6 +4825,7 @@ dependencies = [
  "nu-engine",
  "nu-parser",
  "nu-protocol",
+ "tempfile",
 ]
 
 [[package]]
