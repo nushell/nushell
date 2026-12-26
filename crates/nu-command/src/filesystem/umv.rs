@@ -485,7 +485,12 @@ fn move_sources(
     signals.check(&span)?;
 
     if should_move_as_single_batch(source_files, target_path, exact, options) {
-        move_batch(source_files, target_path, options)?;
+        let mut files: Vec<OsString> = source_files
+            .iter()
+            .map(|p| p.as_os_str().to_owned())
+            .collect();
+        files.push(target_path.as_os_str().to_owned());
+        run_mv(&files, options)?;
         signals.check(&span)?;
         return Ok(HashSet::new());
     }
@@ -494,14 +499,7 @@ fn move_sources(
     let target_is_dir = !exact && target_path.is_dir();
 
     if interactive && sources_may_share_hard_links(source_files, target_path) {
-        return move_sources_interactive_batch(
-            source_files,
-            target_path,
-            target_is_dir,
-            options,
-            signals,
-            span,
-        );
+        return move_sources_interactive_batch(source_files, target_path, options, signals, span);
     }
 
     let mut seen_sources = HashSet::new();
@@ -568,10 +566,10 @@ fn destination_for(source: &Path, target_path: &Path, target_is_dir: bool) -> Pa
 /// Runs the [`Signals`]-aware interactive prompt pass across `source_files` and
 /// moves all accepted sources in a single `uu_mv` batch so cross-device hard
 /// links between sources are preserved.
+/// Only called with several sources, so target_path is an existing directory.
 fn move_sources_interactive_batch(
     source_files: &[PathBuf],
     target_path: &Path,
-    target_is_dir: bool,
     options: &uu_mv::Options,
     signals: &Signals,
     span: Span,
@@ -587,13 +585,13 @@ fn move_sources_interactive_batch(
             return Ok(());
         }
 
-        let dest = destination_for(source, target_path, target_is_dir);
-        if target_is_dir && written_destinations.contains(&dest) {
+        let dest = destination_for(source, target_path, true);
+        if written_destinations.contains(&dest) {
             return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
         let existed = entry_exists(&dest);
-        let check = overwrite_check(source, &dest, target_is_dir, &options.update);
+        let check = overwrite_check(source, &dest, true, &options.update);
         let will_prompt = check == OverwriteCheck::Prompt;
         if will_prompt && !confirm_overwrite("mv", &dest, signals, span)? {
             declined.insert(source.clone());
@@ -602,8 +600,7 @@ fn move_sources_interactive_batch(
 
         has_approved_overwrite |= will_prompt;
         accepted.push((source.clone(), dest.clone(), !existed));
-        if target_is_dir
-            && source.symlink_metadata().is_ok()
+        if source.symlink_metadata().is_ok()
             && (!existed || will_prompt || check == OverwriteCheck::UpdateSkip)
         {
             written_destinations.insert(dest);
@@ -626,14 +623,12 @@ fn move_sources_interactive_batch(
         } else {
             uu_mv::OverwriteMode::NoClobber
         };
-        let sources: Vec<PathBuf> = accepted.into_iter().map(|(source, _, _)| source).collect();
-        if target_is_dir {
-            batch_options.target_dir = Some(target_path.to_path_buf().into_os_string());
-            let files: Vec<OsString> = sources.into_iter().map(PathBuf::into_os_string).collect();
-            run_mv(&files, &batch_options)
-        } else {
-            move_batch(&sources, target_path, &batch_options)
-        }
+        batch_options.target_dir = Some(target_path.to_path_buf().into_os_string());
+        let files: Vec<OsString> = accepted
+            .into_iter()
+            .map(|(source, _, _)| source.into_os_string())
+            .collect();
+        run_mv(&files, &batch_options)
     };
     signals.check(&span)?;
     prompt_result.and(batch_result)?;
@@ -681,21 +676,6 @@ fn move_one(
         ];
         run_mv(&files, options)
     }
-}
-
-/// Moves the given sources with a single call, appending `target_path`.
-fn move_batch(
-    source_files: &[PathBuf],
-    target_path: &Path,
-    options: &uu_mv::Options,
-) -> Result<(), ShellError> {
-    let mut files = source_files
-        .iter()
-        .cloned()
-        .map(PathBuf::into_os_string)
-        .collect::<Vec<OsString>>();
-    files.push(target_path.to_path_buf().into_os_string());
-    run_mv(&files, options)
 }
 
 /// Runs [`uu_mv::mv`], mapping errors to [`ShellError`].
@@ -1249,7 +1229,6 @@ mod tests {
         let result = move_sources_interactive_batch(
             &[src_a.clone(), src_a.clone(), src_b.clone(), src_c.clone()],
             &target,
-            true,
             &interactive_move_options(),
             &Signals::empty(),
             Span::test_data(),
@@ -1343,7 +1322,6 @@ mod tests {
         let err = move_sources_interactive_batch(
             &[src_a, src_b],
             &out,
-            true,
             &interactive_update,
             &Signals::empty(),
             Span::test_data(),
