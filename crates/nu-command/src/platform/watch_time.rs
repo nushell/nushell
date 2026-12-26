@@ -4,8 +4,6 @@ use crossterm::{
     terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use jiff::ZonedDateTime;
-#[cfg(unix)]
-use nix::libc::SIGINT;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
     ByteStreamType,
@@ -273,11 +271,7 @@ fn run_closure(
         Ok(text) => output.push_str(&text),
         // `exit`, or ctrl+c that only reached the external command, end `watch time` too.
         // Other signals, such as a crash, are shown like any other error.
-        Err(error @ (ShellError::Exit { .. } | ShellError::Interrupted { .. })) => {
-            return Err(error);
-        }
-        #[cfg(unix)]
-        Err(error @ ShellError::TerminatedBySignal { signal: SIGINT, .. }) => return Err(error),
+        Err(error) if error.is_exit() || error.is_ctrl_c() => return Err(error),
         // Like for `^false; ls`, the output of the command says what went wrong.
         Err(ShellError::NonZeroExitCode { .. }) => {}
         Err(error) => {

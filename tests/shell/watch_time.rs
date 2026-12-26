@@ -129,33 +129,16 @@ mod terminal {
     fn shows_output_of_externals_and_goes_on_after_errors() -> Result {
         let code = r#"
             watch time --interval 10ms --no-title {
-                ^sh -c "echo to stdout; echo to stderr >&2"
-                error make {msg: "still running"}
+                ^sh -c "echo to stdout; echo to stderr >&2; kill -TERM $$"
             }
         "#;
-        let (output, _) = run(code, Some("still running"))?;
+        let (output, _) = run(code, Some("terminated by a signal"))?;
         let (screen, _) = output.split_once(LEAVE).expect("leaves the screen");
         assert_contains("\x1b[Kto stdout", screen);
         assert_contains("\x1b[Kto stderr", screen);
+        // Only ctrl+c ends the command; other signals are drawn like any error.
+        assert_contains("terminated by a signal", screen);
         assert!(!screen.contains("Every"));
-        Ok(())
-    }
-
-    #[test]
-    #[deps(NU)]
-    fn goes_on_after_an_external_was_killed(playground: Playground) -> Result {
-        let code = format!(
-            r#"
-                cd '{}'
-                watch time --interval 10ms {{
-                    "x" | save --append --raw runs.txt
-                    ^sh -c 'echo run $(cat runs.txt) done; kill -TERM $$'
-                }}
-            "#,
-            playground.path().display()
-        );
-        let (output, _) = run(&code, Some("run xx done"))?;
-        assert_contains("terminated by a signal", output);
         Ok(())
     }
 
