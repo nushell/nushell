@@ -2607,15 +2607,23 @@ pub fn find_longest_decl_with_prefix(
     // internal command matches.
     let mut extern_fallback: Option<(usize, DeclId, usize, Vec<u8>)> = None;
     let maybe_decl_id = loop {
-        let found = working_set.find_command_decl_with_rank(
-            &name,
-            Span::concat(&spans[..pos]),
-            &word_ends[..pos],
-        );
+        // Once an extern matched, don't fall back to the importer for shorter
+        // names: that lookup warns, and its ranks don't follow lookup order.
+        let found = if extern_fallback.is_some() {
+            working_set.find_decl_with_rank(&name)
+        } else {
+            working_set.find_command_decl_with_rank(
+                &name,
+                Span::concat(&spans[..pos]),
+                &word_ends[..pos],
+            )
+        };
         if let Some((decl_id, rank)) = found {
             if working_set.get_decl(decl_id).is_known_external() {
-                if extern_fallback.is_none() {
-                    extern_fallback = Some((pos, decl_id, rank, name.clone()));
+                // Keep the longest extern, but shadow with the innermost one.
+                match &mut extern_fallback {
+                    Some((_, _, extern_rank, _)) => *extern_rank = (*extern_rank).min(rank),
+                    None => extern_fallback = Some((pos, decl_id, rank, name.clone())),
                 }
             } else {
                 let shadowed_by_extern = extern_fallback
