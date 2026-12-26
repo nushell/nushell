@@ -291,35 +291,13 @@ impl Jobs {
         member.return_cancelled_terminal()
     }
 
-    // Darwin can hide a zombie from getpgid before its waiter reaps it.
-    // Only discount a lookup failure if the kernel confirms a terminal event
-    // under the jobs lock. A pending stop or continuation isn't sufficient.
+    // Only for enumerating managed children under Jobs: the waiter consumes
+    // exit and untracks the PID under this same lock. Darwin can hide an
+    // exiting child from getpgid before waitid reports its exit.
     #[cfg(unix)]
-    fn live_group(
-        handle: &UnfreezeHandle,
-        group: std::io::Result<i32>,
-    ) -> std::io::Result<Option<i32>> {
-        use nix::libc;
+    fn live_group(group: std::io::Result<i32>) -> std::io::Result<Option<i32>> {
         match group {
-            Err(err) if err.raw_os_error() == Some(libc::ESRCH) => {
-                let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-                // SAFETY: waitid receives writable storage. WNOWAIT leaves
-                // consumption to the original waiter; no event leaves signo zero.
-                let exited = unsafe {
-                    libc::waitid(
-                        libc::P_PID,
-                        handle.pid() as _,
-                        info.as_mut_ptr(),
-                        libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                    ) == 0
-                        && (*info.as_ptr()).si_signo == libc::SIGCHLD
-                        && matches!(
-                            (*info.as_ptr()).si_code,
-                            libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
-                        )
-                };
-                if exited { Ok(None) } else { Err(err) }
-            }
+            Err(err) if err.raw_os_error() == Some(nix::libc::ESRCH) => Ok(None),
             result => result.map(Some),
         }
     }
@@ -350,9 +328,6 @@ impl Jobs {
             .filter(|h| h.same_origin(&job.unfreeze))
             .ok_or_else(|| Error::other("unverified launch group"))?;
         let group = member.original_group()?;
-        if member.change_pending()? {
-            return Err(Error::other("selected process has a pending state change"));
-        }
         let mut pending = HashSet::new();
         let mut can_join = false;
         for handle in self.managed.values() {
@@ -362,20 +337,17 @@ impl Jobs {
                         "waiting for a new process state after cancellation",
                     ));
                 }
-                // Even a confirmed zombie stays in the barrier until its
-                // original waiter publishes exit. It cannot anchor new joins.
-                if Self::live_group(handle, handle.original_group())?.is_some()
+                // A disappearing member still owes its waiter an exit, but
+                // cannot anchor new joins.
+                if Self::live_group(handle.original_group())?.is_some()
                     && handle.pid() == group as u32
                 {
                     can_join = true;
                 }
                 pending.insert(handle.pid());
-            } else if Self::live_group(handle, handle.group())? == Some(group) {
+            } else if Self::live_group(handle.group())? == Some(group) {
                 return Err(Error::other("foreign process joined launch group"));
             }
-        }
-        if !pending.contains(&selected) {
-            return Err(Error::other("selected process changed group"));
         }
         // Background resumes have no terminal claim. Even if a process
         // changed groups, never put its waiter in two active barriers.
@@ -880,25 +852,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn group_lookup_requires_an_unconsumed_exit_to_ignore_esrch() -> std::io::Result<()> {
+    fn managed_group_lookup_only_discounts_esrch() {
         use nix::libc;
-        use std::process::Command;
-
-        let mut child = ForegroundChild::spawn(Command::new("true"), false, true, &Arc::default())?;
-        let handle = child.wait_handle();
-        child.await_change()?;
-        // Inject Darwin's lookup result, but use the real pending exit.
-        let lookup = |code| Jobs::live_group(&handle, Err(std::io::Error::from_raw_os_error(code)));
-        let gone = lookup(libc::ESRCH);
-        let denied = lookup(libc::EPERM);
-        assert!(child.as_mut().wait()?.success());
-        assert_eq!(gone?, None);
-        assert_eq!(denied.unwrap_err().raw_os_error(), Some(libc::EPERM));
+        // Simulate Darwin's lookup error before there is a waitable exit.
+        let lookup = |code| Jobs::live_group(Err(std::io::Error::from_raw_os_error(code)));
+        assert_eq!(lookup(libc::ESRCH).unwrap(), None);
         assert_eq!(
-            lookup(libc::ESRCH).unwrap_err().raw_os_error(),
-            Some(libc::ESRCH)
+            lookup(libc::EPERM).unwrap_err().raw_os_error(),
+            Some(libc::EPERM)
         );
-        Ok(())
     }
 
     #[cfg(unix)]

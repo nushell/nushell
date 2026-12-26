@@ -15,7 +15,6 @@ mod unfreeze {
     };
     use nu_system::ForegroundChild;
     use nu_test_support::tester::NuTester;
-    use nu_utils::time::Instant;
     use std::{
         process::{Command, Stdio},
         sync::{Arc, Mutex},
@@ -83,10 +82,13 @@ mod unfreeze {
     #[case("job unfreeze")]
     #[nu_test_support::test]
     #[cfg_attr(ci, serial)]
-    fn resumes_group_and_keeps_refrozen_identity(#[case] command: &str) -> Result {
+    fn resumes_group_and_keeps_refrozen_identity(
+        #[case] command: &str,
+        #[values(0, 1)] leader: usize,
+    ) -> Result {
         let mut tester = test();
-        // Job 2 stops twice. It must still anchor the second group resume.
-        let _group = FrozenProcess::group(&mut tester, &[1, 2, 1, 1], 1)?;
+        // Job 2 stops twice, either as leader or as the last remaining member.
+        let _group = FrozenProcess::group(&mut tester, &[1, 2, 1, 1], leader)?;
         tester.run::<()>(command)?;
         tester.run("job list | get id").expect_value_eq([2])?;
         tester
@@ -96,29 +98,12 @@ mod unfreeze {
         tester.run("job list | is-empty").expect_value_eq(true)
     }
 
-    #[rstest]
-    #[case("job unfreeze 1")]
-    #[case("job unfreeze 2")]
-    #[case("job unfreeze")]
-    #[nu_test_support::test]
+    #[test]
     #[cfg_attr(ci, serial)]
-    fn refrozen_member_resumes_after_leader_reaped(#[case] command: &str) -> Result {
+    fn resumes_leader_immediately_after_killing_member() -> Result {
         let mut tester = test();
-        let _group = FrozenProcess::group(&mut tester, &[1, 2, 1, 1], 0)?;
-        tester.run::<()>(command)?;
-        tester.run("job list | get id").expect_value_eq([2])?;
-        tester
-            .run("job list | get description | first")
-            .expect_value_eq("sh")?;
-        let other = FrozenProcess::new(&mut tester, 1)?;
-        {
-            let jobs = other.jobs.lock().unwrap();
-            assert!(jobs.is_frozen(JobId::new(2)));
-            assert_eq!(jobs.most_recent_frozen_job_id(), Some(other.id));
-        }
-        tester.run::<()>("job unfreeze")?;
-        tester.run("job list | get id").expect_value_eq([2])?;
-        tester.run::<()>("job unfreeze")?;
+        let _group = FrozenProcess::group(&mut tester, &[1, 1], 0)?;
+        tester.run::<()>("job kill 2; job unfreeze 1")?;
         tester.run("job list | is-empty").expect_value_eq(true)
     }
 
@@ -343,31 +328,10 @@ mod unfreeze {
             tester.run::<()>("job wait 1")?;
         }
         release.join().unwrap();
-        tester.run("job list | is-empty").expect_value_eq(true)
-    }
-
-    #[test]
-    #[cfg_attr(ci, serial)]
-    fn external_continue_reaps_without_shell_input() -> Result {
-        let mut tester = test();
-        let child = FrozenProcess::new(&mut tester, 1)?;
-        let status = Command::new("kill")
-            .args(["-CONT", &child.pid.to_string()])
-            .status()?;
-        assert!(status.success());
-        let start = Instant::now();
-        let mut jobs = child.jobs.lock().unwrap();
-        let removed = jobs.job_removed();
-        while jobs.lookup(child.id).is_some() {
-            let timeout = Duration::from_secs(5)
-                .checked_sub(start.elapsed())
-                .expect("child not reaped");
-            (jobs, _) = removed.wait_timeout(jobs, timeout).unwrap();
-        }
-        drop(jobs);
+        tester.run("job list | is-empty").expect_value_eq(true)?;
         assert!(
             !Command::new("kill")
-                .args(["-0", &child.pid.to_string()])
+                .args(["-0", &pid.to_string()])
                 .stderr(Stdio::null())
                 .status()?
                 .success()

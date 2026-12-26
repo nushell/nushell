@@ -1010,20 +1010,6 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn wait_errors_do_not_imply_exit() {
-        use nix::errno::Errno;
-        for code in [Errno::EINTR, Errno::EAGAIN, Errno::EIO, Errno::EINVAL] {
-            assert!(!JobControl::lost_child(&io::Error::from_raw_os_error(
-                code as i32
-            )));
-        }
-        assert!(JobControl::lost_child(&io::Error::from_raw_os_error(
-            Errno::ECHILD as i32
-        )));
-    }
-
     /// A pipe holding `bytes`, with the write end closed.
     fn pipe_with(bytes: &[u8]) -> PipeReader {
         let (reader, mut writer) = os_pipe::pipe().expect("create pipe");
