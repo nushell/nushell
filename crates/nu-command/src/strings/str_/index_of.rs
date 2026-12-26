@@ -62,7 +62,7 @@ impl Command for StrIndexOf {
             .named(
                 "range",
                 SyntaxShape::Range,
-                "Optional start and/or end index.",
+                "Optional start and/or end index. With --regex, text before the start stays visible and the range end acts as the end of the string.",
                 Some('r'),
             )
             .switch("end", "Search from the end of the input.", Some('e'))
@@ -92,10 +92,9 @@ impl Command for StrIndexOf {
         let regex = call.has_flag(engine_state, stack, "regex")?;
         let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let range = call.get_flag(engine_state, stack, "range")?;
         let args = Arguments {
-            matcher: index_matcher(engine_state, substring, regex, range.is_some())?,
-            range,
+            matcher: index_matcher(engine_state, substring, regex)?,
+            range: call.get_flag(engine_state, stack, "range")?,
             end: call.has_flag(engine_state, stack, "end")?,
             cell_paths,
             graphemes: grapheme_flags(engine_state, stack, call)?,
@@ -114,10 +113,9 @@ impl Command for StrIndexOf {
         let regex = call.has_flag_const(working_set, stack, "regex")?;
         let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let range = call.get_flag_const(stack, "range")?;
         let args = Arguments {
-            matcher: index_matcher(working_set.permanent(), substring, regex, range.is_some())?,
-            range,
+            matcher: index_matcher(working_set.permanent(), substring, regex)?,
+            range: call.get_flag_const(stack, "range")?,
             end: call.has_flag_const(working_set, stack, "end")?,
             cell_paths,
             graphemes: grapheme_flags_const(working_set, stack, call)?,
@@ -181,19 +179,14 @@ fn index_matcher(
     engine_state: &EngineState,
     find: Spanned<String>,
     regex: bool,
-    ranged: bool,
 ) -> Result<Matcher, ShellError> {
-    let lookahead = regex && ranged && find.item.contains("(?=");
-    let continuation = regex && find.item.contains(r"\G");
-    if !lookahead && !continuation {
+    if !regex || !find.item.contains(r"\G") {
         return Matcher::new(engine_state, find, regex, false);
     }
 
-    // A trailing lookahead can be rewritten as consumed text, which prevents
-    // it from seeing past --range. A grapheme restart must also suppress \G.
+    // A restart at a grapheme boundary must be able to suppress \G.
     fancy_regex::RegexBuilder::new(&find.item)
-        .optimize(!lookahead)
-        .allow_input_assertion_overrides(continuation)
+        .allow_input_assertion_overrides(true)
         .build()
         .map(Matcher::Regex)
         .map_err(|err| nu_protocol::engine::invalid_regex_value(&find.item, err, find.span))
@@ -320,6 +313,8 @@ fn regex_index(
     from_end: bool,
     graphemes: bool,
 ) -> Result<Option<usize>, fancy_regex::Error> {
+    // Keep the prefix for lookbehind, but stop greedy matches at the range end.
+    let haystack = &input[..range.end];
     let mut boundaries = input.grapheme_indices(true).map(|(i, _)| i).peekable();
     let mut index = 0;
     let mut hit = None;
@@ -328,8 +323,7 @@ fn regex_index(
     let mut continued = true;
     while start <= range.end {
         // Limit the whole match, including any start reset by \K in a lookbehind.
-        // Anchors and lookaround still see the original string.
-        let search = fancy_regex::RegexInput::new(input)
+        let search = fancy_regex::RegexInput::new(haystack)
             .range(start..range.end)
             .continue_from_previous_match_end(continued);
         let Some(found) = regex.find_input(search)? else {
