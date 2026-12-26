@@ -3,6 +3,16 @@ use pretty_assertions::assert_matches;
 use rstest::rstest;
 
 #[test]
+fn custom_command_takes_precedence_over_multiword_extern() -> Result {
+    // https://github.com/nushell/nushell/issues/13453
+    // `extern "foo bar"` only gives the external program a signature; it must not
+    // stop `foo bar` from calling a custom command named `foo`.
+    test()
+        .run(r#"def --wrapped foo [...rest: string] { $rest | str join '|' }; extern "foo bar" [--baz: string]; foo bar"#)
+        .expect_value_eq("bar")
+}
+
+#[test]
 fn strict_extern_rejects_unknown_long_flag() -> Result {
     let err = test()
         .run(r#"extern --strict "git status" [--short(-s)]; git status --shrt"#)

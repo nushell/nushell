@@ -2598,14 +2598,38 @@ pub fn find_longest_decl_with_prefix(
     }
     let mut pos = word_ends.len() - 1;
 
+    // An `extern` only declares the signature of an external command. If a shorter
+    // candidate names a real command (a custom command, builtin, alias, ...), prefer
+    // it so that `foo bar` calls `foo` with an argument instead of jumping straight
+    // to the external program declared by `extern "foo bar"`. Keep the longest
+    // external candidate as a fallback when no internal command matches.
+    let mut extern_fallback: Option<(usize, DeclId, Vec<u8>)> = None;
     let maybe_decl_id = loop {
         let id =
             working_set.find_command_decl(&name, Span::concat(&spans[..pos]), &word_ends[..pos]);
-        if id.is_some() || pos <= 1 {
-            break id;
+        if let Some(decl_id) = id {
+            if !working_set.get_decl(decl_id).is_known_external() {
+                break Some(decl_id);
+            }
+            if extern_fallback.is_none() {
+                extern_fallback = Some((pos, decl_id, name.clone()));
+            }
+        }
+        if pos <= 1 {
+            break None;
         }
         pos -= 1;
         name.truncate(word_ends[pos]);
+    };
+    let (pos, maybe_decl_id) = match maybe_decl_id {
+        Some(decl_id) => (pos, Some(decl_id)),
+        None => match extern_fallback {
+            Some((fallback_pos, decl_id, fallback_name)) => {
+                name = fallback_name;
+                (fallback_pos, Some(decl_id))
+            }
+            None => (pos, None),
+        },
     };
 
     // If there is a declaration and there are remaining spans, check if it's an alias.
