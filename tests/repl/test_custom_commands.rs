@@ -462,6 +462,21 @@ fn type_check_for_during_eval2() -> Result {
 }
 
 #[test]
+fn flag_type_checked_when_value_type_is_dynamic() -> Result {
+    let err = test()
+        .run("def barboozle [] { {a: 1} }; def foo [--target: record<url: string>] { $target }; foo --target (barboozle)")
+        .expect_shell_error()?;
+    assert_matches!(
+        err,
+        ShellError::CantConvert { to_type, from_type, .. }
+            if to_type == "record<url: string>" && from_type == "record<a: int>"
+    );
+    test()
+        .run("def barboozle [] { {url: 'x'} }; def foo [--target: record<url: string>] { $target.url }; foo --target (barboozle)")
+        .expect_value_eq("x")
+}
+
+#[test]
 fn empty_list_matches_list_type() -> Result {
     test()
         .run("def spam [foo: list<int>] { echo $foo }; spam [] | length")
