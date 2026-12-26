@@ -124,9 +124,10 @@ impl NuHelpCompleter {
                     value: decl.name().into(),
                     description: Some(long_desc),
                     extra: Some(extra),
+                    // With full_buffer the cursor may be inside the matched text.
                     span: reedline::Span {
-                        start: pos - line.len(),
-                        end: pos,
+                        start: pos.saturating_sub(line.len()),
+                        end: pos.max(line.len()),
                     },
                     ..Suggestion::default()
                 }
@@ -149,21 +150,27 @@ mod test {
 
     #[rstest]
     // `whoam` only matches the name `whoami`, so help text elsewhere can't change the result.
-    #[case("whoam", 3, 8, &["whoami"])]
-    #[case("hash", 1, 5, &["hash", "hash md5", "hash sha256", "hash sha512"])]
-    #[case("into f", 0, 6, &["into float", "into filesize"])]
-    #[case("into nonexistent", 0, 16, &[])]
+    #[case("whoam", 8, 3, 8, &["whoami"])]
+    #[case("hash", 5, 1, 5, &["hash", "hash md5", "hash sha256", "hash sha512"])]
+    // `full_buffer` hands the whole buffer as `line` and the cursor offset as
+    // `pos`, so `pos` can be smaller than `line.len()`. The whole matched
+    // buffer is replaced, not just the text up to the cursor.
+    #[case("hash", 0, 0, 4, &["hash", "hash md5", "hash sha256", "hash sha512"])]
+    #[case("hash", 3, 0, 4, &["hash", "hash md5", "hash sha256", "hash sha512"])]
+    #[case("into f", 6, 0, 6, &["into float", "into filesize"])]
+    #[case("into nonexistent", 16, 0, 16, &[])]
     fn test_help_completer(
         #[case] line: &str,
-        #[case] start: usize,
-        #[case] end: usize,
+        #[case] cursor: usize,
+        #[case] expected_start: usize,
+        #[case] expected_end: usize,
         #[case] expected: &[&str],
     ) {
         let engine_state =
             nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
         let config = engine_state.get_config().clone();
         let mut completer = NuHelpCompleter::new(engine_state.into(), config);
-        let completion = completer.complete(line, end);
+        let completion = completer.complete(line, cursor);
         let suggestions = completion.suggestions();
 
         assert_eq!(
@@ -179,7 +186,10 @@ mod test {
 
         for (exp, actual) in expected.iter().zip(suggestions) {
             assert_eq!(exp, &actual.value);
-            assert_eq!(reedline::Span::new(start, end), actual.span);
+            assert_eq!(
+                reedline::Span::new(expected_start, expected_end),
+                actual.span
+            );
             if let Some(desc) = &actual.description {
                 assert!(
                     !desc.contains('\r'),
