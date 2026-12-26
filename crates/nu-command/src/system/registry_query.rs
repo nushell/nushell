@@ -35,6 +35,11 @@ impl Command for RegistryQuery {
                 "Do not expand %ENV% placeholders in REG_EXPAND_SZ.",
                 Some('u'),
             )
+            .switch(
+                "subkeys",
+                "List the names of immediate subkeys instead of registry values.",
+                None,
+            )
             .required("key", SyntaxShape::String, "Registry key to query.")
             .optional(
                 "value",
@@ -70,6 +75,11 @@ impl Command for RegistryQuery {
                 result: None,
             },
             Example {
+                description: "List the subkeys of HKEY_LOCAL_MACHINE\\SOFTWARE.",
+                example: "registry query --hklm --subkeys SOFTWARE",
+                result: None,
+            },
+            Example {
                 description: "Query the HKEY_LOCAL_MACHINE hive",
                 example: r"registry query --hklm 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'",
                 result: None,
@@ -90,13 +100,32 @@ fn registry_query(
     let registry_key: Spanned<String> = call.req(engine_state, stack, 0)?;
     let registry_key_span = &registry_key.clone().span;
     let registry_value: Option<Spanned<String>> = call.opt(engine_state, stack, 1)?;
+    let subkeys = call.has_flag(engine_state, stack, "subkeys")?;
+    if subkeys && let Some(value) = &registry_value {
+        return Err(ShellError::IncompatibleParameters {
+            left_message: "Cannot list subkeys".into(),
+            left_span: call.get_flag_span(stack, "subkeys").unwrap_or(call_span),
+            right_message: "when querying a specific value".into(),
+            right_span: value.span,
+        });
+    }
 
     let reg_hive = get_reg_hive(engine_state, stack, call)?;
     let reg_key = reg_hive
         .open_subkey(registry_key.item)
         .map_err(|err| IoError::new(err, *registry_key_span, None))?;
 
-    if registry_value.is_none() {
+    if subkeys {
+        let mut rows = vec![];
+        for name in reg_key.enum_keys() {
+            let name = name.map_err(|err| IoError::new(err, *registry_key_span, None))?;
+            rows.push(Value::record(
+                record! { "subkey" => Value::string(name, call_span) },
+                *registry_key_span,
+            ));
+        }
+        Ok(rows.into_pipeline_data(call_span, engine_state.signals().clone()))
+    } else if registry_value.is_none() {
         let mut reg_values = vec![];
         for (name, val) in reg_key.enum_values().flatten() {
             let reg_type = format!("{:?}", val.vtype);
@@ -310,6 +339,15 @@ fn reg_value_to_nu_int(reg_value: winreg::RegValue, call_span: Span) -> nu_proto
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_immediate_subkeys() -> nu_test_support::Result {
+        use nu_test_support::TestResultExt;
+
+        nu_test_support::test()
+            .run("registry query --hklm --subkeys SOFTWARE | get subkey | 'Microsoft' in $in")
+            .expect_value_eq(true)
+    }
 
     #[test]
     fn no_expand_does_not_expand() {
