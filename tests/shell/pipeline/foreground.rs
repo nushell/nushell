@@ -120,6 +120,98 @@ fn has_line(text: &str, expected: &str) -> bool {
     text.lines().any(|line| line == expected)
 }
 
+/// A program that crashes can leave the terminal in a state the prompt can't work with (#6367).
+#[test]
+#[deps(NU)]
+fn prompt_restores_the_terminal_after_a_command() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"^stty -onlcr -echo -icanon -icrnl -ixon\r")?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            // Within one line, a change is on purpose, for example to read a password.
+            terminal.write_all(b"^stty -a; ^stty ...[-echo]; ^stty -a; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let modes: Vec<&str> = output.split_whitespace().collect();
+    let count = |mode: &str| {
+        modes
+            .iter()
+            .filter(|m| m.trim_end_matches(';') == mode)
+            .count()
+    };
+    for mode in ["onlcr", "icanon", "icrnl", "-ixon"] {
+        assert_eq!(count(mode), 2, "{mode}: {output}");
+    }
+    assert_eq!((count("echo"), count("-echo")), (1, 1), "{output}");
+    Ok(())
+}
+
+/// The prompt changes the terminal while a job is frozen, but the job goes on with its own modes.
+#[test]
+#[deps(NU)]
+fn unfrozen_job_gets_its_terminal_modes_back() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(
+                b"^sh -c 'stty -echo -icanon; kill -TSTP $$; echo resumed; stty -a'\r",
+            )?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"job unfreeze; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let (_, modes) = output.split_once("resumed").expect("the job should go on");
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert!(modes.contains(&"-echo"), "{output}");
+    assert!(modes.contains(&"-icanon"), "{output}");
+    Ok(())
+}
+
+/// A job that stops in the background never had the terminal, so the modes at that time aren't its
+/// own but those of the prompt.
+#[test]
+#[deps(NU)]
+fn job_frozen_in_the_background_does_not_get_the_modes_of_the_prompt() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let dir = tempfile::tempdir()?;
+    let modes_file = dir.path().join("modes");
+    let path = modes_file.to_str().expect("tempdir path should be UTF-8");
+    let job = format!(
+        "job spawn {{ ^sh -c 'sleep 0.3; kill -TSTP $$; stty -a < /dev/tty > {path}' }} | ignore\r"
+    );
+
+    with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(job.as_bytes())?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            // It has to stop while the prompt is waiting for input.
+            std::thread::sleep(Duration::from_secs(1));
+            terminal.write_all(b"job unfreeze; exit\r")?;
+            io::copy(output, &mut io::sink())
+        },
+    )?;
+
+    let modes = std::fs::read_to_string(&modes_file)?;
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert!(modes.contains(&"icanon"), "{modes:?}");
+    assert!(modes.contains(&"isig"), "{modes:?}");
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn ctrl_c_interrupts_both_external_commands() -> Result {

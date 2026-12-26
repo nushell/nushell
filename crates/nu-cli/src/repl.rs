@@ -1486,6 +1486,7 @@ fn do_run_cmd(
     // Make sure no external command still owns the foreground process group (for example,
     // an upstream stage left running after a downstream error) before reedline enters raw mode.
     engine_state.wait_for_foreground();
+    nu_system::restore_terminal_modes();
 
     // if there was a warning before, and we got to this point, it means
     // the possible call to cleanup_exit did not occur.
