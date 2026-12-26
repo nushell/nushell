@@ -1,6 +1,8 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
 use nu_protocol::engine::Closure;
+#[cfg(feature = "os")]
+use nu_protocol::{PipelineExecutionData, process::check_exit_status_future};
 
 #[derive(Clone)]
 pub struct Each;
@@ -192,11 +194,7 @@ they represent."#
                 let out = if flatten {
                     input
                         .into_iter()
-                        .flat_map(move |value| {
-                            closure.run_with_value(value).unwrap_or_else(|error| {
-                                Value::error(error, head).into_pipeline_data()
-                            })
-                        })
+                        .flat_map(move |value| each_flat_map(Ok(value), &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     input
@@ -219,11 +217,7 @@ they represent."#
                 let out = if flatten {
                     input
                         .into_iter()
-                        .flat_map(move |value| {
-                            closure.run_with_value(value).unwrap_or_else(|error| {
-                                Value::error(error, head).into_pipeline_data()
-                            })
-                        })
+                        .flat_map(move |value| each_flat_map(Ok(value), &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     input
@@ -244,13 +238,7 @@ they represent."#
                 let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
                 let out = if flatten {
                     chunks
-                        .flat_map(move |result| {
-                            result
-                                .and_then(|value| closure.run_with_value(value))
-                                .unwrap_or_else(|error| {
-                                    Value::error(error, head).into_pipeline_data()
-                                })
-                        })
+                        .flat_map(move |result| each_flat_map(result, &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     chunks
@@ -298,6 +286,30 @@ fn each_map(value: Value, closure: &mut ClosureEval, head: Span) -> Result<Value
         .run_with_value(value)
         .and_then(|pipeline_data| pipeline_data.into_value(head))
         .map_err(|error| wrap_error_with_input(error, is_error, span))
+}
+
+/// Run the closure and iterate over its output. If an external produces that output and fails, its
+/// error is the last item.
+fn each_flat_map(
+    value: Result<Value, ShellError>,
+    closure: &mut ClosureEval,
+    head: Span,
+) -> impl Iterator<Item = Value> + use<> {
+    let output = value
+        .and_then(|value| closure.run_with_value(value))
+        .unwrap_or_else(|error| Value::error(error, head).into_pipeline_data());
+
+    #[cfg(feature = "os")]
+    {
+        let PipelineExecutionData { body, exit, .. } = output.into();
+        // Read the output before waiting for the exit status. An external that fills a pipe
+        // nobody reads never exits.
+        let error = std::iter::once_with(|| check_exit_status_future(exit).err()).flatten();
+        body.into_iter()
+            .chain(error.map(move |error| Value::error(error, head)))
+    }
+    #[cfg(not(feature = "os"))]
+    output.into_iter()
 }
 
 #[cfg(test)]
