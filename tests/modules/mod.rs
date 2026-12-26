@@ -1775,6 +1775,29 @@ fn use_resolves_example_to_reexported_commands(
     tester.run(example).expect_value_eq(expected)
 }
 
+// Importing a re-exported module by name brings in its subcommands as well as its `main`
+// command, even when the parent module already exports a command with the module's name.
+#[rstest]
+#[case::single_member("foo")]
+#[case::member_list("[foo]")]
+fn use_reexported_module_main_imports_subcommands(
+    #[case] members: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file("module-bug/mod.nu", "export use foo\n")?;
+    playground.file(
+        "module-bug/foo/mod.nu",
+        "export def main [] { 'foo main' }\nexport def bar [] { 'foo bar' }\n",
+    )?;
+
+    let mut tester = test().cwd(playground.path());
+    let command = format!("use module-bug {members}");
+    let () = tester.run(&command)?;
+    tester.run("foo").expect_value_eq("foo main")?;
+    tester.run("foo bar").expect_value_eq("foo bar")?;
+    Ok(())
+}
+
 // A wrong example above the `export use` line is checked again once the module knows the
 // command, and only that check's error is reported: the flag, not the extra positional argument
 // the first check found before `mymod other` existed. The file that `export use` loads has a
