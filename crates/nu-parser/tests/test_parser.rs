@@ -5244,7 +5244,7 @@ fn flatten_includes_a_match_guard() {
         })
         .collect();
     let expected = [
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("$x", "shape_vardecl"),
@@ -5268,19 +5268,19 @@ fn flatten_includes_a_match_guard() {
 /// emit `shape_block` for their delimiters, `shape_keyword` for guard `if`, and `shape_garbage`
 /// for an incomplete trailing arm.
 #[rstest]
-#[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
-#[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
-#[case(b"if else", &[("if", "shape_internalcall"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
-#[case(b"try 1 1 1 catch", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
-#[case(b"try {} catch", &[("try", "shape_internalcall"), ("catch", "shape_garbage")])]
-#[case(b"if true {} else { 1 + } foo", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("1", "shape_int"), ("+", "shape_garbage"), ("", "shape_garbage"), (" }", "shape_block"), ("foo", "shape_garbage")])]
-#[case(b"if true {} else $ 1 2", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("$", "shape_garbage"), ("1", "shape_garbage"), ("2", "shape_garbage")])]
-#[case(b"try {} 1 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("{}", "shape_garbage")])]
-#[case(b"try {} 1 2 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("2", "shape_garbage"), ("{}", "shape_garbage")])]
-#[case(b"try {} catch {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure")])]
-#[case(b"try {} finally {}", &[("try", "shape_internalcall"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
-#[case(b"try {} catch {} finally {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
-#[case(b"if 1 {} else { 2 }", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
+#[case(b"if 1 {} else", &[("if", "shape_keyword"), ("1", "shape_int"), ("else", "shape_garbage")])]
+#[case(b"if 1 {} else 2", &[("if", "shape_keyword"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
+#[case(b"if else", &[("if", "shape_keyword"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
+#[case(b"try 1 1 1 catch", &[("try", "shape_keyword"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
+#[case(b"try {} catch", &[("try", "shape_keyword"), ("catch", "shape_garbage")])]
+#[case(b"if true {} else { 1 + } foo", &[("if", "shape_keyword"), ("true", "shape_bool"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("1", "shape_int"), ("+", "shape_garbage"), ("", "shape_garbage"), (" }", "shape_block"), ("foo", "shape_garbage")])]
+#[case(b"if true {} else $ 1 2", &[("if", "shape_keyword"), ("true", "shape_bool"), ("else", "shape_keyword"), ("$", "shape_garbage"), ("1", "shape_garbage"), ("2", "shape_garbage")])]
+#[case(b"try {} 1 {}", &[("try", "shape_keyword"), ("1", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} 1 2 {}", &[("try", "shape_keyword"), ("1", "shape_garbage"), ("2", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} catch {}", &[("try", "shape_keyword"), ("catch", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} finally {}", &[("try", "shape_keyword"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} catch {} finally {}", &[("try", "shape_keyword"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"if 1 {} else { 2 }", &[("if", "shape_keyword"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
 #[case::empty_double(br#"$"""#, &[("$\"\"", "shape_string_interpolation")])]
 #[case::empty_single(b"$''", &[("$''", "shape_string_interpolation")])]
 #[case::empty_subexpressions(
@@ -5315,7 +5315,7 @@ fn flatten_includes_a_match_guard() {
 #[case::match_arms_with_block_and_comma(
     br#"match 1 { 1 | 2 => { "a" }, _ => "b" }"#,
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("1", "shape_match_pattern"),
@@ -5338,7 +5338,7 @@ fn flatten_includes_a_match_guard() {
         ("f", "shape_string"),
         ("[]", "shape_signature"),
         ("{ ", "shape_closure"),
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("_", "shape_nothing"),
@@ -5351,7 +5351,7 @@ fn flatten_includes_a_match_guard() {
 #[case::empty_match_block(
     b"match 1 {}",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{}", "shape_block"),
     ]
@@ -5359,7 +5359,7 @@ fn flatten_includes_a_match_guard() {
 #[case::match_empty_arm_body(
     b"match 1 { 1 => {}, _ => 2 }",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("1", "shape_match_pattern"),
@@ -5373,7 +5373,7 @@ fn flatten_includes_a_match_guard() {
 #[case::unclosed_match_block(
     b"match 1 { 1 => 2",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("1", "shape_match_pattern"),
@@ -5384,7 +5384,7 @@ fn flatten_includes_a_match_guard() {
 #[case::incomplete_match_arm(
     b"match 1 { [$a, $b] }",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("[$a, $b]", "shape_garbage"),

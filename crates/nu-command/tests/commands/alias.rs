@@ -38,7 +38,7 @@ fn cant_alias_keyword() -> Result {
 #[rstest]
 #[case("alias")]
 #[case("export alias")]
-fn incomplete_alias_is_an_internal_call_with_missing_name(#[case] code: &str) -> Result {
+fn incomplete_alias_is_a_keyword_with_missing_name(#[case] code: &str) -> Result {
     let err = test().run(code).expect_parse_error()?;
     assert_matches!(
         err,
@@ -46,7 +46,7 @@ fn incomplete_alias_is_an_internal_call_with_missing_name(#[case] code: &str) ->
     );
 
     let shape: String = test().run(format!("ast -f '{code}' | get shape.0"))?;
-    assert_eq!(shape, "shape_internalcall");
+    assert_eq!(shape, "shape_keyword");
     Ok(())
 }
 

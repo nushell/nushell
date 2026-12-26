@@ -122,3 +122,23 @@ fn nu_highlight_alias_env_shorthand_does_not_repeat_text() -> Result {
         .run(r#""alias f = FOO=bar echo hi\nprint 1\nf" | nu-highlight | ansi strip"#)
         .expect_value_eq("alias f = FOO=bar echo hi\nprint 1\nf")
 }
+
+#[rstest]
+#[case::if_keyword("if true { 1 }", "if")]
+#[case::try_keyword("try { 1 }", "try")]
+#[case::match_keyword("match 1 { _ => 1 }", "match")]
+#[case::let_keyword("let x = 1", "let")]
+#[case::mut_keyword("mut x = 1", "mut")]
+#[case::def_keyword("def foo [] {}", "def")]
+#[case::alias_keyword("alias foo = ls", "alias")]
+#[case::use_keyword("use std", "use")]
+fn nu_highlight_parser_keywords(#[case] cmd: &str, #[case] keyword: &str) -> Result {
+    let code = format!(
+        r#"
+        let color = '#112233'
+        $env.config.color_config.shape_keyword = $color
+        ('{cmd}' | nu-highlight) has $"(ansi $color){keyword}"
+        "#
+    );
+    test().run(code).expect_value_eq(true)
+}
