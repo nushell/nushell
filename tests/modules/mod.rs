@@ -1775,29 +1775,6 @@ fn use_resolves_example_to_reexported_commands(
     tester.run(example).expect_value_eq(expected)
 }
 
-// Importing a re-exported module by name brings in its subcommands as well as its `main`
-// command, even when the parent module already exports a command with the module's name.
-#[rstest]
-#[case::single_member("foo")]
-#[case::member_list("[foo]")]
-fn use_reexported_module_main_imports_subcommands(
-    #[case] members: &str,
-    #[ignore] playground: Playground,
-) -> Result {
-    playground.file("module-bug/mod.nu", "export use foo\n")?;
-    playground.file(
-        "module-bug/foo/mod.nu",
-        "export def main [] { 'foo main' }\nexport def bar [] { 'foo bar' }\n",
-    )?;
-
-    let mut tester = test().cwd(playground.path());
-    let command = format!("use module-bug {members}");
-    let () = tester.run(&command)?;
-    tester.run("foo").expect_value_eq("foo main")?;
-    tester.run("foo bar").expect_value_eq("foo bar")?;
-    Ok(())
-}
-
 // A wrong example above the `export use` line is checked again once the module knows the
 // command, and only that check's error is reported: the flag, not the extra positional argument
 // the first check found before `mymod other` existed. The file that `export use` loads has a
@@ -2076,7 +2053,8 @@ fn assert_module_import(
 #[case::main_subcommand("use a b main", Ok(("b", "b")))]
 #[case::list_members("use a b [c main]", Ok(("[(b) (c)] | str join ','", "b,b c")))]
 #[case::glob_members("use a b *", Ok(("[(b) (c)] | str join ','", "b,b c")))]
-#[case::bare_name_keeps_main("use a b", Ok(("b", "b")))]
+#[case::bare_name_imports_subcommands("use a b", Ok(("[(b) (b c)] | str join ','", "b,b c")))]
+#[case::list_name_imports_subcommands("use a [b]", Ok(("[(b) (b c)] | str join ','", "b,b c")))]
 fn use_submodule_with_main(
     #[case] import: &str,
     #[case] expected: std::result::Result<(&str, &str), &str>,
@@ -2103,6 +2081,15 @@ fn use_submodule_with_const(
     #[case] expected: std::result::Result<(&str, &str), &str>,
 ) -> Result {
     assert_module_import(SUBMODULE_WITH_CONST_SETUP, import, expected)
+}
+
+#[test]
+fn use_submodule_keeps_parent_constant() -> Result {
+    assert_module_import(
+        "module a { export const foo = 5; export module foo { export const x = 1 } }",
+        "use a foo",
+        Ok(("$foo | into string", "5")),
+    )
 }
 
 #[test]

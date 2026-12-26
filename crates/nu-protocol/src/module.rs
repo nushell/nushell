@@ -271,9 +271,7 @@ impl Module {
                             not_found(errors),
                         )
                     }
-                } else if rest.is_empty()
-                    && let Some(submodule_id) = self.submodules.get(name)
-                {
+                } else if let Some(submodule_id) = self.submodules.get(name) {
                     let (mut definitions, errors) = self.resolve_named_submodule(
                         working_set,
                         *submodule_id,
@@ -312,18 +310,6 @@ impl Module {
                             vec![err],
                         ),
                     }
-                } else if let Some(submodule_id) = self.submodules.get(name) {
-                    let submodule = working_set.get_module(*submodule_id);
-                    let (mut definitions, errors) = submodule.resolve_import_pattern(
-                        working_set,
-                        *submodule_id,
-                        &[],
-                        None,
-                        self.span.unwrap_or(backup_span),
-                        imported_modules,
-                    );
-                    definitions.type_aliases.extend(type_aliases);
-                    (definitions, errors)
                 } else {
                     (
                         ResolvedImportPattern::new(vec![], vec![], vec![], vec![], type_aliases),
@@ -406,9 +392,7 @@ impl Module {
                         } else if type_alias.is_none() {
                             errors.push(ParseError::ExportNotFound(*span));
                         }
-                    } else if rest.is_empty()
-                        && let Some(submodule_id) = self.submodules.get(name)
-                    {
+                    } else if let Some(submodule_id) = self.submodules.get(name) {
                         let (sub_results, sub_errors) = self.resolve_named_submodule(
                             working_set,
                             *submodule_id,
@@ -429,22 +413,6 @@ impl Module {
                             Ok(_) => constants.push((name.clone(), *var_id)),
                             Err(err) => errors.push(err),
                         }
-                    } else if let Some(submodule_id) = self.submodules.get(name) {
-                        let submodule = working_set.get_module(*submodule_id);
-                        let (sub_results, sub_errors) = submodule.resolve_import_pattern(
-                            working_set,
-                            *submodule_id,
-                            rest,
-                            None,
-                            self.span.unwrap_or(backup_span),
-                            imported_modules,
-                        );
-
-                        decls.extend(sub_results.decls);
-                        modules.extend(sub_results.modules);
-                        constants.extend(sub_results.constants);
-                        constant_values.extend(sub_results.constant_values);
-                        errors.extend(sub_errors);
                     } else if type_alias.is_none() {
                         errors.push(ParseError::ExportNotFound(*span));
                     }
@@ -485,29 +453,17 @@ impl Module {
             imported_modules,
         );
 
-        if let Some(decl_id) = self.decls.get(name)
-            && !definitions
-                .decls
-                .iter()
-                .any(|(decl_name, id)| decl_name == name && id == decl_id)
-        {
+        if let Some(decl_id) = self.decls.get(name) {
             definitions.decls.push((name.to_vec(), *decl_id));
         }
         if let Some(var_id) = self.constants.get(name) {
-            // The parent module already exports a constant record under this name (for example,
-            // from `export use submodule`). Prefer its variable over the record generated from
-            // the submodule itself so references keep resolving to the parent's binding.
+            // `parse_use` binds `constant_values` after `constants`, so the submodule's `$name`
+            // record would shadow the parent's constant.
             let record_name = normalize_module_name(name);
             definitions
                 .constant_values
-                .retain(|(const_name, _)| const_name != &record_name);
-            if !definitions
-                .constants
-                .iter()
-                .any(|(const_name, id)| const_name == name && id == var_id)
-            {
-                definitions.constants.push((name.to_vec(), *var_id));
-            }
+                .retain(|(const_name, _)| const_name != name && const_name != &record_name);
+            definitions.constants.push((name.to_vec(), *var_id));
         }
 
         (definitions, errors)
