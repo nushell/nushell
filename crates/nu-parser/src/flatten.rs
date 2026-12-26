@@ -332,7 +332,12 @@ fn flatten_expression_into(
 
             if call.head.end != 0 {
                 // Make sure we don't push synthetic calls
-                output.push((call.head, FlatShape::InternalCall(call.decl_id)));
+                let shape = if decl.is_keyword() {
+                    FlatShape::Keyword
+                } else {
+                    FlatShape::InternalCall(call.decl_id)
+                };
+                output.push((call.head, shape));
             }
 
             // Follow positional arguments from the signature.
