@@ -4848,6 +4848,7 @@ dependencies = [
  "nu-parser",
  "nu-protocol",
  "tempfile",
+ "which 8.0.6",
 ]
 
 [[package]]

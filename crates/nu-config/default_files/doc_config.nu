@@ -168,9 +168,10 @@ $env.config.edit_mode = "emacs"
 # buffer_editor (string|list|null): Command to edit the current line buffer with Ctrl+O.
 # The editor must not exit until editing is finished (for example, `code` needs `--wait`).
 # null: Uses $env.VISUAL, then $env.EDITOR. With neither set, there is no editor.
-# string: Command to invoke, split into words on whitespace (e.g., "vim", "nano", "code --wait").
-#   Quote a word that has spaces, e.g. '"C:\Program Files\Vim\vim.exe" -n'.
-#   $env.VISUAL and $env.EDITOR strings are split the same way.
+# string: Single program name or path (e.g., "vim", "nano", "hx"). Needs a list for arguments:
+#   `buffer_editor = "vi -C"` won't work; use `["vi", "-C"]` or `["code", "--wait"]`.
+#   Inherited $env.VISUAL and $env.EDITOR strings are split into program and arguments unless
+#   the whole string resolves to an existing executable (e.g. a path with spaces).
 # list: Command with arguments as a list (e.g., ["vim", "-p"], ["code", "--wait"]).
 # Default: null
 $env.config.buffer_editor = null
