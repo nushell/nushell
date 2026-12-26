@@ -23,6 +23,7 @@ mod terminal {
         pty::{Winsize, openpty},
         unistd::setsid,
     };
+    use nu_utils::time::Instant;
     use std::{
         fs::File,
         io::{self, Read, Write},
@@ -77,8 +78,11 @@ mod terminal {
 
         let mut output = String::new();
         let mut ctrl_c_after = ctrl_c_after;
+        // `watch time` writes all the time, so limit the whole wait and not only the silence.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let ended = loop {
-            match receiver.recv_timeout(Duration::from_secs(15)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(left) {
                 Ok(chunk) => output.push_str(&String::from_utf8_lossy(&chunk)),
                 Err(err) => break err == mpsc::RecvTimeoutError::Disconnected,
             }
