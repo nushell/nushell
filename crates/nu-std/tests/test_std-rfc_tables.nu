@@ -68,6 +68,24 @@ def select-slice--out_of_bounds [] {
 }
 
 @test
+def select-slice--open_range [] {
+  assert equal (
+    $test_table | select slices 8..
+  ) (
+    $enumerated_table | select 8 9
+  )
+}
+
+@test
+def reject-slice--open_range [] {
+  assert equal (
+    $test_table | reject slices 2..
+  ) (
+    $enumerated_table | select 0 1
+  )
+}
+
+@test
 def reject-slice--single_index [] {
   assert equal (
     $test_table | reject slices 4
@@ -135,6 +153,24 @@ def reject-col--out_of_bounds [] {
     $test_table | reject column-slices 1_000
   ) (
     $test_table
+  )
+}
+
+@test
+def select-col--open_range [] {
+  assert equal (
+    $test_table | select column-slices 4..
+  ) (
+    $test_table | select col-e col-f
+  )
+}
+
+@test
+def reject-col--open_range [] {
+  assert equal (
+    $test_table | reject column-slices 4..
+  ) (
+    $test_table | select col-a col-b col-c col-d
   )
 }
 
