@@ -139,6 +139,24 @@ mod terminal {
 
     #[test]
     #[deps(NU)]
+    fn goes_on_after_an_external_was_killed(playground: Playground) -> Result {
+        let code = format!(
+            r#"
+                cd '{}'
+                watch time --interval 10ms {{
+                    "x" | save --append --raw runs.txt
+                    ^sh -c 'echo run $(cat runs.txt) done; kill -TERM $$'
+                }}
+            "#,
+            playground.path().display()
+        );
+        let (output, _) = run(&code, Some("run xx done"))?;
+        assert_contains("terminated by a signal", output);
+        Ok(())
+    }
+
+    #[test]
+    #[deps(NU)]
     fn exit_in_the_closure_ends_the_command() -> Result {
         let (output, code) = run("watch time { exit 3 }", None)?;
         assert_contains(LEAVE, output);

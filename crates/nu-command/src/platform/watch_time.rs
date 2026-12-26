@@ -4,6 +4,8 @@ use crossterm::{
     terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use jiff::ZonedDateTime;
+#[cfg(unix)]
+use nix::libc::SIGINT;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
     ByteStreamType,
@@ -270,7 +272,12 @@ fn run_closure(
     match result {
         Ok(text) => output.push_str(&text),
         // `exit`, or ctrl+c that only reached the external command, end `watch time` too.
-        Err(error) if error.is_exit() || error.is_interrupt() => return Err(error),
+        // Other signals, such as a crash, are shown like any other error.
+        Err(error @ (ShellError::Exit { .. } | ShellError::Interrupted { .. })) => {
+            return Err(error);
+        }
+        #[cfg(unix)]
+        Err(error @ ShellError::TerminatedBySignal { signal: SIGINT, .. }) => return Err(error),
         // Like for `^false; ls`, the output of the command says what went wrong.
         Err(ShellError::NonZeroExitCode { .. }) => {}
         Err(error) => {
@@ -328,7 +335,8 @@ fn title_line(title: &str, time: &str, columns: usize) -> String {
         return Frame::new(title, columns, 1).lines(None).concat();
     }
     let title = Frame::new(title, left, 1).lines(None).concat();
-    let padding = left - title.width() + 2;
+    // Color codes from the closure's source take no space.
+    let padding = left - nu_utils::strip_ansi_unlikely(&title).width() + 2;
     format!("{title}{:padding$}{time}", "")
 }
 
@@ -542,6 +550,14 @@ mod tests {
     fn title_fits(#[case] columns: usize, #[case] expected: &str) {
         let title = title_line("Every 2sec: ls", "12:00", columns);
         assert_eq!(title.trim_end(), expected.trim_end());
+    }
+
+    #[test]
+    fn title_colors_take_no_space() {
+        assert_eq!(
+            title_line("\x1b[31mabcdef", "12:00", 10),
+            "\x1b[31mabc  12:00"
+        );
     }
 
     #[rstest]
