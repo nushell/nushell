@@ -409,6 +409,51 @@ fn or_pipeline(
     )])
 }
 
+/// Parse the pipelines of a block that uses `&&` or `||`.
+///
+/// This isn't a part of [`parse_block`], so that nested blocks don't need more stack for it.
+#[inline(never)]
+fn parse_chained_pipelines(
+    working_set: &mut StateWorkingSet,
+    lite_pipelines: &[LitePipeline],
+    input_type: Option<&Type>,
+) -> Vec<Pipeline> {
+    let mut pipelines = vec![];
+    // The pipelines of the current statement. There can be more than one with `&&`.
+    let mut statement = vec![];
+    let mut starting_error_count = working_set.parse_errors.len();
+
+    for (idx, lite_pipeline) in lite_pipelines.iter().enumerate() {
+        // Only the first pipeline receives the block's input.
+        let input_type = input_type.filter(|_| idx == 0);
+        let Some((operator, operator_span)) = lite_pipeline.chained_with.filter(|_| idx > 0) else {
+            pipelines.append(&mut statement);
+            starting_error_count = working_set.parse_errors.len();
+            statement.push(parse_pipeline(working_set, lite_pipeline, input_type));
+            continue;
+        };
+        let mut pipeline = parse_pipeline(working_set, lite_pipeline, None);
+        let left = &lite_pipelines[idx - 1];
+        if is_cut_condition(working_set, left, lite_pipeline, &pipeline) {
+            working_set.parse_errors.truncate(starting_error_count);
+            working_set.error(operator.connects_commands(operator_span));
+        } else if working_set.parse_errors.len() == starting_error_count {
+            check_chained_pipelines(working_set, &statement, operator, operator_span, &pipeline);
+        }
+        match operator {
+            ChainOperator::And => {
+                pipeline.and = Some(operator_span);
+                statement.push(pipeline)
+            }
+            ChainOperator::Or => {
+                statement = vec![or_pipeline(working_set, statement, operator_span, pipeline)]
+            }
+        }
+    }
+    pipelines.append(&mut statement);
+    pipelines
+}
+
 pub fn parse_block(
     working_set: &mut StateWorkingSet,
     tokens: &[Token],
@@ -445,47 +490,19 @@ pub fn parse_block(
     block.span = Some(span);
     block.parsed_scoped = scoped;
 
-    if let [first, rest @ ..] = lite_block.block.as_slice() {
+    if lite_block.block.iter().any(|p| p.chained_with.is_some()) {
+        block.pipelines = parse_chained_pipelines(working_set, &lite_block.block, input_type);
+    } else if let [first, rest @ ..] = lite_block.block.as_slice() {
         // only the first pipeline receives the block's pipeline input. In a block that uses
         // `$in`, the compiler gives it to the first pipeline that uses `$in` instead, and `$in`
         // carries the input's type.
-        let mut starting_error_count = working_set.parse_errors.len();
         let pipeline = parse_pipeline(working_set, first, input_type);
-        // The pipelines of the current statement. There can be more than one with `&&`.
-        let mut statement = vec![pipeline];
+        block.pipelines.push(pipeline);
 
-        for (idx, lite_pipeline) in rest.iter().enumerate() {
-            let Some((operator, operator_span)) = lite_pipeline.chained_with else {
-                block.pipelines.append(&mut statement);
-                starting_error_count = working_set.parse_errors.len();
-                statement.push(parse_pipeline(working_set, lite_pipeline, None));
-                continue;
-            };
-            let mut pipeline = parse_pipeline(working_set, lite_pipeline, None);
-            let left = &lite_block.block[idx];
-            if is_cut_condition(working_set, left, lite_pipeline, &pipeline) {
-                working_set.parse_errors.truncate(starting_error_count);
-                working_set.error(operator.connects_commands(operator_span));
-            } else if working_set.parse_errors.len() == starting_error_count {
-                check_chained_pipelines(
-                    working_set,
-                    &statement,
-                    operator,
-                    operator_span,
-                    &pipeline,
-                );
-            }
-            match operator {
-                ChainOperator::And => {
-                    pipeline.and = Some(operator_span);
-                    statement.push(pipeline)
-                }
-                ChainOperator::Or => {
-                    statement = vec![or_pipeline(working_set, statement, operator_span, pipeline)]
-                }
-            }
+        for lite_pipeline in rest {
+            let pipeline = parse_pipeline(working_set, lite_pipeline, None);
+            block.pipelines.push(pipeline);
         }
-        block.pipelines.append(&mut statement);
     }
 
     // If this is not a subexpression and there are any pipelines where the first element has $in,
