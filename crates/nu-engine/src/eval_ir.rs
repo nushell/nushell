@@ -6,7 +6,7 @@ use nu_protocol::{ByteStreamSource, process::check_exit_status_future};
 use nu_protocol::{
     CompareTypes, DeclId, ENV_VARIABLE_ID, Flag, IntoPipelineData, IntoSpanned, LabeledError,
     ListStream, OutDest, PipelineData, PipelineExecutionData, PositionalArg, Range, Record, RegId,
-    ShellError, Signals, Signature, Span, Spanned, Type, Value, VarId,
+    ShellError, Signals, Signature, Span, Spanned, Type, TypeSet, Value, VarId,
     ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     combined_type_string,
     debugger::{DebugContext, WithDebug, WithoutDebug},
@@ -1407,7 +1407,23 @@ fn eval_instruction<D: DebugContext>(
             if let PipelineData::Value(Value::CellPath { val: path, .. }, _) = path.body {
                 let new_val = if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
                     let variable = ctx.engine_state.get_var(*var_id);
-                    let expected_ty = variable.ty.follow_cell_path(&path.members);
+                    let expected_ty = variable
+                        .ty
+                        .follow_cell_path(&path.members)
+                        .map(|ty| ty.into_owned())
+                        .or_else(|| {
+                            // A concrete aggregate type cannot list members added at runtime, so
+                            // fall back to the current value when the static path is unresolved.
+                            matches!(
+                                variable.ty,
+                                Type::Record(_) | Type::Table(_) | Type::List(_)
+                            )
+                            .then(|| {
+                                let value = ctx.stack.get_var(*var_id, *span).ok()?;
+                                runtime_cell_path_type(&value, &path.members)
+                            })
+                            .flatten()
+                        });
                     if let Some(expected_ty) = expected_ty {
                         check_assignment_type(new_val, &expected_ty, *span)?
                     } else {
@@ -2501,6 +2517,35 @@ fn check_type(val: &Value, ty: &Type) -> Result<(), ShellError> {
             span: val.span(),
             help: val.explain_type_mismatch(ty),
         }),
+    }
+}
+
+/// Type of the existing runtime cells that a cell-path assignment would overwrite.
+///
+/// Mirrors `Value::mutate_data_at_cell_path`: missing members yield `None`, table columns are
+/// checked per row, and optional flags are ignored so a missing optional member stays unchecked.
+fn runtime_cell_path_type(value: &Value, path: &[PathMember]) -> Option<Type> {
+    let Some((member, rest)) = path.split_first() else {
+        return Some(value.get_type());
+    };
+
+    match (value, member) {
+        (Value::Record { val: record, .. }, PathMember::String { val, casing, .. }) => {
+            runtime_cell_path_type(record.cased(*casing).get(val)?, rest)
+        }
+        (Value::List { vals, .. }, PathMember::String { .. }) => {
+            if let Some(path) = Value::try_put_int_path_member_on_top(path) {
+                return runtime_cell_path_type(value, &path);
+            }
+            vals.iter()
+                .filter(|row| matches!(row, Value::Record { .. }))
+                .filter_map(|row| runtime_cell_path_type(row, path))
+                .reduce(|acc, ty| acc.union(ty))
+        }
+        (Value::List { vals, .. }, PathMember::Int { val: idx, .. }) => {
+            runtime_cell_path_type(vals.get(*idx)?, rest)
+        }
+        _ => None,
     }
 }
 
