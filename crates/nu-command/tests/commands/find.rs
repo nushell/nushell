@@ -257,3 +257,12 @@ fn dotall_without_a_match_gives_nothing() -> Result {
         .run("\"One\\nTwo\" | find --dotall --regex 'Two.*One'")
         .expect_value_eq(())
 }
+
+#[test]
+fn dotall_replaces_invalid_utf8(playground: Playground) -> Result {
+    std::fs::write(playground.path().join("latin1.txt"), b"One\xe9\nTwo")?;
+    test()
+        .cwd(playground.path())
+        .run("open --raw latin1.txt | find --dotall --regex 'One.*Two'")
+        .expect_value_eq("One\u{fffd}\nTwo")
+}

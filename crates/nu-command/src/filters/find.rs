@@ -215,6 +215,11 @@ impl Command for Find {
                 )),
             },
             Example {
+                description: "Match a regex across lines. With --dotall, a . also matches a newline.",
+                example: r#""One\nTwo" | find --dotall --regex "One.*Two""#,
+                result: Some(Value::test_string("One\nTwo")),
+            },
+            Example {
                 description: "Find and highlight the last occurrence in a string.",
                 example: "'hello world hello' | find --rfind hello",
                 result: Some(Value::test_string("hello world hello")),
@@ -274,10 +279,14 @@ impl Command for Find {
         let input = if multiline || dotall {
             match input {
                 // `find_in_pipelinedata` would read a byte stream line by line.
-                PipelineData::ByteStream(stream, ..) => {
-                    let span = stream.span();
-                    Value::string(stream.into_string()?, span).into_pipeline_data()
+                PipelineData::ByteStream(stream, ..) => match stream.into_value()? {
+                    // Like the search by line, replace invalid UTF-8 instead of failing.
+                    Value::Binary {
+                        val, internal_span, ..
+                    } => Value::string(String::from_utf8_lossy(&val), internal_span),
+                    value => value,
                 }
+                .into_pipeline_data(),
                 input => input,
             }
         } else {
