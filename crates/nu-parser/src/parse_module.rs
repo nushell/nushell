@@ -4,7 +4,7 @@ use crate::{
     lex_once::lex_file,
     lite_parser::{LiteCommand, lite_parse},
     parse_calls::recheck_module_examples,
-    parse_helpers::{garbage_pipeline, trim_quotes},
+    parse_helpers::garbage_pipeline,
     parse_pipelines::redirecting_builtin_error,
     parser::{
         ArgumentParsingLevel, CallKind, ParsedInternalCall, compile_block_with_id,
@@ -13,7 +13,7 @@ use crate::{
     unescape_unquote_string,
 };
 
-use crate::parse_alias::parse_alias;
+use crate::parse_alias::{ALIAS_DECL_ID, parse_alias};
 use crate::parse_bindings::parse_const;
 use crate::parse_def::{
     has_flag_const, parse_attribute_block, parse_def, parse_def_predecl, parse_extern,
@@ -21,7 +21,7 @@ use crate::parse_def::{
 use crate::parse_type_alias::parse_type_alias;
 
 use nu_protocol::{
-    BlockId, Module, ModuleId, ParseError, ResolvedImportPattern, Span, Type,
+    BlockId, DeclId, Module, ModuleId, ParseError, ResolvedImportPattern, Span, Type,
     ast::{
         Argument, Block, Call, Expr, Expression, ImportPattern, ImportPatternHead,
         ImportPatternMember, Pipeline,
@@ -61,7 +61,12 @@ fn warp_export_call(
                 def_call.decl_id = export_decl_id;
                 return true;
             }
+            if matches!(ab.item.expr, Expr::Garbage) {
+                return true;
+            }
         }
+        // Inner parsers already report the parse error before returning `garbage_pipeline`.
+        Some(Expr::Garbage) => return true,
         _ => {}
     };
     working_set.error(ParseError::InternalError(
@@ -235,22 +240,19 @@ pub fn parse_export_in_module(
 
                 let mut result = vec![];
 
-                let alias_name = match spans.get(2) {
-                    Some(span) => working_set.get_span_contents(*span),
-                    None => &[],
-                };
-                let alias_name = trim_quotes(alias_name);
-
-                if let Some(alias_id) = working_set.find_decl(alias_name) {
+                if let Some(element) = pipeline.elements.first()
+                    && let Expr::Call(call) = &element.expr.expr
+                    && let Some(Expression {
+                        expr: Expr::Int(id),
+                        ..
+                    }) = call.get_parser_info(ALIAS_DECL_ID)
+                {
+                    let alias_id = DeclId::new(*id as usize);
+                    let alias_name = working_set.get_decl(alias_id).name().as_bytes().to_vec();
                     result.push(Exportable::Decl {
-                        name: alias_name.to_vec(),
+                        name: alias_name,
                         id: alias_id,
                     });
-                } else {
-                    working_set.error(ParseError::InternalError(
-                        "failed to find added alias".into(),
-                        Span::concat(&spans[1..]),
-                    ));
                 }
 
                 (pipeline, result)
@@ -282,24 +284,11 @@ pub fn parse_export_in_module(
 
                 let mut result = vec![];
 
-                if let Some(module_name_span) = spans.get(2) {
-                    let module_name = working_set.get_span_contents(*module_name_span);
-                    let module_name = trim_quotes(module_name);
-
-                    if let Some(module_id) = maybe_module_id {
-                        result.push(Exportable::Module {
-                            name: working_set.get_module(module_id).name(),
-                            id: module_id,
-                        });
-                    } else {
-                        working_set.error(ParseError::InternalError(
-                            format!(
-                                "failed to find added module '{}'",
-                                String::from_utf8_lossy(module_name)
-                            ),
-                            Span::concat(&spans[1..]),
-                        ));
-                    }
+                if let Some(module_id) = maybe_module_id {
+                    result.push(Exportable::Module {
+                        name: working_set.get_module(module_id).name(),
+                        id: module_id,
+                    });
                 }
 
                 (pipeline, result)
@@ -319,6 +308,7 @@ pub fn parse_export_in_module(
                 (pipeline, result)
             }
             b"const" => {
+                let starting_error_count = working_set.parse_errors.len();
                 let (mut pipeline, constants) = parse_const(working_set, &spans[1..]);
 
                 if !warp_export_call(working_set, &mut pipeline, "export const", spans) {
@@ -329,7 +319,9 @@ pub fn parse_export_in_module(
 
                 for (name, id) in constants {
                     if let Err(err) = working_set.get_constant(id) {
-                        working_set.error(err);
+                        if working_set.parse_errors.len() == starting_error_count {
+                            working_set.error(err);
+                        }
                     } else {
                         result.push(Exportable::VarDecl { name, id });
                     }
@@ -497,6 +489,21 @@ pub fn parse_module_block(
     span: Span,
     module_name: &[u8],
 ) -> (Block, Module, Vec<Span>) {
+    crate::parse_helpers::with_parse_stack(|| {
+        parse_module_block_inner(working_set, span, module_name)
+    })
+}
+
+fn parse_module_block_inner(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    module_name: &[u8],
+) -> (Block, Module, Vec<Span>) {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        let mut block = Block::new();
+        block.span = Some(span);
+        return (block, Module::from_span(module_name.to_vec(), span), vec![]);
+    };
     working_set.enter_scope();
 
     // A bracket table recorded for the module's file serves only this parse (see `lex_file`).
@@ -535,6 +542,7 @@ pub fn parse_module_block(
 
     let mut block = Block::new_with_capacity(output.block.len());
     block.span = Some(span);
+    working_set.module_imports_stack.push(Vec::new());
 
     for pipeline in output.block.iter() {
         if pipeline.commands.len() == 1 {
@@ -713,6 +721,9 @@ pub fn parse_module_block(
         }
     }
 
+    let nested_imports = working_set.module_imports_stack.pop().unwrap_or_default();
+    module.track_imported_modules(&nested_imports);
+
     recheck_module_examples(working_set);
 
     working_set.bracket_tables.truncate(bracket_tables);
@@ -816,9 +827,24 @@ fn parse_module_file(
             working_set.error(e);
             return None;
         }
+        working_set.record_file_import_span(new_span);
 
+        // These bindings say where to find files, not what names mean (#11801).
+        let dirs_vars = [crate::parse_source::LIB_DIRS_VAR, "NU_PLUGIN_DIRS"]
+            .map(|name| (name, crate::parse_source::find_dirs_var(working_set, name)));
+
+        // Parse the file without the importer's scope, so its names resolve the same way
+        // whoever imports it (#11801). Putting the frames back also drops any scope an
+        // unclosed block in the file left open.
+        working_set.enter_module_file(new_span);
+        for (name, var_id) in dirs_vars {
+            if let Some(var_id) = var_id {
+                working_set.insert_variable_into_scope(name.into(), var_id);
+            }
+        }
         let (block, mut module, module_comments) =
             parse_module_block(working_set, new_span, module_name.as_bytes());
+        working_set.exit_module_file();
 
         working_set.files.pop();
 
@@ -899,24 +925,32 @@ fn glob_exports(
 /// Compares what two versions of a module export. Returns the names to point at the new version,
 /// which are the ones still showing the old one, and the ids of the exports the new one dropped,
 /// apart from any in `keep`.
-fn compare_exports<Id: Copy + PartialEq>(
+fn compare_exports<Id: Copy + Eq + std::hash::Hash>(
     old: &[(Vec<u8>, Id)],
     new: &[(Vec<u8>, Id)],
     keep: &[(Vec<u8>, Id)],
     find: impl Fn(&[u8]) -> Option<Id>,
 ) -> (Vec<(Vec<u8>, Id)>, Vec<Id>) {
+    // Built in reverse so a name listed twice keeps its first id, as `Iterator::find` did.
+    let new_by_name: std::collections::HashMap<&[u8], Id> = new
+        .iter()
+        .rev()
+        .map(|(name, id)| (name.as_slice(), *id))
+        .collect();
+    let keep_ids: HashSet<Id> = keep.iter().map(|(_, id)| *id).collect();
+
     let mut kept = vec![];
     let mut dropped = vec![];
 
     for (name, old_id) in old {
-        match new.iter().find(|(new_name, _)| new_name == name) {
-            Some((_, new_id)) => {
-                if new_id != old_id && find(name) == Some(*old_id) {
-                    kept.push((name.clone(), *new_id));
+        match new_by_name.get(name.as_slice()) {
+            Some(&new_id) => {
+                if new_id != *old_id && find(name) == Some(*old_id) {
+                    kept.push((name.clone(), new_id));
                 }
             }
             None => {
-                if !keep.iter().any(|(_, id)| id == old_id) {
+                if !keep_ids.contains(old_id) {
                     dropped.push(*old_id);
                 }
             }
@@ -1220,25 +1254,14 @@ pub fn parse_module(
             Type::Any,
         )]);
 
-        if working_set.skip_module_load {
-            working_set.skipped_module_load = true;
-            return (pipeline, None);
-        }
-
-        if let Some(module_id) = parse_module_file_or_dir(
+        // Reports its own error when it returns `None`, unless the load was skipped.
+        let module_id = parse_module_file_or_dir(
             working_set,
             module_name_or_path.as_bytes(),
             module_name_or_path_span,
             None,
-        ) {
-            return (pipeline, Some(module_id));
-        } else {
-            working_set.error(ParseError::ModuleNotFound(
-                module_name_or_path_span,
-                module_name_or_path,
-            ));
-            return (pipeline, None);
-        }
+        );
+        return (pipeline, module_id);
     }
 
     if spans.len() < split_id + 2 {
@@ -1488,17 +1511,6 @@ pub fn parse_use(
             module,
             module_id,
         )
-    } else if working_set.skip_module_load {
-        working_set.skipped_module_load = true;
-        return (
-            Pipeline::from_vec(vec![Expression::new(
-                working_set,
-                Expr::Call(call),
-                call_span,
-                Type::Any,
-            )]),
-            vec![],
-        );
     } else if let Some(module_id) = parse_module_file_or_dir(
         working_set,
         &import_pattern.head.name,
@@ -1521,10 +1533,7 @@ pub fn parse_use(
             module_id,
         )
     } else {
-        working_set.error(ParseError::ModuleNotFound(
-            import_pattern.head.span,
-            String::from_utf8_lossy(&import_pattern.head.name).to_string(),
-        ));
+        // `parse_module_file_or_dir` already reported the error, or the load was skipped.
         return (
             Pipeline::from_vec(vec![Expression::new(
                 working_set,
@@ -1607,12 +1616,15 @@ pub fn parse_use(
 
     import_pattern.constants = constants.iter().map(|(_, id)| *id).collect();
 
-    if let Some(m) = parent_module {
-        m.track_imported_modules(&imported_modules);
-        m.bare_imports
+    if let Some(parent) = parent_module {
+        parent
+            .bare_imports
             .extend(definitions.decls.iter().filter_map(|(name, id)| {
                 (name == working_set.get_decl(*id).name().as_bytes()).then_some(*id)
             }));
+    }
+    if let Some(imports) = working_set.module_imports_stack.last_mut() {
+        imports.extend(imported_modules);
     }
     working_set.use_decls(definitions.decls);
     working_set.use_modules(definitions.modules);
@@ -1717,7 +1729,10 @@ pub fn parse_hide(working_set: &mut StateWorkingSet, lite_command: &LiteCommand)
             if let Some(module_id) = working_set.find_module(&import_pattern.head.name) {
                 (Some(module_id), working_set.get_module(module_id).clone())
             } else if import_pattern.members.is_empty() {
-                if let Some(id) = working_set.find_decl(&import_pattern.head.name) {
+                if let Some(id) = working_set
+                    .find_decl(&import_pattern.head.name)
+                    .or_else(|| working_set.find_importer_decl(&import_pattern.head.name))
+                {
                     let mut module = Module::new(b"tmp".to_vec());
                     module.add_decl(import_pattern.head.name.clone(), id);
 
@@ -2048,9 +2063,6 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
                     module_id,
                     true,
                 )
-            } else if working_set.skip_module_load {
-                working_set.skipped_module_load = true;
-                return pipeline;
             } else if let Some(module_id) = parse_module_file_or_dir(
                 working_set,
                 overlay_name.as_bytes(),
@@ -2067,7 +2079,7 @@ pub fn parse_overlay_use(working_set: &mut StateWorkingSet, call: Box<Call>) -> 
                     true,
                 )
             } else {
-                working_set.error(ParseError::ModuleOrOverlayNotFound(overlay_name_span));
+                // `parse_module_file_or_dir` already reported the error, or the load was skipped.
                 return pipeline;
             }
         };
@@ -2205,7 +2217,9 @@ pub fn parse_overlay_hide(working_set: &mut StateWorkingSet, call: Box<Call>) ->
         .unique_overlay_names()
         .contains(&overlay_name.as_bytes())
     {
-        working_set.error(ParseError::ActiveOverlayNotFound(overlay_name_span));
+        if !working_set.hide_importer_overlay(overlay_name.as_bytes()) {
+            working_set.error(ParseError::ActiveOverlayNotFound(overlay_name_span));
+        }
         return pipeline;
     }
 
@@ -2217,4 +2231,35 @@ pub fn parse_overlay_hide(working_set: &mut StateWorkingSet, call: Box<Call>) ->
     working_set.remove_overlay(overlay_name.as_bytes(), keep_custom);
 
     pipeline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_exports_wide_keeps_first_match_and_respects_keep_set() {
+        let old: Vec<(Vec<u8>, usize)> =
+            (0..40).map(|i| (format!("e{i}").into_bytes(), i)).collect();
+        let mut new: Vec<(Vec<u8>, usize)> = (0..35)
+            .map(|i| (format!("e{i}").into_bytes(), i + 100))
+            .collect();
+        // Duplicate `e0`: first match (100) must win, matching `Iterator::find`.
+        new.push((b"e0".to_vec(), 999));
+        // Keep ids 35..38 alive across the large `keep` path; 38 and 39 should drop.
+        let keep: Vec<(Vec<u8>, usize)> =
+            (0..38).map(|i| (format!("k{i}").into_bytes(), i)).collect();
+
+        let (kept, dropped) = compare_exports(&old, &new, &keep, |name| {
+            std::str::from_utf8(name)
+                .ok()
+                .and_then(|s| s.strip_prefix('e'))
+                .and_then(|n| n.parse().ok())
+        });
+
+        assert_eq!(kept.len(), 35);
+        assert_eq!(kept[0], (b"e0".to_vec(), 100));
+        assert_eq!(kept[34], (b"e34".to_vec(), 134));
+        assert_eq!(dropped, vec![38, 39]);
+    }
 }

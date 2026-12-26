@@ -5,6 +5,7 @@ use crate::{
     lex::{LexState, is_assignment_operator},
     lex_once::{find_bracket_table, lex_list_items, lex_n_tokens_in, lex_span},
     lite_parser::{LiteCommand, lite_parse},
+    parse_calls::wrap_with_env,
     parse_helpers::{
         PERCENT_FORCED_BUILTIN_PARSER_INFO, earlier_use, extract_spread_list,
         extract_spread_record, garbage, garbage_pipeline,
@@ -54,11 +55,18 @@ pub fn is_math_expression_like(working_set: &mut StateWorkingSet, span: Span) ->
 }
 
 /// Whether the token reads as a literal value: a number, a filesize, a duration, a datetime, a
-/// binary literal or a range.
+/// binary literal, a range, or a boolean/nothing keyword.
 ///
 /// The call site reads the head word this way before it looks it up as a command, so a name
 /// that this accepts can never be called: the value wins at the call site.
 pub(crate) fn is_literal_like(working_set: &mut StateWorkingSet, span: Span) -> bool {
+    if matches!(
+        working_set.get_span_contents(span),
+        b"true" | b"false" | b"null"
+    ) {
+        return true;
+    }
+
     let starting_error_count = working_set.parse_errors.len();
 
     // A token that a literal parser accepts is a value. So is one it rejects as an invalid
@@ -121,6 +129,9 @@ pub fn parse_list_expression(
     span: Span,
     element_shape: &SyntaxShape,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     parse_list_expression_lexed(working_set, span, ListItems::Values(element_shape), None)
 }
 
@@ -303,6 +314,9 @@ pub(crate) fn parse_table_expression(
     span: Span,
     list_element_shape: &SyntaxShape,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
     let inner_span = {
         let start = if bytes.starts_with(b"[") {
@@ -576,6 +590,9 @@ pub fn parse_match_block_expression(
     span: Span,
     input_type: Option<&Type>,
 ) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     let mut start = span.start;
@@ -943,6 +960,10 @@ pub fn parse_closure_expression(
         input_type,
     );
     output.parameter_patterns = parameter_patterns;
+    // The compiler looks at the parameters.
+    if let Some(signature) = signature {
+        output.signature = signature.0;
+    }
 
     // NOTE: closures need to be compiled eagerly due to these reasons:
     //  - their `Block`s (which contains their `IrBlock`) are stored in the working_set
@@ -957,10 +978,6 @@ pub fn parse_closure_expression(
     // compiling it here too would only be thrown away.
     if working_set.parse_errors.is_empty() && working_set.def_body_span != Some(span) {
         compile_block(working_set, &mut output);
-    }
-
-    if let Some(signature) = signature {
-        output.signature = signature.0;
     }
 
     output.span = Some(span);
@@ -1115,15 +1132,20 @@ pub fn parse_value(
         SyntaxShape::Boolean | SyntaxShape::Any if bytes == b"false" => {
             Expression::new(working_set, Expr::Bool(false), span, Type::Bool)
         }
+        // A `string` parameter should accept keyword-like bare words as text. `null`
+        // stays reserved so it can still mean an omitted/absent flag value.
+        SyntaxShape::String if matches!(bytes, b"true" | b"false") => {
+            parse_string(working_set, span)
+        }
         SyntaxShape::Filepath
         | SyntaxShape::Directory
         | SyntaxShape::GlobPattern
+        | SyntaxShape::String
         // TODO: this serves for backward compatibility.
-        // As a consequence, for commands like `def foo [foo: string] {}`,
+        // As a consequence, for commands like `def foo [foo: path] {}`,
         // it forbids usage like `foo true`, have to call it explicitly with `foo "true"`.
         // On the other hand, given current `SyntaxShape` based `parse_value`, `foo 10.0` doesn't raise any error.
         // We want to fix this discrepancy in the future.
-        | SyntaxShape::String
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
@@ -1791,6 +1813,7 @@ pub fn parse_math_expression(
 /// Command heads that `parse_expression` treats specially when they appear in a pipeline.
 enum HeadKind {
     Builtin,
+    Source,
     Assign,
     Overlay,
     Where,
@@ -1800,13 +1823,13 @@ enum HeadKind {
     Other,
 }
 
-pub fn parse_expression(
+/// Parses leading `NAME=value` environment shorthands from `spans`.
+///
+/// Returns how many spans were consumed and the parsed `(name, value)` pairs.
+pub(crate) fn parse_env_shorthand(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
-    input_type: Option<&Type>,
-) -> Expression {
-    trace!("parsing: expression");
-
+) -> (usize, Vec<(Expression, Expression)>) {
     let mut pos = 0;
     let mut shorthand = vec![];
 
@@ -1825,12 +1848,29 @@ pub fn parse_expression(
 
         let point = equals + 1;
         let rhs_starts_with_dollar = name[point..].starts_with(b"$");
+        let rhs_is_interpolation =
+            name[point..].starts_with(b"$\"") || name[point..].starts_with(b"$'");
+        // `{x}` would be a closure under `Any`, so `{` only takes a record.
+        let rhs_shape = match name[point..].first() {
+            Some(b'(' | b'[') => Some(SyntaxShape::Any),
+            Some(b'{') => Some(SyntaxShape::Record(std::iter::empty().collect())),
+            _ => None,
+        };
         let starting_error_count = working_set.parse_errors.len();
 
         let rhs = if spans[pos].start + point < spans[pos].end {
             let rhs_span = Span::new(spans[pos].start + point, spans[pos].end);
             if rhs_starts_with_dollar {
                 parse_dollar_expr(working_set, rhs_span, &SyntaxShape::Any, None)
+            } else if let Some(shape) = &rhs_shape {
+                let value = parse_value(working_set, rhs_span, shape, None);
+                if working_set.parse_errors.len() > starting_error_count {
+                    // Not a complete value (`[a-z]*`, `{a}b`): keep it as text, as before.
+                    working_set.parse_errors.truncate(starting_error_count);
+                    parse_string_strict(working_set, rhs_span)
+                } else {
+                    value
+                }
             } else {
                 parse_string_strict(working_set, rhs_span)
             }
@@ -1846,14 +1886,30 @@ pub fn parse_expression(
         let lhs_span = Span::new(spans[pos].start, spans[pos].start + point - 1);
         let lhs = parse_string_strict(working_set, lhs_span);
 
-        if starting_error_count == working_set.parse_errors.len() {
+        if starting_error_count == working_set.parse_errors.len()
+            || (rhs_is_interpolation && pos + 1 < spans.len())
+        {
             shorthand.push((lhs, rhs));
             pos += 1;
         } else {
-            working_set.parse_errors.truncate(starting_error_count);
+            if !rhs_is_interpolation {
+                working_set.parse_errors.truncate(starting_error_count);
+            }
             break;
         }
     }
+
+    (pos, shorthand)
+}
+
+pub fn parse_expression(
+    working_set: &mut StateWorkingSet,
+    spans: &[Span],
+    input_type: Option<&Type>,
+) -> Expression {
+    trace!("parsing: expression");
+
+    let (pos, shorthand) = parse_env_shorthand(working_set, spans);
 
     if pos == spans.len() {
         working_set.error(ParseError::UnknownCommand(spans[0]));
@@ -1872,8 +1928,9 @@ pub fn parse_expression(
         // need an owned name.
         let head = working_set.get_span_contents(spans[pos]);
         let head_kind = match head {
-            b"def" | b"extern" | b"for" | b"module" | b"type" | b"use" | b"source" | b"alias"
-            | b"export" | b"export-env" | b"hide" => HeadKind::Builtin,
+            b"def" | b"extern" | b"for" | b"module" | b"type" | b"use" | b"alias" | b"export"
+            | b"export-env" | b"hide" => HeadKind::Builtin,
+            b"source" => HeadKind::Source,
             b"const" | b"mut" => HeadKind::Assign,
             b"overlay" => HeadKind::Overlay,
             b"where" => HeadKind::Where,
@@ -1892,6 +1949,10 @@ pub fn parse_expression(
                     spans[0],
                 ));
 
+                parse_call(working_set, &spans[pos..], spans[0], input_type)
+            }
+            HeadKind::Source => {
+                working_set.error(ParseError::SourceInPipeline(spans[0]));
                 parse_call(working_set, &spans[pos..], spans[0], input_type)
             }
             HeadKind::Assign => {
@@ -1944,52 +2005,13 @@ pub fn parse_expression(
         }
     };
 
-    if !shorthand.is_empty() {
-        let with_env = working_set.find_decl(b"with-env");
-        if let Some(decl_id) = with_env {
-            let mut block = Block::default();
-            let ty = output.ty.clone();
-            block.pipelines = vec![Pipeline::from_vec(vec![output])];
-            block.span = Some(Span::concat(spans));
-
-            compile_block(working_set, &mut block);
-
-            let block_id = working_set.add_block(Arc::new(block));
-
-            let mut env_vars = vec![];
-            for sh in shorthand {
-                env_vars.push(RecordItem::Pair(sh.0, sh.1));
-            }
-
-            let arguments = vec![
-                Argument::Positional(Expression::new(
-                    working_set,
-                    Expr::Record(env_vars),
-                    Span::concat(&spans[..pos]),
-                    Type::Any,
-                )),
-                Argument::Positional(Expression::new(
-                    working_set,
-                    Expr::Closure(block_id),
-                    Span::concat(&spans[pos..]),
-                    Type::Closure,
-                )),
-            ];
-
-            let expr = Expr::Call(Box::new(Call {
-                head: Span::unknown(),
-                decl_id,
-                arguments,
-                parser_info: HashMap::new(),
-            }));
-
-            Expression::new(working_set, expr, Span::concat(spans), ty)
-        } else {
-            output
-        }
-    } else {
-        output
-    }
+    wrap_with_env(
+        working_set,
+        output,
+        shorthand,
+        Span::concat(&spans[..pos]),
+        Span::concat(spans),
+    )
 }
 
 pub fn parse_builtin_commands(
@@ -2214,6 +2236,9 @@ fn record_key_position_help(found: &[u8]) -> String {
 }
 
 pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return garbage(working_set, span);
+    };
     let bytes = working_set.get_span_contents(span);
 
     let mut start = span.start;

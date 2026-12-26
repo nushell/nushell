@@ -288,6 +288,19 @@ pub enum ParseError {
     )]
     BuiltinCommandInPipeline(String, #[label("not allowed in pipeline")] Span),
 
+    /// `source` is used inside a pipeline.
+    ///
+    /// Separate from [`ParseError::BuiltinCommandInPipeline`] so that the help can point
+    /// at `run`, which runs a script as part of a pipeline.
+    #[error("Statement used in pipeline.")]
+    #[diagnostic(
+        code(nu::parser::unexpected_keyword),
+        help(
+            "'source' keyword is not allowed in pipeline. Use 'source' by itself, outside of a pipeline, or use 'run <file>' to run a script as part of a pipeline, in an isolated scope."
+        )
+    )]
+    SourceInPipeline(#[label("not allowed in pipeline")] Span),
+
     #[error("{0} statement used in pipeline.")]
     #[diagnostic(
         code(nu::parser::unexpected_keyword),
@@ -443,15 +456,6 @@ pub enum ParseError {
         #[label = "already exists {1} a prefix"] Span,
     ),
 
-    #[error("Module or overlay not found.")]
-    #[diagnostic(
-        code(nu::parser::module_or_overlay_not_found),
-        help(
-            "Requires either an existing overlay, a module, or an import pattern defining a module."
-        )
-    )]
-    ModuleOrOverlayNotFound(#[label = "not a module or an overlay"] Span),
-
     #[error("Cannot remove the last overlay.")]
     #[diagnostic(
         code(nu::parser::cant_remove_last_overlay),
@@ -484,6 +488,14 @@ pub enum ParseError {
     #[error("Non-UTF8 string.")]
     #[diagnostic(code(nu::parser::non_utf8))]
     NonUtf8(#[label = "non-UTF8 string"] Span),
+
+    /// Input is nested deeper than the parser's recursion limit.
+    #[error("Nesting level too deep.")]
+    #[diagnostic(
+        code(nu::parser::nesting_too_deep),
+        help("Reduce the nesting depth of blocks, lists, records, types, patterns, or bindings.")
+    )]
+    NestingTooDeep(#[label("nested too deeply")] Span),
 
     #[error("The `{0}` command doesn't have flag `{1}`.")]
     #[diagnostic(code(nu::parser::unknown_flag), help("{3}"))]
@@ -949,6 +961,7 @@ impl ParseError {
             ParseError::CantAliasKeyword(_, s) => *s,
             ParseError::CantAliasExpression(_, s) => *s,
             ParseError::BuiltinCommandInPipeline(_, s) => *s,
+            ParseError::SourceInPipeline(s) => *s,
             ParseError::AssignInPipeline(_, _, _, s) => *s,
             ParseError::NameIsBuiltinVar(_, s) => *s,
             ParseError::NameIsKeyword(_, _, s) => *s,
@@ -969,7 +982,6 @@ impl ParseError {
             ParseError::ModuleDoubleMain(_, s) => *s,
             ParseError::ExportMainAliasNotAllowed(s) => *s,
             ParseError::CircularImport(_, s) => *s,
-            ParseError::ModuleOrOverlayNotFound(s) => *s,
             ParseError::ActiveOverlayNotFound(s) => *s,
             ParseError::OverlayPrefixMismatch(_, _, s) => *s,
             ParseError::CantRemoveLastOverlay(s) => *s,
@@ -1038,6 +1050,7 @@ impl ParseError {
             ParseError::AttributeRequiresDefinition(s) => *s,
             ParseError::MissingSpaceBeforeBlock(s) => *s,
             ParseError::KeywordShadowModuleMain(_, s) => *s,
+            ParseError::NestingTooDeep(s) => *s,
         }
     }
 }

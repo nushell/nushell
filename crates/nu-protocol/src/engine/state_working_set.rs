@@ -1,7 +1,7 @@
 use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
-    SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    ParseError, ParseWarning, ReportMode, ResolvedImportPattern, ResolvedSpan, Signature, Span,
+    SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
     ast::Block,
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME,
@@ -20,6 +20,12 @@ use std::{
 
 #[cfg(feature = "plugin")]
 use crate::{PluginIdentity, PluginRegistryItem, RegisteredPlugin};
+
+struct ImporterScope {
+    frames: Vec<ScopeFrame>,
+    module_file: Span,
+    warned: HashMap<Vec<u8>, (usize, Span)>,
+}
 
 /// A temporary extension to the global state. This handles bridging between the global state and the
 /// additional declarations and scope changes that are not yet part of the global scope.
@@ -40,8 +46,16 @@ pub struct StateWorkingSet<'a> {
     /// Set when [`skip_module_load`](Self::skip_module_load) left a module
     /// unloaded, so what it would have imported is missing from the parse.
     pub skipped_module_load: bool,
+    /// When true, files that aren't regular files, like `/dev/stdin` or a named pipe, are not
+    /// read. Reading one can block or never end, and takes its input away from whoever runs the
+    /// code. Set by [`for_editing`](Self::for_editing).
+    pub skip_special_files: bool,
     pub parse_errors: Vec<ParseError>,
     pub parse_warnings: Vec<ParseWarning>,
+    /// Maps an imported or sourced file's covered span to the root file's import span.
+    imported_file_spans: Vec<(Span, Span)>,
+    /// Suspended importers and names already warned about in each file module.
+    importer_scopes: Vec<ImporterScope>,
     pub compile_errors: Vec<CompileError>,
     /// Whether the lexer records and uses [`bracket_tables`](Self::bracket_tables) to skip over
     /// nested groups. Always on; it only changes how fast the lexer is, never what it produces,
@@ -57,11 +71,18 @@ pub struct StateWorkingSet<'a> {
     /// has closed the body's scope, so the closure parser leaves the closure with this span
     /// uncompiled instead of compiling it a first time.
     pub def_body_span: Option<Span>,
+    /// Blocks below this id can be shared by the expansions of an alias defined in this working
+    /// set, so they must be copied rather than changed in place (#7562).
+    pub alias_blocks_end: usize,
     /// The exported commands of the module being parsed, under the names `use <module>` gives
     /// them (`mymod sub`, or `mymod` for `main`). The module's `@example` blocks are parsed with
     /// these names in scope, because an example calls a command by its public name. Commands
     /// from `export use` and `export alias` join the list when their line is parsed.
     pub module_example_decls: Vec<(Vec<u8>, DeclId)>,
+    /// Modules imported while parsing the body of a module, including `use` statements inside
+    /// command bodies. The innermost module being parsed is last; its imports are moved onto the
+    /// module when parsing finishes so reload checks can follow them.
+    pub module_imports_stack: Vec<Vec<ModuleId>>,
     /// The `@example`s of the module being parsed that had errors while some of its public names
     /// were still unknown. The parser checks them again at the end of the module.
     pub module_example_rechecks: Vec<ExampleRecheck>,
@@ -172,17 +193,41 @@ impl<'a> StateWorkingSet<'a> {
             search_predecls: true,
             skip_module_load: false,
             skipped_module_load: false,
+            skip_special_files: false,
             parse_errors: vec![],
             parse_warnings: vec![],
+            imported_file_spans: vec![],
+            importer_scopes: vec![],
             compile_errors: vec![],
             lex_once: true,
             bracket_tables: vec![],
             def_body_span: None,
+            alias_blocks_end: 0,
             module_example_decls: vec![],
             module_example_rechecks: vec![],
+            module_imports_stack: vec![],
             last_file_hit: FileHint::default(),
             custom_types: CustomTypeNames::default(),
         }
+    }
+
+    /// A working set for parsing code that is being edited or displayed, not run: highlighting,
+    /// validation, completion and the language server.
+    pub fn for_editing(permanent_state: &'a EngineState) -> Self {
+        Self {
+            skip_special_files: true,
+            ..Self::new(permanent_state)
+        }
+    }
+
+    /// Whether [`skip_special_files`](Self::skip_special_files) keeps `path` from being read.
+    pub fn skips_file(&self, path: &Path) -> bool {
+        self.skip_special_files
+            && match std::fs::metadata(path) {
+                Ok(metadata) => !metadata.is_file() && !metadata.is_dir(),
+                // Windows has no metadata for devices like `CON`.
+                Err(_) => true,
+            }
     }
 
     pub fn permanent(&self) -> &EngineState {
@@ -195,6 +240,26 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn warning(&mut self, parse_warning: ParseWarning) {
         self.parse_warnings.push(parse_warning)
+    }
+
+    /// Records the root file's active import span for `file_span`, if an import chain is active.
+    pub fn record_file_import_span(&mut self, file_span: Span) {
+        if let Some(import_span) = self.files.root_import_span()
+            && !self
+                .imported_file_spans
+                .iter()
+                .any(|(existing, _)| *existing == file_span)
+        {
+            self.imported_file_spans.push((file_span, import_span));
+        }
+    }
+
+    /// Returns the root file's import span that brought in the file containing `span`, if any.
+    pub fn import_span_for(&self, span: Span) -> Option<Span> {
+        self.imported_file_spans
+            .iter()
+            .find(|(file_span, _)| file_span.contains_span(span))
+            .map(|(_, import_span)| *import_span)
     }
 
     pub fn num_files(&self) -> usize {
@@ -229,6 +294,11 @@ impl<'a> StateWorkingSet<'a> {
         let mut names: HashSet<&[u8]> = self.permanent_state.active_overlay_names(&[]).collect();
 
         for scope_frame in self.delta.scope.iter().rev() {
+            // Skipping the frame also skips its `removed_overlays`, so an overlay hidden in a
+            // block frame with no overlays of its own stays in this set.
+            if scope_frame.active_overlays.is_empty() {
+                continue;
+            }
             for overlay_id in scope_frame.active_overlays.iter().rev() {
                 let (overlay_name, _) = scope_frame
                     .overlays
@@ -236,7 +306,9 @@ impl<'a> StateWorkingSet<'a> {
                     .expect("internal error: missing overlay");
 
                 names.insert(overlay_name);
-                names.retain(|n| !scope_frame.removed_overlays.iter().any(|m| n == m));
+            }
+            for removed in &scope_frame.removed_overlays {
+                names.remove(removed.as_slice());
             }
         }
 
@@ -373,12 +445,22 @@ impl<'a> StateWorkingSet<'a> {
     /// enclosing block.
     ///
     /// Returns the declaration that was hidden, or `None` if no declaration `name` was visible.
+    /// Consider outer predeclarations, but skip those in the current block so that
+    /// `hide foo; def foo [] { ... }` doesn't hide the following definition.
     pub fn hide_decl(&mut self, name: &[u8]) -> Option<DeclId> {
         let mut removed_overlays = vec![];
         let mut visibility: Visibility = Visibility::new();
 
         let mut found = None;
-        'frames: for scope_frame in self.delta.scope.iter().rev() {
+        'frames: for (depth, scope_frame) in self.delta.scope.iter().rev().enumerate() {
+            let search_predecls = depth > 0 && self.search_predecls;
+            if search_predecls
+                && let Some(id) = scope_frame.predecls.get(name)
+                && visibility.is_decl_id_visible(id)
+            {
+                found = Some(*id);
+                break;
+            }
             for overlay_id in scope_frame
                 .active_overlay_ids(&mut removed_overlays)
                 .iter()
@@ -387,6 +469,14 @@ impl<'a> StateWorkingSet<'a> {
                 let overlay_frame = scope_frame.get_overlay(*overlay_id);
 
                 visibility.append(&overlay_frame.visibility);
+
+                if search_predecls
+                    && let Some(id) = overlay_frame.predecls.get(name)
+                    && visibility.is_decl_id_visible(id)
+                {
+                    found = Some(*id);
+                    break 'frames;
+                }
 
                 if let Some(decl_id) = overlay_frame.get_decl(name)
                     && visibility.is_decl_id_visible(&decl_id)
@@ -418,7 +508,9 @@ impl<'a> StateWorkingSet<'a> {
             }
         }
 
-        None
+        let id = self.find_importer_decl(name)?;
+        self.last_overlay_mut().visibility.hide_decl_id(&id);
+        Some(id)
     }
 
     /// Hide the type alias `name`, the way [`Self::hide_decl`] hides a declaration.
@@ -472,7 +564,10 @@ impl<'a> StateWorkingSet<'a> {
             }
         }
 
-        None
+        self.importer_scopes.last()?;
+        let id = self.lookup_type_alias(name, self.module_and_importer_frames(), false)?;
+        self.last_overlay_mut().visibility.hide_type_alias_id(&id);
+        Some(id)
     }
 
     pub fn hide_type_aliases(&mut self, type_aliases: &[Vec<u8>]) {
@@ -598,10 +693,16 @@ impl<'a> StateWorkingSet<'a> {
     #[must_use]
     pub fn add_file(&mut self, filename: &str, contents: &[u8]) -> FileId {
         // First, look for the file to see if we already have it
-        for (idx, cached_file) in self.files().enumerate() {
-            if &*cached_file.name == filename && &*cached_file.content == contents {
-                return FileId::new(idx);
-            }
+        let existing = self
+            .files()
+            .enumerate()
+            .find(|(_, cached_file)| {
+                &*cached_file.name == filename && &*cached_file.content == contents
+            })
+            .map(|(idx, cached_file)| (FileId::new(idx), cached_file.covered_span));
+        if let Some((file_id, covered_span)) = existing {
+            self.record_file_import_span(covered_span);
+            return file_id;
         }
 
         let next_span_start = self.next_span_start();
@@ -614,6 +715,7 @@ impl<'a> StateWorkingSet<'a> {
             content: contents.into(),
             covered_span,
         });
+        self.record_file_import_span(covered_span);
 
         FileId::new(self.num_files() - 1)
     }
@@ -699,11 +801,116 @@ impl<'a> StateWorkingSet<'a> {
     /// (if [`StateWorkingSet::search_predecls`] is set), and declarations from scopes existing
     /// only in [`StateDelta`].
     pub fn find_decl(&self, name: &[u8]) -> Option<DeclId> {
+        self.lookup_decl(name, self.delta.scope.iter().rev(), true)
+    }
+
+    /// Suspend the importer while parsing a file module.
+    pub fn enter_module_file(&mut self, module_file: Span) {
+        let frames = std::mem::replace(&mut self.delta.scope, vec![ScopeFrame::new()]);
+        self.importer_scopes.push(ImporterScope {
+            frames,
+            module_file,
+            warned: HashMap::new(),
+        });
+    }
+
+    /// The innermost file module, if parsing within one.
+    pub fn module_file(&self) -> Option<Span> {
+        self.importer_scopes.last().map(|scope| scope.module_file)
+    }
+
+    // Carry visibility and removed overlays from the module through all importers.
+    fn module_and_importer_frames(&self) -> impl Iterator<Item = &ScopeFrame> {
+        self.delta.scope.iter().rev().chain(
+            self.importer_scopes
+                .iter()
+                .rev()
+                .flat_map(|scope| scope.frames.iter().rev()),
+        )
+    }
+
+    /// Resolve a hide target without warning about a command invocation.
+    pub fn find_importer_decl(&self, name: &[u8]) -> Option<DeclId> {
+        self.importer_scopes.last()?;
+        self.lookup_decl(name, self.module_and_importer_frames(), false)
+    }
+
+    /// Record the hide locally without changing the suspended importer.
+    pub fn hide_importer_overlay(&mut self, name: &[u8]) -> bool {
+        let mut removed = vec![];
+        let active = !self.importer_scopes.is_empty()
+            && self
+                .module_and_importer_frames()
+                .any(|frame| frame.active_overlay_names(&mut removed).contains(&name));
+        if active && let Some(frame) = self.delta.scope.last_mut() {
+            frame.removed_overlays.push(name.to_vec());
+            return true;
+        }
+        false
+    }
+
+    /// Restore the immediate importer.
+    pub fn exit_module_file(&mut self) {
+        if let Some(ImporterScope { frames, .. }) = self.importer_scopes.pop() {
+            self.delta.scope = frames;
+        }
+    }
+
+    /// Resolve a command reference, warning only when it needs the importer.
+    pub fn find_command_decl(
+        &mut self,
+        name: &[u8],
+        span: Span,
+        shorter_names: &[usize],
+    ) -> Option<DeclId> {
+        if let Some(id) = self.find_decl(name) {
+            return Some(id);
+        }
+        let id = self.find_importer_decl(name)?;
+        // Let the caller keep shortening the call if a module-local command owns
+        // its prefix. Permanent commands like `str` do not hide importer subcommands.
+        if shorter_names.iter().any(|&end| {
+            name.get(..end).is_some_and(|prefix| {
+                self.lookup_decl(prefix, self.delta.scope.iter().rev(), false)
+                    .is_some()
+            })
+        }) {
+            return None;
+        }
+        self.warn_importer_name(name, span);
+        Some(id)
+    }
+
+    fn warn_importer_name(&mut self, name: &[u8], span: Span) {
+        if let Some(scope) = self.importer_scopes.last_mut() {
+            // A speculative parse can discard warnings and reuse their indices.
+            if let Some(&(index, previous)) = scope.warned.get(name)
+                && matches!(self.parse_warnings.get(index), Some(ParseWarning::Deprecated { span, .. }) if *span == previous)
+            {
+                return;
+            }
+            scope
+                .warned
+                .insert(name.to_vec(), (self.parse_warnings.len(), span));
+            self.warning(ParseWarning::Deprecated {
+                dep_type: "Implicit importer lookup".into(),
+                label: format!("`{}` is defined in a file that imports this module", String::from_utf8_lossy(name)),
+                span,
+                help: Some("Add a `use` for it to the module. A future release won't find names from the importing file.".into()),
+                report_mode: ReportMode::EveryUse,
+            });
+        }
+    }
+
+    fn lookup_decl<'frame>(
+        &self,
+        name: &[u8],
+        frames: impl Iterator<Item = &'frame ScopeFrame>,
+        permanent: bool,
+    ) -> Option<DeclId> {
         let mut removed_overlays = vec![];
-
         let mut visibility = VisibilityStack::default();
-
-        for scope_frame in self.delta.scope.iter().rev() {
+        for scope_frame in frames {
             if self.search_predecls
                 && let Some(decl_id) = scope_frame.predecls.get(name)
                 && visibility.is_decl_id_visible(decl_id)
@@ -731,7 +938,11 @@ impl<'a> StateWorkingSet<'a> {
         }
 
         // check overlay in perma
-        self.permanent_state.find_decl(name, &removed_overlays)
+        if permanent {
+            self.permanent_state.find_decl(name, &removed_overlays)
+        } else {
+            None
+        }
     }
 
     /// Find the name of the declaration corresponding to `decl_id`.
@@ -829,11 +1040,32 @@ impl<'a> StateWorkingSet<'a> {
 
     /// Find the [`TypeAliasId`] of the type alias `name` visible in the current scope.
     pub fn find_type_alias(&self, name: &[u8]) -> Option<TypeAliasId> {
+        self.lookup_type_alias(name, self.delta.scope.iter().rev(), true)
+    }
+
+    /// Compatibility lookup for a type not defined by the module or session.
+    pub fn importer_type_alias(&mut self, name: &[u8], span: Span) -> Option<TypeAliasId> {
+        self.importer_scopes.last()?;
+        // Signature predeclaration runs before the module's type statements.
+        if self.find_type_predecls(name).next().is_some() {
+            return None;
+        }
+        let id = self.lookup_type_alias(name, self.module_and_importer_frames(), false)?;
+        self.warn_importer_name(name, span);
+        Some(id)
+    }
+
+    fn lookup_type_alias<'frame>(
+        &self,
+        name: &[u8],
+        frames: impl Iterator<Item = &'frame ScopeFrame>,
+        permanent: bool,
+    ) -> Option<TypeAliasId> {
         let mut removed_overlays = vec![];
 
         let mut visibility = VisibilityStack::default();
 
-        for scope_frame in self.delta.scope.iter().rev() {
+        for scope_frame in frames {
             for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
                 visibility.push(&overlay_frame.visibility);
 
@@ -845,6 +1077,9 @@ impl<'a> StateWorkingSet<'a> {
             }
         }
 
+        if !permanent {
+            return None;
+        }
         self.permanent_state
             .find_type_alias(name, &removed_overlays)
     }
@@ -856,9 +1091,8 @@ impl<'a> StateWorkingSet<'a> {
     ///
     /// Custom value types aren't registered separately, so this collects them from the
     /// declarations' signatures, reading each declaration once per working set. The parser calls
-    /// this for every name that is neither a built-in type nor a type alias, which during
-    /// predeclaration includes the words of command bodies, so scanning every declaration on each
-    /// call made parsing quadratic.
+    /// this for every name that is neither a built-in type nor a type alias, so scanning every
+    /// declaration on each call would make parsing quadratic.
     ///
     /// `def`, `extern` and `alias` declarations are skipped. Their input/output types only name
     /// custom types that this lookup already found, and a parameter's shape can come from the
@@ -927,6 +1161,34 @@ impl<'a> StateWorkingSet<'a> {
     }
 
     pub fn find_variable(&self, name: &[u8]) -> Option<VarId> {
+        self.lookup_variable(name, &self.delta.scope, true)
+            .flatten()
+    }
+
+    /// Compatibility lookup for unresolved variable expressions only.
+    pub fn importer_variable(&mut self, name: &[u8], span: Span) -> Option<VarId> {
+        // A binding hidden by unlet still shadows outer bindings.
+        if self
+            .lookup_variable(name, &self.delta.scope, true)
+            .is_some()
+        {
+            return None;
+        }
+        let id = self
+            .importer_scopes
+            .iter()
+            .rev()
+            .find_map(|scope| self.lookup_variable(name, &scope.frames, false))??;
+        self.warn_importer_name(&[b"$", name].concat(), span);
+        Some(id)
+    }
+
+    fn lookup_variable(
+        &self,
+        name: &[u8],
+        frames: &[ScopeFrame],
+        permanent: bool,
+    ) -> Option<Option<VarId>> {
         let mut name = name.to_vec();
         if !name.starts_with(b"$") {
             name.insert(0, b'$');
@@ -936,18 +1198,21 @@ impl<'a> StateWorkingSet<'a> {
         // one, isn't found, and the lookup doesn't go on to a variable of the same name further
         // out. A permanent variable is bound outside every frame of the delta.
         let unless_hidden = |var_id: VarId, binding_frame: usize| {
-            let hidden = self.delta.scope[binding_frame..]
+            let hidden = frames[binding_frame..]
                 .iter()
                 .any(|scope_frame| scope_frame.hidden_vars.contains(&var_id));
-            (!hidden).then_some(var_id)
+            Some((!hidden).then_some(var_id))
         };
 
-        for (frame_idx, scope_frame) in self.delta.scope.iter().enumerate().rev() {
+        for (frame_idx, scope_frame) in frames.iter().enumerate().rev() {
             for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
                 if let Some(var_id) = overlay_frame.vars.get(&name) {
                     return unless_hidden(*var_id, frame_idx);
                 }
             }
+        }
+        if !permanent {
+            return None;
         }
 
         for overlay_frame in self
@@ -1827,6 +2092,8 @@ struct StackedFile {
     /// What the file is told apart from the other files on the stack by, or `None` for a file
     /// put there by [`FileStack::with_file`] that hasn't been compared with another one yet.
     identity: Option<FileIdentity>,
+    /// Span in the importing file that pushed this entry (`Span::unknown()` for the root file).
+    import_span: Span,
 }
 
 impl StackedFile {
@@ -1896,7 +2163,7 @@ impl FileIdentity {
 /// Attempting to add files that are already in the stack (circular import) results in an error.
 ///
 /// Files on disk are recognized however the path to their directory was spelled, through `..`
-/// or symlinks (see [`FileIdentity`]). Virtual files are compared by their path as given.
+/// or symlinks (see `FileIdentity`). Virtual files are compared by their path as given.
 #[derive(Debug, Default)]
 pub struct FileStack(Vec<StackedFile>);
 
@@ -1918,6 +2185,7 @@ impl FileStack {
         Self(vec![StackedFile {
             path,
             identity: None,
+            import_span: Span::unknown(),
         }])
     }
 
@@ -1962,8 +2230,17 @@ impl FileStack {
         self.0.push(StackedFile {
             path,
             identity: Some(identity),
+            import_span: span,
         });
         Ok(())
+    }
+
+    /// Returns the span in the root file that initiated the active import chain, if any.
+    fn root_import_span(&self) -> Option<Span> {
+        self.0
+            .iter()
+            .map(|file| file.import_span)
+            .find(|span| *span != Span::unknown())
     }
 
     /// Removes a file from the stack and returns its path, or None if the stack is empty.

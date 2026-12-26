@@ -1,4 +1,6 @@
-use crate::formats::{is_dotenv_file, preserve_toml_document, read_toml_source_from_metadata};
+use crate::formats::{
+    is_dotenv_file, preserve_toml_document, read_toml_source_from_metadata, remove_null_fields,
+};
 use crate::progress_bar;
 use nu_engine::{command_prelude::*, eval_ir_call};
 use nu_path::{expand_path_with, is_windows_device_path};
@@ -308,8 +310,12 @@ fn preserve_toml_output(
     };
 
     match value {
-        Value::Record { .. } => preserve_toml_document(engine_state, value, &original_source, span)
-            .map(|document| Some(document.into_bytes())),
+        Value::Record { .. } => {
+            let mut value = value.clone();
+            remove_null_fields(&mut value)?;
+            preserve_toml_document(engine_state, &value, &original_source, span)
+                .map(|document| Some(document.into_bytes()))
+        }
         _ => Ok(None),
     }
 }
@@ -529,6 +535,21 @@ fn get_files(
         .map(|stderr_path| prepare_path(stderr_path, append, force))
         .transpose()?;
 
+    // Reject the same destination before opening either file, so an existing
+    // file is not truncated by open_file before the error is reported.
+    if let Some((stderr_path, stderr_path_span)) = &stderr_path_and_span
+        && path == *stderr_path
+    {
+        return Err(ShellError::Generic(
+            GenericError::new(
+                "input and stderr input to same file",
+                "can't save both input and stderr input to the same file",
+                *stderr_path_span,
+            )
+            .with_help("you should use `o+e> file` instead"),
+        ));
+    }
+
     // With --force, create missing parent directories for both destinations
     if force {
         let mut destinations = vec![(path, path_span)];
@@ -548,18 +569,7 @@ fn get_files(
 
     let stderr_file = stderr_path_and_span
         .map(|(stderr_path, stderr_path_span)| {
-            if path == stderr_path {
-                Err(ShellError::Generic(
-                    GenericError::new(
-                        "input and stderr input to same file",
-                        "can't save both input and stderr input to the same file",
-                        stderr_path_span,
-                    )
-                    .with_help("you should use `o+e> file` instead"),
-                ))
-            } else {
-                open_file(engine_state, stderr_path, stderr_path_span, append)
-            }
+            open_file(engine_state, stderr_path, stderr_path_span, append)
         })
         .transpose()?;
 
@@ -600,7 +610,7 @@ fn write_or_consume_stderr(
                 JobOutputWriter::new(job_output.as_deref(), io::stderr(), |s| s.is_terminal());
             copy_child_pipe(stderr, &mut writer)
         }
-        .map_err(|err| IoError::new(err, span, None))?;
+        .map_err(|err| ShellErrorBridge::unpack(err, span))?;
     }
     Ok(())
 }

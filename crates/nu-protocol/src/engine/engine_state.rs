@@ -710,14 +710,18 @@ impl EngineState {
         for decl in self.decls.iter() {
             if let Some(alias) = decl.as_alias() {
                 // Walks into subexpressions and blocks too, as in `alias foo = echo ($x + 1)`.
-                alias.wrapped_call.flat_map(
-                    &working_set,
-                    &|expr| match expr.expr {
-                        Expr::Var(var_id) => vec![var_id],
-                        _ => vec![],
-                    },
-                    &mut referenced_var_ids,
-                );
+                // Shorthand values (`alias f = FOO=$x cmd`) are read when the alias runs.
+                let env_values = alias.env_vars.iter().map(|(_, value)| value);
+                for expr in std::iter::once(&alias.wrapped_call).chain(env_values) {
+                    expr.flat_map(
+                        &working_set,
+                        &|expr| match expr.expr {
+                            Expr::Var(var_id) => vec![var_id],
+                            _ => vec![],
+                        },
+                        &mut referenced_var_ids,
+                    );
+                }
             } else if let Some(block_id) = decl.block_id() {
                 let captures = &self.get_block(block_id).captures;
                 referenced_var_ids.extend(captures.iter().map(|(var_id, _)| *var_id));
@@ -820,7 +824,7 @@ impl EngineState {
     }
 
     /// Flatten the env vars of the active overlays, with each variable in it once (see
-    /// [`merge_env_vars`])
+    /// `merge_env_vars`)
     pub fn render_env_vars(&self) -> HashMap<&str, &Value> {
         let overlays = self
             .env_overlay_names()
@@ -1213,7 +1217,7 @@ impl EngineState {
     /// Resolve the history file path using the already-resolved config dirs.
     ///
     /// Returns `None` when history is disabled or the history path is set to
-    /// [`HistoryPath::Disabled`].
+    /// [`HistoryPath::Disabled`](crate::HistoryPath::Disabled).
     pub fn history_path(&self) -> Option<std::path::PathBuf> {
         self.history_config()?
             .file_path(&self.config_dirs.config_home)

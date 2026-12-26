@@ -1,6 +1,8 @@
-use indexmap::IndexMap;
+use super::delimited::dedupe_headers;
 use itertools::Either;
 use nu_engine::command_prelude::*;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
 pub struct FromSsv;
@@ -35,7 +37,9 @@ impl Command for FromSsv {
     }
 
     fn extra_description(&self) -> &str {
-        "Rows are streamed as they arrive. With both --aligned-columns and --noheaders, all rows are needed to determine column positions."
+        "Rows are streamed as they arrive. With both --aligned-columns and --noheaders, all rows are needed to determine column positions.
+
+Repeated column names get a `_N` suffix (`name`, `name_1`, ...)."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -78,8 +82,7 @@ impl Command for FromSsv {
     }
 }
 
-// Preserve insertion order and the last value of a repeated column name.
-type Row = IndexMap<String, String>;
+type Row = Vec<(String, String)>;
 
 enum Columns {
     Numbered,
@@ -91,33 +94,28 @@ impl Columns {
     fn parse_row(&self, l: &str, separator: &str) -> Row {
         match self {
             Self::Aligned(headers) => {
-                // Slice at column boundaries so missing fields keep their positions.
+                // Column starts are sorted. Advance once per row and keep graphemes within each field intact.
+                // Splitting after each space keeps a leading combining mark in its own field.
+                let mut graphemes = l.split_inclusive(' ').flat_map(|s| s.graphemes(true));
+                let (mut width, mut byte) = (0, 0);
+                let mut byte_at_column = |column: usize| {
+                    while width < column
+                        && let Some(grapheme) = graphemes.next()
+                    {
+                        width += grapheme.width();
+                        byte += grapheme.len();
+                    }
+                    byte
+                };
                 headers
                     .iter()
                     .enumerate()
                     .map(|(i, (header_name, start_position))| {
-                        let char_index_start = match l.char_indices().nth(*start_position) {
-                            Some(idx) => idx.0,
-                            None => *start_position,
-                        };
-                        let val = match headers.get(i + 1) {
-                            Some((_, end)) => {
-                                if *end < l.len() {
-                                    let char_index_end = match l.char_indices().nth(*end) {
-                                        Some(idx) => idx.0,
-                                        None => *end,
-                                    };
-                                    l.get(char_index_start..char_index_end)
-                                } else {
-                                    l.get(char_index_start..)
-                                }
-                            }
-                            None => l.get(char_index_start..),
-                        }
-                        .unwrap_or("")
-                        .trim()
-                        .into();
-                        (header_name.clone(), val)
+                        let start = byte_at_column(*start_position);
+                        let end = headers
+                            .get(i + 1)
+                            .map_or(l.len(), |(_, column)| byte_at_column(*column));
+                        (header_name.clone(), l[start..end].trim().to_owned())
                     })
                     .collect()
             }
@@ -155,20 +153,22 @@ fn parse_ssv(
     });
     let separator = " ".repeat(split_at.max(1));
 
+    // Measure each gap and field once, using the same widths as parse_row.
+    let width = |s: &str| s.graphemes(true).map(UnicodeWidthStr::width).sum::<usize>();
     let find_indices = |line: &str| {
-        fields(line, &separator)
-            .fold(
-                (0, vec![]),
-                |(current_pos, mut indices), value| match line[current_pos..].find(value) {
-                    None => (current_pos, indices),
-                    Some(index) => {
-                        let absolute_index = current_pos + index;
-                        indices.push(absolute_index);
-                        (absolute_index + value.len(), indices)
-                    }
-                },
-            )
-            .1
+        let mut indices = Vec::new();
+        let mut cursor = 0;
+        let mut column = 0;
+        for value in fields(line, &separator) {
+            if let Some(offset) = line[cursor..].find(value) {
+                let start = cursor + offset;
+                column += width(&line[cursor..start]);
+                indices.push(column);
+                column += width(value);
+                cursor = start + value.len();
+            }
+        }
+        indices
     };
 
     let (lines, columns) = if noheaders && aligned_columns {
@@ -193,11 +193,11 @@ fn parse_ssv(
         (Either::Right(lines), Columns::Numbered)
     } else {
         let header = lines.next().transpose()?.unwrap_or_default();
-        let names = fields(&header, &separator).map(str::to_owned);
+        let names = dedupe_headers(fields(&header, &separator).map(str::to_owned).collect());
         let columns = if aligned_columns {
-            Columns::Aligned(names.zip(find_indices(&header)).collect())
+            Columns::Aligned(names.into_iter().zip(find_indices(&header)).collect())
         } else {
-            Columns::Named(names.collect())
+            Columns::Named(names)
         };
         (Either::Right(lines), columns)
     };
@@ -267,6 +267,86 @@ mod tests {
 
     fn owned(x: &str, y: &str) -> (String, String) {
         (String::from(x), String::from(y))
+    }
+
+    #[test]
+    fn aligned_columns_leading_combining_mark() {
+        let result = string_to_table("a  b\n1  \u{301}", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "1"), owned("b", "\u{301}")]]);
+    }
+
+    #[test]
+    fn aligned_columns_arabic() {
+        let result = string_to_table("لالالا  b\n123456  x", false, true, 2);
+        assert_eq!(result, vec![vec![owned("لالالا", "123456"), owned("b", "x")]]);
+
+        let result = string_to_table("الاسم  الإجمالي  العلامة  الآن", true, true, 2);
+        assert_eq!(result[0][3], owned("column3", "الآن"));
+    }
+
+    #[test]
+    fn aligned_columns_multibyte_header() {
+        let result = string_to_table("é  b\n1  2  3", false, true, 2);
+        assert_eq!(result, vec![vec![owned("é", "1"), owned("b", "2  3")]]);
+    }
+
+    #[test]
+    fn aligned_columns_multibyte_without_headers() {
+        let result = string_to_table("é  b\n1  2  3", true, true, 2);
+        assert_eq!(
+            result,
+            vec![
+                vec![
+                    owned("column0", "é"),
+                    owned("column1", "b"),
+                    owned("column2", "")
+                ],
+                vec![
+                    owned("column0", "1"),
+                    owned("column1", "2"),
+                    owned("column2", "3")
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn aligned_columns_short_multibyte_row() {
+        let result = string_to_table("a    b\néééé", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "éééé"), owned("b", "")]]);
+    }
+
+    #[test]
+    fn aligned_columns_wide_and_joined_emoji() {
+        let result = string_to_table("aa  x\n😀  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("aa", "😀"), owned("x", "y")]]);
+
+        let result = string_to_table("aa  x\n👨‍👩‍👧‍👦  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("aa", "👨‍👩‍👧‍👦"), owned("x", "y")]]);
+    }
+
+    #[test]
+    fn aligned_columns_leading_tab() {
+        let result = string_to_table("a   b\n\tx  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "x"), owned("b", "y")]]);
+    }
+
+    #[test]
+    fn repeated_headers_keep_every_column() {
+        let input = "a  b  a  a_1\n1  2  3  4";
+        for aligned_columns in [false, true] {
+            let result = string_to_table(input, false, aligned_columns, 2);
+            assert_eq!(
+                result,
+                vec![vec![
+                    owned("a", "1"),
+                    owned("b", "2"),
+                    owned("a_2", "3"),
+                    owned("a_1", "4")
+                ]],
+                "aligned_columns: {aligned_columns}"
+            );
+        }
     }
 
     #[test]

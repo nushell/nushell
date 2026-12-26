@@ -1,6 +1,7 @@
 use crate::{eval::CallEval, get_eval_block_with_early_return};
 use nu_protocol::{
-    IntoPipelineData, PipelineData, PipelineMetadata, ShellError, Span, Value,
+    IntoPipelineData, PipelineData, PipelineExecutionData, PipelineMetadata, ShellError, Span,
+    Value,
     ast::Block,
     engine::{Closure, EngineState, EnvName, EnvVars, Stack},
 };
@@ -52,7 +53,7 @@ use std::{
 /// In contrast to [`ClosureEvalOnce`], [`ClosureEval`] holds an owned copy of the
 /// [`EngineState`] supplied. This makes it possible to return it from a function that
 /// only has a borrowed [`EngineState`] reference, such as the `run` function of a
-/// [`nu_engine::command_prelude::Command`] implementation.
+/// `nu_engine::command_prelude::Command` implementation.
 #[derive(Clone)]
 pub struct ClosureEval {
     engine_state: EngineState,
@@ -150,6 +151,17 @@ impl ClosureEval {
     ///
     /// Any arguments should be added beforehand via [`add_arg`](Self::add_arg).
     pub fn run_with_input(&mut self, input: PipelineData) -> Result<PipelineData, ShellError> {
+        self.run_with_input_and_exit_status(input).map(|p| p.body)
+    }
+
+    /// Like [`run_with_input`](Self::run_with_input), but also return the exit statuses of the
+    /// externals in the closure's last pipeline, for [`Command::run_with_exit_status`].
+    ///
+    /// [`Command::run_with_exit_status`]: nu_protocol::engine::Command::run_with_exit_status
+    pub fn run_with_input_and_exit_status(
+        &mut self,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         self.call_eval
             .with_env(&self.env_vars, &self.env_hidden)
             .run(&self.engine_state, &self.block, input)
@@ -334,7 +346,18 @@ impl<'a> ClosureEvalOnce<'a> {
     /// Run the closure, passing the given [`PipelineData`] as input.
     ///
     /// Any arguments should be added beforehand via [`add_arg`](Self::add_arg).
-    pub fn run_with_input(mut self, input: PipelineData) -> Result<PipelineData, ShellError> {
+    pub fn run_with_input(self, input: PipelineData) -> Result<PipelineData, ShellError> {
+        self.run_with_input_and_exit_status(input).map(|p| p.body)
+    }
+
+    /// Like [`run_with_input`](Self::run_with_input), but also return the exit statuses of the
+    /// externals in the closure's last pipeline, for [`Command::run_with_exit_status`].
+    ///
+    /// [`Command::run_with_exit_status`]: nu_protocol::engine::Command::run_with_exit_status
+    pub fn run_with_input_and_exit_status(
+        mut self,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         let result = self.call_eval.run(self.engine_state, self.block, input);
         if let Some(caller) = self.caller_stack {
             self.call_eval.redirect_env(self.engine_state, caller);

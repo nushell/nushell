@@ -1,7 +1,7 @@
 use super::NuSpan;
 use anyhow::Result;
 use nu_engine::get_columns;
-use nu_protocol::{ByteStream, ListStream, PipelineData, PipelineMetadata, Value, record};
+use nu_protocol::{ByteStream, ListStream, PipelineData, PipelineMetadata, Record, Value, record};
 use std::collections::HashMap;
 
 pub fn collect_pipeline(input: PipelineData) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
@@ -87,6 +87,25 @@ fn string_or_binary(bytes: Vec<u8>, span: NuSpan) -> Value {
     }
 }
 
+/// Turn a custom value into its base value, so callers can tell a record from a table.
+pub fn base_value(value: Value) -> Result<Value> {
+    let span = value.span();
+    match value {
+        Value::Custom { val, .. } => Ok(val.to_base_value(span)?),
+        value => Ok(value),
+    }
+}
+
+/// Like [`base_value`], for a value in a pipeline. Streams are left as they are.
+pub fn base_pipeline(input: PipelineData) -> Result<PipelineData> {
+    match input {
+        PipelineData::Value(value, metadata) => {
+            Ok(PipelineData::value(base_value(value)?, metadata))
+        }
+        input => Ok(input),
+    }
+}
+
 /// Try to build column names and a table grid.
 pub fn collect_input(value: Value) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
     let span = value.span();
@@ -159,17 +178,38 @@ fn create_table_for_record(headers: &[String], items: &[Value]) -> Vec<Vec<Value
     data
 }
 
+/// Out-of-order records wider than this use a `HashMap`; narrower ones use `Record::get`.
+const HASH_THRESHOLD: usize = 32;
+
+/// Looks up each of `headers` in `record`: by position when the record's columns are
+/// exactly `headers`, otherwise by name. A repeated key gives its last value, like `Record::get`.
+pub fn record_cells<'a>(
+    headers: &'a [String],
+    record: &'a Record,
+) -> impl Iterator<Item = Option<&'a Value>> + 'a {
+    let in_order = record.columns().eq(headers);
+    let by_name: Option<HashMap<&str, &Value>> = (!in_order && record.len() > HASH_THRESHOLD)
+        .then(|| record.iter().map(|(k, v)| (k.as_str(), v)).collect());
+    headers
+        .iter()
+        .enumerate()
+        .map(move |(i, col)| match &by_name {
+            _ if in_order => record.get_index(i).map(|(_, v)| v),
+            Some(map) => map.get(col.as_str()).copied(),
+            None => record.get(col),
+        })
+}
+
+/// Converts one record row to values aligned with deduplicated table `headers`.
 fn record_create_row(headers: &[String], item: &Value) -> Vec<Value> {
-    if let Value::Record { val, .. } = item {
-        headers
-            .iter()
-            .map(|col| val.get(col).cloned().unwrap_or_else(unknown_error_value))
-            .collect()
-    } else {
-        // should never reach here due to `get_columns` above which will return
-        // empty columns if any value in the list is not a record
-        vec![Value::default(); headers.len()]
-    }
+    // `get_columns` returns no headers if any row isn't a record.
+    let Value::Record { val, .. } = item else {
+        return vec![Value::default(); headers.len()];
+    };
+
+    record_cells(headers, val)
+        .map(|cell| cell.cloned().unwrap_or_else(unknown_error_value))
+        .collect()
 }
 
 pub fn create_map(value: &Value) -> Option<HashMap<String, Value>> {
@@ -185,4 +225,26 @@ pub fn create_map(value: &Value) -> Option<HashMap<String, Value>> {
 
 fn unknown_error_value() -> Value {
     Value::string(String::from("❎"), NuSpan::unknown())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_cells_wide_reordered_keeps_last_duplicate_key_and_missing_cells() {
+        let headers: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+        let mut rec = Record::with_capacity(41);
+        rec.push("c1", Value::test_int(100));
+        for (i, c) in headers.iter().enumerate().skip(2).rev() {
+            rec.push(c.clone(), Value::test_int(i as i64 * 10));
+        }
+        rec.push("c1", Value::test_int(999));
+
+        let cells: Vec<Option<&Value>> = record_cells(&headers, &rec).collect();
+        assert_eq!(cells[0], None);
+        assert_eq!(cells[1], Some(&Value::test_int(999)));
+        assert_eq!(cells[2], Some(&Value::test_int(20)));
+        assert_eq!(cells[39], Some(&Value::test_int(390)));
+    }
 }

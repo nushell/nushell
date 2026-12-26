@@ -169,14 +169,17 @@ fn save_append_will_not_overwrite_content(playground: Playground) -> Result {
 #[test]
 #[deps(TESTBIN_ECHO_ENV_MIXED)]
 fn save_stderr_and_stdout_to_same_file(playground: Playground) -> Result {
+    playground.file("new-file.txt", "original")?;
     let code = r#"
         $env.FOO = "bar";
         $env.BAZ = "ZZZ";
-        echo_env_mixed out-err FOO BAZ | save -r new-file.txt --stderr new-file.txt
+        echo_env_mixed out-err FOO BAZ | save -r -f new-file.txt --stderr new-file.txt
     "#;
 
     let err = test().cwd(playground.path()).run(code).expect_error()?;
     assert_contains("input and stderr input to same file", err.to_string());
+    let actual = fs::read_to_string(playground.path().join("new-file.txt"))?;
+    assert_eq!(actual, "original");
     Ok(())
 }
 
@@ -322,6 +325,19 @@ metadata = { repo = "https://example.com", keywords = ["alpha", "beta"] }
 }
 
 #[test]
+fn save_leaves_out_null_fields_of_opened_toml(playground: Playground) -> Result {
+    playground.file("sample.toml", "# kept\na = 1\nb = 2\n")?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("open sample.toml | update b null | insert c null | save -f out.toml")?;
+
+    let actual = fs::read_to_string(playground.path().join("out.toml"))?;
+    assert_eq!(actual, "# kept\na = 1\n");
+    Ok(())
+}
+
+#[test]
 fn save_preserves_toml_array_of_tables_comments(playground: Playground) -> Result {
     playground.file(
         "sample.toml",
@@ -363,6 +379,49 @@ value = 99
 [[items]]
 name = "beta"
 value = 2
+"#
+    );
+    Ok(())
+}
+
+#[test]
+fn save_preserves_toml_inline_and_array_comments(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"# package metadata
+[package]
+name = "demo" # crate name
+version = "0.1.0" # bumped on release
+features = [
+  "std", # default runtime
+  "serde", # serialization support
+  # keep footer comment
+]
+"#,
+    )?;
+
+    let expected_file = playground.path().join("out.toml");
+
+    let () = test().cwd(playground.path()).run(
+        "open sample.toml \
+             | update package.version '0.2.0' \
+             | update package.features { append 'async' } \
+             | save -f out.toml",
+    )?;
+
+    let actual = fs::read_to_string(expected_file)?;
+    assert_eq!(
+        actual,
+        r#"# package metadata
+[package]
+name = "demo" # crate name
+version = "0.2.0" # bumped on release
+features = [
+  "std", # default runtime
+  "serde", # serialization support
+  "async",
+  # keep footer comment
+]
 "#
     );
     Ok(())

@@ -6,7 +6,31 @@ use nu_protocol::{
     ast::CellPath,
     engine::{Call, EngineState, Stack, StateWorkingSet},
 };
-use std::{borrow::Cow, iter, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, iter, sync::Arc};
+
+/// Convert a float already rounded by `op` (floor, ceiling) to an int. NaN, infinity and values
+/// outside the `i64` range are errors instead of saturating.
+pub fn rounded_float_to_int(rounded: f64, op: &str, head: Span, span: Span) -> Value {
+    // `i64::MAX as f64` rounds up to 2^63, which is not representable as an i64.
+    // NaN and the infinities fall outside the range too.
+    if (i64::MIN as f64..i64::MAX as f64).contains(&rounded) {
+        return Value::int(rounded as i64, span);
+    }
+    let msg = if rounded.is_finite() {
+        "number out of range for an integer".into()
+    } else {
+        format!("cannot take the {op} of a non-finite number")
+    };
+    Value::error(
+        ShellError::UnsupportedInput {
+            msg,
+            input: "value originates from here".into(),
+            msg_span: head,
+            input_span: span,
+        },
+        head,
+    )
+}
 
 pub fn run_with_function(
     call: &Call,
@@ -119,6 +143,10 @@ pub fn calculate(
     }
 }
 
+/// Above this many requested columns, track seen names in a `HashSet` to avoid
+/// quadratic `Record::contains` scans. Narrow calls skip the extra allocation.
+const HASH_THRESHOLD: usize = 32;
+
 /// Reduce the values under each cell path over all rows of a table, giving one
 /// record keyed by [`CellPath::to_column_name`] (the keys `select` would use).
 /// A column named twice is reduced once.
@@ -129,10 +157,16 @@ fn reduce_table_columns(
     name: Span,
     mf: impl Fn(&[Value], Span, Span) -> Result<Value, ShellError>,
 ) -> Result<Value, ShellError> {
-    let mut record = Record::new();
+    let mut record = Record::with_capacity(cell_paths.len());
+    let mut seen =
+        (cell_paths.len() > HASH_THRESHOLD).then(|| HashSet::with_capacity(cell_paths.len()));
     for path in cell_paths {
         let column = path.to_column_name();
-        if record.contains(&column) {
+        let is_duplicate = match seen.as_mut() {
+            Some(set) => !set.insert(column.clone()),
+            None => record.contains(&column),
+        };
+        if is_duplicate {
             continue;
         }
         // An error row comes back as its own error from `follow_cell_path`.

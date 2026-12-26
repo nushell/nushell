@@ -16,13 +16,17 @@ pub enum LiteRedirectionTarget {
     Pipe {
         connector: Span,
     },
+    Incomplete {
+        connector: Span,
+    },
 }
 
 impl LiteRedirectionTarget {
     pub fn connector(&self) -> Span {
         match self {
             LiteRedirectionTarget::File { connector, .. }
-            | LiteRedirectionTarget::Pipe { connector } => *connector,
+            | LiteRedirectionTarget::Pipe { connector }
+            | LiteRedirectionTarget::Incomplete { connector } => *connector,
         }
     }
 
@@ -31,7 +35,10 @@ impl LiteRedirectionTarget {
             LiteRedirectionTarget::File {
                 connector, file, ..
             } => Either::Left([connector, file].into_iter()),
-            LiteRedirectionTarget::Pipe { connector } => Either::Right(std::iter::once(connector)),
+            LiteRedirectionTarget::Pipe { connector }
+            | LiteRedirectionTarget::Incomplete { connector } => {
+                Either::Right(std::iter::once(connector))
+            }
         }
     }
 }
@@ -85,7 +92,7 @@ impl LiteCommand {
         source: RedirectionSource,
         target: LiteRedirectionTarget,
     ) -> Result<(), ParseError> {
-        let redirection = match (self.redirection.take(), source) {
+        let redirection = match (self.redirection.clone(), source) {
             (None, _) if self.parts.is_empty() => Err(ParseError::UnexpectedRedirection {
                 span: target.connector(),
             }),
@@ -135,6 +142,16 @@ impl LiteCommand {
         self.redirection = Some(redirection);
 
         Ok(())
+    }
+
+    /// Records a redirection operator that has no target, so it stays a
+    /// redirection instead of becoming a command argument. If the command
+    /// can't take the redirection, the operator is kept as a plain part.
+    fn add_incomplete_redirection(&mut self, source: RedirectionSource, connector: Span) {
+        let target = LiteRedirectionTarget::Incomplete { connector };
+        if self.try_add_redirection(source, target).is_err() {
+            self.push(connector);
+        }
     }
 
     pub fn parts_including_redirection(&self) -> impl Iterator<Item = Span> + '_ {
@@ -233,6 +250,7 @@ pub fn lite_parse(
     let mut curr_comment: Option<Vec<Span>> = None;
     let mut mode = Mode::Normal;
     let mut error = None;
+    let mut empty_pipe_error = None;
 
     for (idx, token) in tokens.iter().enumerate() {
         match mode {
@@ -331,27 +349,27 @@ pub fn lite_parse(
                         | TokenContents::OutErrGreaterPipe => {
                             error = error
                                 .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
+                            command.add_incomplete_redirection(source, span);
                             command.pipe = Some(token.span);
                             pipeline.push(&mut command);
                         }
                         TokenContents::Eol => {
                             error = error
                                 .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
+                            command.add_incomplete_redirection(source, span);
                             pipeline.push(&mut command);
                         }
                         TokenContents::Semicolon => {
                             error = error
                                 .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
+                            command.add_incomplete_redirection(source, span);
                             pipeline.push(&mut command);
                             block.push(&mut pipeline);
                         }
                         TokenContents::Comment => {
                             error =
                                 error.or(Some(ParseError::Expected("redirection target", span)));
-                            command.push(span);
+                            command.add_incomplete_redirection(source, span);
                             command.comments.push(token.span);
                             curr_comment = None;
                         }
@@ -449,6 +467,10 @@ pub fn lite_parse(
                             pipeline.push(&mut command);
                         }
                         TokenContents::Pipe => {
+                            if command.parts.is_empty() && command.redirection.is_none() {
+                                empty_pipe_error = empty_pipe_error
+                                    .or(Some(ParseError::Expected("command", token.span)));
+                            }
                             command.pipe = Some(token.span);
                             pipeline.push(&mut command);
                         }
@@ -494,9 +516,9 @@ pub fn lite_parse(
         last_token = token.contents;
     }
 
-    if let Some((_, _, span)) = file_redirection {
-        command.push(span);
+    if let Some((source, _, span)) = file_redirection {
         error = error.or(Some(ParseError::Expected("redirection target", span)));
+        command.add_incomplete_redirection(source, span);
     }
 
     if let Mode::Attribute = mode {
@@ -506,15 +528,15 @@ pub fn lite_parse(
     pipeline.push(&mut command);
     block.push(&mut pipeline);
 
-    if last_non_comment_token(tokens, tokens.len()) == Some(TokenContents::Pipe) {
-        (
-            block,
-            Some(ParseError::UnexpectedEof(
-                "pipeline missing end".into(),
-                tokens[tokens.len() - 1].span,
-            )),
-        )
-    } else {
-        (block, error)
-    }
+    // Newlines after the last `|` don't end the pipeline either.
+    let end = tokens
+        .iter()
+        .rposition(|token| token.contents != TokenContents::Eol)
+        .map_or(0, |idx| idx + 1);
+    let error = error.or(empty_pipe_error).or_else(|| {
+        (last_non_comment_token(tokens, end) == Some(TokenContents::Pipe)).then(|| {
+            ParseError::UnexpectedEof("pipeline missing end".into(), tokens[tokens.len() - 1].span)
+        })
+    });
+    (block, error)
 }

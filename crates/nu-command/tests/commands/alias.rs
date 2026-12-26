@@ -35,6 +35,21 @@ fn cant_alias_keyword() -> Result {
         .expect_error_code_eq("nu::parser::cant_alias_keyword")
 }
 
+#[rstest]
+#[case("alias")]
+#[case("export alias")]
+fn incomplete_alias_is_an_internal_call_with_missing_name(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(
+        err,
+        ParseError::MissingPositional(ref name, ..) if name == "name"
+    );
+
+    let shape: String = test().run(format!("ast -f '{code}' | get shape.0"))?;
+    assert_eq!(shape, "shape_internalcall");
+    Ok(())
+}
+
 #[test]
 fn alias_wont_recurse() -> Result {
     let code = "
@@ -203,6 +218,15 @@ fn alias_ending_with_flag_still_shows_help(#[case] code: &str) -> Result {
     assert_contains("Search for terms in the input data.", help);
     Ok(())
 }
+/// That holds for a known extern too, instead of running the program with the flag's value empty.
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn alias_ending_with_flag_shows_extern_help() -> Result {
+    let code = "# Echo for tests.\nextern cococo [--message(-m): string --help ...rest]\nalias cm = cococo -m; cm --help";
+    let help: String = test().run(code)?;
+    assert_contains("Echo for tests.", help);
+    Ok(())
+}
 
 /// Without a word to fill it, the flag's missing value is reported at the alias's name where it
 /// is used, not where it is defined.
@@ -244,4 +268,51 @@ fn alias_ending_with_flag_used_in_later_entry() -> Result {
     let err = tester.run("'ff' | hex").expect_parse_error()?;
     assert_matches!(err, ParseError::MissingFlagParam(..));
     Ok(())
+}
+
+#[rstest]
+#[case::unquoted("alias f = FOO=bar echo $env.FOO; f", "bar")]
+#[case::quoted(r#"alias f = FOO="bar baz" echo $env.FOO; f"#, "bar baz")]
+#[case::with_args("alias f = FOO=bar echo; f $env.FOO", "bar")]
+#[case::alias_chain("alias f = FOO=bar echo $env.FOO; alias g = f; g", "bar")]
+#[case::outer_overrides_inner("alias f = FOO=a echo $env.FOO; alias g = FOO=b f; g", "b")]
+#[case::multiple(
+    "alias f = FOO=bar BAZ=qux echo $\"($env.FOO)-($env.BAZ)\"; f",
+    "bar-qux"
+)]
+fn alias_applies_environment_shorthand(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+#[deps(TESTBIN_ECHO_ENV)]
+fn alias_applies_environment_shorthand_to_external() -> Result {
+    test()
+        .run("alias f = FOO=bar ^echo_env FOO; f")
+        .expect_value_eq("bar")
+}
+
+#[rstest]
+#[case::overlay_use("alias ou = FOO=1 overlay use spam")]
+#[case::overlay_hide("alias oh = FOO=1 overlay hide spam")]
+#[case::overlay_new("alias on = FOO=1 overlay new spam")]
+#[case::overlay_use_through_alias("alias ou = overlay use; alias g = FOO=1 ou")]
+#[case::overlay_use_through_alias_prefix("alias o = overlay; alias g = FOO=1 o use spam")]
+#[case::overlay_hide_through_alias("alias oh = overlay hide; alias g = FOO=1 oh")]
+#[case::overlay_new_through_alias("alias on = overlay new; alias g = FOO=1 on")]
+fn alias_rejects_environment_shorthand_for_overlay(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(err, ParseError::IncorrectValue(..));
+    Ok(())
+}
+
+/// A subexpression in an alias must read the input from the invocation, even across REPL entries.
+#[test]
+fn alias_subexpression_reads_input_in_later_entry() -> Result {
+    let mut tester = test();
+    let () = tester.run("alias take-input = first ($in | length)")?;
+    tester
+        .run("[1 2 3] | take-input")
+        .expect_value_eq([1, 2, 3])?;
+    tester.run("[4] | take-input").expect_value_eq([4])
 }

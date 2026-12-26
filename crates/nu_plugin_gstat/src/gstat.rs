@@ -27,7 +27,7 @@ pub struct GStat;
 /// the references, the packs or an ignore file change on disk, so a kept handle still reports the
 /// current state. What it reads from the config it keeps for the life of the handle
 /// (`core.excludesFile`, `core.ignorecase` and others), so a handle is only reused while the
-/// config is the one it was opened with, see [`config_fingerprint`].
+/// config is the one it was opened with, see `config_fingerprint`.
 ///
 /// The handle is taken out for the length of a call rather than borrowed, so calls running at the
 /// same time never wait on each other: the first gets the kept handle and the others open their

@@ -1,6 +1,6 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
-    PipelineData, ShellError, Signature, SyntaxShape, Type, Value,
+    PipelineData, PipelineExecutionData, ShellError, Signature, SyntaxShape, Type, Value,
     engine::{Call, Closure, Command, EngineState, Stack},
 };
 
@@ -36,6 +36,17 @@ impl Command for MetadataAccess {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, caller_stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        caller_stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         let closure: Closure = call.req(engine_state, caller_stack, 0)?;
         let metadata_record = Value::record(build_metadata_record(&input, call.head), call.head);
 
@@ -46,7 +57,7 @@ impl Command for MetadataAccess {
             call.head,
         )?
         .add_arg(metadata_record)?
-        .run_with_input(input)
+        .run_with_input_and_exit_status(input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

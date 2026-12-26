@@ -70,7 +70,8 @@ client only surfaces working UI. This adapter is **launch-only** (there is no `a
 | Evaluate (watch / repl / hover)  | `supportsEvaluateForHovers`, `evaluate`              | scratch engine                                       |
 | Configuration done               | `supportsConfigurationDoneRequest`                   | run deferred until breakpoints are set               |
 | Client coordinate bases          | `linesStartAt1`, `columnsStartAt1`                   | honoured; the adapter is 1-based internally          |
-| Restart                          | `supportsRestartRequest`                             | hot restart; breakpoints kept                        |
+| Restart                          | `supportsRestartRequest`                             | hot restart with the request's launch config, else the last one; breakpoints kept |
+| Run without debugging            | `noDebug` in `launch`                                | runs straight through: no stops, nothing recorded    |
 | Terminate / disconnect           | `supportsTerminateRequest`, `disconnect`             |                                                      |
 
 ### Not (yet) supported
@@ -225,7 +226,9 @@ sequenceDiagram
 
 1. **Launch.** The editor sends `launch` with the script path and args. The eval thread parses the file, then runs the
    top-level block — followed by an entry point: `main` if defined, an explicitly chosen function (for libraries with no
-   `main`), or nothing (top-level only).
+   `main`), or nothing (top-level only). The entry point is called through a source the adapter synthesizes,
+   `<entry-call>` (for example `main bob`). It has no positions to stop at, so stopping on entry lands on the first line
+   of `main`, and its frame is a label with no source.
 
 2. **Per-instruction callbacks.** As the IR evaluator runs, it calls
    `enter_instruction` before each instruction. There we:

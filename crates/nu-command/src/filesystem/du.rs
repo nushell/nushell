@@ -65,7 +65,7 @@ impl Command for Du {
             .named(
                 "max-depth",
                 SyntaxShape::Int,
-                "Directory recursion limit.",
+                "How many levels of subdirectories `--long` lists. Sizes always cover the whole tree.",
                 Some('d'),
             )
             .named(

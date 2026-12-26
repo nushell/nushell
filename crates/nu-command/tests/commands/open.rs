@@ -476,10 +476,44 @@ fn test_open_with_converter_flags() -> Result {
 }
 
 #[test]
-fn open_ignore_ansi(playground: Playground) -> Result {
+fn open_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("nu.zion.txt")?;
     let code = "ls | find nu.zion | get 0 | get name | open $in";
     let _: Value = test().cwd(playground.path()).run(code)?;
+    Ok(())
+}
+
+#[test]
+fn open_follow_waits_for_new_lines(playground: Playground) -> Result {
+    let code = r#"
+        "a\nb\n" | save app.log
+        job spawn { sleep 300ms; "c\n" | save --append app.log }
+        open --follow app.log | lines | first 3
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["a", "b", "c"])
+}
+
+#[test]
+fn open_follow_does_not_parse_the_file(playground: Playground) -> Result {
+    let code = r#""[1]\n[2]\n" | save log.json; open --follow log.json | lines | first 2"#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["[1]", "[2]"])
+}
+
+#[test]
+fn open_follow_takes_one_file(playground: Playground) -> Result {
+    playground.empty_file("a.log")?;
+    playground.empty_file("b.log")?;
+    let error = test()
+        .cwd(playground.path())
+        .run("open --follow *.log")
+        .expect_shell_error()?;
+    assert_contains("Can only follow one file", error.to_string());
     Ok(())
 }
 
@@ -801,6 +835,31 @@ fn open_preserves_all_bytes_from_named_fifo(playground: Playground) -> Result {
         pipeline.body.into_value(nu_protocol::Span::test_data())?,
         Value::test_string("0123456789abcdefHELLO")
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn open_reads_a_dotenv_named_fifo_once(playground: Playground) -> Result {
+    use std::process::Command;
+
+    let open = |contents: &'static [u8]| -> Result<Value> {
+        let fifo_path = playground.path().join(".env");
+        let status = Command::new("mkfifo").arg(&fifo_path).status()?;
+        assert!(status.success(), "mkfifo failed with status: {status}");
+
+        // Opening a FIFO blocks until the other end is open too, so write from another thread.
+        let path = fifo_path.clone();
+        let writer = std::thread::spawn(move || std::fs::write(path, contents));
+        let value = test().cwd(playground.path()).run("open .env")?;
+        writer.join().expect("the writer should not panic")?;
+        std::fs::remove_file(fifo_path)?;
+        Ok(value)
+    };
+
+    assert_eq!(open(b"A=1\n")?, test_value!({ A: "1" }));
+    // Not text, so it opens as raw data.
+    assert_eq!(open(b"\xff\x00")?, Value::test_binary(b"\xff\x00"));
     Ok(())
 }
 

@@ -381,7 +381,7 @@ fn load_env_makes_path_a_list() -> Result {
 fn load_env_converts_only_what_it_loads() -> Result {
     let code = r#"
         $env.ENV_CONVERSIONS = { OTHER: { from_string: { split row "," } } }
-        $env.OTHER = "a,b"
+        load-env --no-convert { OTHER: "a,b" }
         load-env { TESTENVVAR: "x,y" }
         $env.OTHER
     "#;
@@ -1067,6 +1067,16 @@ fn error_with_backtrace() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::custom_command("def f [] { fail 5; 1 }; try { f } catch {|e| $e.exit_code }")]
+#[case::nested("def f [] { fail 5; 1 }; def g [] { f; 1 }; try { g } catch {|e| $e.exit_code }")]
+#[case::each("try { [0] | each { fail 5; 1 } } catch {|e| $e.exit_code }")]
+#[nu_test_support::test]
+#[deps(TESTBIN_FAIL)]
+fn external_exit_code_with_backtrace(#[case] code: &str) -> Result {
+    test().env("NU_BACKTRACE", 1).run(code).expect_value_eq(5)
+}
+
 #[test]
 fn liststream_error_with_backtrace_custom() -> Result {
     let code = "
@@ -1147,5 +1157,68 @@ fn liststream_error_with_backtrace_single_stream() -> Result {
     let err = err.into_inner()?;
     assert_matches!(err, ShellError::ChainedError(..));
     assert_eq!(err.into_inner()?.into_labeled()?.msg, "a custom err");
+    Ok(())
+}
+
+#[test]
+fn exit_is_not_wrapped_with_backtrace() -> Result {
+    for code in [
+        "exit 3",
+        "do { exit 3 }",
+        "[0] | each { exit 3 }",
+        "def f [] { exit 3 }; try { f } catch { 'caught' }",
+        "try { do { exit 3 } } catch { 'caught' }",
+        "try { exit 3 } finally { }",
+    ] {
+        let err = test()
+            .env("NU_BACKTRACE", 1)
+            .run(code)
+            .expect_shell_error()?;
+        assert_matches!(
+            err,
+            ShellError::Exit {
+                code: 3,
+                abort: false
+            },
+            "{code}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn call_arguments_are_evaluated_sequentially(playground: Playground) -> Result {
+    let log = playground.path().join("order.log");
+
+    // A lazy stream argument must finish before the next argument evaluates (#17478).
+    let code = r#"
+        def f [a b] { [$a $b] }
+        f (1..3 | each {|x| $"($x)\n" | save --append order.log; $x }) (do { "second\n" | save --append order.log; 99 })
+    "#;
+    let _: Value = test().cwd(playground.path()).run(code)?;
+    assert_eq!(std::fs::read_to_string(&log)?, "1\n2\n3\nsecond\n");
+
+    // Named flag arguments are also evaluated strictly left-to-right.
+    std::fs::write(&log, "")?;
+    let code = r#"
+        def f [--first: any --second: any] { [$first $second] }
+        f --first=(1..2 | each {|x| $"($x)\n" | save --append order.log; $x }) --second=(do { "second\n" | save --append order.log; 99 })
+    "#;
+    let _: Value = test().cwd(playground.path()).run(code)?;
+    assert_eq!(std::fs::read_to_string(&log)?, "1\n2\nsecond\n");
+
+    // A failing earlier subexpression stops before evaluating later arguments.
+    std::fs::write(&log, "")?;
+    let code = r#"
+        def f [a b] { [$a $b] }
+        f (1..2 | each {|x| if $x == 2 { error make {msg: boom} } else { $x } }) (do { "second\n" | save --append order.log; 99 })
+    "#;
+    let err = test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_shell_error()?;
+    assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+    assert_eq!(std::fs::read_to_string(&log)?, "");
+
     Ok(())
 }

@@ -1,3 +1,4 @@
+use itertools::Itertools;
 use ndarray::ArrayD;
 use nu_protocol::{
     CellPathMutation, CustomValue, HASH_ITEM_LIMIT, ShellError, Span, Type, Value,
@@ -8,6 +9,7 @@ use nu_protocol::{
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,7 +103,7 @@ impl CustomValue for MatrixValue {
             "size" => Ok(Value::int(self.array.len() as i64, path_span)),
             _ => Err(ShellError::CantFindColumn {
                 col_name: col,
-                span: Some(path_span),
+                span: path_span,
                 src_span: self_span,
             }),
         }
@@ -314,26 +316,47 @@ impl MatrixValue {
             }
         };
 
-        let cols: Vec<String> = first_record.columns().cloned().collect();
+        /// Out-of-order records wider than this use a `HashMap`; narrower ones use `Record::get`.
+        const HASH_THRESHOLD: usize = 32;
+
+        let cols: Vec<&str> = first_record.columns().map(String::as_str).collect();
         let ncols = cols.len();
         let nrows = values.len();
+        let cols_unique = cols.iter().all_unique();
+        let missing_col = |row: usize, col: &str| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Missing column",
+                format!("row {} is missing column '{}'", row, col),
+                span,
+            ))
+        };
 
         let mut data = Vec::with_capacity(nrows * ncols);
 
         for (i, value) in values.iter().enumerate() {
             match value {
                 Value::Record { val, .. } => {
-                    for col in &cols {
-                        let element = val.get(col).ok_or_else(|| {
-                            ShellError::Generic(
-                                nu_protocol::shell_error::generic::GenericError::new(
-                                    "Missing column",
-                                    format!("row {} is missing column '{}'", i, col),
-                                    span,
-                                ),
-                            )
-                        })?;
-                        data.push(value_to_f64(element, span)?);
+                    if cols_unique && val.columns().map(String::as_str).eq(cols.iter().copied()) {
+                        for element in val.values() {
+                            data.push(value_to_f64(element, span)?);
+                        }
+                    } else if val.len() > HASH_THRESHOLD {
+                        // Overwrite earlier entries so repeated keys keep their last value,
+                        // matching `Record::get`.
+                        let by_name: HashMap<&str, &Value> =
+                            val.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                        for col in &cols {
+                            let element = by_name
+                                .get(col)
+                                .copied()
+                                .ok_or_else(|| missing_col(i, col))?;
+                            data.push(value_to_f64(element, span)?);
+                        }
+                    } else {
+                        for col in &cols {
+                            let element = val.get(*col).ok_or_else(|| missing_col(i, col))?;
+                            data.push(value_to_f64(element, span)?);
+                        }
                     }
                 }
                 _ => {
@@ -447,10 +470,16 @@ pub(crate) fn values_to_f64s(vals: &[Value], span: Span) -> Result<Vec<f64>, She
     vals.iter().map(|v| value_to_f64(v, span)).collect()
 }
 
-/// Parse positive dimensions from i64 values, rejecting zero and negatives.
+/// Parse positive dimensions from i64 values, rejecting zero, negatives, and values exceeding `usize::MAX`.
 pub(crate) fn positive_dim(dim: i64, span: Span) -> Result<usize, ShellError> {
     if dim > 0 {
-        Ok(dim as usize)
+        usize::try_from(dim).map_err(|_| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                format!("dimension {dim} is too large"),
+                span,
+            ))
+        })
     } else {
         Err(ShellError::Generic(
             nu_protocol::shell_error::generic::GenericError::new(
@@ -460,6 +489,37 @@ pub(crate) fn positive_dim(dim: i64, span: Span) -> Result<usize, ShellError> {
             ),
         ))
     }
+}
+
+/// Compute the total element count of a matrix shape without integer overflow.
+pub(crate) fn checked_shape_len(shape: &[usize], span: Span) -> Result<usize, ShellError> {
+    shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                format!("matrix shape {shape:?} is too large (element count overflows)"),
+                span,
+            ))
+        })
+}
+
+/// Allocate a zero-filled matrix with overflow and allocation failure checks.
+///
+/// Like `ArrayD::zeros`, this doesn't write to the zeroed pages, but it returns an error instead of
+/// panicking or aborting when the allocation fails.
+pub(crate) fn zeros_with_shape(shape: Vec<usize>, span: Span) -> Result<MatrixValue, ShellError> {
+    let len = checked_shape_len(&shape, span)?;
+    let data = bytemuck::allocation::try_zeroed_slice_box::<f64>(len).map_err(|()| {
+        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+            "Out of memory",
+            format!("cannot allocate matrix of shape {shape:?}"),
+            span,
+        ))
+    })?;
+
+    MatrixValue::from_shape_vec(shape, data.into_vec(), span)
 }
 
 fn ndarray_to_value(array: &ArrayD<f64>, span: Span) -> Value {
@@ -623,6 +683,12 @@ fn compare_matrix(
             compare_all_to_scalar(&left.array, *val, comparison, op, op_span, lhs_span)?,
             op_span,
         )),
+        // As for built-in types: never equal to null, and ordering against null gives null.
+        Value::Nothing { .. } => Ok(match comparison {
+            Comparison::Equal => Value::bool(false, op_span),
+            Comparison::NotEqual => Value::bool(true, op_span),
+            _ => Value::nothing(op_span),
+        }),
         _ => Err(ShellError::OperatorIncompatibleTypes {
             op,
             lhs: Type::Custom("matrix".into()),
@@ -707,5 +773,44 @@ mod tests {
             .follow_path_int(Span::test_data(), 0, Span::test_data(), false)
             .expect_err("an empty matrix has no rows");
         assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
+    }
+
+    #[test]
+    fn from_values_wide_reordered_and_duplicate_keys() {
+        use nu_protocol::Record;
+
+        let cols: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+        let mut first = Record::with_capacity(cols.len());
+        for (i, c) in cols.iter().enumerate() {
+            first.push(c.clone(), Value::test_int(i as i64));
+        }
+        // Reversed order with repeated `c1`; the last value (999) should win.
+        let mut second = Record::with_capacity(cols.len() + 1);
+        second.push("c1", Value::test_int(100));
+        for (i, c) in cols.iter().enumerate().skip(2).rev() {
+            second.push(c.clone(), Value::test_int(i as i64 * 10));
+        }
+        second.push("c0", Value::test_int(5));
+        second.push("c1", Value::test_int(999));
+
+        let m = MatrixValue::from_list_of_records(
+            &[Value::test_record(first), Value::test_record(second)],
+            Span::test_data(),
+        )
+        .unwrap();
+        assert_eq!(m.array[[1, 0]], 5.0);
+        assert_eq!(m.array[[1, 1]], 999.0);
+        assert_eq!(m.array[[1, 2]], 20.0);
+        assert_eq!(m.array[[1, 39]], 390.0);
+
+        // Duplicate key in the first record keeps `Record::get`'s last-value semantics.
+        let mut dup = Record::new();
+        dup.push("a", Value::test_int(1));
+        dup.push("a", Value::test_int(2));
+        let m_dup =
+            MatrixValue::from_list_of_records(&[Value::test_record(dup)], Span::test_data())
+                .unwrap();
+        assert_eq!(m_dup.array[[0, 0]], 2.0);
+        assert_eq!(m_dup.array[[0, 1]], 2.0);
     }
 }

@@ -92,7 +92,7 @@ impl PluginCommand for LazyAggregate {
             },
             Example {
                 description: "Group by and perform an aggregation using a record",
-                example: r#"[[a b]; [1 2] [1 4] [2 6] [2 4]]
+                example: "[[a b]; [1 2] [1 4] [2 6] [2 4]]
                 | polars into-lazy
                 | polars group-by a
                 | polars agg {
@@ -101,7 +101,7 @@ impl PluginCommand for LazyAggregate {
                     b_sum: (polars col b | polars sum)
                  }
                 | polars collect
-                | polars sort-by a"#,
+                | polars sort-by a",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

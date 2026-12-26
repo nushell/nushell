@@ -4,7 +4,7 @@ use crate::{
 };
 use log::trace;
 use nu_protocol::{
-    BlockId, IN_VARIABLE_ID, LAST_VARIABLE_ID, ParseError, Span, Type, VarId, ast::*,
+    BlockId, IN_VARIABLE_ID, LAST_VARIABLE_ID, ModuleId, ParseError, Span, Type, VarId, ast::*,
     engine::StateWorkingSet,
 };
 use rustc_hash::FxBuildHasher;
@@ -343,24 +343,37 @@ fn assigned_mutable_capture(
     block: &Block,
     captures: &[(VarId, Span)],
 ) -> Option<Span> {
+    // Most `where` conditions capture only immutable variables, so skip walking the AST.
+    if !captures
+        .iter()
+        .any(|(var_id, _)| working_set.get_variable(*var_id).mutable)
+    {
+        return None;
+    }
+
+    let is_mutable_capture = |var_id: VarId| {
+        captures.iter().any(|(captured, _)| *captured == var_id)
+            && working_set.get_variable(var_id).mutable
+    };
+
     block.find_map(working_set, &|expr: &Expression| {
         let Expr::BinaryOp(lhs, op, _) = &expr.expr else {
             return ControlFlow::Continue(());
         };
-        let targets = match &lhs.expr {
-            Expr::Var(var_id) => vec![*var_id],
+        if !matches!(op.expr, Expr::Operator(Operator::Assignment(_))) {
+            return ControlFlow::Continue(());
+        }
+        let assigns_capture = match &lhs.expr {
+            Expr::Var(var_id) => is_mutable_capture(*var_id),
             Expr::FullCellPath(path) => match path.head.expr {
-                Expr::Var(var_id) => vec![var_id],
-                _ => vec![],
+                Expr::Var(var_id) => is_mutable_capture(var_id),
+                _ => false,
             },
-            Expr::AssignmentPattern(pattern) => pattern.variables(),
-            _ => vec![],
+            Expr::AssignmentPattern(pattern) => {
+                pattern.variables().into_iter().any(is_mutable_capture)
+            }
+            _ => false,
         };
-        let assigns_capture = matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
-            && targets.iter().any(|var_id| {
-                captures.iter().any(|(captured, _)| captured == var_id)
-                    && working_set.get_variable(*var_id).mutable
-            });
         if assigns_capture {
             ControlFlow::Break(Some(lhs.span))
         } else {
@@ -370,6 +383,21 @@ fn assigned_mutable_capture(
 }
 
 pub fn discover_captures_in_expr(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+    seen: &mut SeenVars,
+    seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
+    output: &mut CaptureList,
+) -> Result<(), ParseError> {
+    // Capture discovery walks the parsed AST recursively with large debug frames
+    // (~35 KiB each), so deep lists/expressions that parsed within the stack red
+    // zone can still overflow here on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        discover_captures_in_expr_inner(working_set, expr, seen, seen_blocks, output)
+    })
+}
+
+fn discover_captures_in_expr_inner(
     working_set: &StateWorkingSet,
     expr: &Expression,
     seen: &mut SeenVars,
@@ -656,6 +684,7 @@ pub(crate) fn wrap_redirection_with_collect(
             append,
         },
         RedirectionTarget::Pipe { span } => RedirectionTarget::Pipe { span },
+        RedirectionTarget::Incomplete { span } => RedirectionTarget::Incomplete { span },
     }
 }
 
@@ -740,6 +769,7 @@ pub fn parse_fresh(
 /// reused.
 fn cached_block_reusable(working_set: &StateWorkingSet, block: &Block, scoped: bool) -> bool {
     block.parsed_scoped == scoped
+        && block.module_file == working_set.module_file()
         && (scoped || block.bound_names.is_some())
         && cached_block_captures_still_valid(working_set, block)
 }
@@ -753,17 +783,76 @@ fn cached_block_captures_still_valid(working_set: &StateWorkingSet, block: &Bloc
     {
         return false;
     }
-    nested_source_blocks_still_valid(working_set, block, &mut HashSet::new())
+    nested_source_blocks_still_valid(working_set, block, &mut HashSet::new(), &mut HashSet::new())
+}
+
+/// Whether a nested block's source file still has the contents it was parsed from.
+///
+/// A cached block for an unchanged wrapper file can contain calls to blocks parsed from
+/// files it sourced. If one of those files changed on disk, reusing the wrapper would keep
+/// running the old definition, so treat the wrapper as stale and parse it again.
+fn block_source_matches_disk(working_set: &StateWorkingSet, block: &Block) -> bool {
+    let Some(span) = block.span else {
+        return true;
+    };
+    // Match the file's span exactly. Empty files have zero-width spans, and empty files added
+    // back to back share one, so check every file with this span.
+    working_set
+        .files()
+        .filter(|file| file.covered_span == span)
+        .filter(|file| !working_set.skips_file(file.name.as_ref().as_ref()))
+        .all(|file| match std::fs::read(file.name.as_ref()) {
+            Ok(contents) => contents == *file.content,
+            // Virtual files and already-removed files aren't on disk to compare; leave those to
+            // their normal handling.
+            Err(_) => true,
+        })
+}
+
+fn parser_info_import_module_id(call: &Call) -> Option<ModuleId> {
+    match &call.get_parser_info("import_pattern")?.expr {
+        Expr::ImportPattern(import_pattern) => import_pattern.head.id,
+        _ => None,
+    }
+}
+
+fn module_source_matches_disk(
+    working_set: &StateWorkingSet,
+    module_id: ModuleId,
+    visited: &mut HashSet<ModuleId>,
+) -> bool {
+    if !visited.insert(module_id) {
+        return true;
+    }
+    let module = working_set.get_module(module_id);
+    if let Some((path, file_id)) = &module.file
+        && let Some(cached) = working_set.get_contents_of_file(*file_id)
+        && let Some(contents) = path.read(working_set)
+        && contents != cached
+    {
+        return false;
+    }
+    module
+        .submodules
+        .values()
+        .chain(module.imported_modules.iter())
+        .all(|id| module_source_matches_disk(working_set, *id, visited))
 }
 
 fn nested_source_blocks_still_valid(
     working_set: &StateWorkingSet,
     block: &Block,
     visited: &mut HashSet<BlockId>,
+    visited_modules: &mut HashSet<ModuleId>,
 ) -> bool {
     for pipeline in &block.pipelines {
         for element in &pipeline.elements {
-            if !expr_nested_source_blocks_still_valid(working_set, &element.expr, visited) {
+            if !expr_nested_source_blocks_still_valid(
+                working_set,
+                &element.expr,
+                visited,
+                visited_modules,
+            ) {
                 return false;
             }
         }
@@ -775,13 +864,22 @@ fn expr_nested_source_blocks_still_valid(
     working_set: &StateWorkingSet,
     expr: &Expression,
     visited: &mut HashSet<BlockId>,
+    visited_modules: &mut HashSet<ModuleId>,
 ) -> bool {
     match &expr.expr {
         Expr::Call(call) => {
+            if let Some(module_id) = parser_info_import_module_id(call)
+                && !module_source_matches_disk(working_set, module_id, visited_modules)
+            {
+                return false;
+            }
             if let Some(block_id) = parser_info_block_id(call)
                 && visited.insert(block_id)
             {
                 let nested = working_set.get_block(block_id);
+                if !block_source_matches_disk(working_set, nested) {
+                    return false;
+                }
                 if !nested
                     .captures
                     .iter()
@@ -789,7 +887,8 @@ fn expr_nested_source_blocks_still_valid(
                 {
                     return false;
                 }
-                if !nested_source_blocks_still_valid(working_set, nested, visited) {
+                if !nested_source_blocks_still_valid(working_set, nested, visited, visited_modules)
+                {
                     return false;
                 }
             }
@@ -801,7 +900,12 @@ fn expr_nested_source_blocks_still_valid(
                     | Argument::Spread(expr) => Some(expr),
                 };
                 if let Some(inner) = inner
-                    && !expr_nested_source_blocks_still_valid(working_set, inner, visited)
+                    && !expr_nested_source_blocks_still_valid(
+                        working_set,
+                        inner,
+                        visited,
+                        visited_modules,
+                    )
                 {
                     return false;
                 }
@@ -817,16 +921,17 @@ fn expr_nested_source_blocks_still_valid(
                     working_set,
                     working_set.get_block(*block_id),
                     visited,
+                    visited_modules,
                 )
             } else {
                 true
             }
         }
         Expr::AttributeBlock(ab) => {
-            expr_nested_source_blocks_still_valid(working_set, &ab.item, visited)
+            expr_nested_source_blocks_still_valid(working_set, &ab.item, visited, visited_modules)
         }
         Expr::Collect(_, inner) => {
-            expr_nested_source_blocks_still_valid(working_set, inner, visited)
+            expr_nested_source_blocks_still_valid(working_set, inner, visited, visited_modules)
         }
         _ => true,
     }
@@ -852,6 +957,18 @@ fn capture_binding_is_current(working_set: &StateWorkingSet, var_id: VarId, span
 }
 
 fn parse_with_block_cache(
+    working_set: &mut StateWorkingSet,
+    fname: Option<&str>,
+    contents: &[u8],
+    scoped: bool,
+    use_block_cache: bool,
+) -> Arc<Block> {
+    crate::parse_helpers::with_parse_stack(|| {
+        parse_with_block_cache_inner(working_set, fname, contents, scoped, use_block_cache)
+    })
+}
+
+fn parse_with_block_cache_inner(
     working_set: &mut StateWorkingSet,
     fname: Option<&str>,
     contents: &[u8],
@@ -898,6 +1015,7 @@ fn parse_with_block_cache(
         }
 
         let mut block = parse_block(working_set, &output, new_span, scoped, false, None);
+        block.module_file = working_set.module_file();
         if let Some(frame_before) = &frame_before {
             block.bound_names = working_set.names_bound_since(frame_before).map(Arc::new);
         }

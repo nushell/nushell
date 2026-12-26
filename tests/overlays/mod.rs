@@ -1894,3 +1894,19 @@ fn overlay_reload_keeps_your_own_definitions(
     let () = tester.run("overlay use spam.nu")?;
     tester.run(call).expect_value_eq(expected)
 }
+
+// #7291: overlay use imports both environment changes from a file.
+#[test]
+fn multiple_export_env_overlay(playground: Playground) -> Result {
+    playground.file(
+        "multi.nu",
+        indoc::indoc! {"
+        export-env { $env.FOO = 'foo' }
+        export-env { $env.BAR = 'bar' }
+    "},
+    )?;
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("overlay use multi.nu")?;
+    tester.run("$env.FOO").expect_value_eq("foo")?;
+    tester.run("$env.BAR").expect_value_eq("bar")
+}

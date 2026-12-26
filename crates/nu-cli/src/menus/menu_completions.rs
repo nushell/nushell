@@ -123,6 +123,7 @@ impl Completer for NuMenuCompleter {
 
         // Mark unconditionally: bare menu sources also keep terminal access for pickers (`input list`, `^fzf`).
         self.terminal_taken.mark();
+        let _kitty = self.terminal_taken.kitty_scope(false);
         let res = catch_completion_panic(|| {
             eval_block::<WithoutDebug>(&self.engine_state, &mut self.stack, &block, input)
                 .map(|p| p.body)
@@ -855,5 +856,48 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn menu_source_suspends_kitty_flags() {
+        const CHILD: &str = "NU_TEST_KITTY_MENU_SOURCE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "menus::menu_completions::tests::menu_source_suspends_kitty_flags",
+                    "--no-capture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let push = "\x1b[>1u";
+            let pop = "\x1b[<1u";
+            let expected = format!("start{push}{pop}marker{push}{pop}markerend");
+            assert!(stdout.contains(&expected), "{stdout:?}");
+            return;
+        }
+
+        let terminal = TerminalTaken::default();
+        let (completer, _) = cli_menu("", "{|token| print --raw -n 'marker'; ['picked']}");
+        let mut completer = completer.with_terminal_taken(terminal.clone());
+        assert!(!completer.interactive);
+        // Test output goes through this lock too. Holding it keeps the harness, which prints from
+        // another thread, from writing between the escape sequences.
+        let _stdout = std::io::stdout().lock();
+        print!("start");
+        {
+            let _kitty = terminal.kitty_scope(true);
+            assert_eq!(values(completer.complete("a", 1)), ["picked"]);
+        }
+        assert_eq!(values(completer.complete("a", 1)), ["picked"]);
+        print!("end");
     }
 }

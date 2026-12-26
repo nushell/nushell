@@ -432,51 +432,33 @@ fn get_converted_value(
     )
 }
 
+const PATH_NAME: &str = if cfg!(windows) { "Path" } else { "PATH" };
+
+/// Check PATH without modifying the environment.
+pub fn invalid_path_error(value: &Value) -> Option<ShellError> {
+    match value {
+        Value::String { .. } => None,
+        Value::List { vals, .. } if vals.iter().all(|v| matches!(v, Value::String { .. })) => None,
+        _ => Some(ShellError::Generic(GenericError::new(
+            format!("Incorrect {PATH_NAME} environment variable value"),
+            format!("{PATH_NAME} must be a list of strings"),
+            value.span(),
+        ))),
+    }
+}
+
 /// Makes a string PATH a list of its directories, as nushell does with the environment it starts
 /// with. Returns an error when PATH is neither a string nor a list of strings.
 pub fn ensure_path(engine_state: &EngineState, stack: &mut Stack) -> Option<ShellError> {
-    let mut error = None;
-    let preserve_case_name = if cfg!(windows) { "Path" } else { "PATH" };
-
-    // If PATH/Path is still a string, force-convert it to a list
-    if let Some(value) = stack.get_env_var(engine_state, "Path") {
+    let value = stack.get_env_var(engine_state, PATH_NAME)?;
+    if let Value::String { val, .. } = value {
         let span = value.span();
-        match value {
-            Value::String { val, .. } => {
-                // Force-split path into a list
-                let paths = std::env::split_paths(val)
-                    .map(|p| Value::string(p.to_string_lossy().to_string(), span))
-                    .collect();
-
-                stack.add_env_var(preserve_case_name.to_string(), Value::list(paths, span));
-            }
-            Value::List { vals, .. } => {
-                // Must be a list of strings
-                if !vals.iter().all(|v| matches!(v, Value::String { .. })) {
-                    error = error.or_else(|| {
-                        Some(ShellError::Generic(GenericError::new(
-                            format!("Incorrect {preserve_case_name} environment variable value"),
-                            format!("{preserve_case_name} must be a list of strings"),
-                            span,
-                        )))
-                    });
-                }
-            }
-
-            val => {
-                // All other values are errors
-                let span = val.span();
-
-                error = error.or_else(|| {
-                    Some(ShellError::Generic(GenericError::new(
-                        format!("Incorrect {preserve_case_name} environment variable value"),
-                        format!("{preserve_case_name} must be a list of strings"),
-                        span,
-                    )))
-                });
-            }
-        }
+        let paths = std::env::split_paths(val)
+            .map(|p| Value::string(p.to_string_lossy().to_string(), span))
+            .collect();
+        stack.add_env_var(PATH_NAME.to_string(), Value::list(paths, span));
+        None
+    } else {
+        invalid_path_error(value)
     }
-
-    error
 }

@@ -21,8 +21,8 @@ use std::sync::Arc;
 ///
 /// It is intended as an internal interface in the engine, to make sure
 /// command and closure calls behave the same.
-/// If you want to evaluate a closure in a command, use [`ClosureEval`] or
-/// [`ClosureEvalOnce`]. If you want to call a command, use [`eval_ir_call`](crate::eval_ir_call).
+/// If you want to evaluate a closure in a command, use [`ClosureEval`](crate::ClosureEval) or
+/// [`ClosureEvalOnce`](crate::ClosureEvalOnce). If you want to call a command, use [`eval_ir_call`](crate::eval_ir_call).
 ///
 /// [`CallEval`] has a builder API.
 /// It is first created vial [`CallEval::new`],
@@ -274,12 +274,12 @@ impl CallEval {
         engine_state: &EngineState,
         block: &Block,
         input: PipelineData,
-    ) -> Result<PipelineData, ShellError> {
+    ) -> Result<PipelineExecutionData, ShellError> {
         // Reset even when a parameter is missing, so the error doesn't leak into the next call.
         let finalized = self.finalize_arguments(&block.signature);
         self.reset_arguments();
         finalized?;
-        (self.eval)(engine_state, &mut self.callee_stack, block, input).map(|p| p.body)
+        (self.eval)(engine_state, &mut self.callee_stack, block, input)
     }
 
     /// Export the modified environment from callee to the caller.

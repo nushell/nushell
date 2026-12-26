@@ -99,3 +99,14 @@ fn drops_the_kdl_format_hint() -> Result {
 
     test().run(code).expect_value_eq(true)
 }
+
+#[test]
+fn uses_runtime_duration_max_unit() -> Result {
+    test()
+        .run("$env.config.duration_max_unit = 'sec'; 1day | to text")
+        .expect_value_eq("86400sec")?;
+
+    test()
+        .run("$env.config.duration_max_unit = 'sec'; [1day] | each {} | to text --no-newline")
+        .expect_value_eq("86400sec")
+}

@@ -7,20 +7,21 @@ use nu_protocol::{
     CompareTypes, DeclId, ENV_VARIABLE_ID, Flag, IntoPipelineData, IntoSpanned, LabeledError,
     ListStream, OutDest, PipelineData, PipelineExecutionData, PositionalArg, Range, Record, RegId,
     ShellError, Signals, Signature, Span, Spanned, Type, Value, VarId,
-    ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator},
+    ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     combined_type_string,
     debugger::{DebugContext, WithDebug, WithoutDebug},
     engine::{
         Argument, Closure, EngineState, EnvName, ErrorHandler, PatternMismatch, Redirection, Stack,
         StateWorkingSet, TryHandler, env_var_eq,
     },
-    ir::{Call, CallBuilder, DataSlice, Instruction, IrBlock, Literal, RedirectMode},
+    ir::{Call, CallBuilder, DataSlice, Instruction, IrBlock, Literal, RedirectMode, VarBinaryOp},
     shell_error::{
         eval_block_with_input::EvalBlockWithInputError, generic::GenericError, io::IoError,
     },
 };
+use nu_utils::SharedCow;
 
-use crate::env::{is_automatic_env_var, var};
+use crate::env::{convert_env_var, is_automatic_env_var, var};
 use crate::{
     convert_env_vars, eval_block_with_early_return,
     named_flags::{check_switch_value, normalize_engine_arguments},
@@ -495,6 +496,10 @@ enum Unwound {
 /// that block was going to resume, so e.g. `return` inside `finally` wins over the error that
 /// led there.
 fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: Span) -> Unwound {
+    if let Some(exit) = take_exit_of_signal(ctx, span) {
+        unwind = exit;
+    }
+
     loop {
         if let Unwind::Jump { index, handlers: 0 } = unwind {
             return Unwound::Branch(index);
@@ -521,32 +526,54 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
         }
 
         match handler {
-            TryHandler::Catch(handler) => match unwind {
-                // `exit` is not something `catch` can handle; only `finally` runs for it.
-                Unwind::Error(err) | Unwind::ErrorValue { error: err, .. }
-                    if !matches!(err.item, ShellError::Exit { .. }) =>
-                {
-                    reset_signals_if_interrupted(ctx, &err.item);
-                    prepare_error_handler(ctx, handler, Some(err));
-                    return Unwound::Branch(handler.handler_index);
+            TryHandler::Catch(handler) => {
+                // A returned stream is read after the `try`, but its errors still belong to it: as
+                // at the end of the `try` body, collect the stream for `catch`, and end it at an
+                // error if there is no `catch`.
+                if let Unwind::Return(data) = unwind {
+                    let returned = if handler.error_register.is_some() {
+                        collect_returned(ctx, data, span)
+                    } else {
+                        leave_plain_try(
+                            data.body,
+                            #[cfg(feature = "os")]
+                            data.exit,
+                        )
+                        .map(|body| PipelineExecutionData::from(body).with_early_return())
+                        .map_err(|err| err.into_spanned(span))
+                    };
+                    unwind = match returned {
+                        Ok(data) => Unwind::Return(data),
+                        Err(err) => Unwind::Error(err),
+                    };
+                    if let Some(exit) = take_exit_of_signal(ctx, span) {
+                        unwind = exit;
+                    }
                 }
-                // Anything else just discards the `catch` handler on its way out.
-                _ => {}
-            },
-            TryHandler::Finally(handler) => {
+                match unwind {
+                    // `exit` is not something `catch` can handle; only `finally` runs for it.
+                    Unwind::Error(err) | Unwind::ErrorValue { error: err, .. }
+                        if !matches!(err.item, ShellError::Exit { .. }) =>
+                    {
+                        reset_signals_if_interrupted(ctx, &err.item);
+                        prepare_error_handler(ctx, handler, Some(err));
+                        return Unwound::Branch(handler.handler_index);
+                    }
+                    // Anything else just discards the `catch` handler on its way out.
+                    _ => {}
+                }
+            }
+            TryHandler::Finally(handler, waiting) => {
                 // `finally` must not start until the value being returned has been fully
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
-                    #[cfg(feature = "os")]
-                    let collected = try_collect(data, span, ctx.engine_state, ctx.stack.stderr());
-                    #[cfg(not(feature = "os"))]
-                    let collected = collect(data, span);
-                    unwind = match collected {
-                        Ok(body) => {
-                            Unwind::Return(PipelineExecutionData::from(body).with_early_return())
-                        }
-                        Err(err) => Unwind::Error(err.into_spanned(span)),
+                    unwind = match collect_returned(ctx, data, span) {
+                        Ok(data) => Unwind::Return(data),
+                        Err(err) => Unwind::Error(err),
                     };
+                }
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
                 }
                 // An external that handles Ctrl-C itself, like `ssh`, can fail because of it
                 // while the interrupt is still pending. The interrupt wins over that failure, as
@@ -572,23 +599,65 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => None,
                 };
                 prepare_error_handler(ctx, handler, error);
+                // The signal may have come only now. After this, the block counts as running, and
+                // another signal ends it.
+                drop(waiting);
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
+                }
                 ctx.stack.error_handlers.push(TryHandler::RunningFinally);
                 ctx.finally_resumes.push(Some(unwind));
                 return Unwound::Branch(handler.handler_index);
             }
             TryHandler::RunningFinally => {
                 // Leaving a running `finally` block: whatever it was going to resume is replaced
-                // by this unwinding.
-                ctx.finally_resumes.pop();
+                // by this unwinding, unless it is the exit of a signal.
+                if let Some(Some(exit)) = ctx.finally_resumes.pop()
+                    && let Unwind::Error(err) = &exit
+                    && err.item.is_exit()
+                    && nu_protocol::termination_taken()
+                {
+                    unwind = exit;
+                }
             }
         }
     }
 }
 
+/// A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the interrupt
+/// that came with it must not reach the `finally` blocks.
+fn take_exit_of_signal(ctx: &EvalContext<'_>, span: Span) -> Option<Unwind> {
+    let code = nu_protocol::take_termination()?;
+    ctx.engine_state.signals().reset();
+    Some(Unwind::Error(
+        ShellError::Exit { code, abort: false }.into_spanned(span),
+    ))
+}
+
+/// Collect a value that is being returned from a `try`, like `try-collect` does at the end of the
+/// `try` body.
+fn collect_returned(
+    ctx: &EvalContext<'_>,
+    data: PipelineExecutionData,
+    span: Span,
+) -> Result<PipelineExecutionData, Spanned<ShellError>> {
+    #[cfg(feature = "os")]
+    let collected = try_collect(data, span, ctx.engine_state, ctx.stack.stderr());
+    #[cfg(not(feature = "os"))]
+    let collected = collect(data, span);
+    match collected {
+        Ok(body) => Ok(PipelineExecutionData::from(body).with_early_return()),
+        Err(err) => Err(err.into_spanned(span)),
+    }
+}
+
 /// An interrupt (ctrl-c) that is about to be handled by `catch` or `finally` must not keep
 /// interrupting the handler block itself.
+///
+/// If a signal ends the script, the interrupt stays until the script thread has taken it. A `catch`
+/// in a thread of `par-each` would otherwise keep that thread and with it the script running.
 fn reset_signals_if_interrupted(ctx: &EvalContext<'_>, err: &ShellError) {
-    if err.is_interrupt() {
+    if err.is_interrupt() && !nu_protocol::termination_pending() {
         ctx.engine_state.signals().reset();
     }
 }
@@ -717,8 +786,14 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::Collect { src_dst } => {
             let data = ctx.take_reg(*src_dst);
+            let value = collect(data, *span)?;
+            ctx.put_reg(*src_dst, PipelineExecutionData::from(value));
+            Ok(Continue)
+        }
+        Instruction::CheckedCollect { src_dst } => {
+            let data = ctx.take_reg(*src_dst);
             #[cfg(feature = "os")]
-            let value = collect(data, *span, true)?;
+            let value = checked_collect(data, *span)?;
             #[cfg(not(feature = "os"))]
             let value = collect(data, *span)?;
             ctx.put_reg(*src_dst, PipelineExecutionData::from(value));
@@ -773,6 +848,22 @@ fn eval_instruction<D: DebugContext>(
                 let value = get_var(ctx, *var_id, *span)?;
                 ctx.put_value(*dst, value);
             }
+            Ok(Continue)
+        }
+        Instruction::TakeVariable { dst, var_id } => {
+            // The variables of a custom command or closure are gone once an error leaves it. At the
+            // top level they can outlive the error (REPL), and so they can inside `try`. A debugger
+            // shows them while the block is running.
+            let can_move = ctx.stack.recursion_count > 0
+                && ctx.stack.error_handlers.get_base() == 0
+                && !ctx.engine_state.is_debugging();
+            let value = match ctx.stack.get_var_mut(*var_id) {
+                Some(value) if can_move => {
+                    std::mem::replace(value, Value::nothing(*span)).with_span(*span)
+                }
+                _ => get_var(ctx, *var_id, *span)?,
+            };
+            ctx.put_value(*dst, value);
             Ok(Continue)
         }
         Instruction::StoreVariable { var_id, src } => {
@@ -842,6 +933,16 @@ fn eval_instruction<D: DebugContext>(
                     ctx.stack.last_exit_code_written = true;
                 }
 
+                let value = if is_config {
+                    value
+                } else if update_conversions {
+                    // Every later conversion would fail on a non-record, so don't store one.
+                    value.as_record()?;
+                    value
+                } else {
+                    convert_env_var(ctx.engine_state, ctx.stack, &key, value)?
+                };
+
                 ctx.stack.add_env_var(key.into_owned(), value.clone());
 
                 if is_config {
@@ -894,7 +995,11 @@ fn eval_instruction<D: DebugContext>(
             });
             Ok(Continue)
         }
-        Instruction::PushNamed { name, src } => {
+        Instruction::PushNamed {
+            name,
+            src,
+            attached,
+        } => {
             // Null may be omitted or passed through depending on the target flag's type;
             // that decision is made in `normalize_call_arguments` once the signature is known.
             let val = ctx.collect_reg(*src, *span)?.with_span(*span);
@@ -905,6 +1010,7 @@ fn eval_instruction<D: DebugContext>(
                 short: DataSlice::empty(),
                 span: *span,
                 val,
+                attached: *attached,
             });
             Ok(Continue)
         }
@@ -917,6 +1023,7 @@ fn eval_instruction<D: DebugContext>(
                 short: *short,
                 span: *span,
                 val,
+                attached: false,
             });
             Ok(Continue)
         }
@@ -982,9 +1089,10 @@ fn eval_instruction<D: DebugContext>(
             match src.body.write_stdout_to(file.as_ref()) {
                 Ok(rest) => {
                     let mut rest = PipelineExecutionData::from(rest);
-                    // An external left with its stderr for the next command, which waits for it.
+                    // Keep the exit statuses even when nothing is left to pass on, so that pipefail
+                    // still checks the externals before this command.
                     #[cfg(feature = "os")]
-                    if !matches!(rest.body, PipelineData::Empty) {
+                    {
                         rest.exit = src.exit;
                     }
                     ctx.put_reg(*src_reg, rest);
@@ -1013,7 +1121,7 @@ fn eval_instruction<D: DebugContext>(
             // take out exit status future first.
             let input_data = input.body;
             let mut result = eval_call::<D>(ctx, *decl_id, *span, input_data)?;
-            match &mut result {
+            match &mut result.body {
                 PipelineData::ByteStream(s, ..) if need_backtrace(ctx.engine_state) => {
                     s.push_caller_span(*span)
                 }
@@ -1022,42 +1130,22 @@ fn eval_instruction<D: DebugContext>(
                 }
                 _ => (),
             }
-            // After eval_call, attach result's exit_status_future
-            // to `original_exit`, so all exit_status_future are tracked
-            // in the new PipelineData, and wrap it into `PipelineExecutionData`
+            // Keep the exit status futures from both the input and the call result so that
+            // `pipefail` still sees externals whose output came back through a custom command or a
+            // command such as `do`.
             #[cfg(feature = "os")]
             {
-                let mut original_exit = input.exit;
+                let mut exit = input.exit;
                 // `complete` converts external process status into data (`exit_code`).
                 // Drop inherited exit futures so downstream collect/print/assignment
                 // does not re-raise the same non-zero status via `pipefail`.
-                if !original_exit.is_empty()
-                    && ctx.engine_state.get_decl(*decl_id).name() == "complete"
-                {
-                    original_exit.clear();
+                if !exit.is_empty() && ctx.engine_state.get_decl(*decl_id).name() == "complete" {
+                    exit.clear();
                 }
-                // Only an external's output has an exit status. Skipping the rest keeps `exit`
-                // from allocating on every internal command call.
-                if let Some(future) = result.clone_exit_status_future() {
-                    original_exit.push(Some(future.with_span(*span)));
-                }
-                ctx.put_reg(
-                    *src_dst,
-                    PipelineExecutionData {
-                        body: result,
-                        exit: original_exit,
-                        early_return: false,
-                    },
-                );
+                exit.append(&mut result.exit);
+                result.exit = exit;
             }
-            #[cfg(not(feature = "os"))]
-            ctx.put_reg(
-                *src_dst,
-                PipelineExecutionData {
-                    body: result,
-                    early_return: false,
-                },
-            );
+            ctx.put_reg(*src_dst, result);
             Ok(Continue)
         }
         Instruction::StringAppend { src_dst, val } => {
@@ -1169,20 +1257,36 @@ fn eval_instruction<D: DebugContext>(
                 Value::Nothing { .. } => Record::new(),
                 _ => return Err(ShellError::CannotSpreadAsRecord { span: items_span }),
             };
-            // Not using .extend() here because it doesn't handle duplicates
-            for (key, val) in items {
-                if let Some(first_value) = record.insert(&key, val) {
-                    let first_use = ctx
-                        .record_item_of_key(*src_dst, &record, &key)
-                        .map_or_else(|| first_value.span(), |item| item.span);
-                    return Err(ShellError::ColumnDefinedTwice {
-                        col_name: key,
-                        second_use: *span,
-                        first_use,
-                        help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
-                    });
-                }
+            // Not using .extend() alone because it doesn't handle duplicates.
+            // Above 32 keys, check uniqueness with a borrowed HashSet to avoid O(N*M) scans.
+            let duplicate = if record.len() + items.len() > 32 {
+                let mut seen = std::collections::HashSet::with_capacity(record.len() + items.len());
+                seen.extend(record.columns().map(String::as_str));
+                items.columns().find(|key| !seen.insert(key.as_str()))
+            } else {
+                items
+                    .columns()
+                    .enumerate()
+                    .find(|&(i, key)| {
+                        record.contains(key) || items.columns().take(i).any(|k| k == key)
+                    })
+                    .map(|(_, key)| key)
+            };
+            if let Some(key) = duplicate {
+                let first_use = ctx
+                    .record_item_of_key(*src_dst, &record, key)
+                    .map(|item| item.span)
+                    .or_else(|| record.get(key).map(Value::span))
+                    .or_else(|| items.iter().find(|(k, _)| *k == key).map(|(_, v)| v.span()))
+                    .unwrap_or(*span);
+                return Err(ShellError::ColumnDefinedTwice {
+                    col_name: key.clone(),
+                    second_use: *span,
+                    first_use,
+                    help: Some(ShellError::RECORD_SPREAD_DUPLICATE_HELP.into()),
+                });
             }
+            record.extend(items);
             ctx.push_record_item(*src_dst, record.len(), *span, true);
             ctx.put_reg(
                 *src_dst,
@@ -1324,6 +1428,9 @@ fn eval_instruction<D: DebugContext>(
                 })
             }
         }
+        Instruction::UpdateVarBinaryOp { update, rhs } => {
+            update_var_binary_op(ctx, update, *rhs, *span)
+        }
         Instruction::Jump { index } => Ok(Branch(*index)),
         Instruction::BranchIf { cond, index } => {
             let data = ctx.take_reg(*cond);
@@ -1462,12 +1569,13 @@ fn eval_instruction<D: DebugContext>(
             Ok(Continue)
         }
         Instruction::FinallyInto { index, dst } => {
-            ctx.stack
-                .error_handlers
-                .push(TryHandler::Finally(ErrorHandler {
+            ctx.stack.error_handlers.push(TryHandler::Finally(
+                ErrorHandler {
                     handler_index: *index,
                     error_register: Some(*dst),
-                }));
+                },
+                nu_protocol::WaitingFinally::new(),
+            ));
             Ok(Continue)
         }
         Instruction::PopErrorHandler => {
@@ -1481,11 +1589,14 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::BeginFinally => {
             // Fall-through entry into a `finally` block: swap the handler for a running marker
-            // with nothing to resume afterwards. Unwinding entries do this swap themselves.
+            // with nothing to resume afterwards, unless a signal has come since the last check.
+            // Unwinding entries do this swap themselves.
             match ctx.stack.error_handlers.pop(ctx.error_handler_base) {
-                Some(TryHandler::Finally(_)) => {
+                Some(TryHandler::Finally(_, waiting)) => {
+                    drop(waiting);
                     ctx.stack.error_handlers.push(TryHandler::RunningFinally);
-                    ctx.finally_resumes.push(None);
+                    let exit = take_exit_of_signal(ctx, *span);
+                    ctx.finally_resumes.push(exit);
                     Ok(Continue)
                 }
                 handler => Err(ShellError::IrEvalError {
@@ -1625,6 +1736,23 @@ fn binary_op(
     // of moving them out of their registers first. An error value has to be moved out to be
     // returned, so that takes the slow path.
     let is_error = |val: &Value| matches!(val, Value::Error { .. });
+
+    // Append to a list, string or binary that nothing else uses instead of making a new one.
+    if matches!(op, Operator::Math(Math::Add | Math::Concatenate))
+        && let (PipelineData::Value(lhs_val, _), PipelineData::Value(rhs_val, _)) =
+            (ctx.borrow_reg(lhs_dst), ctx.borrow_reg(rhs))
+        && is_unshared(lhs_val)
+        && !is_error(rhs_val)
+    {
+        let mut lhs_val = ctx.collect_reg(lhs_dst, span)?;
+        let rhs_val = ctx.collect_reg(rhs, span)?;
+        if let Err(rhs_val) = append_in_place(&mut lhs_val, op, rhs_val, span) {
+            lhs_val = eval_binary_op(ctx.engine_state, &lhs_val, op, &rhs_val, span)?;
+        }
+        ctx.put_value(lhs_dst, lhs_val);
+        return Ok(InstructionResult::Continue);
+    }
+
     let in_place = match (ctx.borrow_reg(lhs_dst), ctx.borrow_reg(rhs)) {
         (PipelineData::Value(lhs_val, _), PipelineData::Value(rhs_val, _))
             if !is_error(lhs_val) && !is_error(rhs_val) =>
@@ -1653,6 +1781,131 @@ fn binary_op(
     ctx.put_value(lhs_dst, result);
 
     Ok(InstructionResult::Continue)
+}
+
+/// Implements [`Instruction::UpdateVarBinaryOp`]
+fn update_var_binary_op(
+    ctx: &mut EvalContext<'_>,
+    update: &VarBinaryOp,
+    rhs: RegId,
+    span: Span,
+) -> Result<InstructionResult, ShellError> {
+    let VarBinaryOp {
+        var_id,
+        var_span,
+        ref path,
+        ref op,
+    } = *update;
+    let rhs = ctx.collect_reg(rhs, op.span)?;
+
+    // The type of a field is unknown if the type of the variable doesn't mention it
+    let expected_ty = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS
+        .get()
+        .then(|| ctx.engine_state.get_var(var_id).ty.follow_cell_path(path))
+        .flatten();
+
+    // Adding items that fit the type of the variable can't make its value stop fitting, unless the
+    // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
+    // Otherwise the check below reports the error.
+    let rhs = if expected_ty
+        .as_deref()
+        .is_none_or(|ty| !matches!(ty, Type::OneOf(_)) && rhs.is_assignable_to(ty))
+        && let Some(var) = ctx.stack.get_var_mut(var_id)
+        && let Some(lhs) = existing_value_mut(var, path)
+    {
+        match append_in_place(lhs, &op.item, rhs, span) {
+            Ok(()) => return Ok(InstructionResult::Continue),
+            Err(rhs) => rhs,
+        }
+    } else {
+        rhs
+    };
+
+    let mut lhs = get_var(ctx, var_id, var_span)?;
+    if !path.is_empty() {
+        lhs = lhs.follow_cell_path(path)?.into_owned();
+    }
+    if let Value::Error { error, .. } = lhs {
+        return Err(*error);
+    }
+    if let Value::Error { error, .. } = rhs {
+        return Err(*error);
+    }
+    let mut value =
+        eval_binary_op(ctx.engine_state, &lhs, &op.item, &rhs, op.span)?.with_span(span);
+    if let Some(ty) = expected_ty {
+        value = check_assignment_type(value, &ty, op.span)?;
+    }
+    if path.is_empty() {
+        ctx.stack.add_var(var_id, value);
+    } else {
+        ctx.stack
+            .upsert_var_cell_path(var_id, path, value, op.span)?;
+    }
+
+    Ok(InstructionResult::Continue)
+}
+
+/// Whether the value is a list, string or binary that isn't shared with another value
+fn is_unshared(value: &Value) -> bool {
+    match value {
+        Value::List { vals, .. } => SharedCow::ref_count(vals) == 1,
+        Value::Binary { val, .. } => SharedCow::ref_count(val) == 1,
+        Value::String { .. } => true,
+        _ => false,
+    }
+}
+
+/// The value at `path`, if every part of the path exists and leads to exactly one value. A column
+/// of a table, for example, has many.
+fn existing_value_mut<'a>(value: &'a mut Value, path: &[PathMember]) -> Option<&'a mut Value> {
+    path.iter()
+        .try_fold(value, |value, member| match (value, member) {
+            (
+                Value::Record { val, .. },
+                PathMember::String {
+                    val: name, casing, ..
+                },
+            ) => val.to_mut().cased_mut(*casing).get_mut(name),
+            (Value::List { vals, .. }, PathMember::Int { val: index, .. }) => {
+                vals.to_mut().get_mut(*index)
+            }
+            _ => None,
+        })
+}
+
+/// Append `rhs` to `lhs` without copying `lhs`, if they are of the same kind and `op` joins them.
+/// Gives `rhs` back if not.
+fn append_in_place(lhs: &mut Value, op: &Operator, rhs: Value, span: Span) -> Result<(), Value> {
+    match (&mut *lhs, op, rhs) {
+        (
+            Value::List { vals: lhs, .. },
+            Operator::Math(Math::Concatenate),
+            Value::List { vals: rhs, .. },
+        ) => {
+            if lhs.is_empty() {
+                *lhs = rhs;
+            } else {
+                match rhs.try_into_owned() {
+                    Ok(rhs) => lhs.to_mut().extend(rhs),
+                    Err(rhs) => lhs.to_mut().extend_from_slice(&rhs),
+                }
+            }
+        }
+        (
+            Value::String { val: lhs, .. },
+            Operator::Math(Math::Add | Math::Concatenate),
+            Value::String { val: rhs, .. },
+        ) => lhs.push_str(&rhs),
+        (
+            Value::Binary { val: lhs, .. },
+            Operator::Math(Math::Concatenate),
+            Value::Binary { val: rhs, .. },
+        ) => lhs.to_mut().extend_from_slice(&rhs),
+        (_, _, rhs) => return Err(rhs),
+    }
+    lhs.set_span(span);
+    Ok(())
 }
 
 /// Apply a binary operator to two values.
@@ -1731,7 +1984,7 @@ fn eval_call<D: DebugContext>(
     decl_id: DeclId,
     head: Span,
     input: PipelineData,
-) -> Result<PipelineData, ShellError> {
+) -> Result<PipelineExecutionData, ShellError> {
     let EvalContext {
         engine_state,
         stack: caller_stack,
@@ -1771,7 +2024,10 @@ fn eval_call<D: DebugContext>(
     ctx.redirect_err = None;
 
     match result {
-        Err(err) if stderr_pipe_separate => Ok(PipelineData::Value(Value::error(err, head), None)),
+        Err(err) if stderr_pipe_separate => Ok(PipelineExecutionData::from(PipelineData::Value(
+            Value::error(err, head),
+            None,
+        ))),
         result => result,
     }
 }
@@ -1781,8 +2037,9 @@ fn eval_call<D: DebugContext>(
 ///
 /// The input is type checked and record spreads become flags. A custom command binds its
 /// parameters and runs its block; any other command goes through
-/// [`Command::run`](nu_protocol::engine::Command::run). Use this rather than calling `run` on a
-/// command found by name, like a `from <ext>` converter, because it may be a custom command.
+/// [`Command::run_with_exit_status`](nu_protocol::engine::Command::run_with_exit_status). Use this
+/// rather than calling `run` on a command found by name, like a `from <ext>` converter, because it
+/// may be a custom command.
 ///
 /// This takes the builder so that a caller can't forget to clean up: the call's arguments are off
 /// the stack when this returns, whatever the result. A caller that builds a call and then doesn't
@@ -1822,7 +2079,7 @@ fn eval_finished_call(
             span: Some(head),
         });
     }
-    if engine_state.is_debugging() {
+    let result = if engine_state.is_debugging() {
         eval_call_frame::<WithDebug>(
             engine_state,
             stack,
@@ -1842,7 +2099,8 @@ fn eval_finished_call(
             args_len,
             input,
         )
-    }
+    };
+    result.map(|p| p.body)
 }
 
 /// Run the command `decl_id` with the `args_len` arguments at `args_base` on `caller_stack`.
@@ -1855,7 +2113,7 @@ fn eval_call_frame<D: DebugContext>(
     args_base: usize,
     args_len: usize,
     mut input: PipelineData,
-) -> Result<PipelineData, ShellError> {
+) -> Result<PipelineExecutionData, ShellError> {
     let decl = engine_state.get_decl(decl_id);
     if let Some(block_id) = decl.block_id() {
         // If the decl is a custom command
@@ -1899,7 +2157,6 @@ fn eval_call_frame<D: DebugContext>(
         let result = {
             let mut lent = caller_stack.lend_vars(&mut callee_stack);
             eval_block_with_early_return::<D>(engine_state, lent.callee(), block, input)
-                .map(|p| p.body)
         };
 
         // Move environment variables back into the caller stack scope if requested to do so
@@ -1951,7 +2208,7 @@ fn eval_call_frame<D: DebugContext>(
             v.inject_signals(engine_state);
         }
         // Run the call
-        decl.run(engine_state, caller_stack, &call, input)
+        decl.run_with_exit_status(engine_state, caller_stack, &call, input)
     }
 }
 
@@ -2083,11 +2340,21 @@ fn gather_arguments(
                 let next = (!always_spread).then(|| positional_iter.next()).flatten();
                 if let Some((positional_arg, required)) = next {
                     let var_id = expect_positional_var_id(positional_arg, span)?;
+                    // By checking the type of the bound variable rather than converting the
+                    // SyntaxShape here, we might be able to save some allocations and effort. The
+                    // type of an optional parameter without a default value includes `nothing`.
+                    let variable = engine_state.get_var(var_id);
+                    // As for a flag, null selects the default value, unless the type accepts null.
+                    let val = match &positional_arg.default_value {
+                        Some(default)
+                            if val.is_nothing() && !val.is_assignable_to(&variable.ty) =>
+                        {
+                            default.clone()
+                        }
+                        _ => val,
+                    };
+                    check_type(&val, &variable.ty)?;
                     if required {
-                        // By checking the type of the bound variable rather than converting the
-                        // SyntaxShape here, we might be able to save some allocations and effort
-                        let variable = engine_state.get_var(var_id);
-                        check_type(&val, &variable.ty)?;
                         remaining_required = remaining_required.saturating_sub(1);
                     }
                     callee_stack.add_var(var_id, val);
@@ -2172,6 +2439,15 @@ fn gather_arguments(
     if let Some(rest_arg) = &block.signature.rest_positional {
         let rest_span = rest_span.unwrap_or(call_head);
         let var_id = expect_positional_var_id(rest_arg, rest_span)?;
+        // The arguments of `def --wrapped` are for an external command, which gets text anyway.
+        if !block.signature.allows_unknown_args
+            && let Type::List(item_type) = &engine_state.get_var(var_id).ty
+            && **item_type != Type::Any
+        {
+            for val in &rest {
+                check_type(val, item_type)?;
+            }
+        }
         callee_stack.add_var(var_id, Value::list(rest, rest_span));
     }
 
@@ -2187,12 +2463,18 @@ fn gather_arguments(
         );
     }
 
+    // Defaults pushed below never match a later flag, so only the variables bound so far need
+    // checking, and each default can be pushed without `add_var`'s scan.
+    let bound = callee_stack.vars.len();
     for named_arg in &block.signature.named {
         if let Some(var_id) = named_arg.var_id {
             // For named arguments, we do this check by looking to see if the variable was set yet on
             // the stack. This assumes that the stack's variables was previously empty, but that's a
             // fair assumption for a brand new callee stack.
-            if !callee_stack.vars.iter().any(|(id, _)| *id == var_id) {
+            if !callee_stack.vars[..bound]
+                .iter()
+                .any(|(id, _)| *id == var_id)
+            {
                 let val = if named_arg.arg.is_none() {
                     Value::bool(false, call_head)
                 } else if let Some(value) = &named_arg.default_value {
@@ -2200,7 +2482,7 @@ fn gather_arguments(
                 } else {
                     Value::nothing(call_head)
                 };
-                callee_stack.add_var(var_id, val);
+                callee_stack.vars.push((var_id, val));
             }
         }
     }
@@ -2428,19 +2710,11 @@ fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value>
 ///
 /// The metadata is removed if it is the file data source, as that's just meant to mark streams.
 ///
-/// It doesn't check pipefail if `ignore_error` is true.
-fn collect(
-    pipe: PipelineExecutionData,
-    fallback_span: Span,
-    #[cfg(feature = "os")] ignore_error: bool,
-) -> Result<PipelineData, ShellError> {
+/// It doesn't check pipefail. See [`checked_collect`] for that.
+fn collect(pipe: PipelineExecutionData, fallback_span: Span) -> Result<PipelineData, ShellError> {
     let mut data = pipe.body;
     let span = data.span().unwrap_or(fallback_span);
     let metadata = data.take_metadata().and_then(|m| m.for_collect());
-    #[cfg(feature = "os")]
-    if nu_experimental::PIPE_FAIL.get() && !ignore_error {
-        check_exit_status_future(pipe.exit)?;
-    }
     // A child stream without captured stdout carries no data: the external already wrote
     // its output to the inherited stdout or a redirection target. Collecting it into a
     // value would fabricate an empty string, which prints as a stray blank line when the
@@ -2460,6 +2734,23 @@ fn collect(
     }
     let value = data.into_value(span)?;
     Ok(PipelineData::value(value, metadata))
+}
+
+/// Like [`collect`], but if pipefail is enabled and an external in the pipeline failed, return
+/// its error instead of the collected value.
+#[cfg(feature = "os")]
+fn checked_collect(
+    mut pipe: PipelineExecutionData,
+    fallback_span: Span,
+) -> Result<PipelineData, ShellError> {
+    // Read the output before waiting on the externals. One that fills a pipe nobody reads never
+    // exits.
+    let exit = std::mem::take(&mut pipe.exit);
+    let collected = collect(pipe, fallback_span)?;
+    if nu_experimental::PIPE_FAIL.get() {
+        check_exit_status_future(exit)?;
+    }
+    Ok(collected)
 }
 
 /// When an error takes the place of an external's output, nothing is left to read the stderr it
@@ -2549,14 +2840,7 @@ fn try_collect(
         }
         return Ok(pipe.body);
     }
-    // Here too, the output is read before the exit statuses are waited on. A failure still takes
-    // the place of the collected output.
-    let exit = std::mem::take(&mut pipe.exit);
-    let collected = collect(pipe, fallback_span, true)?;
-    if nu_experimental::PIPE_FAIL.get() {
-        check_exit_status_future(exit)?;
-    }
-    Ok(collected)
+    checked_collect(pipe, fallback_span)
 }
 
 /// Helper for drain behavior.
@@ -2618,36 +2902,48 @@ fn drain_if_end(
     ctx: &mut EvalContext<'_>,
     data: PipelineExecutionData,
 ) -> Result<PipelineData, ShellError> {
+    // Take the redirection so it doesn't leak to the command after the `try`, even on error.
     let stack = &mut ctx
         .stack
-        .push_redirection(ctx.redirect_out.clone(), ctx.redirect_err.clone());
+        .push_redirection(ctx.redirect_out.take(), ctx.redirect_err.take());
     let result = data.body.drain_to_out_dests(ctx.engine_state, stack)?;
+    leave_plain_try(
+        result,
+        #[cfg(feature = "os")]
+        data.exit,
+    )
+}
 
-    let pipefail = nu_experimental::PIPE_FAIL.get();
-    if !pipefail {
-        return Ok(result);
-    }
+/// Let `data` leave a `try` without `catch` or `finally`, whose errors must not escape it.
+///
+/// A stream is read after the `try`, so an error in it ends the stream there. Otherwise, an
+/// external in `exit` that failed gives an error.
+fn leave_plain_try(
+    data: PipelineData,
+    #[cfg(feature = "os")] exit: Vec<Option<nu_protocol::process::ExitStatusGuard>>,
+) -> Result<PipelineData, ShellError> {
+    let data = data.end_at_error();
+
     #[cfg(feature = "os")]
-    {
+    if nu_experimental::PIPE_FAIL.get() {
         // A stream that goes on to the next command can't wait for its externals to exit: they
         // may only finish once it reads them. Their exit statuses are ignored instead, as without
         // pipefail, so a failure after the `try` doesn't escape it.
         if matches!(
-            result,
+            data,
             PipelineData::ByteStream(..) | PipelineData::ListStream(..)
         ) {
-            for guard in data.exit.into_iter().flatten() {
+            for guard in exit.into_iter().flatten() {
                 *guard
                     .ignore_error
                     .lock()
                     .expect("lock ignore error should success") = true;
             }
-            return Ok(result);
+        } else {
+            check_exit_status_future(exit)?;
         }
-        check_exit_status_future(data.exit).map(|_| result)
     }
-    #[cfg(not(feature = "os"))]
-    Ok(result)
+    Ok(data)
 }
 
 enum RedirectionStream {

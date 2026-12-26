@@ -173,3 +173,30 @@ fn zero_results_with_days_zero(#[case] input: &str) -> Result {
     let code = format!("seq date {} | length", input);
     test().run(code).expect_value_eq(0)
 }
+
+#[test]
+fn streams_dates_without_building_the_whole_list() -> Result {
+    // Counting to the end date in nanoseconds would take 10^17 steps.
+    let code = "
+        seq date --begin-date 2020-01-01 --end-date 2023-01-01 --increment 1ns --output-format '%N'
+        | first 2
+    ";
+    test().run(code).expect_value_eq(["000000000", "000000001"])
+}
+
+#[test]
+fn ends_at_the_last_date_that_can_be_represented() -> Result {
+    test()
+        .run("seq date --begin-date 9999-12-29 --days 2")
+        .expect_value_eq(["9999-12-29", "9999-12-30"])
+}
+
+#[test]
+fn invalid_output_format_fails_right_away() -> Result {
+    let err = test()
+        .run("seq date --days 2 --output-format '%' | first 0")
+        .expect_shell_error()?;
+
+    assert_matches!(err, ShellError::Generic(err) if err.error == "Invalid output format");
+    Ok(())
+}

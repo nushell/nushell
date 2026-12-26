@@ -682,6 +682,13 @@ pub fn parse_paren_expr(
         return expr;
     }
 
+    if working_set.parse_errors[starting_error_count..]
+        .iter()
+        .any(|err| matches!(err, ParseError::NestingTooDeep(_)))
+    {
+        return garbage(working_set, span);
+    }
+
     working_set.parse_errors.truncate(starting_error_count);
 
     if let SyntaxShape::Signature = shape {
@@ -696,10 +703,20 @@ pub fn parse_paren_expr(
     let fcp_expr = parse_full_cell_path(working_set, None, span, None);
     let fcp_error_count = working_set.parse_errors.len();
     if fcp_error_count > starting_error_count {
-        let malformed_subexpr = working_set.parse_errors[starting_error_count..]
-            .first()
-            .is_some_and(is_unmatched_paren);
-        if malformed_subexpr {
+        let first_error = &working_set.parse_errors[starting_error_count];
+        let malformed_subexpr = is_unmatched_paren(first_error);
+        let hit_nesting_limit = working_set.parse_errors[starting_error_count..]
+            .iter()
+            .any(|err| matches!(err, ParseError::NestingTooDeep(_)));
+        // Only fall back to string interpolation when the opening `(` actually closes before the
+        // end of `span` (for example `(1)+(2)` or `(1)+(2`), and not after hitting the nesting
+        // limit. Otherwise `parse_string_interpolation` reaches the end still inside the same
+        // expression and calls `parse_full_cell_path` on `span` again, causing exponential
+        // backtracking on nested unclosed `(`.
+        if malformed_subexpr
+            && !hit_nesting_limit
+            && opening_paren_closes(working_set.get_span_contents(span))
+        {
             working_set.parse_errors.truncate(starting_error_count);
             while working_set.delta.scope.len() > starting_scope_count {
                 working_set.exit_scope();
@@ -715,6 +732,24 @@ pub fn parse_paren_expr(
     } else {
         fcp_expr
     }
+}
+
+/// Whether the opening `(` at the start of `bytes` is closed by a matching `)` before the end,
+/// following the same scan as [`parse_string_interpolation`].
+fn opening_paren_closes(bytes: &[u8]) -> bool {
+    let mut stack: Vec<(u8, ())> = Vec::new();
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if interp_subexpr_step(&mut stack, byte, ()) && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if byte == b')' && stack.is_empty() {
+            return i + 1 < bytes.len();
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Syntactic classification of a `{...}` span from its first two tokens.
@@ -934,6 +969,7 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
     let mut delimiter_stack: Vec<(u8, ())> = vec![];
 
     let mut consecutive_backslashes: usize = 0;
+    let mut literal_paren_depth: usize = 0;
 
     let mut b = start;
 
@@ -949,6 +985,22 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
             } else {
                 0
             };
+
+            // `b < token_start` is the `)` that just closed a subexpression.
+            if double_quote && b >= token_start {
+                let escaped = !preceding_consecutive_backslashes.is_multiple_of(2);
+                match current_byte {
+                    b'(' if escaped => literal_paren_depth += 1,
+                    b')' if literal_paren_depth > 0 => literal_paren_depth -= 1,
+                    b')' if !escaped => working_set.error(ParseError::LabeledErrorWithHelp {
+                        error: "Unescaped `)` in interpolated string".into(),
+                        label: "this `)` does not close a subexpression".into(),
+                        help: "To use a literal `)`, escape it as `\\)`.".into(),
+                        span: Span::new(b, b + 1),
+                    }),
+                    _ => {}
+                }
+            }
 
             if current_byte == b'('
                 && (!double_quote || preceding_consecutive_backslashes.is_multiple_of(2))
@@ -1088,7 +1140,7 @@ pub fn parse_variable_expr(
     };
 
     let bytes = working_set.get_span_contents(span);
-    let suggestion = || {
+    let suggestion = |working_set: &StateWorkingSet<'_>| {
         DidYouMean::new(
             &working_set.list_variables(),
             working_set.get_span_contents(span),
@@ -1111,11 +1163,14 @@ pub fn parse_variable_expr(
     if !is_variable(bytes) {
         working_set.error(ParseError::ExpectedWithDidYouMean(
             "valid variable name",
-            suggestion(),
+            suggestion(working_set),
             span,
         ));
         garbage(working_set, span)
-    } else if let Some(id) = working_set.find_variable(bytes) {
+    } else if let Some(id) = working_set
+        .find_variable(bytes)
+        .or_else(|| working_set.importer_variable(name.as_bytes(), span))
+    {
         Expression::new(
             working_set,
             Expr::Var(id),
@@ -1126,7 +1181,7 @@ pub fn parse_variable_expr(
         working_set.error(ParseError::EnvVarNotVar(name, span));
         garbage(working_set, span)
     } else {
-        working_set.error(ParseError::VariableNotFound(suggestion(), span));
+        working_set.error(ParseError::VariableNotFound(suggestion(working_set), span));
         garbage(working_set, span)
     }
 }

@@ -2379,39 +2379,25 @@ dependencies = [
 
 [[package]]
 name = "fff-grep"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2f48432c7e8949a4ecb0a6a93f051f163a72f9358dcaafaef2160de015414cd"
+checksum = "2c5b52f7b9c6cbb6e90463a60e318ba75a72ab106fa3a09b26974b557867c6a6"
 dependencies = [
  "bstr",
  "memchr",
 ]
 
 [[package]]
-name = "fff-notify-debouncer-full"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29a4ebea7b8a2840cd59358bbf396f6f04313ce8eae84ac79703ce80298b8731"
-dependencies = [
- "file-id",
- "log",
- "notify 9.0.0-rc.8",
- "notify-types",
- "rustc-hash",
- "walkdir",
-]
-
-[[package]]
 name = "fff-query-parser"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ecd450c3d9bee46325aef8c90c202954d3bf82eab161a081fe8ea7b9ad494f3"
+checksum = "a6453abeb757571c45ccfd9c8e6d7d9d81aad9ddc5f24966fbe72c2d76da70f3"
 
 [[package]]
 name = "fff-search"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e96a31b7fda5eddb066ff2121f759136c08d7a844496f3ea0f4d25e7f68c3de1"
+checksum = "b4e51dcb52de030b9c352e936cbebbc63a58ffd1dcb46c6aa063a4dfbbd3ce8b"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -2420,7 +2406,6 @@ dependencies = [
  "dirs 5.0.1",
  "dunce",
  "fff-grep",
- "fff-notify-debouncer-full",
  "fff-query-parser",
  "git2",
  "glidesort",
@@ -2431,7 +2416,8 @@ dependencies = [
  "memchr",
  "memmap2",
  "neo_frizbee",
- "notify 9.0.0-rc.8",
+ "notify 9.0.0",
+ "notify-debouncer-full 0.8.0",
  "parking_lot",
  "pathdiff",
  "rayon",
@@ -3996,6 +3982,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "3.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
+dependencies = [
+ "cc",
+ "rustversion",
+]
+
+[[package]]
 name = "libproc"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4381,6 +4377,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimalloc"
+version = "3.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e946aba5f3f43cc5637f603fb533f7506a17908d3a0a23a9c034892fb6602217"
+dependencies = [
+ "libmimalloc-sys",
+ "rustversion",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4649,9 +4655,9 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "9.0.0-rc.8"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9eba4aae18a1495cd8eb448bdca59fd348db884b1cd7b6a899a8c82d78f9f0f6"
+checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
  "bitflags 2.13.1",
  "inotify",
@@ -4677,6 +4683,20 @@ dependencies = [
  "log",
  "notify 8.2.0",
  "notify-types",
+ "walkdir",
+]
+
+[[package]]
+name = "notify-debouncer-full"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b4029a4d8d71c0c466e412c30a0bf3bfb009677f6c4172a76a02d11f8d39047"
+dependencies = [
+ "file-id",
+ "log",
+ "notify 9.0.0",
+ "notify-types",
+ "rustc-hash",
  "walkdir",
 ]
 
@@ -4709,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "nu"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "assert_cmd",
  "crossterm",
@@ -4721,6 +4741,7 @@ dependencies = [
  "lexopt",
  "log",
  "miette 7.6.0",
+ "mimalloc",
  "nix 0.32.0",
  "nu-cli",
  "nu-cmd-base",
@@ -4754,6 +4775,7 @@ dependencies = [
  "rstest",
  "same-file",
  "serde_json",
+ "signal-hook 0.3.18",
  "simplelog",
  "tango-bench",
  "tempfile",
@@ -4773,7 +4795,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cli"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "crossterm",
  "fancy-regex",
@@ -4817,7 +4839,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-base"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "indexmap 2.14.1",
  "log",
@@ -4830,10 +4852,11 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-extra"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "fancy-regex",
  "heck",
+ "indexmap 2.14.1",
  "itertools 0.15.0",
  "mime",
  "nu-ansi-term",
@@ -4856,7 +4879,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-lang"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "miette 7.6.0",
@@ -4875,7 +4898,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-plugin"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "nu-engine",
@@ -4886,7 +4909,7 @@ dependencies = [
 
 [[package]]
 name = "nu-color-config"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-ansi-term",
  "nu-engine",
@@ -4898,7 +4921,7 @@ dependencies = [
 
 [[package]]
 name = "nu-command"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "alphanumeric-sort",
  "ansiopt",
@@ -4906,6 +4929,7 @@ dependencies = [
  "base64 0.23.1",
  "bracoxide",
  "brotli 9.1.1",
+ "bytemuck",
  "byteorder",
  "bytesize",
  "calamine",
@@ -4934,6 +4958,7 @@ dependencies = [
  "log",
  "lscolors",
  "md-5 0.11.0",
+ "memchr",
  "mime",
  "mime_guess",
  "mockito",
@@ -4942,8 +4967,7 @@ dependencies = [
  "native-tls",
  "ndarray",
  "nix 0.32.0",
- "notify 9.0.0-rc.8",
- "notify-debouncer-full",
+ "notify-debouncer-full 0.7.0",
  "nu-ansi-term",
  "nu-cmd-base",
  "nu-cmd-lang",
@@ -4981,12 +5005,14 @@ dependencies = [
  "rayon",
  "reedline",
  "rmp",
+ "ron",
  "roxmltree",
  "rstest",
  "rstest_reuse",
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "same-file",
  "scopeguard",
  "semver",
  "serde",
@@ -5025,7 +5051,7 @@ dependencies = [
 
 [[package]]
 name = "nu-config"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "derive_more 2.1.1",
  "dirs 7.0.0",
@@ -5037,7 +5063,7 @@ dependencies = [
 
 [[package]]
 name = "nu-dap"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "derive_more 2.1.1",
  "libc",
@@ -5061,7 +5087,7 @@ dependencies = [
 
 [[package]]
 name = "nu-derive-value"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "heck",
  "proc-macro-error3",
@@ -5072,7 +5098,7 @@ dependencies = [
 
 [[package]]
 name = "nu-engine"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "fancy-regex",
  "log",
@@ -5083,11 +5109,12 @@ dependencies = [
  "nu-test-support",
  "nu-utils",
  "rstest",
+ "stacker",
 ]
 
 [[package]]
 name = "nu-experimental"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "thiserror 2.0.20",
@@ -5095,7 +5122,7 @@ dependencies = [
 
 [[package]]
 name = "nu-explore"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "ansi-str",
  "anyhow",
@@ -5115,15 +5142,17 @@ dependencies = [
  "nu-table",
  "nu-utils",
  "ratatui",
+ "serde",
  "serde_json",
  "strip-ansi-escapes",
  "tui-tree-widget",
+ "typetag",
  "unicode-width 0.2.2",
 ]
 
 [[package]]
 name = "nu-glob"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "anyhow",
  "doc-comment",
@@ -5134,7 +5163,7 @@ dependencies = [
 
 [[package]]
 name = "nu-heavy-utils"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "base64 0.23.1",
  "better_default",
@@ -5155,7 +5184,7 @@ dependencies = [
 
 [[package]]
 name = "nu-json"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "linked-hash-map",
  "nu-protocol",
@@ -5170,7 +5199,7 @@ dependencies = [
 
 [[package]]
 name = "nu-lsp"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "assert-json-diff",
  "crossbeam-channel",
@@ -5187,6 +5216,7 @@ dependencies = [
  "nu-experimental",
  "nu-glob",
  "nu-parser",
+ "nu-path",
  "nu-protocol",
  "nu-std",
  "nu-test-support",
@@ -5195,12 +5225,13 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "tempfile",
  "url",
 ]
 
 [[package]]
 name = "nu-mcp"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "futures",
  "hyper-util",
@@ -5225,7 +5256,7 @@ dependencies = [
 
 [[package]]
 name = "nu-parser"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "jiff 1.1.0",
@@ -5239,11 +5270,12 @@ dependencies = [
  "nu-utils",
  "rstest",
  "rustc-hash",
+ "stacker",
 ]
 
 [[package]]
 name = "nu-path"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "dirs 7.0.0",
  "omnipath",
@@ -5253,7 +5285,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "log",
  "nix 0.32.0",
@@ -5269,7 +5301,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-core"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "interprocess",
  "log",
@@ -5284,7 +5316,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-engine"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "log",
  "nu-engine",
@@ -5300,7 +5332,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-protocol"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-protocol",
  "nu-utils",
@@ -5312,7 +5344,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-test-support"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-ansi-term",
  "nu-cmd-lang",
@@ -5330,7 +5362,7 @@ dependencies = [
 
 [[package]]
 name = "nu-pretty-hex"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "heapless",
  "nu-ansi-term",
@@ -5339,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "nu-protocol"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "brotli 9.1.1",
  "bstr",
@@ -5348,7 +5380,6 @@ dependencies = [
  "chrono-humanize",
  "derive_more 2.1.1",
  "fancy-regex",
- "heck",
  "humantime",
  "indexmap 2.14.1",
  "indoc",
@@ -5388,7 +5419,7 @@ dependencies = [
 
 [[package]]
 name = "nu-std"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "log",
  "miette 7.6.0",
@@ -5398,7 +5429,7 @@ dependencies = [
 
 [[package]]
 name = "nu-system"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "libc",
@@ -5415,7 +5446,7 @@ dependencies = [
 
 [[package]]
 name = "nu-table"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "fancy-regex",
  "nu-ansi-term",
@@ -5428,7 +5459,7 @@ dependencies = [
 
 [[package]]
 name = "nu-term-grid"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-utils",
  "unicode-width 0.2.2",
@@ -5436,7 +5467,7 @@ dependencies = [
 
 [[package]]
 name = "nu-test-support"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "bytes",
  "derive_more 2.1.1",
@@ -5476,7 +5507,7 @@ dependencies = [
 
 [[package]]
 name = "nu-test-support-macros"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5485,7 +5516,7 @@ dependencies = [
 
 [[package]]
 name = "nu-tui"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "ansi-str",
  "base64 0.23.1",
@@ -5517,7 +5548,7 @@ dependencies = [
 
 [[package]]
 name = "nu-utils"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "crossterm",
  "crossterm_winapi",
@@ -5540,7 +5571,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_custom_values"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-plugin",
  "nu-plugin-test-support",
@@ -5551,7 +5582,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_example"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-cmd-lang",
  "nu-plugin",
@@ -5561,7 +5592,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_formats"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "eml-parser",
  "ical",
@@ -5575,7 +5606,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_gstat"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "git2",
  "nu-plugin",
@@ -5585,7 +5616,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_inc"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-plugin",
  "nu-protocol",
@@ -5594,7 +5625,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_polars"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -5635,7 +5666,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_query"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "gjson",
  "nu-plugin",
@@ -5650,7 +5681,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_stress_internals"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "interprocess",
  "serde",
@@ -5789,12 +5820,13 @@ dependencies = [
 
 [[package]]
 name = "nuon"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "nu-engine",
  "nu-parser",
  "nu-protocol",
  "nu-utils",
+ "stacker",
  "unicode-width 0.2.2",
 ]
 
@@ -7834,8 +7866,9 @@ dependencies = [
 
 [[package]]
 name = "reedline"
-version = "0.53.0"
-source = "git+https://github.com/nushell/reedline?branch=main#3747474822bd02998e9c896c39f4c0044c053feb"
+version = "0.54.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e9f6264605c18ca0419704a2be6557c26d43ee6807753048fe8892307d0e8af"
 dependencies = [
  "arboard",
  "crossterm",
@@ -8111,6 +8144,20 @@ checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
 dependencies = [
  "rmp",
  "serde",
+]
+
+[[package]]
+name = "ron"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97b3fe97c18ff24299ea56f802c5693eb34266fb0bc8317f4e101debc8a3ceaf"
+dependencies = [
+ "bitflags 2.13.1",
+ "indexmap 2.14.1",
+ "serde",
+ "serde_derive",
+ "typeid",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -8459,9 +8506,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -8486,18 +8533,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9265,7 +9312,7 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "testbins"
-version = "0.117.1"
+version = "0.118.1"
 dependencies = [
  "indoc",
  "lexopt",

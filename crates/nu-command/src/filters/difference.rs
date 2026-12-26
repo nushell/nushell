@@ -47,19 +47,19 @@ impl Command for Difference {
 
         let other_vals = utils::extract_other_list(engine_state, stack, call, head)?;
 
-        let other_set: HashSet<String> = other_vals
+        // Seed with `other`, then insert each input key so anything excluded or already emitted is skipped.
+        let mut excluded: HashSet<String> = other_vals
             .iter()
             .map(|v| utils::value_to_key(engine_state, v, head))
             .collect::<Result<HashSet<_>, _>>()?;
 
         let signals = engine_state.signals().clone();
-        let mut seen: HashSet<String> = HashSet::new();
         let mut result = Vec::new();
 
         for val in input {
             signals.check(&head)?;
             let key = utils::value_to_key(engine_state, &val, head)?;
-            if !other_set.contains(&key) && seen.insert(key) {
+            if excluded.insert(key) {
                 result.push(val);
             }
         }

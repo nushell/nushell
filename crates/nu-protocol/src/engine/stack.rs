@@ -852,7 +852,7 @@ impl Stack {
             })
     }
 
-    /// Like [`captures_to_stack_preserve_out_dest`], but sets the new scope up to collect output into a Value.
+    /// Like [`captures_to_stack_preserve_out_dest`](Self::captures_to_stack_preserve_out_dest), but sets the new scope up to collect output into a Value.
     pub fn captures_to_stack(&self, captures: Vec<(VarId, Value)>) -> Stack {
         self.captures_to_stack_preserve_out_dest(captures)
             .collect_value()
@@ -1018,7 +1018,7 @@ impl Stack {
     }
 
     /// Flatten the env var scope frames into one frame, with each variable in it once (see
-    /// [`merge_env_vars`])
+    /// `merge_env_vars`)
     pub fn get_env_vars(&self, engine_state: &EngineState) -> HashMap<String, Value> {
         merge_env_vars(self.env_var_layers(engine_state))
             .map(|(name, value)| (name.to_string(), value.clone()))
@@ -1699,6 +1699,20 @@ impl Stack {
         self
     }
 
+    /// Sends the default stdout of the stack to the process's stderr, for a server whose stdout
+    /// carries a protocol (`nu --lsp`, `--dap`, `--mcp`).
+    ///
+    /// An external that isn't piped anywhere then writes to stderr in every statement, not only
+    /// in the last one, which is all [`collect_value`](Self::collect_value) reaches. When stderr
+    /// can't be duplicated, that output is discarded instead.
+    pub fn stdout_to_stderr(mut self) -> Self {
+        self.out_dest.stdout = match duplicate_stderr() {
+            Ok(file) => OutDest::File(Arc::new(file)),
+            Err(_) => OutDest::Null,
+        };
+        self
+    }
+
     /// Set the PWD environment variable to `path`.
     ///
     /// This method accepts `path` with trailing slashes, but they're removed
@@ -1738,6 +1752,30 @@ impl Stack {
             self.add_env_var("PWD".into(), value);
             Ok(())
         }
+    }
+}
+
+/// A new handle to the process's stderr, for [`Stack::stdout_to_stderr`].
+fn duplicate_stderr() -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        std::io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(File::from)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        std::io::stderr()
+            .as_handle()
+            .try_clone_to_owned()
+            .map(File::from)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
