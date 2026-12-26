@@ -4,7 +4,12 @@ use nu_protocol::{
     ByteStream, ByteStreamType, Config, PipelineData, ShellError, Signals, Span, Spanned, Value,
     shell_error::generic::GenericError, shell_error::io::IoError,
 };
-use std::{borrow::Cow, collections::HashMap, iter, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    iter,
+    sync::Arc,
+};
 
 fn make_csv_error(error: csv::Error, format_name: &str, head: Span) -> ShellError {
     if let csv::ErrorKind::Io(error) = error.kind() {
@@ -388,6 +393,7 @@ pub fn to_delimited_data(
 
     let mut iter = input.into_iter();
     let mut detected_columns: Option<Vec<String>> = None;
+    let mut detected_column_set: Option<HashSet<String>> = None;
     let mut first_row_processed = false;
     let mut header_written = noheaders;
 
@@ -412,7 +418,11 @@ pub fn to_delimited_data(
 
                         // Detect columns from first row if not explicitly provided
                         if !explicit_columns && detected_columns.is_none() {
-                            detected_columns = Some(extract_columns(&row)?);
+                            let cols = extract_columns(&row)?;
+                            if cols.len() > 16 {
+                                detected_column_set = Some(cols.iter().cloned().collect());
+                            }
+                            detected_columns = Some(cols);
                         }
 
                         let cols = current_stream_columns(
@@ -458,10 +468,16 @@ pub fn to_delimited_data(
                         // and filled with empty strings by write_csv_row, matching the
                         // explicit-columns behavior.
                         if !explicit_columns {
-                            for col in record.columns() {
-                                if !cols.iter().any(|c| c.as_str() == col) {
-                                    return Err(make_schema_drift_error(format_name, col, head));
+                            let drift_col = match &detected_column_set {
+                                Some(set) => {
+                                    record.columns().find(|col| !set.contains(col.as_str()))
                                 }
+                                None => record
+                                    .columns()
+                                    .find(|col| !cols.iter().any(|c| c.as_str() == *col)),
+                            };
+                            if let Some(col) = drift_col {
+                                return Err(make_schema_drift_error(format_name, col, head));
                             }
                         }
 
@@ -537,5 +553,55 @@ mod tests {
             ShellErrorBridge::try_from(err),
             Ok(ShellErrorBridge(ShellError::CantConvert { .. }))
         ));
+    }
+
+    #[test]
+    fn wide_schema_drift_is_detected() {
+        let span = Span::test_data();
+        let to_csv_stream = |rows: Vec<Value>| {
+            let args = ToDelimitedDataArgs {
+                noheaders: false,
+                separator: Spanned { item: ',', span },
+                quote: Spanned { item: '"', span },
+                escape: None,
+                columns: None,
+                format_name: "CSV",
+                input: PipelineData::list_stream(
+                    nu_protocol::ListStream::new(rows.into_iter(), span, Signals::empty()),
+                    None,
+                ),
+                head: span,
+                content_type: None,
+            };
+            match to_delimited_data(args, Arc::new(Config::default())) {
+                Ok(PipelineData::ByteStream(stream, ..)) => stream,
+                _ => panic!("streaming to csv makes a byte stream"),
+            }
+        };
+        let make_wide = |extra: Option<&str>| {
+            let mut record = Record::new();
+            for i in 0..20 {
+                record.push(format!("c{i}"), Value::test_int(i));
+            }
+            if let Some(col) = extra {
+                record.push(col, Value::test_int(99));
+            }
+            Value::test_record(record)
+        };
+
+        let mut ok_out = String::new();
+        to_csv_stream(vec![make_wide(None), make_wide(None)])
+            .reader()
+            .expect("has a reader")
+            .read_to_string(&mut ok_out)
+            .expect("matching wide rows succeed");
+
+        let mut drift_out = Vec::new();
+        let err = to_csv_stream(vec![make_wide(None), make_wide(Some("extra"))])
+            .reader()
+            .expect("has a reader")
+            .read_to_end(&mut drift_out)
+            .expect_err("schema drift fails on wide table");
+        assert!(err.to_string().contains("extra"));
     }
 }
