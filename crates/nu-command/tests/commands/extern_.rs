@@ -13,6 +13,14 @@ fn custom_command_takes_precedence_over_multiword_extern() -> Result {
 }
 
 #[test]
+fn inner_longer_extern_shadows_outer_longer_extern() -> Result {
+    // The innermost extern decides whether a custom command from an outer scope is shadowed.
+    test()
+        .run("extern 'a b c' []; do { def --wrapped a [...rest: string] { 'a' }; do { extern 'a b' []; a b c } }")
+        .expect_error_code_eq("nu::shell::external_command")
+}
+
+#[test]
 fn alias_of_custom_command_takes_precedence_over_multiword_extern() -> Result {
     // https://github.com/nushell/nushell/issues/13453
     // An alias of the custom command follows the same rule as the command itself.
