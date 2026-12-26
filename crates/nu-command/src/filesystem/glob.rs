@@ -464,6 +464,7 @@ fn run_dc_glob(
             .iter()
             .map(|exclude| expand_ndots_in_literal_prefix(exclude))
             .map(|pattern| home_exclude(&pattern, nu_glob::dc_glob::escape).unwrap_or(pattern))
+            .map(|pattern| super::util::collapse_repeated_separators(&pattern).into_owned())
             .collect(),
         interrupt: engine_state.signals().interrupt_flag(),
         ignore_case,
@@ -545,9 +546,10 @@ fn run_legacy_glob(
 ) -> Result<PipelineData, ShellError> {
     // below we have to check / instead of MAIN_SEPARATOR because glob uses / as separator
     // using a glob like **\\*.rs should fail because it's not a valid glob pattern
-    let folder_depth = infer_folder_depth(glob_pattern, depth);
+    let glob_pattern = super::util::collapse_repeated_slashes(glob_pattern);
+    let folder_depth = infer_folder_depth(&glob_pattern, depth);
 
-    let (prefix, glob) = match WaxGlob::new(glob_pattern) {
+    let (prefix, glob) = match WaxGlob::new(&glob_pattern) {
         Ok(p) => p.partition_or_empty(),
         Err(e) => {
             return Err(ShellError::Generic(GenericError::new(
@@ -610,7 +612,9 @@ fn run_legacy_glob(
             let rooted = home.is_some() || std::path::Path::new(&pattern).is_absolute();
             #[cfg(windows)]
             let pattern = patch_windows_glob_pattern(pattern, not_pattern_span)?;
-            let exclude = WaxGlob::new(home.as_deref().unwrap_or(&pattern))
+            let exclude_pattern =
+                super::util::collapse_repeated_slashes(home.as_deref().unwrap_or(&pattern));
+            let exclude = WaxGlob::new(&exclude_pattern)
                 .map_err(exclude_error)?
                 .into_owned();
             if rooted {

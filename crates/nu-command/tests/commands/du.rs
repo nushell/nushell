@@ -305,3 +305,26 @@ fn du_counts_hard_links_once_across_paths(playground: Playground) -> Result {
     );
     Ok(())
 }
+
+fn assert_du_exclude_collapses_repeated_separators(playground: Playground) -> Result {
+    playground.dir("sub")?;
+    playground.empty_file("sub/b.txt")?;
+    playground.empty_file("sub/c.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("du -l sub --exclude **//b.txt | get -o 0.files.path | default [] | path basename | sort")
+        .expect_value_eq(["c.txt"])
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn du_exclude_collapses_repeated_separators(playground: Playground) -> Result {
+    assert_du_exclude_collapses_repeated_separators(playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn du_exclude_collapses_repeated_separators_dc_glob(playground: Playground) -> Result {
+    assert_du_exclude_collapses_repeated_separators(playground)
+}

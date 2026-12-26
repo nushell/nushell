@@ -6,6 +6,7 @@ use crossterm::{
 };
 use nu_protocol::{ShellError, Span};
 use std::{
+    borrow::Cow,
     error::Error,
     io::{self, Write},
 };
@@ -112,6 +113,103 @@ fn get_interactive_confirmation(prompt: String) -> Result<Answer, Box<dyn Error>
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+fn collapse_runs(pattern: &str, is_sep: fn(char) -> bool) -> Cow<'_, str> {
+    let mut chars = pattern.chars();
+    let (c0, c1, c2) = (chars.next(), chars.next(), chars.next());
+    // Preserve a leading two-separator UNC prefix (e.g. `//server/share` or `\server\share`),
+    // while collapsing three or more leading separators.
+    let keep_unc =
+        matches!((c0, c1), (Some(a), Some(b)) if is_sep(a) && is_sep(b)) && !c2.is_some_and(is_sep);
+    let prefix_len = if keep_unc {
+        c0.map_or(0, char::len_utf8) + c1.map_or(0, char::len_utf8)
+    } else {
+        0
+    };
+
+    let rest = &pattern[prefix_len..];
+    let mut prev_sep = false;
+    let mut has_dup = false;
+    for ch in rest.chars() {
+        let sep = is_sep(ch);
+        if sep && prev_sep {
+            has_dup = true;
+            break;
+        }
+        prev_sep = sep;
+    }
+    if !has_dup {
+        return Cow::Borrowed(pattern);
+    }
+
+    let mut out = String::with_capacity(pattern.len());
+    out.push_str(&pattern[..prefix_len]);
+    let mut prev_sep = false;
+    for ch in rest.chars() {
+        let sep = is_sep(ch);
+        if sep && prev_sep {
+            continue;
+        }
+        out.push(ch);
+        prev_sep = sep;
+    }
+    Cow::Owned(out)
+}
+
+/// Collapse consecutive `/` characters while keeping a leading `//` UNC prefix intact.
+///
+/// Used for `wax` glob patterns, where `/` is always the path separator and `\` is an escape.
+pub(super) fn collapse_repeated_slashes(pattern: &str) -> Cow<'_, str> {
+    collapse_runs(pattern, |ch| ch == '/')
+}
+
+/// Collapse consecutive path separators while keeping a leading two-separator UNC prefix intact.
+///
+/// Used where commands build `nu_glob::Pattern` or `DcPattern` values so `Pattern::new("a//b")`
+/// itself preserves its literal string-matching semantics.
+pub(super) fn collapse_repeated_separators(pattern: &str) -> Cow<'_, str> {
+    collapse_runs(pattern, std::path::is_separator)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{collapse_repeated_separators, collapse_repeated_slashes};
+
+    #[test]
+    fn collapse_repeated_slashes_preserves_unc_and_collapses_interior_runs() {
+        assert_eq!(collapse_repeated_slashes("**//*.txt"), "**/*.txt");
+        assert_eq!(collapse_repeated_slashes("**///b.txt"), "**/b.txt");
+        assert_eq!(collapse_repeated_slashes("sub//"), "sub/");
+        assert_eq!(collapse_repeated_slashes("//"), "//");
+        assert_eq!(
+            collapse_repeated_slashes("//server//share//*.txt"),
+            "//server/share/*.txt"
+        );
+        assert_eq!(collapse_repeated_slashes("///a//b"), "/a/b");
+        assert_eq!(
+            collapse_repeated_slashes(r"C\://Users//a.txt"),
+            r"C\:/Users/a.txt"
+        );
+        assert_eq!(collapse_repeated_slashes(r"a/\/b"), r"a/\/b");
+    }
+
+    #[test]
+    fn collapse_repeated_separators_matches_platform_separators() {
+        assert_eq!(collapse_repeated_separators("**//*.rs"), "**/*.rs");
+        assert_eq!(
+            collapse_repeated_separators("//server//share//b.txt"),
+            "//server/share/b.txt"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                collapse_repeated_separators(r"\\server\\share\\b.txt"),
+                r"\\server\share\b.txt"
+            );
+            assert_eq!(collapse_repeated_separators(r"C:\a\\b"), r"C:\a\b");
         }
     }
 }
