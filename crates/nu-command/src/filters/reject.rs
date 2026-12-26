@@ -1,3 +1,4 @@
+use super::select::{CellPathKey, push_unique_cell_path};
 use nu_engine::command_prelude::*;
 use nu_protocol::{ast::PathMember, casing::Casing, shell_error::generic::GenericError};
 use nu_utils::IgnoreCaseExt;
@@ -203,6 +204,8 @@ fn reject(
     let mut unique_rows: HashSet<usize> = HashSet::new();
     let mut metadata = input.take_metadata();
     let mut new_columns: Vec<CellPath> = vec![];
+    let mut seen_columns: Option<HashSet<CellPathKey>> =
+        (cell_paths.len() > 16).then(|| HashSet::with_capacity(cell_paths.len()));
     let mut new_rows = vec![];
     for column in cell_paths {
         let CellPath { ref members } = column;
@@ -215,15 +218,12 @@ fn reject(
                         *span,
                     )));
                 }
-                if !unique_rows.contains(val) {
-                    unique_rows.insert(*val);
+                if unique_rows.insert(*val) {
                     new_rows.push(column);
                 }
             }
             _ => {
-                if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
-                    new_columns.push(column)
-                }
+                push_unique_cell_path(&mut new_columns, &mut seen_columns, column);
             }
         };
     }

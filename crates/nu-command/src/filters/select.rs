@@ -4,7 +4,10 @@ use nu_engine::command_prelude::*;
 use nu_protocol::{
     PipelineIterator, ast::PathMember, casing::Casing, shell_error::generic::GenericError,
 };
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    hash::{Hash, Hasher},
+};
 
 #[derive(Clone)]
 pub struct Select;
@@ -212,6 +215,8 @@ fn select(
     let mut unique_rows: BTreeSet<usize> = BTreeSet::new();
 
     let mut new_columns: Vec<CellPath> = vec![];
+    let mut seen_columns: Option<HashSet<CellPathKey>> =
+        (columns.len() > 16).then(|| HashSet::with_capacity(columns.len()));
 
     for column in columns {
         let CellPath { ref members } = column;
@@ -227,9 +232,7 @@ fn select(
                 unique_rows.insert(*val);
             }
             _ => {
-                if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
-                    new_columns.push(column)
-                }
+                push_unique_cell_path(&mut new_columns, &mut seen_columns, column);
             }
         };
     }
@@ -382,6 +385,61 @@ impl Iterator for NthIterator {
     }
 }
 
+pub(crate) struct CellPathKey(CellPath);
+
+impl PartialEq for CellPathKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_casing(&other.0)
+    }
+}
+
+impl Eq for CellPathKey {}
+
+impl Hash for CellPathKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.members.len().hash(state);
+        for member in &self.0.members {
+            match member {
+                PathMember::String { val, optional, .. } => {
+                    0u8.hash(state);
+                    val.hash(state);
+                    optional.hash(state);
+                }
+                PathMember::Int { val, optional, .. } => {
+                    1u8.hash(state);
+                    val.hash(state);
+                    optional.hash(state);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn push_unique_cell_path(
+    out: &mut Vec<CellPath>,
+    seen: &mut Option<HashSet<CellPathKey>>,
+    column: CellPath,
+) -> bool {
+    match seen {
+        Some(set) => {
+            if set.insert(CellPathKey(column.clone())) {
+                out.push(column);
+                true
+            } else {
+                false
+            }
+        }
+        None => {
+            if !out.iter().any(|c| c.eq_ignore_casing(&column)) {
+                out.push(column);
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +447,50 @@ mod tests {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Select)
+    }
+
+    #[test]
+    fn dedup_cell_paths_preserves_order_and_ignores_casing() {
+        let span = Span::test_data();
+        let member = |val: &str, casing: Casing, optional: bool| PathMember::String {
+            val: val.to_string(),
+            span,
+            optional,
+            casing,
+        };
+        let mut out = Vec::new();
+        let mut seen = Some(HashSet::new());
+
+        assert!(push_unique_cell_path(
+            &mut out,
+            &mut seen,
+            CellPath {
+                members: vec![member("a", Casing::Sensitive, false)]
+            }
+        ));
+        assert!(!push_unique_cell_path(
+            &mut out,
+            &mut seen,
+            CellPath {
+                members: vec![member("a", Casing::Insensitive, false)]
+            }
+        ));
+        assert!(push_unique_cell_path(
+            &mut out,
+            &mut seen,
+            CellPath {
+                members: vec![member("a", Casing::Sensitive, true)]
+            }
+        ));
+        assert!(push_unique_cell_path(
+            &mut out,
+            &mut seen,
+            CellPath {
+                members: vec![member("b", Casing::Sensitive, false)]
+            }
+        ));
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].to_column_name(), "a");
+        assert_eq!(out[2].to_column_name(), "b");
     }
 }
