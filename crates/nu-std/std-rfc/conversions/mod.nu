@@ -27,7 +27,12 @@ export def "into list" []: any -> list {
   ls | table-into-columns | columns-into-table
 }
 export def columns-into-table []: [list<table> -> table] {
-    reduce {|it| merge $it}
+    let input = $in
+    if ($input | is-empty) {
+        []
+    } else {
+        $input | reduce {|it| merge $it}
+    }
 }
 
 # Convert a record, where each value is a list, into a list of columns.
