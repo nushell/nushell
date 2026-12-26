@@ -2053,7 +2053,8 @@ fn assert_module_import(
 #[case::main_subcommand("use a b main", Ok(("b", "b")))]
 #[case::list_members("use a b [c main]", Ok(("[(b) (c)] | str join ','", "b,b c")))]
 #[case::glob_members("use a b *", Ok(("[(b) (c)] | str join ','", "b,b c")))]
-#[case::bare_name_keeps_main("use a b", Ok(("b", "b")))]
+#[case::bare_name_imports_subcommands("use a b", Ok(("[(b) (b c)] | str join ','", "b,b c")))]
+#[case::list_name_imports_subcommands("use a [b]", Ok(("[(b) (b c)] | str join ','", "b,b c")))]
 fn use_submodule_with_main(
     #[case] import: &str,
     #[case] expected: std::result::Result<(&str, &str), &str>,
@@ -2080,6 +2081,15 @@ fn use_submodule_with_const(
     #[case] expected: std::result::Result<(&str, &str), &str>,
 ) -> Result {
     assert_module_import(SUBMODULE_WITH_CONST_SETUP, import, expected)
+}
+
+#[test]
+fn use_submodule_keeps_parent_constant() -> Result {
+    assert_module_import(
+        "module a { export const foo = 5; export module foo { export const x = 1 } }",
+        "use a foo",
+        Ok(("$foo | into string", "5")),
+    )
 }
 
 #[test]
