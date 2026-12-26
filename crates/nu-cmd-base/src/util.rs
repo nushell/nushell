@@ -233,9 +233,10 @@ mod tests {
         stack.add_env_var("EDITOR".to_string(), str_val("fakeed -x"));
 
         for invalid in ["fakeed a|b", r#"fakeed "-n"#] {
-            let mut config = Config::default();
-            config.buffer_editor = str_val(invalid);
-            engine_state.set_config(config);
+            engine_state.set_config(Config {
+                buffer_editor: str_val(invalid),
+                ..Default::default()
+            });
             let err = get_editor(&engine_state, &stack, Span::test_data()).unwrap_err();
             assert!(
                 err.to_string().contains("$env.config.buffer_editor"),
@@ -244,9 +245,10 @@ mod tests {
         }
 
         for empty in [str_val(""), Value::nothing(Span::test_data())] {
-            let mut config = Config::default();
-            config.buffer_editor = empty;
-            engine_state.set_config(config);
+            engine_state.set_config(Config {
+                buffer_editor: empty,
+                ..Default::default()
+            });
             let (cmd, args) = get_editor(&engine_state, &stack, Span::test_data()).unwrap();
             assert_eq!(cmd, "fakeed");
             assert_eq!(args, vec!["-x"]);
