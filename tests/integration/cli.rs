@@ -2659,3 +2659,86 @@ fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
 
     Ok(())
 }
+
+/// Run `script` like `echo $script | nu` does.
+fn pipe_into_nu(dir: &std::path::Path, args: &[&str], script: &str) -> Result<CompleteResult> {
+    let code = format!(
+        "let script; $script | nu --no-std-lib {} | complete",
+        args.join(" ")
+    );
+    test().cwd(dir).run_with_data(code, script)
+}
+
+#[rstest::rstest]
+#[case::pipeline("1 + 2", "3")]
+#[case::several_lines("def double [x] {\n  $x * 2\n}\nprint (double 4)", "8")]
+#[case::main("def main [] { 'from main' }", "from main")]
+#[case::stdin_is_used_up("^nu -n --no-std-lib --stdin -c '$in | str length'", "0")]
+#[case::empty("", "")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn runs_a_script_from_stdin(
+    #[case] script: &str,
+    #[case] expected: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    let output = pipe_into_nu(playground.path(), &["-n"], script)?;
+    assert_eq!(output.stdout.trim(), expected);
+    assert_eq!(output.stderr, "");
+    assert_eq!(output.exit_code, 0);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_reports_errors(playground: Playground) -> Result {
+    let output = pipe_into_nu(
+        playground.path(),
+        &["-n"],
+        "print before\nerror make {msg: oops}",
+    )?;
+    assert_eq!(output.stdout.trim(), "before");
+    assert_contains("oops", &output.stderr);
+    assert_contains("<stdin>:2", &output.stderr);
+    assert_eq!(output.exit_code, 1);
+
+    let output = pipe_into_nu(playground.path(), &["-n"], "print before\nlet = 1")?;
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.exit_code, 1);
+
+    // `--stdin` is for the data of `-c` or a script file, so it must not run as code.
+    let output = pipe_into_nu(playground.path(), &["-n", "--stdin"], "print before")?;
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.exit_code, 1);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_in_a_login_shell_keeps_experimental_options(playground: Playground) -> Result {
+    let script = "debug experimental-options | where identifier == dc-glob | get 0.enabled";
+    for (args, enabled) in [(&["--login"][..], "true"), (&[], "false")] {
+        let code = format!(
+            "let script; $script
+            | NU_EXPERIMENTAL_OPTIONS=dc-glob nu --no-std-lib --config-home . {}
+            | str trim",
+            args.join(" ")
+        );
+        let () = test()
+            .cwd(playground.path())
+            .run_with_data(code, script)
+            .expect_value_eq(enabled)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_in_a_login_shell_sees_the_config(playground: Playground) -> Result {
+    playground.file("config.nu", "def greet [] { 'hello' }")?;
+    playground.file("env.nu", "")?;
+    let args = ["--config-home", ".", "--login"];
+    let output = pipe_into_nu(playground.path(), &args, "greet")?;
+    assert_eq!(output.stdout.trim(), "hello", "{}", output.stderr);
+    Ok(())
+}

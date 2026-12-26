@@ -62,7 +62,7 @@ fn exit_failure_if_output_full(
     #[case] stderr: impl Into<std::process::Stdio>,
 ) -> Result {
     let output = std::process::Command::new(NU.path())
-        .arg("-n")
+        .args(["-n", "-i"])
         .stdout(stdout)
         .stderr(stderr)
         .output()?;

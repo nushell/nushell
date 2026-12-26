@@ -61,6 +61,8 @@ pub(crate) enum RunMode {
     Repl,
     Commands(Spanned<String>),
     Script,
+    /// A script that was piped into `nu`
+    StdinScript(Vec<u8>),
     #[cfg(feature = "mcp")]
     Mcp,
     #[cfg(feature = "lsp")]
@@ -1685,7 +1687,9 @@ fn prevalidate_short_groups_before_lexopt(args: &[OsString]) -> Result<(), CliEr
 fn cli_help_text() -> String {
     let mut output = String::new();
     output.push_str("The nushell language and shell.\n\n");
-    output.push_str("Usage:\n  nu [options] [script file] [script args]\n\n");
+    output.push_str(
+        "Usage:\n  nu [options] [script file] [script args]\n  <script> | nu [options]\n\n",
+    );
     output.push_str("Options:\n");
 
     for category in [
@@ -1819,6 +1823,15 @@ pub(crate) struct NushellCliArgs {
 }
 
 impl NushellCliArgs {
+    /// Without a terminal, Nu runs the script that comes from stdin, like other shells do. `-i` and
+    /// `-e` ask for a prompt, and `--stdin` is for data, so they still need a terminal.
+    pub(crate) fn runs_stdin(&self) -> bool {
+        self.interactive_shell.is_none()
+            && self.execute.is_none()
+            && self.redirect_stdin.is_none()
+            && !std::io::stdin().is_terminal()
+    }
+
     pub(crate) fn is_lsp(&self) -> bool {
         #[cfg(feature = "lsp")]
         {
