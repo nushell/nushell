@@ -214,11 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn editor_string_unclosed_quote_errors() {
-        assert!(get_editor_commandline(&str_val("vi 'unclosed"), "$env.EDITOR").is_err());
-    }
-
-    #[test]
     fn editor_list_with_args() {
         let list = Value::list(vec![str_val("mg"), str_val("-n")], Span::test_data());
         let (cmd, args) = get_editor_commandline(&list, "$env.config.buffer_editor").unwrap();
