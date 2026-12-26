@@ -341,7 +341,7 @@ const CLI_FLAGS: &[CliFlag] = &[
     CliFlag::switch(
         "stdin",
         None,
-        "redirect standard input to a command (with `-c`) or a script file",
+        "pass standard input as `$in` to a command (with `-c`) or a script file",
         CliCategory::Startup,
         "nu --stdin -c \"print $in\"",
     ),
