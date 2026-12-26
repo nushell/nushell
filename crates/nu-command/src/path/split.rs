@@ -79,6 +79,14 @@ impl Command for PathSplit {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
+                description: "Split a drive-relative path into parts.",
+                example: "'C:Desktop' | path split",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("C:"),
+                    Value::test_string("Desktop"),
+                ])),
+            },
+            Example {
                 description: "Split a path into parts.",
                 example: r"'C:\Users\viking\spam.txt' | path split",
                 result: Some(Value::list(
@@ -157,33 +165,20 @@ impl Command for PathSplit {
 }
 
 fn split(path: &Path, span: Span, _: &Arguments) -> Value {
-    Value::list(
-        path.components()
-            .filter_map(|comp| {
-                let comp = process_component(comp);
-                comp.map(|s| Value::string(s, span))
-            })
-            .collect(),
-        span,
-    )
-}
-
-#[cfg(windows)]
-fn process_component(comp: Component) -> Option<String> {
-    match comp {
-        Component::RootDir => None,
-        Component::Prefix(_) => {
-            let mut s = comp.as_os_str().to_string_lossy().to_string();
-            s.push('\\');
-            Some(s)
+    let mut components = path.components().peekable();
+    let mut parts = Vec::new();
+    while let Some(component) = components.next() {
+        let mut part = component.as_os_str().to_string_lossy().into_owned();
+        // Only join a root to an immediately preceding prefix. This keeps
+        // C:\ rooted, C: drive-relative, and a standalone root intact.
+        if matches!(component, Component::Prefix(_))
+            && let Some(root) = components.next_if_eq(&Component::RootDir)
+        {
+            part.push_str(&root.as_os_str().to_string_lossy());
         }
-        comp => Some(comp.as_os_str().to_string_lossy().to_string()),
+        parts.push(Value::string(part, span));
     }
-}
-
-#[cfg(not(windows))]
-fn process_component(comp: Component) -> Option<String> {
-    Some(comp.as_os_str().to_string_lossy().to_string())
+    Value::list(parts, span)
 }
 
 #[cfg(test)]
@@ -193,5 +188,25 @@ mod tests {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(PathSplit)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_roots_and_prefixes() {
+        for (path, expected) in [
+            ("C:Desktop", vec!["C:", "Desktop"]),
+            (r"C:\Users", vec![r"C:\", "Users"]),
+            (r"\Users", vec![r"\", "Users"]),
+            (
+                r"\\server\share\some\path",
+                vec![r"\\server\share\", "some", "path"],
+            ),
+        ] {
+            assert_eq!(
+                split(Path::new(path), Span::test_data(), &Arguments),
+                Value::test_list(expected.into_iter().map(Value::test_string).collect()),
+                "{path}"
+            );
+        }
     }
 }
