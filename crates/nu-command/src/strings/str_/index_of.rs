@@ -92,9 +92,10 @@ impl Command for StrIndexOf {
         let regex = call.has_flag(engine_state, stack, "regex")?;
         let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
+        let range = call.get_flag(engine_state, stack, "range")?;
         let args = Arguments {
-            matcher: Matcher::new(engine_state, substring, regex, false)?,
-            range: call.get_flag(engine_state, stack, "range")?,
+            matcher: index_matcher(engine_state, substring, regex, range.is_some())?,
+            range,
             end: call.has_flag(engine_state, stack, "end")?,
             cell_paths,
             graphemes: grapheme_flags(engine_state, stack, call)?,
@@ -113,9 +114,10 @@ impl Command for StrIndexOf {
         let regex = call.has_flag_const(working_set, stack, "regex")?;
         let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
+        let range = call.get_flag_const(stack, "range")?;
         let args = Arguments {
-            matcher: Matcher::new(working_set.permanent(), substring, regex, false)?,
-            range: call.get_flag_const(stack, "range")?,
+            matcher: index_matcher(working_set.permanent(), substring, regex, range.is_some())?,
+            range,
             end: call.has_flag_const(working_set, stack, "end")?,
             cell_paths,
             graphemes: grapheme_flags_const(working_set, stack, call)?,
@@ -173,6 +175,28 @@ impl Command for StrIndexOf {
             },
         ]
     }
+}
+
+fn index_matcher(
+    engine_state: &EngineState,
+    find: Spanned<String>,
+    regex: bool,
+    ranged: bool,
+) -> Result<Matcher, ShellError> {
+    let lookahead = regex && ranged && find.item.contains("(?=");
+    let continuation = regex && find.item.contains(r"\G");
+    if !lookahead && !continuation {
+        return Matcher::new(engine_state, find, regex, false);
+    }
+
+    // A trailing lookahead can be rewritten as consumed text, which prevents
+    // it from seeing past --range. A grapheme restart must also suppress \G.
+    fancy_regex::RegexBuilder::new(&find.item)
+        .optimize(!lookahead)
+        .allow_input_assertion_overrides(continuation)
+        .build()
+        .map(Matcher::Regex)
+        .map_err(|err| nu_protocol::engine::invalid_regex_value(&find.item, err, find.span))
 }
 
 fn action(
@@ -296,45 +320,55 @@ fn regex_index(
     from_end: bool,
     graphemes: bool,
 ) -> Result<Option<usize>, fancy_regex::Error> {
-    // Restrict matches without creating new string or word boundaries at the edges.
-    let search = fancy_regex::RegexInput::new(input).range(range.clone());
-    let mut matches = regex.find_iter_input(search);
     let mut boundaries = input.grapheme_indices(true).map(|(i, _)| i).peekable();
     let mut index = 0;
     let mut hit = None;
-    let mut previous = None;
-    while let Some(found) = matches.next() {
-        let found = found?;
-        // A lookbehind containing \K can report the same non-empty match
-        // repeatedly without advancing the regex iterator.
-        if previous == Some(found.range()) {
+    let mut start = range.start;
+    let mut last_end = None;
+    let mut continued = true;
+    while start <= range.end {
+        // Limit the whole match, including any start reset by \K in a lookbehind.
+        // Anchors and lookaround still see the original string.
+        let search = fancy_regex::RegexInput::new(input)
+            .range(start..range.end)
+            .continue_from_previous_match_end(continued);
+        let Some(found) = regex.find_input(search)? else {
             break;
-        }
-        previous = Some(found.range());
+        };
         let offset = found.start();
+        let mut valid = true;
         if graphemes {
             while boundaries.next_if(|&i| i < offset).is_some() {
                 index += 1;
             }
             let boundary = boundaries.peek().copied().unwrap_or(input.len());
             if boundary != offset {
-                // A rejected match must not mask a valid start, including an
-                // empty match at its end. Keep the original text for anchors.
+                // A rejected match may overlap a valid start at the next boundary.
                 if boundary <= found.end() {
-                    matches = regex.find_iter_input(
-                        fancy_regex::RegexInput::new(input)
-                            .range(boundary..range.end)
-                            .continue_from_previous_match_end(false),
-                    );
+                    start = boundary;
+                    continued = false;
+                    continue;
                 }
-                continue;
+                valid = false;
             }
-            hit = Some(index);
-        } else {
-            hit = Some(offset);
         }
-        if !from_end {
-            break;
+        let empty = offset == found.end();
+        // Like find_iter, skip empty matches immediately following a match.
+        if valid && (!empty || last_end != Some(offset)) {
+            hit = Some(if graphemes { index } else { offset });
+            if !from_end {
+                break;
+            }
+        }
+        // Neither a rejected match nor an empty match at the search start moves \G.
+        continued = valid && (!empty || offset != start);
+        start = found.end();
+        last_end = Some(start);
+        if empty {
+            let Some(c) = input[start..range.end].chars().next() else {
+                break;
+            };
+            start += c.len_utf8();
         }
     }
     Ok(hit)
