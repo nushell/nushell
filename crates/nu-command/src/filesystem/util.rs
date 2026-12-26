@@ -42,6 +42,7 @@ pub fn try_interaction(
     Ok((interaction, confirmed))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
     Yes,
     No,
@@ -118,23 +119,6 @@ fn get_interactive_confirmation(prompt: String) -> Result<Answer, Box<dyn Error>
     }
 }
 
-/// The outcome of one key press while a confirmation prompt is open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyOutcome {
-    Continue,
-    Yes,
-    No { echo: bool },
-    Interrupted,
-}
-
-/// The answer to a confirmation prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PromptOutcome {
-    Yes,
-    No,
-    Interrupted,
-}
-
 /// Returns whether `path` names an existing directory entry, including a
 /// symlink whose target does not exist.
 pub fn entry_exists(path: &Path) -> bool {
@@ -186,9 +170,9 @@ pub fn confirm(
         return Err(ShellError::Interrupted { span });
     }
     match confirm_interactive(&prompt.into(), signals) {
-        Ok(PromptOutcome::Yes) => Ok(true),
-        Ok(PromptOutcome::No) => Ok(false),
-        Ok(PromptOutcome::Interrupted) => Err(ShellError::Interrupted { span }),
+        Ok(Answer::Yes) => Ok(true),
+        Ok(Answer::No) => Ok(false),
+        Ok(Answer::Interrupted) => Err(ShellError::Interrupted { span }),
         Err(error) => Err(ShellError::Generic(GenericError::new_internal(
             format!("Error during interaction: {error}"),
             "could not read confirmation",
@@ -224,7 +208,7 @@ pub fn run_interruptible<T>(
     first_error.map_or(Ok(()), Err)
 }
 
-fn confirm_interactive(prompt: &str, signals: &Signals) -> io::Result<PromptOutcome> {
+fn confirm_interactive(prompt: &str, signals: &Signals) -> io::Result<Answer> {
     let mut out = io::stderr();
     if !io::stdin().is_terminal() {
         let mut stdin = io::stdin().lock();
@@ -254,9 +238,9 @@ fn confirm_from_reader(
     signals: &Signals,
     reader: &mut impl BufRead,
     out: &mut impl Write,
-) -> io::Result<PromptOutcome> {
+) -> io::Result<Answer> {
     if signals.interrupted() {
-        return Ok(PromptOutcome::Interrupted);
+        return Ok(Answer::Interrupted);
     }
     write!(out, "{prompt} [Y/N]: ")?;
     out.flush()?;
@@ -264,19 +248,19 @@ fn confirm_from_reader(
     let mut line = String::new();
     let bytes_read = match reader.read_line(&mut line) {
         Ok(n) => n,
-        Err(_) if signals.interrupted() => return Ok(PromptOutcome::Interrupted),
+        Err(_) if signals.interrupted() => return Ok(Answer::Interrupted),
         Err(err) => return Err(err),
     };
     if signals.interrupted() {
-        return Ok(PromptOutcome::Interrupted);
+        return Ok(Answer::Interrupted);
     }
     if bytes_read == 0 {
-        return Ok(PromptOutcome::No);
+        return Ok(Answer::No);
     }
     if matches!(line.chars().next(), Some('y' | 'Y')) {
-        Ok(PromptOutcome::Yes)
+        Ok(Answer::Yes)
     } else {
-        Ok(PromptOutcome::No)
+        Ok(Answer::No)
     }
 }
 
@@ -289,48 +273,46 @@ fn confirm_loop(
     signals: &Signals,
     out: &mut impl Write,
     mut next_key: impl FnMut() -> io::Result<Option<KeyEvent>>,
-) -> io::Result<PromptOutcome> {
+) -> io::Result<Answer> {
     write!(out, "{prompt} [Y/N]: ")?;
     out.flush()?;
 
-    let (outcome, echo) = loop {
+    let (answer, echo) = loop {
         if signals.interrupted() {
-            break (PromptOutcome::Interrupted, "");
+            break (Answer::Interrupted, "");
         }
         let key_event = match next_key() {
             Ok(Some(key_event)) if key_event.kind == KeyEventKind::Press => key_event,
             Ok(_) => continue,
-            Err(_) if signals.interrupted() => break (PromptOutcome::Interrupted, ""),
+            Err(_) if signals.interrupted() => break (Answer::Interrupted, ""),
             Err(err) => return Err(err),
         };
-        match key_outcome(&key_event) {
-            KeyOutcome::Continue => {}
-            KeyOutcome::Yes => break (PromptOutcome::Yes, "y"),
-            KeyOutcome::No { echo } => break (PromptOutcome::No, if echo { "n" } else { "" }),
-            KeyOutcome::Interrupted => {
+        if let Some((answer, echo)) = key_outcome(&key_event) {
+            if answer == Answer::Interrupted {
                 signals.trigger();
-                break (PromptOutcome::Interrupted, "");
             }
+            break (answer, echo);
         }
     };
     write!(out, "{echo}\r\n")?;
     out.flush()?;
-    Ok(outcome)
+    Ok(answer)
 }
 
-fn key_outcome(key_event: &KeyEvent) -> KeyOutcome {
+/// Returns the answer for a key press and the text to echo, or `None` to keep waiting.
+fn key_outcome(key_event: &KeyEvent) -> Option<(Answer, &'static str)> {
     let has_ctrl = key_event.modifiers.contains(KeyModifiers::CONTROL);
     let has_ctrl_or_alt = key_event
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
 
     match key_event.code {
-        KeyCode::Char('c' | 'C') if has_ctrl => KeyOutcome::Interrupted,
-        KeyCode::Char('d' | 'D') if has_ctrl => KeyOutcome::No { echo: false },
-        KeyCode::Char('y' | 'Y') if !has_ctrl_or_alt => KeyOutcome::Yes,
-        KeyCode::Char('n' | 'N') if !has_ctrl_or_alt => KeyOutcome::No { echo: true },
-        KeyCode::Esc => KeyOutcome::No { echo: false },
-        _ => KeyOutcome::Continue,
+        KeyCode::Char('c' | 'C') if has_ctrl => Some((Answer::Interrupted, "")),
+        KeyCode::Char('d' | 'D') if has_ctrl => Some((Answer::No, "")),
+        KeyCode::Char('y' | 'Y') if !has_ctrl_or_alt => Some((Answer::Yes, "y")),
+        KeyCode::Char('n' | 'N') if !has_ctrl_or_alt => Some((Answer::No, "n")),
+        KeyCode::Esc => Some((Answer::No, "")),
+        _ => None,
     }
 }
 
@@ -401,19 +383,16 @@ mod tests {
     fn key_outcomes_match_expected_semantics() {
         assert_eq!(
             key_outcome(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            KeyOutcome::Interrupted
+            Some((Answer::Interrupted, ""))
         );
         assert_eq!(
             key_outcome(&key(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
-            KeyOutcome::Yes
+            Some((Answer::Yes, "y"))
         );
-        assert_eq!(
-            key_outcome(&key(KeyCode::Enter, KeyModifiers::NONE)),
-            KeyOutcome::Continue
-        );
+        assert_eq!(key_outcome(&key(KeyCode::Enter, KeyModifiers::NONE)), None);
         assert_eq!(
             key_outcome(&key(KeyCode::Char('y'), KeyModifiers::CONTROL)),
-            KeyOutcome::Continue
+            None
         );
     }
 
@@ -427,7 +406,7 @@ mod tests {
             let result = confirm_loop("overwrite?", &Signals::empty(), &mut out, || {
                 Ok(Some(key_event))
             });
-            assert_eq!(result.ok(), Some(PromptOutcome::No));
+            assert_eq!(result.ok(), Some(Answer::No));
             assert_eq!(out, b"overwrite? [Y/N]: \r\n");
         }
     }
@@ -438,29 +417,29 @@ mod tests {
         let result = confirm_loop("overwrite?", &Signals::empty(), &mut out, || {
             Ok(Some(key(KeyCode::Char('y'), KeyModifiers::NONE)))
         });
-        assert_eq!(result.ok(), Some(PromptOutcome::Yes));
+        assert_eq!(result.ok(), Some(Answer::Yes));
         assert_eq!(out, b"overwrite? [Y/N]: y\r\n");
 
         let mut out = Vec::new();
         let result = confirm_loop("overwrite?", &Signals::empty(), &mut out, || {
             Ok(Some(key(KeyCode::Char('n'), KeyModifiers::NONE)))
         });
-        assert_eq!(result.ok(), Some(PromptOutcome::No));
+        assert_eq!(result.ok(), Some(Answer::No));
         assert_eq!(out, b"overwrite? [Y/N]: n\r\n");
     }
 
     #[test]
     fn confirm_from_reader_handles_piped_answers_and_eof() {
         for (input, expected) in [
-            ("y\n", PromptOutcome::Yes),
-            ("yes\n", PromptOutcome::Yes),
-            ("Y\r\n", PromptOutcome::Yes),
-            ("  y\n", PromptOutcome::No),
-            ("  Y\r\n", PromptOutcome::No),
-            ("n\n", PromptOutcome::No),
-            ("no\n", PromptOutcome::No),
-            ("\n", PromptOutcome::No),
-            ("", PromptOutcome::No),
+            ("y\n", Answer::Yes),
+            ("yes\n", Answer::Yes),
+            ("Y\r\n", Answer::Yes),
+            ("  y\n", Answer::No),
+            ("  Y\r\n", Answer::No),
+            ("n\n", Answer::No),
+            ("no\n", Answer::No),
+            ("\n", Answer::No),
+            ("", Answer::No),
         ] {
             let mut reader = Cursor::new(input.as_bytes());
             let mut out = Vec::new();
@@ -477,7 +456,7 @@ mod tests {
         let mut out = Vec::new();
         let result =
             confirm_from_reader("overwrite?", &interrupted_signals(), &mut reader, &mut out);
-        assert_eq!(result.ok(), Some(PromptOutcome::Interrupted));
+        assert_eq!(result.ok(), Some(Answer::Interrupted));
         assert!(out.is_empty());
     }
 
@@ -568,7 +547,7 @@ mod tests {
                 Ok(Some(key(KeyCode::Char('y'), KeyModifiers::NONE)))
             }
         });
-        assert_eq!(result.ok(), Some(PromptOutcome::Interrupted));
+        assert_eq!(result.ok(), Some(Answer::Interrupted));
         assert_eq!(calls, 1);
     }
 
@@ -580,7 +559,7 @@ mod tests {
             calls += 1;
             Ok(Some(key(KeyCode::Char('y'), KeyModifiers::NONE)))
         });
-        assert_eq!(result.ok(), Some(PromptOutcome::Interrupted));
+        assert_eq!(result.ok(), Some(Answer::Interrupted));
         assert_eq!(calls, 0);
     }
 
@@ -591,7 +570,7 @@ mod tests {
             signals.trigger();
             Err(io::Error::new(io::ErrorKind::Interrupted, "SIGINT"))
         });
-        assert_eq!(result.ok(), Some(PromptOutcome::Interrupted));
+        assert_eq!(result.ok(), Some(Answer::Interrupted));
     }
 
     #[test]
