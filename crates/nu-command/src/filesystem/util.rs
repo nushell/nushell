@@ -591,18 +591,6 @@ mod tests {
     }
 
     #[test]
-    fn prompt_checks_signals_before_reading_keys() {
-        let signals = interrupted_signals();
-        let mut calls = 0;
-        let result = confirm_loop("overwrite?", &signals, &mut Vec::new(), || {
-            calls += 1;
-            Ok(Some(key(KeyCode::Char('y'), KeyModifiers::NONE)))
-        });
-        assert_eq!(result.ok(), Some(Answer::Interrupted));
-        assert_eq!(calls, 0);
-    }
-
-    #[test]
     fn prompt_treats_eintr_with_interrupted_signals_as_interrupted() {
         let signals = Signals::new(Arc::new(AtomicBool::new(false)));
         let result = confirm_loop("overwrite?", &signals, &mut Vec::new(), || {

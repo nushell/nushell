@@ -1280,11 +1280,11 @@ mod test {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
         std::fs::create_dir(&out).unwrap();
-        let sources = ["a", "b"].map(|name| {
+        let sources = [("a", "x"), ("b", "x"), ("c", "y")].map(|(name, file)| {
             let parent = dir.path().join(name);
             std::fs::create_dir(&parent).unwrap();
-            std::fs::write(parent.join("x"), name).unwrap();
-            parent.join("x")
+            std::fs::write(parent.join(file), name).unwrap();
+            parent.join(file)
         });
         let options = uu_cp::Options {
             overwrite: uu_cp::OverwriteMode::NoClobber,
@@ -1301,6 +1301,7 @@ mod test {
         };
         assert!(copy().unwrap_err().to_string().contains("just-created"));
         assert_eq!(std::fs::read_to_string(out.join("x")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(out.join("y")).unwrap(), "c");
         std::fs::write(out.join("x"), "original").unwrap();
         copy().unwrap();
         assert_eq!(std::fs::read_to_string(out.join("x")).unwrap(), "original");
@@ -1489,44 +1490,6 @@ mod test {
                 );
             }
         }
-    }
-
-    #[test]
-    fn copy_same_name_sources_refuses_to_overwrite_just_created_file() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let src_a = dir.path().join("a").join("x.txt");
-        let src_b = dir.path().join("b").join("x.txt");
-        let src_c = dir.path().join("c").join("y.txt");
-        let target = dir.path().join("out");
-        std::fs::create_dir_all(src_a.parent().expect("parent")).expect("create a");
-        std::fs::create_dir_all(src_b.parent().expect("parent")).expect("create b");
-        std::fs::create_dir_all(src_c.parent().expect("parent")).expect("create c");
-        std::fs::create_dir_all(&target).expect("create target");
-        std::fs::write(&src_a, "from-a").expect("write a");
-        std::fs::write(&src_b, "from-b").expect("write b");
-        std::fs::write(&src_c, "from-c").expect("write c");
-
-        let result = copy_sources(
-            &[src_a, src_b, src_c],
-            &target,
-            &copy_options(),
-            &Signals::empty(),
-            Span::test_data(),
-        );
-
-        let err = result.expect_err("duplicate destination must fail");
-        assert!(
-            err.to_string().contains("will not overwrite just-created"),
-            "unexpected error: {err}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(target.join("x.txt")).expect("read x"),
-            "from-a"
-        );
-        assert_eq!(
-            std::fs::read_to_string(target.join("y.txt")).expect("read y"),
-            "from-c"
-        );
     }
 
     #[test]
