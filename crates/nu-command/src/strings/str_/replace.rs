@@ -22,13 +22,13 @@ impl CmdArgument for Arguments {
     }
 }
 
-enum Matcher {
+pub(super) enum Matcher {
     Literal(Spanned<String>),
     Regex(Regex),
 }
 
 impl Matcher {
-    fn new(
+    pub(super) fn new(
         engine_state: &EngineState,
         find: Spanned<String>,
         regex: bool,

@@ -1,14 +1,15 @@
 use std::ops::Bound;
 
+use super::replace::Matcher;
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-use nu_protocol::{IntRange, engine::StateWorkingSet};
+use nu_protocol::{IntRange, engine::StateWorkingSet, shell_error::generic::GenericError};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 struct Arguments {
     end: bool,
-    substring: String,
+    matcher: Matcher,
     range: Option<Spanned<IntRange>>,
     cell_paths: Option<Vec<CellPath>>,
     graphemes: bool,
@@ -38,6 +39,11 @@ impl Command for StrIndexOf {
             ])
             .allow_variants_without_examples(true)
             .required("string", SyntaxShape::String, "The string to find in the input.")
+            .switch(
+                "regex",
+                "Treat the string as a regular expression. With --end, return the last non-overlapping match.",
+                None,
+            )
             .switch(
                 "grapheme-clusters",
                 "Count indexes using grapheme clusters (all visible chars have length 1).",
@@ -83,10 +89,11 @@ impl Command for StrIndexOf {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let substring: Spanned<String> = call.req(engine_state, stack, 0)?;
+        let regex = call.has_flag(engine_state, stack, "regex")?;
         let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         let args = Arguments {
-            substring: substring.item,
+            matcher: Matcher::new(engine_state, substring, regex, false)?,
             range: call.get_flag(engine_state, stack, "range")?,
             end: call.has_flag(engine_state, stack, "end")?,
             cell_paths,
@@ -103,10 +110,11 @@ impl Command for StrIndexOf {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let substring: Spanned<String> = call.req_const(stack, 0)?;
+        let regex = call.has_flag_const(working_set, stack, "regex")?;
         let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         let args = Arguments {
-            substring: substring.item,
+            matcher: Matcher::new(working_set.permanent(), substring, regex, false)?,
             range: call.get_flag_const(stack, "range")?,
             end: call.has_flag_const(working_set, stack, "end")?,
             cell_paths,
@@ -127,6 +135,11 @@ impl Command for StrIndexOf {
                 description: "Returns index of string in input.",
                 example: " 'my_library.rb' | str index-of '.rb'",
                 result: Some(Value::test_int(10)),
+            },
+            Example {
+                description: "Find the first run of digits using a regular expression.",
+                example: r"'part-123.txt' | str index-of --regex '\d+'",
+                result: Some(Value::test_int(5)),
             },
             Example {
                 description: "Count length using grapheme clusters.",
@@ -165,7 +178,7 @@ impl Command for StrIndexOf {
 fn action(
     input: &Value,
     Arguments {
-        substring,
+        matcher,
         range,
         end,
         graphemes,
@@ -230,20 +243,36 @@ fn action(
                 (s.as_str(), 0)
             };
 
-            let hit = if *end {
-                search_str.rfind(substring)
-            } else {
-                search_str.find(substring)
-            };
-            let index = hit.and_then(|offset| {
-                let offset = start_index + offset;
-                if *graphemes {
-                    let range = start_index..start_index + search_str.len();
-                    grapheme_index(s, substring, range, offset, *end)
-                } else {
-                    Some(offset)
+            let range = start_index..start_index + search_str.len();
+            let index = match matcher {
+                Matcher::Literal(needle) => {
+                    let hit = if *end {
+                        search_str.rfind(&needle.item)
+                    } else {
+                        search_str.find(&needle.item)
+                    };
+                    hit.map(|i| start_index + i).and_then(|offset| {
+                        if *graphemes {
+                            grapheme_index(s, &needle.item, range, offset, *end)
+                        } else {
+                            Some(offset)
+                        }
+                    })
                 }
-            });
+                Matcher::Regex(regex) => match regex_index(s, regex, range, *end, *graphemes) {
+                    Ok(index) => index,
+                    Err(err) => {
+                        return Value::error(
+                            ShellError::Generic(GenericError::new(
+                                "Error executing regular expression",
+                                err.to_string(),
+                                input.span(),
+                            )),
+                            head,
+                        );
+                    }
+                },
+            };
             Value::int(index.map_or(-1, |i| i as i64), head)
         }
         Value::Error { .. } => input.clone(),
@@ -257,6 +286,58 @@ fn action(
             head,
         ),
     }
+}
+
+// Walk graphemes in the full input, even when --range cuts through a cluster.
+fn regex_index(
+    input: &str,
+    regex: &fancy_regex::Regex,
+    range: std::ops::Range<usize>,
+    from_end: bool,
+    graphemes: bool,
+) -> Result<Option<usize>, fancy_regex::Error> {
+    let text = &input[range.clone()];
+    let mut matches = regex.find_iter(text);
+    let mut boundaries = input.grapheme_indices(true).map(|(i, _)| i).peekable();
+    let mut index = 0;
+    let mut hit = None;
+    let mut previous = None;
+    while let Some(found) = matches.next() {
+        let found = found?;
+        // A lookbehind containing \K can report the same non-empty match
+        // repeatedly without advancing the regex iterator.
+        if previous == Some(found.range()) {
+            break;
+        }
+        previous = Some(found.range());
+        let offset = range.start + found.start();
+        if graphemes {
+            while boundaries.next_if(|&i| i < offset).is_some() {
+                index += 1;
+            }
+            let boundary = boundaries.peek().copied().unwrap_or(input.len());
+            if boundary != offset {
+                // A rejected match must not mask a valid start, including an
+                // empty match at its end. Keep the original text for anchors.
+                let next = boundary - range.start;
+                if next <= found.end() {
+                    matches = regex.find_iter_input(
+                        fancy_regex::RegexInput::new(text)
+                            .range(next..text.len())
+                            .continue_from_previous_match_end(false),
+                    );
+                }
+                continue;
+            }
+            hit = Some(index);
+        } else {
+            hit = Some(offset);
+        }
+        if !from_end {
+            break;
+        }
+    }
+    Ok(hit)
 }
 
 // The first (or last) byte match is already a bound on valid starts. Only
@@ -296,6 +377,10 @@ mod tests {
     use super::*;
     use super::{Arguments, StrIndexOf, action};
 
+    fn literal(needle: &str) -> Matcher {
+        Matcher::Literal(needle.to_owned().into_spanned(Span::test_data()))
+    }
+
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(StrIndexOf)
@@ -306,7 +391,7 @@ mod tests {
         let word = Value::test_string("Cargo.tomL");
 
         let options = Arguments {
-            substring: String::from(".tomL"),
+            matcher: literal(".tomL"),
             range: None,
             cell_paths: None,
             end: false,
@@ -322,7 +407,7 @@ mod tests {
         let word = Value::test_string("Cargo.tomL");
 
         let options = Arguments {
-            substring: String::from("Lm"),
+            matcher: literal("Lm"),
             range: None,
             cell_paths: None,
             end: false,
@@ -352,7 +437,7 @@ mod tests {
         };
 
         let options = Arguments {
-            substring: String::from("Cargo"),
+            matcher: literal("Cargo"),
 
             range: Some(spanned_range),
             cell_paths: None,
@@ -382,7 +467,7 @@ mod tests {
         };
 
         let options = Arguments {
-            substring: String::from("Banana"),
+            matcher: literal("Banana"),
 
             range: Some(spanned_range),
             cell_paths: None,
@@ -412,7 +497,7 @@ mod tests {
         };
 
         let options = Arguments {
-            substring: String::from("123"),
+            matcher: literal("123"),
 
             range: Some(spanned_range),
             cell_paths: None,
@@ -442,7 +527,7 @@ mod tests {
         };
 
         let options = Arguments {
-            substring: String::from("1"),
+            matcher: literal("1"),
 
             range: Some(spanned_range),
             cell_paths: None,
@@ -459,7 +544,7 @@ mod tests {
         let word = Value::string(String::from("🇯🇵ほげ ふが ぴよ"), Span::test_data());
 
         let options = Arguments {
-            substring: String::from("ふが"),
+            matcher: literal("ふが"),
             range: None,
             cell_paths: None,
             end: false,
@@ -489,7 +574,7 @@ mod tests {
         };
 
         let options = Arguments {
-            substring: String::new(),
+            matcher: literal(""),
 
             range: Some(spanned_range),
             cell_paths: None,
@@ -520,7 +605,7 @@ mod tests {
         };
 
         let options = Arguments {
-            substring: String::from("h"),
+            matcher: literal("h"),
 
             range: Some(spanned_range),
             cell_paths: None,
