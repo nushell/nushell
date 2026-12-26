@@ -584,12 +584,15 @@ fn write_pipeline_data(
             None => data,
         };
 
-        // Write the output.
+        // Write the output. `table` passes plain values like ints, floats and bools through
+        // unchanged, so convert those the same way as arguments to an external command. `null`
+        // ends the input, and a value that has no text form, like a filesize or a duration,
+        // raises the same conversion error as it would as an argument.
         for value in output {
-            // `table` passes a lone value like a number through, and that has no bytes to write.
-            // This ends the input, without being a failure.
-            let Ok(bytes) = value.unwrap_error()?.coerce_into_binary() else {
-                break;
+            let bytes = match value.unwrap_error()? {
+                Value::Nothing { .. } => break,
+                Value::Binary { val, .. } => val.into_owned(),
+                value => value.coerce_into_string()?.into_bytes(),
             };
             writer
                 .write_all(&bytes)
