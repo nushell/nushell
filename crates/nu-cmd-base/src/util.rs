@@ -38,31 +38,19 @@ fn get_editor_commandline(
             }
 
             let (tokens, err) = nu_parser::lex(val.as_bytes(), 0, &[], &[], false);
-            if let Some(err) = err {
-                return Err(ShellError::Generic(
-                    GenericError::new(
-                        format!("Invalid {var_name} command"),
-                        err.to_string(),
-                        value.span(),
-                    )
-                    .with_help(HELP_MSG),
-                ));
-            }
-
-            if let Some(token) = tokens
-                .iter()
-                .find(|t| t.contents != nu_parser::TokenContents::Item)
-            {
+            let problem = err.map(|err| err.to_string()).or_else(|| {
+                let token = tokens
+                    .iter()
+                    .find(|t| t.contents != nu_parser::TokenContents::Item)?;
                 let text = val
                     .get(token.span.start..token.span.end)
                     .unwrap_or("<token>");
+                Some(format!("Unexpected token `{text}` in editor command"))
+            });
+            if let Some(problem) = problem {
                 return Err(ShellError::Generic(
-                    GenericError::new(
-                        format!("Invalid {var_name} command"),
-                        format!("Unexpected token `{text}` in editor command"),
-                        value.span(),
-                    )
-                    .with_help(HELP_MSG),
+                    GenericError::new(format!("Invalid {var_name} command"), problem, value.span())
+                        .with_help(HELP_MSG),
                 ));
             }
 
@@ -124,10 +112,12 @@ pub fn get_editor(
 ) -> Result<(String, Vec<String>), ShellError> {
     let config = stack.get_config(engine_state);
 
-    if let Ok(buff_editor) =
-        get_editor_commandline(&config.buffer_editor, "$env.config.buffer_editor")
+    let buffer_editor = get_editor_commandline(&config.buffer_editor, "$env.config.buffer_editor");
+
+    if buffer_editor.is_ok()
+        || matches!(&config.buffer_editor, Value::String { val, .. } if !val.trim().is_empty())
     {
-        Ok(buff_editor)
+        buffer_editor
     } else if let Some(value) = stack.get_env_var(engine_state, "VISUAL") {
         get_editor_commandline(value, "$env.VISUAL")
     } else if let Some(value) = stack.get_env_var(engine_state, "EDITOR") {
@@ -146,8 +136,11 @@ pub fn get_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::get_editor_commandline;
-    use nu_protocol::{Span, Value};
+    use super::{get_editor, get_editor_commandline};
+    use nu_protocol::{
+        Config, Span, Value,
+        engine::{EngineState, Stack},
+    };
 
     fn str_val(s: &str) -> Value {
         Value::string(s, Span::test_data())
@@ -231,5 +224,32 @@ mod tests {
         let (cmd, args) = get_editor_commandline(&list, "$env.config.buffer_editor").unwrap();
         assert_eq!(cmd, "mg");
         assert_eq!(args, vec!["-n"]);
+    }
+
+    #[test]
+    fn get_editor_reports_invalid_buffer_editor_instead_of_falling_back() {
+        let mut engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        stack.add_env_var("EDITOR".to_string(), str_val("fakeed -x"));
+
+        for invalid in ["fakeed a|b", r#"fakeed "-n"#] {
+            let mut config = Config::default();
+            config.buffer_editor = str_val(invalid);
+            engine_state.set_config(config);
+            let err = get_editor(&engine_state, &stack, Span::test_data()).unwrap_err();
+            assert!(
+                err.to_string().contains("$env.config.buffer_editor"),
+                "expected buffer_editor error for {invalid:?}, got: {err}"
+            );
+        }
+
+        for empty in [str_val(""), Value::nothing(Span::test_data())] {
+            let mut config = Config::default();
+            config.buffer_editor = empty;
+            engine_state.set_config(config);
+            let (cmd, args) = get_editor(&engine_state, &stack, Span::test_data()).unwrap();
+            assert_eq!(cmd, "fakeed");
+            assert_eq!(args, vec!["-x"]);
+        }
     }
 }
