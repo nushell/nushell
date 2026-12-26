@@ -37,6 +37,20 @@ pub struct ParsedDate {
 impl ParsedDate {
     /// Reads all of `text` with `format`.
     pub fn parse(text: &str, format: &str) -> Result<Self, DateParseError> {
+        // Without a separator, jiff's %s consumes the fraction too. Reserve the
+        // digits written by format date and use the usual signed timestamp parser.
+        let fraction_digits = match format.as_bytes() {
+            [b'%', b's', b'%', width @ b'1'..=b'9', b'f'] => usize::from(width - b'0'),
+            b"%s%f" | b"%s%N" => 9,
+            _ => 0,
+        };
+        if fraction_digits != 0 {
+            let (seconds, fraction) = text
+                .split_at_checked(text.len().saturating_sub(fraction_digits))
+                .ok_or(DateParseError::Invalid)?;
+            return Self::parse(&format!("{seconds}.{fraction}"), "%s.%f");
+        }
+
         if format == "%+" {
             let date = DateTime::parse_rfc3339(text)?;
             let mut fields = BrokenDownTime::from(date.to_civil());
