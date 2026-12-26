@@ -63,7 +63,7 @@ export def "kv set" [
   let db_open = (db_setup --universal=$universal --table=$table)
   try {
     # Delete the existing key if it does exist
-    do $db_open | query db $"DELETE FROM ($table) WHERE key = :key" --params { key: $key }
+    do $db_open | query db $"DELETE FROM \"($table)\" WHERE key = :key" --params { key: $key }
   }
 
   match $universal {
@@ -118,7 +118,7 @@ export def "kv get" [
 ] {
   let db_open = (db_setup --universal=$universal --table=$table)
   do $db_open
-    | query db $"SELECT value FROM ($table) WHERE key = :key" --params { key: $key }
+    | query db $"SELECT value FROM \"($table)\" WHERE key = :key" --params { key: $key }
     | match $in {
       # Match should be exactly one row
       [$el] => { $el.value | from nuon }
@@ -156,7 +156,7 @@ export def --env "kv drop" [
   try {
     do $db_open
       # Hack to turn a SQLiteDatabase into a table
-      | query db $"DELETE FROM ($table) WHERE key = :key" --params { key: $key }
+      | query db $"DELETE FROM \"($table)\" WHERE key = :key" --params { key: $key }
   }
 
   if $universal and ($env.NU_KV_UNIVERSALS? | default false) {
@@ -199,7 +199,7 @@ def db_setup [
           value: ''
         }
         $dummy_record | into sqlite (universal_db_path) -t $table
-        open (universal_db_path) | query db $"DELETE FROM ($table) WHERE key = :key" --params { key: $uuid }
+        open (universal_db_path) | query db $"DELETE FROM \"($table)\" WHERE key = :key" --params { key: $uuid }
       }
       false => {
         # Create the stor table if it doesn't exist

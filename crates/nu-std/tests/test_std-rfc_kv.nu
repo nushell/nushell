@@ -316,3 +316,37 @@ def simple-local-set-table [] {
 
     kv drop -t foo $key | ignore
 }
+
+@test
+def local-table-name-sql-keyword-or-digits [] {
+    if ('sqlite' not-in (version).features) { return }
+
+    for table in ["select" "123"] {
+        let key = (random uuid)
+
+        kv set -t $table $key 42
+        assert equal (kv get -t $table $key) 42
+        assert equal (kv list -t $table | where key == $key | get value | first) 42
+        assert equal (kv drop -t $table $key) 42
+        assert equal (kv get -t $table $key) null
+    }
+}
+
+@test
+def universal-table-name-sql-keyword-or-digits [] {
+    if ('sqlite' not-in (version).features) { return }
+
+    $env.NU_UNIVERSAL_KV_PATH = (mktemp -t --suffix .sqlite3)
+
+    for table in ["select" "123"] {
+        let key = (random uuid)
+
+        kv set -u -t $table $key 42
+        assert equal (kv get -u -t $table $key) 42
+        assert equal (kv list -u -t $table | where key == $key | get value | first) 42
+        assert equal (kv drop -u -t $table $key) 42
+        assert equal (kv get -u -t $table $key) null
+    }
+
+    rm $env.NU_UNIVERSAL_KV_PATH
+}
