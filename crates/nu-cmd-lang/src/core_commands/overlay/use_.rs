@@ -128,6 +128,15 @@ This command is a parser keyword. For details, check:
             // a) adding a new overlay
             // b) refreshing an active overlay (the origin module changed)
 
+            // A refreshed overlay starts from the caller's environment. If the previous `export-env`
+            // ran, drop what it put in the overlay so variables the module no longer sets go away.
+            if matches!(
+                call.get_parser_info(caller_stack, "overlay_clear_env"),
+                Some(ParserInfo::Flag)
+            ) {
+                caller_stack.clear_overlay_env(&overlay_name);
+            }
+
             let module = engine_state.get_module(module_id);
 
             // Evaluate the export-env block (if any) and keep its environment
