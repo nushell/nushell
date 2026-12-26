@@ -576,7 +576,7 @@ fn execute_interactive_plan(
         {
             if !is_same_entry(&existing, dst) {
                 invalidate_copied_link(copied_links, dst);
-                link_entry_to_existing(&existing, dst, src, options, true, false, true, span)?;
+                link_entry_to_existing(&existing, dst, src, options, true, span)?;
             }
         } else {
             if preserve_links && !is_dst_dir {
@@ -626,9 +626,7 @@ fn execute_interactive_plan(
                     if dst.parent().is_some_and(|p| {
                         p.is_dir() && (!p.is_symlink() || (p == target && target.is_dir()))
                     }) {
-                        link_entry_to_existing(
-                            existing, dst, src, options, true, false, false, span,
-                        )?;
+                        link_entry_to_existing(existing, dst, src, options, false, span)?;
                         has_handled_existing = true;
                         if !options.dereference && src.is_symlink() {
                             record_created_link(dst, created_links, span)?;
@@ -650,7 +648,8 @@ fn execute_interactive_plan(
 
     signals.check(&span)?;
     // Drop deferred hard-link candidates that already exist before Pass 2 runs:
-    // they appeared during a later prompt and must not be unlinked by post-link.
+    // they appeared during a later prompt and must not be recorded as copied
+    // representatives after Pass 2.
     if needs_no_clobber {
         deferred_hard_links.retain(|(_, dst, _)| !entry_exists(dst));
     } else {
@@ -683,29 +682,15 @@ fn execute_interactive_plan(
         record_created_link(&link, created_links, span)?;
     }
 
-    let mut post_link_result = Ok(());
-    if preserve_links && !deferred_hard_links.is_empty() {
-        post_link_result =
-            run_interruptible(&deferred_hard_links, signals, span, |(_, dst, info)| {
-                if !entry_exists(dst) {
-                    return Ok(());
-                }
-                // Never unlink an unapproved file that may have appeared during Pass 2;
-                // only record newly copied representatives for later sources.
-                copied_links
-                    .entry(info.clone())
-                    .or_insert_with(|| dst.clone());
-                Ok(())
-            });
-        if let Err(err @ ShellError::Interrupted { .. }) = post_link_result {
-            return Err(err);
+    // Never unlink an unapproved file that may have appeared during Pass 2;
+    // only record newly copied representatives for later sources.
+    for (_, dst, info) in deferred_hard_links {
+        if entry_exists(&dst) {
+            copied_links.entry(info).or_insert(dst);
         }
     }
 
-    approved_result
-        .and(pre_link_result)
-        .and(copied)
-        .and(post_link_result)?;
+    approved_result.and(pre_link_result).and(copied)?;
     if let Some(err) = refused {
         return Err(err);
     }
@@ -747,14 +732,11 @@ fn invalidate_copied_link(copied_links: &mut HashMap<FileInformation, PathBuf>, 
 ///
 /// When `allow_overwrite` is `false`, any existing entry at `dest` is left
 /// untouched and hard-linking fails closed with `AlreadyExists`.
-#[allow(clippy::too_many_arguments)]
 fn link_entry_to_existing(
     existing: &Path,
     dest: &Path,
     source: &Path,
     options: &uu_cp::Options,
-    print_verbose: bool,
-    replace_readonly: bool,
     allow_overwrite: bool,
     span: Span,
 ) -> Result<(), ShellError> {
@@ -764,54 +746,22 @@ fn link_entry_to_existing(
     let do_link = || -> std::io::Result<()> {
         if allow_overwrite && entry_exists(dest) {
             #[cfg(windows)]
-            if (replace_readonly
-                || matches!(
-                    options.overwrite,
-                    uu_cp::OverwriteMode::Interactive(uu_cp::ClobberMode::Force)
-                ))
-                && let Ok(mut perms) = std::fs::metadata(dest).map(|m| m.permissions())
+            if matches!(
+                options.overwrite,
+                uu_cp::OverwriteMode::Interactive(uu_cp::ClobberMode::Force)
+            ) && let Ok(mut perms) = std::fs::metadata(dest).map(|m| m.permissions())
                 && perms.readonly()
             {
                 #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 let _ = std::fs::set_permissions(dest, perms);
             }
-            #[cfg(not(any(unix, windows)))]
-            let _ = replace_readonly;
             std::fs::remove_file(dest)?;
         }
         std::fs::hard_link(existing, dest)
     };
-    let result = do_link();
-    #[cfg(unix)]
-    let result = match result {
-        Err(err) if replace_readonly && err.kind() == std::io::ErrorKind::PermissionDenied => {
-            use std::os::unix::fs::PermissionsExt;
-            if let Some(parent) = dest.parent()
-                && let Ok(meta) = std::fs::symlink_metadata(parent)
-            {
-                let mode = meta.permissions().mode();
-                if mode & 0o200 == 0
-                    && std::fs::set_permissions(
-                        parent,
-                        std::fs::Permissions::from_mode(mode | 0o200),
-                    )
-                    .is_ok()
-                {
-                    let retry = do_link();
-                    let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(mode));
-                    retry
-                } else {
-                    Err(err)
-                }
-            } else {
-                Err(err)
-            }
-        }
-        other => other,
-    };
-    result.map_err(|err| ShellError::Io(IoError::new(err, span, dest.to_path_buf())))?;
-    if print_verbose && options.verbose {
+    do_link().map_err(|err| ShellError::Io(IoError::new(err, span, dest.to_path_buf())))?;
+    if options.verbose {
         use uucore::display::Quotable;
         println!("{} -> {}", source.quote(), dest.quote());
     }
@@ -2437,8 +2387,6 @@ mod test {
             &unexpected,
             &src_b,
             &opts,
-            false,
-            false,
             false,
             Span::test_data(),
         );
