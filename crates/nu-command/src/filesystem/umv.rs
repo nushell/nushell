@@ -527,7 +527,7 @@ fn move_sources(
 
         let dest = destination_for(source, target_path, target_is_dir);
 
-        if target_is_dir && written_destinations.contains(&dest) {
+        if written_destinations.contains(&dest) {
             return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
@@ -577,9 +577,7 @@ fn destination_for(source: &Path, target_path: &Path, target_is_dir: bool) -> Pa
     }
 }
 
-/// Runs the [`Signals`]-aware interactive prompt pass across `source_files` and
-/// moves all accepted sources in a single `uu_mv` batch so cross-device hard
-/// links between sources are preserved.
+/// Keep independent moves together for cross-device hard-link preservation.
 /// Only called with several sources, so target_path is an existing directory.
 fn move_sources_interactive_batch(
     source_files: &[PathBuf],
@@ -590,7 +588,9 @@ fn move_sources_interactive_batch(
     mut confirm: impl FnMut(&Path) -> Result<bool, ShellError>,
 ) -> Result<HashSet<PathBuf>, ShellError> {
     let mut seen_sources = HashSet::new();
-    let mut update_skips = HashSet::new();
+    let mut reserved = HashSet::new();
+    let mut names = HashSet::new();
+    let mut non_ascii = false;
     let mut declined = HashSet::new();
     let mut accepted = Vec::new();
 
@@ -600,14 +600,39 @@ fn move_sources_interactive_batch(
         }
 
         let dest = destination_for(source, target_path, true);
-        if update_skips.contains(&dest) {
+        let name = source.file_name().unwrap_or_default();
+        let folded = name.to_ascii_lowercase();
+        let ascii = name.as_encoded_bytes().is_ascii();
+        // Resolve children after moving their parent. Do not let Force merge
+        // names under filesystem case folding or Unicode normalization.
+        if !accepted.is_empty()
+            && (non_ascii
+                || !ascii
+                || names.contains(&folded)
+                || source.ancestors().skip(1).any(|p| seen_sources.contains(p)))
+        {
+            let missing = !entry_exists(&dest);
+            names.clear();
+            non_ascii = false;
+            let moves = std::mem::take(&mut accepted);
+            move_accepted_sources(&moves, target_path, options, signals, span)?;
+            for (src, dst, _) in moves {
+                if !entry_exists(src) && entry_exists(&dst) {
+                    reserved.insert(dst);
+                }
+            }
+            if missing && entry_exists(&dest) {
+                return Err(will_not_overwrite_just_created(&dest, source, span));
+            }
+        }
+        if reserved.contains(&dest) {
             return Err(will_not_overwrite_just_created(&dest, source, span));
         }
 
         let check = overwrite_check(source, &dest, true, &options.update);
         match check {
             OverwriteCheck::UpdateSkip => {
-                update_skips.insert(dest);
+                reserved.insert(dest);
                 return Ok(());
             }
             // An earlier move may make a dangling source resolve. Never
@@ -620,13 +645,13 @@ fn move_sources_interactive_batch(
             OverwriteCheck::Prompt | OverwriteCheck::Missing => {}
         }
         accepted.push((source.as_path(), dest, check == OverwriteCheck::Missing));
+        non_ascii = !ascii;
+        names.insert(folded);
         Ok(())
     });
     if let Err(err @ ShellError::Interrupted { .. }) = prompt_result {
         return Err(err);
     }
-    signals.check(&span)?;
-
     let batch_result = move_accepted_sources(&accepted, target_path, options, signals, span);
     signals.check(&span)?;
     prompt_result.and(batch_result)?;
@@ -668,18 +693,7 @@ fn move_accepted_sources(
         target_dir: Some(target_path.as_os_str().to_owned()),
         ..options.clone()
     };
-    run_with_signals(signals, span, || run_mv(&files, &batch_options))?;
-
-    // uu_mv detects collisions in execution order but only sets a global exit
-    // code. Check repeated destinations after earlier moves can remove a source.
-    let mut destinations = HashSet::new();
-    for (source, dest, _) in accepted {
-        signals.check(&span)?;
-        if !destinations.insert(dest.as_path()) && entry_exists(source) {
-            return Err(will_not_overwrite_just_created(dest, source, span));
-        }
-    }
-    Ok(())
+    run_with_signals(signals, span, || run_mv(&files, &batch_options))
 }
 
 /// Runs [`uu_mv::mv`], mapping errors to [`ShellError`].
@@ -1261,6 +1275,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn approved_overwrite_does_not_force_case_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for subdir in ["a", "b", "out"] {
+            std::fs::create_dir(root.join(subdir)).unwrap();
+        }
+        let out = root.join("out");
+        std::fs::write(root.join("a/x"), "first").unwrap();
+        std::fs::write(root.join("b/X"), "second").unwrap();
+        std::fs::write(root.join("approved"), "new").unwrap();
+        std::fs::write(out.join("approved"), "old").unwrap();
+        let aliases = out.join("APPROVED").exists();
+        let result = move_sources_interactive_batch(
+            &[root.join("approved"), root.join("a/x"), root.join("b/X")],
+            &out,
+            &interactive_move_options(),
+            &Signals::empty(),
+            Span::test_data(),
+            |path| {
+                assert_eq!(path, out.join("approved"));
+                Ok(true)
+            },
+        );
+        assert_eq!(std::fs::read(out.join("approved")).unwrap(), b"new");
+        assert_eq!(std::fs::read(out.join("x")).unwrap(), b"first");
+        if aliases {
+            assert!(
+                result
+                    .expect_err("case collision")
+                    .to_string()
+                    .contains("just-created")
+            );
+            assert_eq!(std::fs::read(root.join("b/X")).unwrap(), b"second");
+        } else {
+            result.unwrap();
+            assert_eq!(std::fs::read(out.join("X")).unwrap(), b"second");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn approved_batch_does_not_overwrite_for_a_later_resolving_symlink() {
@@ -1466,7 +1520,7 @@ mod tests {
 
     #[test]
     fn update_missing_source_does_not_block_later_source() {
-        for batch in [false, true] {
+        for (batch, existing) in [(false, false), (true, false), (true, true)] {
             let dir = tempfile::tempdir().expect("temp dir");
             let out = dir.path().join("out");
             let dir_a = dir.path().join("a");
@@ -1480,13 +1534,26 @@ mod tests {
             std::fs::write(&a_x, "from-a").expect("write a/x");
             std::fs::write(&b_x, "from-b").expect("write b/x");
 
+            let dest = out.join("x");
+            if existing {
+                std::fs::write(&dest, "original").unwrap();
+                for (path, time) in [(&a_x, 100), (&dest, 200), (&b_x, 300)] {
+                    set_file_mtime(path, FileTime::from_unix_time(time, 0)).unwrap();
+                }
+            }
             let options = uu_mv::Options {
                 update: UpdateMode::IfOlder,
-                ..move_options()
+                ..if batch {
+                    interactive_move_options()
+                } else {
+                    move_options()
+                }
             };
             // Moving `a` first makes `a/x` disappear before the loop reaches it;
             // the missing `a/x` must not reserve `out/x` and block `b/x`.
-            let sources = [dir_a.clone(), a_x, b_x.clone()];
+            let dir_d = dir.path().join("d");
+            std::fs::create_dir(&dir_d).unwrap();
+            let sources = [dir_a.clone(), a_x, b_x.clone(), dir_d];
             let result = if batch {
                 move_sources_interactive_batch(
                     &sources,
@@ -1494,7 +1561,11 @@ mod tests {
                     &options,
                     &Signals::empty(),
                     Span::test_data(),
-                    |_| panic!("unexpected prompt"),
+                    |path| {
+                        assert!(existing);
+                        assert_eq!(path, dest);
+                        Ok(true)
+                    },
                 )
             } else {
                 move_sources(
@@ -1511,6 +1582,7 @@ mod tests {
             );
             assert!(!dir_a.exists());
             assert!(!b_x.exists());
+            assert!(out.join("d").is_dir());
             assert_eq!(
                 std::fs::read_to_string(out.join("x")).expect("read out/x"),
                 "from-b"

@@ -443,10 +443,16 @@ fn copy_sources(
             return Ok(());
         }
 
-        let dest = destination_for(source, target, target_is_dir);
+        let dot_source = ends_with_dot_path(source);
+        let dest = if target_is_dir && !dot_source {
+            let root = source.parent().unwrap_or(source);
+            uu_cp::localize_to_target(root, source, target).unwrap_or_else(|_| target.to_path_buf())
+        } else {
+            target.to_path_buf()
+        };
         let is_dir_merge = options.recursive
             && source_path_is_dir(source, options.dereference)
-            && (ends_with_dot_path(source) || is_directory(&dest));
+            && (dot_source || is_directory(&dest));
 
         // Even --no-clobber must report collisions between new files.
         if target_is_dir && !is_dir_merge && written_destinations.contains(&dest) {
@@ -547,7 +553,7 @@ fn execute_interactive_plan(
         let link_info = if track_links {
             FileInformation::from_path(src, options.dereference)
                 .ok()
-                .filter(|info| info.number_of_links() > 1)
+                .filter(|info| options.dereference || info.number_of_links() > 1)
         } else {
             None
         };
@@ -556,13 +562,15 @@ fn execute_interactive_plan(
             .and_then(|info| copied_links.get(info).cloned())
         {
             if !is_same_entry(&existing, dst) {
-                invalidate_copied_link(copied_links, dst);
+                invalidate_copied_link(copied_links, dst, false);
                 signals.check(&span)?;
                 link_entry_to_existing(&existing, dst, src, options, true, span)?;
             }
         } else {
             if track_links {
-                invalidate_copied_link(copied_links, dst);
+                // A copied symlink replaces the entry instead of writing through it.
+                let writes_through = options.dereference || !src.is_symlink();
+                invalidate_copied_link(copied_links, dst, writes_through);
             }
             signals.check(&span)?;
             copy_approved_file(src, dst, options, span)?;
@@ -584,7 +592,6 @@ fn execute_interactive_plan(
         return Err(err);
     }
 
-    signals.check(&span)?;
     let mut needs_no_clobber = plan.needs_no_clobber;
     let mut has_handled_existing = plan.has_handled_existing;
     let mut deferred_hard_links = Vec::new();
@@ -650,11 +657,13 @@ fn execute_interactive_plan(
 
     // Never unlink an unapproved file that may have appeared during Pass 2;
     // only record newly copied representatives for later sources.
-    for (src, dst, info) in deferred_hard_links {
-        if copied.is_ok() && can_cache(src, dst) {
-            copied_links
-                .entry(info.clone())
-                .or_insert_with(|| dst.clone());
+    if copied.is_ok() {
+        for (src, dst, info) in deferred_hard_links {
+            if can_cache(src, dst) {
+                copied_links
+                    .entry(info.clone())
+                    .or_insert_with(|| dst.clone());
+            }
         }
     }
 
@@ -682,12 +691,20 @@ fn can_create_parent_dir(dest: &Path, parent: &Path) -> bool {
 
 /// Drops any cached hard-link representative referring to `dest`, so a later
 /// source with the old identity cannot link to overwritten contents.
-fn invalidate_copied_link(copied_links: &mut HashMap<FileInformation, PathBuf>, dest: &Path) {
+fn invalidate_copied_link(
+    copied_links: &mut HashMap<FileInformation, PathBuf>,
+    dest: &Path,
+    writes_through: bool,
+) {
     if copied_links.is_empty() {
         return;
     }
     let entry = FileInformation::from_path(dest, false).ok();
-    let target = FileInformation::from_path(dest, true).ok();
+    let target = if writes_through && dest.is_symlink() {
+        FileInformation::from_path(dest, true).ok()
+    } else {
+        None
+    };
     copied_links.retain(|_, cached| {
         cached != dest
             && FileInformation::from_path(cached, false)
@@ -735,15 +752,6 @@ fn link_entry_to_existing(
             .map_err(|err| ShellError::Io(IoError::new(err, span, None)))?;
     }
     Ok(())
-}
-
-/// Mirrors `uu_cp`'s destination path computation for a single source.
-fn destination_for(source: &Path, target: &Path, target_is_dir: bool) -> PathBuf {
-    if !target_is_dir || ends_with_dot_path(source) {
-        return target.to_path_buf();
-    }
-    let root = source.parent().unwrap_or(source);
-    uu_cp::localize_to_target(root, source, target).unwrap_or_else(|_| target.to_path_buf())
 }
 
 /// Returns whether `path` ends with a literal `.` component (such as `dir/.`),
@@ -881,7 +889,7 @@ fn plan_file_overwrite(
         }
         if preserve_hard_links(options)
             && let Ok(info) = FileInformation::from_path(source, options.dereference)
-            && info.number_of_links() > 1
+            && (options.dereference || info.number_of_links() > 1)
         {
             plan.missing_hard_links
                 .push((source.to_path_buf(), dest.to_path_buf(), info));
@@ -1278,16 +1286,10 @@ mod test {
     }
 
     #[test]
-    fn destination_for_dot_source_targets_directory_directly() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let source_contents = dir.path().join("src").join(".");
-        let target = dir.path().join("dst");
-        assert_eq!(destination_for(&source_contents, &target, true), target);
-        assert_eq!(destination_for(Path::new("."), &target, true), target);
-        assert_eq!(
-            destination_for(Path::new("a/sub/"), &target, true),
-            target.join("sub")
-        );
+    fn dot_component_is_distinct_from_a_trailing_separator() {
+        assert!(ends_with_dot_path(Path::new("src/.")));
+        assert!(ends_with_dot_path(Path::new(".")));
+        assert!(!ends_with_dot_path(Path::new("a/sub/")));
     }
 
     // Cover collisions across separate source copies.
@@ -1891,51 +1893,98 @@ mod test {
 
     #[cfg(unix)]
     #[test]
-    fn writing_through_a_symlink_invalidates_its_target_without_caching_the_link() {
+    fn preserve_links_distinguishes_replacing_a_symlink_from_writing_through_it() {
+        for replace in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let out = root.join("out");
+            std::fs::create_dir(&out).unwrap();
+            std::fs::write(root.join("x"), "A").unwrap();
+            std::fs::hard_link(root.join("x"), root.join("z")).unwrap();
+            if replace {
+                std::fs::hard_link(root.join("x"), root.join("y")).unwrap();
+            } else {
+                std::fs::write(root.join("y"), "B").unwrap();
+            }
+            std::fs::hard_link(root.join("y"), root.join("w")).unwrap();
+            std::os::unix::fs::symlink("x", out.join("y")).unwrap();
+
+            let mut opts = uu_cp::Options {
+                dereference: true,
+                ..uu_cp::Options::default()
+            };
+            opts.attributes.links = ATTR_SET;
+            let mut copied = HashMap::new();
+            let mut created = HashSet::new();
+            for name in ["x", "y", "z", "w"] {
+                let src = root.join(name);
+                let dst = out.join(name);
+                let mut plan = CopyPlan::default();
+                let existed = entry_exists(&dst);
+                if existed {
+                    assert_eq!(name, "y");
+                    plan.approved.push((src.clone(), dst.clone()));
+                    plan.has_handled_existing = true;
+                } else {
+                    plan_file_overwrite(
+                        &src,
+                        &dst,
+                        &opts,
+                        &Signals::empty(),
+                        Span::test_data(),
+                        &mut plan,
+                    )
+                    .unwrap();
+                }
+                execute_interactive_plan(
+                    &src,
+                    &out,
+                    &dst,
+                    existed,
+                    plan,
+                    &opts,
+                    &Signals::empty(),
+                    Span::test_data(),
+                    &mut created,
+                    &mut copied,
+                )
+                .unwrap();
+            }
+            assert_eq!(out.join("y").is_symlink(), !replace);
+            assert_eq!(is_same_entry(&out.join("x"), &out.join("z")), replace);
+            assert_eq!(is_same_entry(&out.join("x"), &out.join("y")), replace);
+            assert_eq!(std::fs::read(out.join("z")).unwrap(), b"A");
+            assert!(!out.join("w").is_symlink());
+            let expected = if replace { b"A" } else { b"B" };
+            assert_eq!(std::fs::read(out.join("x")).unwrap(), expected);
+            assert_eq!(std::fs::read(out.join("w")).unwrap(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dereferenced_symlink_shares_a_single_link_file_with_preserve_links() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let out = root.join("out");
         std::fs::create_dir(&out).unwrap();
-        for (name, sibling, bytes) in [("x", "y", "A"), ("b", "c", "B")] {
-            std::fs::write(root.join(name), bytes).unwrap();
-            std::fs::hard_link(root.join(name), root.join(sibling)).unwrap();
-        }
-        for name in ["x", "y", "c"] {
-            std::fs::write(out.join(name), "old").unwrap();
-        }
-        std::os::unix::fs::symlink("x", out.join("b")).unwrap();
+        std::fs::write(root.join("a"), "shared").unwrap();
+        std::os::unix::fs::symlink("a", root.join("s")).unwrap();
         let mut opts = uu_cp::Options {
             dereference: true,
-            ..uu_cp::Options::default()
+            ..interactive_copy_options()
         };
         opts.attributes.links = ATTR_SET;
-        let plan = CopyPlan {
-            approved: ["x", "b", "y", "c"]
-                .into_iter()
-                .map(|name| (root.join(name), out.join(name)))
-                .collect(),
-            ..CopyPlan::default()
-        };
-        execute_interactive_plan(
-            &root.join("."),
+        copy_sources(
+            &[root.join("a"), root.join("s")],
             &out,
-            &out,
-            true,
-            plan,
             &opts,
             &Signals::empty(),
             Span::test_data(),
-            &mut HashSet::new(),
-            &mut HashMap::new(),
         )
         .unwrap();
-        assert!(out.join("b").is_symlink());
-        assert_eq!(std::fs::read(out.join("x")).unwrap(), b"B");
-        for (name, expected) in [("y", b"A"), ("c", b"B")] {
-            let dst = out.join(name);
-            assert!(dst.symlink_metadata().unwrap().is_file());
-            assert_eq!(std::fs::read(dst).unwrap(), expected);
-        }
+        assert!(!out.join("s").is_symlink());
+        assert!(is_same_entry(&out.join("a"), &out.join("s")));
     }
 
     #[test]
@@ -2126,7 +2175,7 @@ mod test {
             let info_case = FileInformation::from_path(&lower, false).expect("case info");
             copied_links.clear();
             copied_links.insert(info_case.clone(), lower);
-            invalidate_copied_link(&mut copied_links, &upper);
+            invalidate_copied_link(&mut copied_links, &upper, false);
             assert!(!copied_links.contains_key(&info_case));
         }
     }
