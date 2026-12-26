@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 #[derive(Clone)]
 pub struct ToNuon;
@@ -60,6 +61,20 @@ impl Command for ToNuon {
         "Converts table data into Nuon (Nushell Object Notation) text."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -67,11 +82,13 @@ impl Command for ToNuon {
         call: &Call,
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
-        let raw_strings = call.has_flag(engine_state, stack, "raw-strings")?;
-        let list_of_records = call.has_flag(engine_state, stack, "list-of-records")?;
-        let no_commas = call.has_flag(engine_state, stack, "no-commas")?;
-        let pretty = call.has_flag(engine_state, stack, "pretty")?;
+        // During const evaluation the declaration may only exist in the working set.
+        let has_flag = |name| call_has_flag(call, stack, self, name);
+        let serialize_types = has_flag("serialize")?;
+        let raw_strings = has_flag("raw-strings")?;
+        let list_of_records = has_flag("list-of-records")?;
+        let no_commas = has_flag("no-commas")?;
+        let pretty = has_flag("pretty")?;
         // `--raw` (and zero-width `--indent 0` / `--tabs 0`, which the NUON spec defines as
         // `--raw`) drops the space after the comma and `--no-commas` drops the comma, so the
         // two compose by subtraction into no separator at all: `[1 2 3]` is written `[123]`
@@ -79,7 +96,7 @@ impl Command for ToNuon {
         // written form is still valid nuon, so nothing downstream can detect the loss.
         // Rejecting the pair costs nothing, because emitting a space instead would produce
         // output the same size as `--raw` alone.
-        let raw = call.has_flag(engine_state, stack, "raw")?;
+        let raw = has_flag("raw")?;
         let style = if raw {
             nuon::ToStyle::Raw
         } else if let Some(t) = call.get_flag(engine_state, stack, "tabs")? {

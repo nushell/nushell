@@ -22,6 +22,13 @@ fn nuon_roundtrip() -> Result {
 }
 
 #[test]
+fn const_to_nuon() -> Result {
+    test()
+        .run("const text = [1 2 3] | to nuon --raw; $text")
+        .expect_value_eq("[1,2,3]")
+}
+
+#[test]
 fn to_nuon_correct_compaction() -> Result {
     let code = "
         open appveyor.yml
