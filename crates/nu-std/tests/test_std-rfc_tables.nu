@@ -121,6 +121,20 @@ def select-col--slices_and_index [] {
 }
 
 @test
+def select-col--out_of_bounds [] {
+  assert equal (
+    $test_table | select column-slices 1_000
+  ) []
+}
+
+@test
+def select-col--out_of_bounds_record [] {
+  assert equal (
+    {a: 1, b: 2} | select column-slices 1_000
+  ) {}
+}
+
+@test
 def reject-col--slices_and_index [] {
   assert equal (
     $test_table | reject column-slices 0..2..5 1

@@ -148,10 +148,21 @@ export def "select column-slices" [...slices: oneof<int, range>]: [
         match $meta.peek {
             {type: "record"} => {
                 let record: record = $in
-                $record | select ...($record | col-indices $slices)
+                let columns = ($record | col-indices $slices)
+                if ($columns | is-empty) {
+                    {}
+                } else {
+                    $record | select ...$columns
+                }
             }
             {type: "list", value: [$row] } => {
-                select ...($row | col-indices $slices)
+                let table = $in
+                let columns = ($row | col-indices $slices)
+                if ($columns | is-empty) {
+                    []
+                } else {
+                    $table | select ...$columns
+                }
             }
             # the list is empty, do nothing
             {type: "list"} => { }
