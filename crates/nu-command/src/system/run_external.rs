@@ -504,14 +504,21 @@ fn expand_glob(
     // We must use `nu_engine::glob_from` here, in order to ensure we get paths from the correct
     // dir
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
+    // A path given from the root or the home directory stays absolute, like in other shells.
+    // A relative one could point somewhere else, for example in a link made by `ln -s`.
+    let is_rooted = is_rooted(arg);
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
 
         for m in matches {
             signals.check(&span)?;
-            if let Ok(arg) = m {
-                let arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
-                result.push(arg.into());
+            if let Ok(path) = m {
+                let path = if is_rooted {
+                    path
+                } else {
+                    resolve_globbed_path_to_cwd_relative(path, prefix.as_ref(), cwd)
+                };
+                result.push(path.into());
             } else {
                 result.push(fallback());
             }
@@ -525,6 +532,14 @@ fn expand_glob(
     } else {
         Ok(vec![fallback()])
     }
+}
+
+/// Whether a glob pattern starts at the root or a home directory, `~` or `~user`. In `~*.txt`, the
+/// `~` is part of a file name.
+fn is_rooted(pattern: &str) -> bool {
+    let first = pattern.split(std::path::is_separator).next().unwrap_or("");
+    Path::new(pattern).has_root()
+        || first.starts_with('~') && !nu_glob::is_glob_component_with_backend(first)
 }
 
 fn resolve_globbed_path_to_cwd_relative(
@@ -943,6 +958,16 @@ mod test {
     use nu_test_support::{Result, prelude::*};
 
     #[test]
+    fn rooted_glob_patterns() {
+        for pattern in ["/a/*", "~/*.txt", "~user/*.txt"] {
+            assert!(is_rooted(pattern), "{pattern}");
+        }
+        for pattern in ["a/*", "./*", "~*.txt", "~us?r/*.txt", "a/~/*"] {
+            assert!(!is_rooted(pattern), "{pattern}");
+        }
+    }
+
+    #[test]
     fn test_expand_glob(playground: Playground) -> Result {
         playground.empty_file("a.txt")?;
         playground.empty_file("b.txt")?;
@@ -982,6 +1007,16 @@ mod test {
             let actual = expand_glob(&pattern, cwd, Span::test_data(), Signals::empty()).unwrap();
             assert_eq!(actual, [home.join(name).into_os_string()]);
         }
+
+        // An absolute pattern gives absolute paths, a relative one paths from `cwd`
+        let sub = playground.dir("sub")?;
+        let pattern = cwd.join("[ab].txt");
+        let pattern = pattern.to_string_lossy();
+        let actual = expand_glob(&pattern, &sub, Span::test_data(), Signals::empty()).unwrap();
+        assert_eq!(actual, [cwd.join("a.txt"), cwd.join("b.txt")]);
+        let actual = expand_glob("../[ab].txt", &sub, Span::test_data(), Signals::empty()).unwrap();
+        let parent = Path::new("..");
+        assert_eq!(actual, [parent.join("a.txt"), parent.join("b.txt")]);
 
         Ok(())
     }
