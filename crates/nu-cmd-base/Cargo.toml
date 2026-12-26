@@ -21,3 +21,6 @@ nu-protocol.workspace = true
 indexmap = { workspace = true }
 log = { workspace = true }
 miette = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
