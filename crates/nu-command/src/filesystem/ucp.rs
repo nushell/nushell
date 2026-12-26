@@ -623,7 +623,9 @@ fn execute_interactive_plan(
                     {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    if dst.parent().is_some_and(|p| p.is_dir() && !p.is_symlink()) {
+                    if dst.parent().is_some_and(|p| {
+                        p.is_dir() && (!p.is_symlink() || (p == target && target.is_dir()))
+                    }) {
                         link_entry_to_existing(
                             existing, dst, src, options, true, false, false, span,
                         )?;
@@ -2469,6 +2471,50 @@ mod test {
         assert_eq!(
             std::fs::read_to_string(&unexpected).expect("read unexpected after plan"),
             "unexpected"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn interactive_preserve_links_keeps_hard_links_through_target_symlink() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let real_out = dir.path().join("real-out");
+        let out_link = dir.path().join("out-link");
+
+        std::fs::write(&a, "shared").expect("write a");
+        if std::fs::hard_link(&a, &b).is_err() {
+            return;
+        }
+        std::fs::create_dir_all(&real_out).expect("create real-out");
+
+        #[cfg(unix)]
+        let sym_ok = std::os::unix::fs::symlink(&real_out, &out_link).is_ok();
+        #[cfg(windows)]
+        let sym_ok = std::os::windows::fs::symlink_dir(&real_out, &out_link).is_ok();
+        if !sym_ok {
+            return;
+        }
+
+        let mut opts = interactive_copy_options();
+        opts.recursive = true;
+        opts.attributes.links = ATTR_SET;
+
+        copy_sources(
+            &[a, b],
+            &out_link,
+            &opts,
+            &Signals::empty(),
+            Span::test_data(),
+        )
+        .expect("cp -i -r --preserve [links] a b out-link");
+
+        let dst_a = out_link.join("a");
+        let dst_b = out_link.join("b");
+        assert!(
+            is_same_entry(&dst_a, &dst_b),
+            "out-link/a and out-link/b must remain hard-linked"
         );
     }
 }

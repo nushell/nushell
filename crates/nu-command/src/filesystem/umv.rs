@@ -530,6 +530,7 @@ fn move_sources(
             options.overwrite = uu_mv::OverwriteMode::Force;
         }
 
+        let source_existed = entry_exists(source);
         let moved = move_one(
             source,
             target_path,
@@ -537,9 +538,12 @@ fn move_sources(
             &options,
         );
         // `uu_mv` also reserves `dest` when `-u` skips an older source, but not
-        // when `move_one` fails (for example, same-file `mv -u out/x b/x out`).
+        // when `move_one` fails (for example, same-file `mv -u out/x b/x out`)
+        // or when `source` did not exist before `move_one` (for example,
+        // `mv -u a a/x b/x out`).
         if moved.is_ok()
             && target_is_dir
+            && source_existed
             && (source.symlink_metadata().is_err() || check == OverwriteCheck::UpdateSkip)
         {
             written_destinations.insert(dest);
@@ -1425,6 +1429,47 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&dest).expect("read updated out/x"),
             "newer"
+        );
+    }
+
+    #[test]
+    fn update_missing_source_does_not_block_later_source() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let out = dir.path().join("out");
+        let dir_a = dir.path().join("a");
+        let dir_b = dir.path().join("b");
+        std::fs::create_dir_all(&out).expect("create out");
+        std::fs::create_dir_all(&dir_a).expect("create a");
+        std::fs::create_dir_all(&dir_b).expect("create b");
+
+        let a_x = dir_a.join("x");
+        let b_x = dir_b.join("x");
+        std::fs::write(&a_x, "from-a").expect("write a/x");
+        std::fs::write(&b_x, "from-b").expect("write b/x");
+
+        let options = uu_mv::Options {
+            update: UpdateMode::IfOlder,
+            ..move_options()
+        };
+        // Moving `a` first makes `a/x` disappear before the loop reaches it;
+        // the missing `a/x` must not reserve `out/x` and block `b/x`.
+        let result = move_sources(
+            &[dir_a.clone(), a_x, b_x.clone()],
+            &out,
+            false,
+            &options,
+            &Signals::empty(),
+            Span::test_data(),
+        );
+        assert!(
+            result.is_ok(),
+            "missing a/x must not block b/x from moving to out/x: {result:?}"
+        );
+        assert!(!dir_a.exists());
+        assert!(!b_x.exists());
+        assert_eq!(
+            std::fs::read_to_string(out.join("x")).expect("read out/x"),
+            "from-b"
         );
     }
 }
