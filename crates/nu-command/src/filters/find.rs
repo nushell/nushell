@@ -279,14 +279,17 @@ impl Command for Find {
         let input = if multiline || dotall {
             match input {
                 // `find_in_pipelinedata` would read a byte stream line by line.
-                PipelineData::ByteStream(stream, ..) => match stream.into_value()? {
-                    // Like the search by line, replace invalid UTF-8 instead of failing.
-                    Value::Binary {
-                        val, internal_span, ..
-                    } => Value::string(String::from_utf8_lossy(&val), internal_span),
-                    value => value,
+                PipelineData::ByteStream(stream, ..) => {
+                    // A stream marked as text can contain invalid UTF-8 as well.
+                    match stream.with_type(ByteStreamType::Unknown).into_value()? {
+                        // Like the search by line, replace invalid UTF-8 instead of failing.
+                        Value::Binary {
+                            val, internal_span, ..
+                        } => Value::string(String::from_utf8_lossy(&val), internal_span),
+                        value => value,
+                    }
+                    .into_pipeline_data()
                 }
-                .into_pipeline_data(),
                 input => input,
             }
         } else {
