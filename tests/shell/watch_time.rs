@@ -1,0 +1,139 @@
+use nu_test_support::prelude::*;
+use std::process::Stdio;
+
+#[test]
+#[deps(NU)]
+fn needs_a_terminal() -> Result {
+    let output = std::process::Command::new(NU.path())
+        .args(["-n", "-c", "watch time { 1 }"])
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(!output.status.success());
+    assert_contains("needs a terminal", String::from_utf8_lossy(&output.stderr));
+    Ok(())
+}
+
+#[cfg(unix)]
+mod terminal {
+    use super::*;
+    use nix::{
+        errno::Errno,
+        fcntl::{FcntlArg::F_SETFD, FdFlag, fcntl},
+        libc,
+        pty::{Winsize, openpty},
+        unistd::setsid,
+    };
+    use std::{
+        fs::File,
+        io::{self, Read, Write},
+        os::unix::process::CommandExt,
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+
+    /// Run `code` in a terminal, press ctrl+c once the output contains `until`, and return
+    /// everything that was written to the terminal.
+    fn run_until(code: &str, until: &str) -> io::Result<String> {
+        let size = Winsize {
+            ws_row: 8,
+            ws_col: 60,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pty = openpty(Some(&size), None)?;
+        for fd in [&pty.master, &pty.slave] {
+            fcntl(fd, F_SETFD(FdFlag::FD_CLOEXEC))?;
+        }
+
+        let mut nu = std::process::Command::new(NU.path());
+        nu.args(["-n", "-c", code])
+            .env("TERM", "xterm")
+            .stdin(pty.slave.try_clone()?)
+            .stdout(pty.slave.try_clone()?)
+            .stderr(pty.slave);
+        // SAFETY: only set up the child's session and controlling terminal before exec.
+        unsafe {
+            nu.pre_exec(|| {
+                setsid()?;
+                Errno::result(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
+                Ok(())
+            });
+        }
+        let mut child = nu.spawn()?;
+        // Closes our copies of the terminal, so that reading ends when nu exits.
+        drop(nu);
+
+        let mut terminal = File::from(pty.master);
+        let mut reader = terminal.try_clone()?;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            // Linux reports an error instead of the end once nu is gone.
+            while let Ok(len @ 1..) = reader.read(&mut chunk) {
+                let _ = sender.send(chunk[..len].to_vec());
+            }
+        });
+
+        let mut output = String::new();
+        let mut interrupted = false;
+        let ended = loop {
+            match receiver.recv_timeout(Duration::from_secs(15)) {
+                Ok(chunk) => output.push_str(&String::from_utf8_lossy(&chunk)),
+                Err(err) => break err == mpsc::RecvTimeoutError::Disconnected,
+            }
+            if !interrupted && output.contains(until) {
+                interrupted = true;
+                terminal.write_all(b"\x03")?;
+            }
+        };
+        if !ended {
+            child.kill()?;
+        }
+        child.wait()?;
+        assert!(ended && interrupted, "output so far: {output:?}");
+        Ok(output)
+    }
+
+    const ENTER: &str = "\x1b[?1049h";
+    const LEAVE: &str = "\x1b[?1049l";
+
+    #[test]
+    #[deps(NU)]
+    fn repeats_and_restores_the_screen(playground: Playground) -> Result {
+        let code = format!(
+            r#"
+                cd '{}'
+                watch time --interval 10ms {{
+                    "x" | save --append --raw runs.txt
+                    $"run (open --raw runs.txt | str length) done"
+                }}
+            "#,
+            playground.path().display()
+        );
+        let output = run_until(&code, "run 3 done")?;
+        let (_, output) = output.split_once(ENTER).expect("enters the screen");
+        let (screen, after) = output.split_once(LEAVE).expect("leaves the screen");
+        assert_contains("Every 10ms: ", screen);
+        assert_contains("run 1 done", screen);
+        assert_contains("Operation interrupted", after);
+        Ok(())
+    }
+
+    #[test]
+    #[deps(NU)]
+    fn shows_output_of_externals_and_goes_on_after_errors() -> Result {
+        let code = r#"
+            watch time --interval 10ms --no-title {
+                ^sh -c "echo to stdout; echo to stderr >&2"
+                error make {msg: "still running"}
+            }
+        "#;
+        let output = run_until(code, "still running")?;
+        let (screen, _) = output.split_once(LEAVE).expect("leaves the screen");
+        assert_contains("\x1b[Kto stdout", screen);
+        assert_contains("\x1b[Kto stderr", screen);
+        assert!(!screen.contains("Every"));
+        Ok(())
+    }
+}
