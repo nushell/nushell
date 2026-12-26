@@ -1,6 +1,9 @@
 use crate::query_web::css;
 use scraper::{Html, Selector as ScraperSelector, element_ref::ElementRef};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
 pub type Headers = HashMap<String, usize>;
 
@@ -12,7 +15,7 @@ const HEADER_CELLS: &str = ":scope > th";
 pub struct WebTable {
     headers: Headers,
     layouts: Vec<RowLayout>,
-    rowspans: Vec<RowSpan>,
+    rowspans: RowSpans,
     pub data: Vec<Vec<String>>,
 }
 
@@ -95,10 +98,9 @@ impl WebTable {
 
     /// Returns an iterator over the [`Row`](struct.Row.html)s of the table.
     ///
-    /// Row headers also take up column positions in tables with spans. If the first row
-    /// of the table is a header row, meaning it contains at least one `<th>`
-    /// cell, the iterator will start on the second row. Use
-    /// [`headers`](#method.headers) to access the header row in that case.
+    /// If the first row contains a `<th>`, it supplies the [`headers`](#method.headers).
+    /// In these tables, row headers take up column positions in data rows, and
+    /// additional column header rows are skipped.
     pub fn iter(&self) -> Iter<'_> {
         Iter {
             headers: &self.headers,
@@ -140,41 +142,21 @@ impl WebTable {
         let sel_th = css(HEADER_CELLS, false);
         let sel_td = css(":scope > td", false);
 
-        let mut headers = HashMap::new();
         let mut rows = element.select(&sel_tr).peekable();
-        if let Some(tr) = rows.peek().copied()
-            && tr.select(&sel_th).next().is_some()
+        if rows
+            .peek()
+            .is_some_and(|tr| tr.select(&sel_th).next().is_some())
         {
-            let spans = css(":scope > :is(th, td):is([colspan], [rowspan])", false);
-            if rows.clone().any(|tr| tr.select(&spans).next().is_some()) {
-                return table_with_spans(rows);
-            }
-            for (i, th) in tr.select(&sel_th).enumerate() {
-                headers.insert(cell_content(th), i);
-            }
-            rows.next();
+            return table_with_headers(rows);
         }
 
-        if headers.is_empty() {
-            // try looking for data as headers i.e. they're row headers not column headers
-            for (i, d) in rows
-                .clone()
-                .map(|tr| select_cells(tr, &sel_th, true))
-                .enumerate()
-            {
-                headers.insert(d.join(", "), i);
-            }
-            // check if headers are there but empty
-            let mut empty_headers = true;
-            for (h, _i) in headers.clone() {
-                if !h.is_empty() {
-                    empty_headers = false;
-                    break;
-                }
-            }
-            if empty_headers {
-                headers = HashMap::new();
-            }
+        // Without column headers, try the row headers instead.
+        let mut headers = HashMap::new();
+        for (i, tr) in rows.clone().enumerate() {
+            headers.insert(select_cells(tr, &sel_th, true).join(", "), i);
+        }
+        if headers.keys().all(String::is_empty) {
+            headers.clear();
         }
         let data = rows.map(|tr| select_cells(tr, &sel_td, true)).collect();
         WebTable {
@@ -184,7 +166,7 @@ impl WebTable {
         }
     }
 
-    pub(crate) fn has_spans(&self) -> bool {
+    pub(crate) fn has_column_headers(&self) -> bool {
         !self.layouts.is_empty()
     }
 }
@@ -203,7 +185,7 @@ pub struct Iter<'a> {
     headers: &'a Headers,
     iter: std::slice::Iter<'a, Vec<String>>,
     layouts: std::iter::Skip<std::slice::Iter<'a, RowLayout>>,
-    rowspans: &'a [RowSpan],
+    rowspans: &'a RowSpans,
 }
 
 impl<'a> Iterator for Iter<'a> {
@@ -235,7 +217,7 @@ pub struct Row<'a> {
     headers: &'a Headers,
     cells: &'a [String],
     layout: Option<&'a RowLayout>,
-    rowspans: &'a [RowSpan],
+    rowspans: &'a RowSpans,
 }
 
 impl<'a> Row<'a> {
@@ -258,15 +240,7 @@ impl<'a> Row<'a> {
         let index = if let Some(layout) = self.layout {
             match layout.columns.binary_search(&column) {
                 Ok(index) => index,
-                Err(_) => {
-                    let covered = column < layout.end
-                        || self.rowspans[layout.prior_spans.clone()]
-                            .iter()
-                            .any(|span| {
-                                span.end_row > layout.index && span.columns.contains(&column)
-                            });
-                    return covered.then_some("");
-                }
+                Err(_) => return layout.covered(column, self.rowspans).then_some(""),
             }
         } else {
             column
@@ -313,53 +287,71 @@ impl<'a> IntoIterator for Row<'a> {
     }
 }
 
-/// For tables with spans, keep the physical cells intact and resolve their
-/// logical columns only when a header is requested.
+/// Keep the physical cells intact and resolve logical columns by header.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct RowLayout {
     columns: Vec<usize>,
     end: usize,
     index: usize,
-    prior_spans: Range<usize>,
+    group_start: usize,
 }
 
-// Store a rowspan once, even if it covers thousands of slots in short rows.
+const MAX_COLSPAN: usize = 1000;
+
+// Each span is stored once, ordered by row within its starting column.
+type RowSpans = BTreeMap<usize, Vec<RowSpan>>;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct RowSpan {
-    columns: Range<usize>,
-    end_row: usize,
+    rows: Range<usize>,
+    end_column: usize,
 }
 
-fn table_with_spans<'a>(rows: impl Iterator<Item = ElementRef<'a>>) -> WebTable {
+impl RowLayout {
+    fn covered(&self, column: usize, spans: &RowSpans) -> bool {
+        // Beyond the last cell, only a rowspan from an earlier row can cover
+        // this column. Look up the most recent span at each possible start.
+        let first = column.saturating_sub(MAX_COLSPAN - 1);
+        column < self.end
+            || spans.range(first..=column).rev().any(|(_, spans)| {
+                let count = spans.partition_point(|span| span.rows.start < self.index);
+                spans[..count].last().is_some_and(|span| {
+                    span.rows.start >= self.group_start
+                        && self.index < span.rows.end
+                        && column < span.end_column
+                })
+            })
+    }
+}
+
+fn table_with_headers<'a>(rows: impl Iterator<Item = ElementRef<'a>>) -> WebTable {
     let cells = css(":scope > :is(th, td)", false);
     let mut table = WebTable::default();
     let mut occupied_until = Vec::new();
     let mut group = None;
-    let mut first_span = 0;
+    let mut group_start = 0;
 
     for (index, tr) in rows.enumerate() {
         // A rowspan ends at the row group boundary, including rowspan="0".
-        let parent = tr.parent().map(|node| node.id());
+        let parent = tr.parent().and_then(ElementRef::wrap);
         if parent != group {
             occupied_until.fill(0);
-            first_span = table.rowspans.len();
+            group_start = index;
             group = parent;
-        }
-        while table
-            .rowspans
-            .get(first_span)
-            .is_some_and(|span| span.end_row <= index)
-        {
-            first_span += 1;
         }
 
         let mut layout = RowLayout {
             index,
-            prior_spans: first_span..table.rowspans.len(),
+            group_start,
             ..RowLayout::default()
         };
         let mut row = Vec::new();
+        let mut is_data_row = false;
         for cell in tr.select(&cells) {
+            is_data_row |= cell.value().name() == "td"
+                || cell
+                    .attr("scope")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("row"));
             let mut column = layout.end;
             while occupied_until.get(column).is_some_and(|&end| index < end) {
                 column += 1;
@@ -370,7 +362,7 @@ fn table_with_spans<'a>(rows: impl Iterator<Item = ElementRef<'a>>) -> WebTable 
                     .and_then(|s| s.trim().parse::<usize>().ok())
                     .unwrap_or(1)
             };
-            layout.end = column + span("colspan").clamp(1, 1000);
+            layout.end = column + span("colspan").clamp(1, MAX_COLSPAN);
             if index == 0 {
                 if cell.value().name() == "th" {
                     table.headers.insert(cell_content(cell), column);
@@ -388,12 +380,21 @@ fn table_with_spans<'a>(rows: impl Iterator<Item = ElementRef<'a>>) -> WebTable 
                     0 => usize::MAX,
                     height => index + height.min(65534),
                 };
-                let columns = column..layout.end.min(occupied_until.len());
-                occupied_until[columns.clone()].fill(end_row);
-                table.rowspans.push(RowSpan { columns, end_row });
+                let end_column = layout.end.min(occupied_until.len());
+                occupied_until[column..end_column].fill(end_row);
+                table.rowspans.entry(column).or_default().push(RowSpan {
+                    rows: index..end_row,
+                    end_column,
+                });
             }
         }
 
+        // Extra header rows still affect spans. An explicit row header can be
+        // the only cell when earlier rows supply the rest of the data.
+        let in_head = parent.is_some_and(|section| section.value().name() == "thead");
+        if index > 0 && (in_head || (!is_data_row && !row.is_empty())) {
+            continue;
+        }
         table.layouts.push(layout);
         if index > 0 {
             table.data.push(row);
@@ -933,6 +934,7 @@ mod tests {
     fn test_iter_empty() {
         assert_eq!(0, WebTable::find_first(TABLE_EMPTY).unwrap().iter().count());
         assert_eq!(0, WebTable::find_first(TABLE_TH).unwrap().iter().count());
+        assert_eq!(0, WebTable::find_first(TABLE_TH_TH).unwrap().iter().count());
     }
 
     #[test]
@@ -940,7 +942,6 @@ mod tests {
         assert_eq!(1, WebTable::find_first(TABLE_TD).unwrap().iter().count());
         assert_eq!(1, WebTable::find_first(TABLE_TH_TD).unwrap().iter().count());
         assert_eq!(2, WebTable::find_first(TABLE_TD_TD).unwrap().iter().count());
-        assert_eq!(1, WebTable::find_first(TABLE_TH_TH).unwrap().iter().count());
         assert_eq!(
             5,
             WebTable::find_first(TABLE_COMPLEX).unwrap().iter().count()
