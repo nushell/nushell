@@ -311,7 +311,7 @@ fn retrieve_table(mut table: WebTable, columns: &Value, span: Span) -> Value {
             table_out.push(Value::record(record, span))
         }
     }
-    if !at_least_one_row_filled {
+    if !at_least_one_row_filled && !table.has_spans() {
         let joined_rows = vec![table.data.iter().map(|row| row.join(", ")).collect()];
         // A single row with one cell joins back into itself.
         if joined_rows != table.data {
@@ -729,21 +729,50 @@ mod tests {
     }
 
     #[test]
+    fn test_table_with_cell_spans() {
+        let html = r#"
+            <table>
+                <tr><th>A</th><th>B</th><th>C</th><th>D</th></tr>
+                <tr><td>1</td><td colspan="2" rowspan="2">2</td><td>3</td></tr>
+                <tr><td>4</td><td>5</td></tr>
+            </table>
+        "#;
+        let span = Span::test_data();
+        let columns = Value::list(
+            ["A", "B", "C", "D"]
+                .into_iter()
+                .map(|name| Value::string(name, span))
+                .collect(),
+            span,
+        );
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+        assert_eq!(
+            table_to_records(result),
+            [
+                [("A", "1"), ("B", "2"), ("C", ""), ("D", "3")],
+                [("A", "4"), ("B", ""), ("C", ""), ("D", "5")],
+            ]
+            .map(|row| row.map(|(col, val)| (col.to_owned(), val.to_owned())))
+        );
+    }
+
+    #[test]
     fn test_missing_column_after_nested_table_in_colspan_cell() {
         let html = r#"
             <table>
-                <tr><th>A</th><th>B</th></tr>
+                <tr><th>A</th><th>B</th><th>C</th></tr>
                 <tr><td colspan="2"><table><tr><td>1</td><td>2</td></tr></table></td></tr>
             </table>
         "#;
         let span = Span::test_data();
-        let columns = Value::list(vec![Value::string("B", span)], span);
+        let columns = Value::list(vec![Value::string("C", span)], span);
 
         let result = retrieve_tables(html, &columns, false, span).unwrap();
 
         assert_eq!(
             table_to_records(result),
-            vec![vec![("B".to_owned(), "Missing column: 'B'".to_owned())]]
+            vec![vec![("C".to_owned(), "Missing column: 'C'".to_owned())]]
         );
     }
 

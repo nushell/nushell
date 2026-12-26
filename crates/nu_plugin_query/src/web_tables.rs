@@ -1,6 +1,6 @@
 use crate::query_web::css;
 use scraper::{Html, Selector as ScraperSelector, element_ref::ElementRef};
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 pub type Headers = HashMap<String, usize>;
 
@@ -8,9 +8,11 @@ pub type Headers = HashMap<String, usize>;
 const TABLE_ROWS: &str = ":scope > tr, :scope > :is(thead, tbody, tfoot) > tr";
 const HEADER_CELLS: &str = ":scope > th";
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WebTable {
     headers: Headers,
+    layouts: Vec<RowLayout>,
+    rowspans: Vec<RowSpan>,
     pub data: Vec<Vec<String>>,
 }
 
@@ -93,7 +95,7 @@ impl WebTable {
 
     /// Returns an iterator over the [`Row`](struct.Row.html)s of the table.
     ///
-    /// Only `<td>` cells are considered when generating rows. If the first row
+    /// Row headers also take up column positions in tables with spans. If the first row
     /// of the table is a header row, meaning it contains at least one `<th>`
     /// cell, the iterator will start on the second row. Use
     /// [`headers`](#method.headers) to access the header row in that case.
@@ -101,13 +103,16 @@ impl WebTable {
         Iter {
             headers: &self.headers,
             iter: self.data.iter(),
+            // The first layout belongs to the header.
+            layouts: self.layouts.iter().skip(1),
+            rowspans: &self.rowspans,
         }
     }
 
     pub fn empty() -> WebTable {
         WebTable {
-            headers: HashMap::new(),
             data: vec![vec!["".to_string()]],
+            ..Self::default()
         }
     }
 
@@ -137,12 +142,16 @@ impl WebTable {
 
         let mut headers = HashMap::new();
         let mut rows = element.select(&sel_tr).peekable();
-        if let Some(tr) = rows.clone().peek() {
+        if let Some(tr) = rows.peek().copied()
+            && tr.select(&sel_th).next().is_some()
+        {
+            let spans = css(":scope > :is(th, td):is([colspan], [rowspan])", false);
+            if rows.clone().any(|tr| tr.select(&spans).next().is_some()) {
+                return table_with_spans(rows);
+            }
             for (i, th) in tr.select(&sel_th).enumerate() {
                 headers.insert(cell_content(th), i);
             }
-        }
-        if !headers.is_empty() {
             rows.next();
         }
 
@@ -166,12 +175,17 @@ impl WebTable {
             if empty_headers {
                 headers = HashMap::new();
             }
-            let data = rows.map(|tr| select_cells(tr, &sel_td, true)).collect();
-            WebTable { headers, data }
-        } else {
-            let data = rows.map(|tr| select_cells(tr, &sel_td, true)).collect();
-            WebTable { headers, data }
         }
+        let data = rows.map(|tr| select_cells(tr, &sel_td, true)).collect();
+        WebTable {
+            headers,
+            data,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn has_spans(&self) -> bool {
+        !self.layouts.is_empty()
     }
 }
 
@@ -188,6 +202,8 @@ impl<'a> IntoIterator for &'a WebTable {
 pub struct Iter<'a> {
     headers: &'a Headers,
     iter: std::slice::Iter<'a, Vec<String>>,
+    layouts: std::iter::Skip<std::slice::Iter<'a, RowLayout>>,
+    rowspans: &'a [RowSpan],
 }
 
 impl<'a> Iterator for Iter<'a> {
@@ -195,7 +211,12 @@ impl<'a> Iterator for Iter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let headers = self.headers;
-        self.iter.next().map(|cells| Row { headers, cells })
+        self.iter.next().map(|cells| Row {
+            headers,
+            cells,
+            layout: self.layouts.next(),
+            rowspans: self.rowspans,
+        })
     }
 }
 
@@ -213,6 +234,8 @@ impl<'a> Iterator for Iter<'a> {
 pub struct Row<'a> {
     headers: &'a Headers,
     cells: &'a [String],
+    layout: Option<&'a RowLayout>,
+    rowspans: &'a [RowSpan],
 }
 
 impl<'a> Row<'a> {
@@ -228,20 +251,34 @@ impl<'a> Row<'a> {
 
     /// Returns the cell underneath `header`.
     ///
-    /// Returns `None` if there is no such header, or if there is no cell at
-    /// that position in the row.
+    /// Covered slots in a merged cell return an empty string. A missing
+    /// header or cell returns `None`.
     pub fn get(&self, header: &str) -> Option<&'a str> {
-        // eprintln!(
-        //     "header={}, headers={:?}, cells={:?}",
-        //     &header, &self.headers, &self.cells
-        // );
-        self.headers.get(header).and_then(|&i| {
-            // eprintln!("i={}", i);
-            self.cells.get(i).map(String::as_str)
-        })
+        let &column = self.headers.get(header)?;
+        let index = if let Some(layout) = self.layout {
+            match layout.columns.binary_search(&column) {
+                Ok(index) => index,
+                Err(_) => {
+                    let covered = column < layout.end
+                        || self.rowspans[layout.prior_spans.clone()]
+                            .iter()
+                            .any(|span| {
+                                span.end_row > layout.index && span.columns.contains(&column)
+                            });
+                    return covered.then_some("");
+                }
+            }
+        } else {
+            column
+        };
+        self.cells.get(index).map(String::as_str)
     }
 
     pub fn get_header_at(&self, index: usize) -> Option<&'a str> {
+        let index = match self.layout {
+            Some(layout) => *layout.columns.get(index)?,
+            None => index,
+        };
         let mut a_match = "";
         for (key, val) in self.headers {
             if *val == index {
@@ -274,6 +311,95 @@ impl<'a> IntoIterator for Row<'a> {
     fn into_iter(self) -> Self::IntoIter {
         self.cells.iter()
     }
+}
+
+/// For tables with spans, keep the physical cells intact and resolve their
+/// logical columns only when a header is requested.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct RowLayout {
+    columns: Vec<usize>,
+    end: usize,
+    index: usize,
+    prior_spans: Range<usize>,
+}
+
+// Store a rowspan once, even if it covers thousands of slots in short rows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RowSpan {
+    columns: Range<usize>,
+    end_row: usize,
+}
+
+fn table_with_spans<'a>(rows: impl Iterator<Item = ElementRef<'a>>) -> WebTable {
+    let cells = css(":scope > :is(th, td)", false);
+    let mut table = WebTable::default();
+    let mut occupied_until = Vec::new();
+    let mut group = None;
+    let mut first_span = 0;
+
+    for (index, tr) in rows.enumerate() {
+        // A rowspan ends at the row group boundary, including rowspan="0".
+        let parent = tr.parent().map(|node| node.id());
+        if parent != group {
+            occupied_until.fill(0);
+            first_span = table.rowspans.len();
+            group = parent;
+        }
+        while table
+            .rowspans
+            .get(first_span)
+            .is_some_and(|span| span.end_row <= index)
+        {
+            first_span += 1;
+        }
+
+        let mut layout = RowLayout {
+            index,
+            prior_spans: first_span..table.rowspans.len(),
+            ..RowLayout::default()
+        };
+        let mut row = Vec::new();
+        for cell in tr.select(&cells) {
+            let mut column = layout.end;
+            while occupied_until.get(column).is_some_and(|&end| index < end) {
+                column += 1;
+            }
+
+            let span = |attr| {
+                cell.attr(attr)
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+            };
+            layout.end = column + span("colspan").clamp(1, 1000);
+            if index == 0 {
+                if cell.value().name() == "th" {
+                    table.headers.insert(cell_content(cell), column);
+                }
+                occupied_until.resize(layout.end, 0);
+            } else {
+                layout.columns.push(column);
+                row.push(cell_content(cell));
+            }
+
+            // Only the header width needs tracking, even for very wide spans.
+            let height = span("rowspan");
+            if height != 1 && column < occupied_until.len() {
+                let end_row = match height {
+                    0 => usize::MAX,
+                    height => index + height.min(65534),
+                };
+                let columns = column..layout.end.min(occupied_until.len());
+                occupied_until[columns.clone()].fill(end_row);
+                table.rowspans.push(RowSpan { columns, end_row });
+            }
+        }
+
+        table.layouts.push(layout);
+        if index > 0 {
+            table.data.push(row);
+        }
+    }
+    table
 }
 
 fn select_cells(
@@ -680,10 +806,7 @@ mod tests {
 
     #[test]
     fn test_find_first_empty() {
-        let empty = WebTable {
-            headers: HashMap::new(),
-            data: Vec::new(),
-        };
+        let empty = WebTable::default();
         assert_eq!(Some(empty), WebTable::find_first(TABLE_EMPTY));
     }
 
