@@ -1564,15 +1564,16 @@ impl EngineState {
         startup_time
     }
 
+    /// Returns the debugger that `debugger` replaces.
     pub fn activate_debugger(
         &self,
         debugger: Box<dyn Debugger>,
-    ) -> Result<(), PoisonDebuggerError<'_>> {
+    ) -> Result<Box<dyn Debugger>, PoisonDebuggerError<'_>> {
         let mut locked_debugger = self.debugger.lock()?;
-        *locked_debugger = debugger;
+        let previous = std::mem::replace(&mut *locked_debugger, debugger);
         locked_debugger.activate();
         self.is_debugging.0.store(true, Ordering::Relaxed);
-        Ok(())
+        Ok(previous)
     }
 
     pub fn deactivate_debugger(&self) -> Result<Box<dyn Debugger>, PoisonDebuggerError<'_>> {
