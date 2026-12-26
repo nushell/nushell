@@ -17,8 +17,56 @@ use crate::{PipelineData, Signals, shell_error};
 
 use crate::JobId;
 
+#[cfg(unix)]
+use nu_system::{ExitStatus, ForegroundGuard, ForegroundState};
+
+#[cfg(unix)]
+type ResumeSender = Sender<std::io::Result<(Option<ExitStatus>, Vec<JobId>)>>;
+
+/// Only the children's original waiters can remove members from this barrier.
+/// The unfreezing command owns a terminal guard, never a wait right.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Resume {
+    group: i32,
+    foreground: bool,
+    // Held by a joining spawn or the group leader's consuming waiter.
+    // Once the leader stops or exits this batch cannot admit more joins.
+    anchor: Option<Arc<Mutex<bool>>>,
+    // Stopping is reversible while another member still runs. Keep the
+    // original membership until exit so a later CONT can rejoin the barrier.
+    pending: HashSet<u32>,
+    stopped: HashSet<u32>,
+    observed: HashSet<u32>,
+    checking_since: Option<Instant>,
+    selected: u32,
+    status: Option<ExitStatus>,
+    owner: Option<ThreadJob>,
+    // First stops registered after admission have their own announcement.
+    first_new_id: usize,
+    done: ResumeSender,
+    failed: bool,
+}
+
+#[cfg(unix)]
+impl Resume {
+    fn contains(&self, pid: u32) -> bool {
+        self.pending.contains(&pid) || self.stopped.contains(&pid)
+    }
+}
+
 #[derive(Debug)]
 pub struct Jobs {
+    #[cfg(unix)]
+    managed: HashMap<u32, UnfreezeHandle>,
+    // Job IDs never repeat. Remember exceptional ownership losses without
+    // retaining a stale PID that kill or unfreeze might later signal.
+    #[cfg(unix)]
+    lost_waits: HashSet<JobId>,
+    #[cfg(unix)]
+    resumes: Vec<Resume>,
+    #[cfg(unix)]
+    uncertain: HashSet<u32>,
     next_job_id: usize,
 
     // Frozen jobs in the order they were last frozen. Re-freezing a job keeps its
@@ -26,13 +74,21 @@ pub struct Jobs {
     frozen_job_ids: Vec<JobId>,
     jobs: HashMap<JobId, Job>,
 
-    // Notified whenever jobs are removed from the table.
+    // Notified on removal or when a managed external stops or continues.
     job_removed: Arc<Condvar>,
 }
 
 impl Default for Jobs {
     fn default() -> Self {
         Self {
+            #[cfg(unix)]
+            managed: HashMap::new(),
+            #[cfg(unix)]
+            lost_waits: HashSet::new(),
+            #[cfg(unix)]
+            resumes: Vec::new(),
+            #[cfg(unix)]
+            uncertain: HashSet::new(),
             next_job_id: 1,
             frozen_job_ids: Vec::new(),
             jobs: HashMap::default(),
@@ -42,6 +98,306 @@ impl Default for Jobs {
 }
 
 impl Jobs {
+    #[cfg(unix)]
+    pub(crate) fn track(&mut self, handle: UnfreezeHandle) {
+        self.managed.insert(handle.pid(), handle);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn leader_anchor(&self, pid: u32) -> Option<Arc<Mutex<bool>>> {
+        self.resumes
+            .iter()
+            .find(|r| r.group as u32 == pid && r.pending.contains(&pid))
+            .and_then(|r| r.anchor.clone())
+    }
+
+    /// A stopped external retains the same table entry when another process
+    /// continues it. The recency list is the authoritative set of stops.
+    pub fn is_frozen(&self, id: JobId) -> bool {
+        self.frozen_job_ids.contains(&id)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn continued(&mut self, id: JobId, pid: u32) {
+        self.uncertain.remove(&pid);
+        if let Some(resume) = self.resumes.iter_mut().find(|r| r.stopped.contains(&pid)) {
+            resume.observed.remove(&pid);
+            resume.checking_since = None;
+            resume.stopped.remove(&pid);
+            resume.pending.insert(pid);
+        }
+        self.frozen_job_ids.retain(|old| *old != id);
+        self.job_removed.notify_all();
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn refrozen(&mut self, id: JobId) {
+        self.frozen_job_ids.retain(|old| *old != id);
+        self.frozen_job_ids.push(id);
+        self.job_removed.notify_all();
+    }
+
+    #[cfg(unix)]
+    pub fn lost_wait(&self, id: JobId) -> bool {
+        self.lost_waits.contains(&id)
+    }
+
+    /// ECHILD means we can no longer claim this PID. Invalidate it, but do
+    /// not tell a concurrent or later `job wait` that the process exited.
+    #[cfg(unix)]
+    pub(crate) fn lose_wait(&mut self, id: Option<JobId>, pid: u32) {
+        if let Some(id) = id {
+            self.lost_waits.insert(id);
+            self.remove_job(id);
+        }
+        self.managed.remove(&pid);
+        self.finish_resume_member(pid, None, true);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn reaped(&mut self, id: Option<JobId>, pid: u32, status: ExitStatus) {
+        if let Some(id) = id {
+            self.remove_job(id);
+        }
+        self.managed.remove(&pid);
+        self.finish_resume_member(pid, Some(status), false);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn stopped(&mut self, pid: u32) {
+        self.finish_resume_member(pid, None, false);
+    }
+
+    #[cfg(unix)]
+    fn finish_resume_member(&mut self, pid: u32, status: Option<ExitStatus>, failed: bool) {
+        self.uncertain.remove(&pid);
+        // A PID may already be reaped or have changed PGID. Route by the
+        // original claim, never by looking up its current process group.
+        let Some(index) = self.resumes.iter().position(|r| r.contains(pid)) else {
+            return;
+        };
+        let resume = &mut self.resumes[index];
+        resume.observed.remove(&pid);
+        if status.is_none() && !failed {
+            // A second STOP can supersede a CONT before it is consumed.
+            resume.pending.remove(&pid);
+            resume.stopped.insert(pid);
+        } else {
+            resume.pending.remove(&pid);
+            resume.stopped.remove(&pid);
+            if let Some(owner) = &resume.owner {
+                owner.remove_pid(pid);
+            }
+        }
+        if pid == resume.selected {
+            resume.status = status;
+        }
+        resume.failed |= failed;
+        self.check_completion(index, Instant::now());
+    }
+
+    /// Retry even if every original waiter is asleep in waitid.
+    #[cfg(unix)]
+    pub fn retry_resume_checks(&mut self) {
+        for index in (0..self.resumes.len()).rev() {
+            if self.resumes[index].checking_since.is_some() {
+                self.check_completion(index, Instant::now());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn check_completion(&mut self, index: usize, now: Instant) {
+        let resume = &mut self.resumes[index];
+        if resume.pending.is_empty() {
+            // Individual observation boundaries, not an atomic group snapshot.
+            // Only a waiter publishing under Jobs can clear an observed event.
+            let mut errors = Vec::new();
+            for &pid in &resume.stopped {
+                match self.managed.get(&pid).map(UnfreezeHandle::change_pending) {
+                    Some(Ok(false)) => {}
+                    Some(Ok(true)) => {
+                        resume.observed.insert(pid);
+                    }
+                    _ => errors.push(pid),
+                }
+            }
+            let cancelled = !errors.is_empty() || !resume.observed.is_empty();
+            if cancelled {
+                let start = resume.checking_since.get_or_insert(now);
+                if now.duration_since(*start) < Duration::from_secs(2) {
+                    return;
+                }
+                // Keep independent job entries and managed waiters. Do not
+                // accept a new resume until a waiter publishes fresh state.
+                self.uncertain.extend(resume.observed.iter().copied());
+                self.uncertain.extend(errors);
+            }
+            // Until this point the same thread job must also be able to
+            // interrupt a member that was continued by an external sender.
+            if let Some(owner) = &resume.owner {
+                for &pid in &resume.stopped {
+                    owner.remove_pid(pid);
+                }
+            }
+            let result = if cancelled {
+                Err(std::io::Error::other(
+                    "cannot confirm stopped processes; resume cancelled, jobs remain managed",
+                ))
+            } else if resume.failed {
+                Err(std::io::Error::other("lost child wait status"))
+            } else {
+                // Snapshot this batch's actual stops before another resume
+                // can claim them. The selected member may already be gone.
+                let refrozen = self
+                    .frozen_job_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| id.get() < resume.first_new_id)
+                    .filter(|id| {
+                        matches!(self.jobs.get(id), Some(Job::Frozen(job))
+                            if resume.stopped.contains(&job.unfreeze.pid()))
+                    })
+                    .collect();
+                Ok((resume.status, refrozen))
+            };
+            let _ = resume.done.send(result);
+            self.resumes.swap_remove(index);
+        }
+    }
+
+    /// The launch token can outlive its PID. Use a current managed member
+    /// for the ioctl, never a reconstructed handle for a recycled leader.
+    #[cfg(unix)]
+    pub fn return_cancelled_terminal(&self, selected: &UnfreezeHandle) -> std::io::Result<()> {
+        let member = self
+            .managed
+            .values()
+            .filter(|h| h.same_origin(selected))
+            .find(|h| {
+                // A leader cannot leave its group. For a nonleader require
+                // a published stop, not a running or uncertain member.
+                h.original_group().is_ok_and(|group| {
+                    group as u32 == h.pid()
+                        || (!self.uncertain.contains(&h.pid())
+                            && self.frozen_job_ids.iter().any(|id| {
+                                matches!(self.lookup(*id), Some(Job::Frozen(job))
+                                    if job.unfreeze.pid() == h.pid() && h.same_origin(&job.unfreeze))
+                            })
+                            && matches!(h.change_pending(), Ok(false)))
+                })
+            })
+            .ok_or_else(|| std::io::Error::other("no verified resume member"))?;
+        member.return_cancelled_terminal()
+    }
+
+    // Only for enumerating managed children under Jobs: the waiter consumes
+    // exit and untracks the PID under this same lock. Darwin can hide an
+    // exiting child from getpgid before waitid reports its exit.
+    #[cfg(unix)]
+    fn live_group(group: std::io::Result<i32>) -> std::io::Result<Option<i32>> {
+        match group {
+            Err(err) if err.raw_os_error() == Some(nix::libc::ESRCH) => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    /// Hold the table across selection, SIGCONT and publication, never while
+    /// waiting for a child. A failed resume leaves the recency list untouched.
+    #[cfg(unix)]
+    pub fn resume_group(
+        &mut self,
+        id: JobId,
+        state: Option<&Arc<ForegroundState>>,
+        owner: Option<ThreadJob>,
+        done: ResumeSender,
+    ) -> std::io::Result<Option<ForegroundGuard>> {
+        use std::io::Error;
+        let Some(Job::Frozen(job)) = self.lookup(id) else {
+            return Err(Error::other("not frozen"));
+        };
+        let selected = job.unfreeze.pid();
+        if !self.frozen_job_ids.contains(&id) || !self.managed.contains_key(&selected) {
+            return Err(Error::other("no available stopped process"));
+        }
+        // An exec'd, stopped member cannot move itself, and its parent can
+        // no longer move it. Jobs excludes reaping, not an external CONT.
+        let member = self
+            .managed
+            .get(&selected)
+            .filter(|h| h.same_origin(&job.unfreeze))
+            .ok_or_else(|| Error::other("unverified launch group"))?;
+        let group = member.original_group()?;
+        let mut pending = HashSet::new();
+        let mut can_join = false;
+        for handle in self.managed.values() {
+            if member.same_origin(handle) {
+                if self.uncertain.contains(&handle.pid()) {
+                    return Err(Error::other(
+                        "waiting for a new process state after cancellation",
+                    ));
+                }
+                // A disappearing member still owes its waiter an exit, but
+                // cannot anchor new joins.
+                if Self::live_group(handle.original_group())?.is_some()
+                    && handle.pid() == group as u32
+                {
+                    can_join = true;
+                }
+                pending.insert(handle.pid());
+            } else if Self::live_group(handle.group())? == Some(group) {
+                return Err(Error::other("foreign process joined launch group"));
+            }
+        }
+        // Background resumes have no terminal claim. Even if a process
+        // changed groups, never put its waiter in two active barriers.
+        if self.resumes.iter().any(|r| {
+            r.group == group
+                || (state.is_some() && r.foreground)
+                || pending.iter().any(|&pid| r.contains(pid))
+        }) {
+            return Err(Error::other("process group or terminal already in use"));
+        }
+        // PID lock precedes the foreground state lock, as in try_spawn.
+        let mut pids = owner
+            .as_ref()
+            .map(|o| o.pids.lock().expect("PID lock poisoned"));
+        if owner.as_ref().is_some_and(|o| o.signals.interrupted()) {
+            return Err(Error::other("job interrupted"));
+        }
+        // Only an unreaped, managed leader can pin the numeric PGID.
+        // Keep admission closed until SIGCONT has actually succeeded.
+        let anchor = (state.is_some() && can_join).then(|| Arc::new(Mutex::new(false)));
+        let guard = member.resume_group(group, state, anchor.clone())?;
+        if let Some(anchor) = &anchor {
+            *anchor.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        }
+        if let Some(pids) = &mut pids {
+            pids.extend(pending.iter().copied());
+        }
+        drop(pids);
+        self.frozen_job_ids.retain(|id| {
+            !matches!(self.jobs.get(id), Some(Job::Frozen(j)) if pending.contains(&j.unfreeze.pid()))
+        });
+        self.job_removed.notify_all();
+        self.resumes.push(Resume {
+            group,
+            foreground: state.is_some(),
+            anchor,
+            pending,
+            stopped: HashSet::new(),
+            observed: HashSet::new(),
+            checking_since: None,
+            selected,
+            owner,
+            first_new_id: self.next_job_id,
+            done,
+            status: None,
+            failed: false,
+        });
+        Ok(guard)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (JobId, &Job)> {
         self.jobs.iter().map(|(k, v)| (*k, v))
     }
@@ -78,7 +434,7 @@ impl Jobs {
         job
     }
 
-    /// Notified whenever jobs are removed from the table. Wait on it with the guard of the mutex
+    /// Notified on removal or when a managed external stops or continues. Wait on it with the guard of the mutex
     /// that holds this table.
     pub fn job_removed(&self) -> Arc<Condvar> {
         self.job_removed.clone()
@@ -101,24 +457,20 @@ impl Jobs {
         self.frozen_job_ids.last().copied()
     }
 
-    // this is useful when you want to remove a job from the list and add it back later
-    pub fn add_job_with_id(&mut self, id: JobId, job: Job) -> Result<(), &'static str> {
-        if let Entry::Vacant(e) = self.jobs.entry(id) {
-            if let Job::Frozen(_) = job {
-                self.frozen_job_ids.push(id);
-            }
-            e.insert(job);
-            Ok(())
-        } else {
-            Err("job already exists")
-        }
-    }
-
-    /// This function tries to forcefully kill a job from this job table,
-    /// removes it from the job table. It always succeeds in removing the job
-    /// from the table, but may fail in killing the job's active processes.
+    /// Kill a job. A managed external remains in the table until its waiter
+    /// reaps it; thread jobs are removed even when signaling fails.
     pub fn kill_and_remove(&mut self, id: JobId) -> shell_error::io::Result<()> {
         if let Some(job) = self.jobs.get(&id) {
+            // Keep managed children visible until their waiter reaps them.
+            #[cfg(unix)]
+            if let Job::Frozen(child) = job
+                && self.managed.contains_key(&child.unfreeze.pid())
+            {
+                job.kill()?;
+                self.frozen_job_ids.retain(|old| *old != id);
+                self.job_removed.notify_all();
+                return Ok(());
+            }
             let err = job.kill();
 
             self.remove_job(id);
@@ -129,20 +481,30 @@ impl Jobs {
         Ok(())
     }
 
-    /// This function tries to forcefully kill all the background jobs and
-    /// removes all of them from the job table.
-    ///
-    /// It returns an error if any of the job killing attempts fails, but always
-    /// succeeds in removing the jobs from the table.
+    /// Stop background jobs. Managed externals keep their waiters and IDs
+    /// until reaped. Failed requests retain their entries for retry. Report
+    /// the first error after attempting all jobs.
     pub fn kill_all(&mut self) -> shell_error::io::Result<()> {
-        self.frozen_job_ids.clear();
+        self.kill_all_with(Job::kill)
+    }
 
-        let first_err = self
-            .iter()
-            .map(|(_, job)| job.kill().err())
-            .fold(None, |acc, x| acc.or(x));
-
-        self.jobs.clear();
+    fn kill_all_with<E>(&mut self, mut kill: impl FnMut(&Job) -> Result<(), E>) -> Result<(), E> {
+        let mut first_err = None;
+        let mut failed = HashSet::new();
+        self.jobs.retain(|&id, job| {
+            if let Err(err) = kill(job) {
+                first_err.get_or_insert(err);
+                failed.insert(id);
+                return true;
+            }
+            #[cfg(unix)]
+            if let Job::Frozen(child) = job {
+                return self.managed.contains_key(&child.unfreeze.pid());
+            }
+            false
+        });
+        // Filter the existing order, not the arbitrary order of HashMap.
+        self.frozen_job_ids.retain(|id| failed.contains(id));
         self.job_removed.notify_all();
 
         if let Some(err) = first_err {
@@ -209,22 +571,6 @@ impl ThreadJob {
         let child = spawn()?;
         pids.insert(child.pid());
         Ok(Some(child))
-    }
-
-    /// Tries to add the provided pid to the active pid set of the current job.
-    ///
-    /// Returns true if the pid was added successfully, or false if the
-    /// current job is interrupted.
-    pub fn try_add_pid(&self, pid: u32) -> bool {
-        let mut pids = self.pids.lock().expect("PIDs lock was poisoned");
-
-        // note: this signals check must occur after the pids lock has been locked.
-        if self.signals.interrupted() {
-            false
-        } else {
-            pids.insert(pid);
-            true
-        }
     }
 
     pub fn collect_pids(&self) -> Vec<u32> {
@@ -474,6 +820,293 @@ impl IgnoredMail {
 mod tests {
     use super::*;
     use std::sync::{atomic::AtomicBool, mpsc};
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_group_lookup_only_discounts_esrch() {
+        use nix::libc;
+        // Simulate Darwin's lookup error before there is a waitable exit.
+        let lookup = |code| Jobs::live_group(Err(std::io::Error::from_raw_os_error(code)));
+        assert_eq!(lookup(libc::ESRCH).unwrap(), None);
+        assert_eq!(
+            lookup(libc::EPERM).unwrap_err().raw_os_error(),
+            Some(libc::EPERM)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_leader_stays_in_barrier_until_reaped() -> std::io::Result<()> {
+        use nu_system::ForegroundWaitStatus;
+        use std::process::{Command, Stdio};
+
+        let state = Arc::default();
+        let mut producer = Command::new("sh");
+        producer
+            .stdin(Stdio::piped())
+            .args(["-c", "read line; exit 0"]);
+        let mut leader = ForegroundChild::spawn(producer, false, true, &state)?;
+        let mut consumer = Command::new("sh");
+        consumer.args(["-c", "kill -STOP $$; exit 7"]);
+        let mut member = ForegroundChild::spawn(consumer, false, true, &state)?;
+        let mut jobs = Jobs::default();
+        jobs.track(leader.wait_handle());
+        jobs.track(member.wait_handle());
+        member.await_change()?;
+        assert!(matches!(
+            member.consume_change()?,
+            Some(Some(ForegroundWaitStatus::Frozen(_)))
+        ));
+        let id = jobs.add_job(Job::Frozen(FrozenJob {
+            unfreeze: member.wait_handle(),
+            description: None,
+        }));
+        drop(leader.as_mut().stdin.take());
+        leader.await_change()?;
+        let (tx, rx) = mpsc::channel();
+        if let Err(err) = jobs.resume_group(id, None, None, tx) {
+            member.abort_start()?;
+            leader.as_mut().wait()?;
+            return Err(err);
+        }
+        assert_eq!(member.as_mut().wait()?.code(), Some(7));
+        jobs.reaped(Some(id), member.pid(), ExitStatus::Exited(7));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(leader.as_mut().wait()?.success());
+        jobs.reaped(None, leader.pid(), ExitStatus::Exited(0));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ok((Some(ExitStatus::Exited(7)), _)))
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mixed_kill_results_preserve_failed_freeze_order() -> std::io::Result<()> {
+        use std::process::Command;
+        // Use distinct, unreaped children for the handles, but inject the
+        // signal results so the test never depends on OS permissions.
+        let mut jobs = Jobs::default();
+        let mut children = Vec::new();
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let child = ForegroundChild::spawn(Command::new("true"), false, true, &Arc::default())?;
+            jobs.track(child.wait_handle());
+            ids.push(jobs.add_job(Job::Frozen(FrozenJob {
+                unfreeze: child.wait_handle(),
+                description: None,
+            })));
+            children.push(child);
+        }
+        let success = children[1].pid();
+        jobs.refrozen(ids[0]);
+        jobs.refrozen(ids[1]);
+        let mut attempts = 0;
+        let result = jobs.kill_all_with(|job| {
+            attempts += 1;
+            match job {
+                Job::Frozen(j) if j.unfreeze.pid() == success => Ok(()),
+                _ => Err("denied"),
+            }
+        });
+        assert_eq!(result, Err("denied"));
+        assert_eq!(attempts, 3);
+        assert_eq!(jobs.frozen_job_ids, [ids[2], ids[0]]);
+        assert_eq!(jobs.most_recent_frozen_job_id(), Some(ids[0]));
+        assert!(ids.iter().all(|&id| jobs.lookup(id).is_some()));
+        assert!(!jobs.is_frozen(ids[1]));
+        children[1].as_mut().wait()?;
+        jobs.reaped(Some(ids[1]), success, ExitStatus::Exited(0));
+        assert_eq!(jobs.most_recent_frozen_job_id(), Some(ids[0]));
+        let mut retried = 0;
+        jobs.kill_all_with(|_| {
+            retried += 1;
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(retried, 2);
+        assert_eq!(jobs.most_recent_frozen_job_id(), None);
+        for i in [0, 2] {
+            children[i].as_mut().wait()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn last_exit_checks_unpublished_continue() -> std::io::Result<()> {
+        use nu_system::ForegroundWaitStatus;
+        use std::process::{Command, Stdio};
+        for (next, rapid) in [
+            ("exit 7", false),
+            ("exit 7", true),
+            ("kill -STOP $$; exit 7", true),
+        ] {
+            let mut command = Command::new("sh");
+            command
+                .stdin(Stdio::piped())
+                .args(["-c", &format!("kill -STOP $$; read line; {next}")]);
+            let mut child = ForegroundChild::spawn(command, false, true, &Arc::default())?;
+            let pid = child.pid();
+            let mut jobs = Jobs::default();
+            jobs.track(child.wait_handle());
+            child.await_change()?;
+            assert!(matches!(
+                child.consume_change()?,
+                Some(Some(ForegroundWaitStatus::Frozen(_)))
+            ));
+            let id = jobs.add_job(Job::Frozen(FrozenJob {
+                unfreeze: child.wait_handle(),
+                description: None,
+            }));
+            let owner = ThreadJob::new(
+                Signals::new(Arc::new(AtomicBool::new(false))),
+                None,
+                false,
+                mpsc::channel().0,
+            );
+            assert!(owner.pids.lock().unwrap().insert(pid));
+            let (done, rx) = mpsc::channel();
+            // Synthetic B has no kernel operations. A is a real child; this
+            // thread is its only waiter, paused after the nonconsuming wake.
+            jobs.resumes.push(Resume {
+                group: pid as i32,
+                foreground: false,
+                anchor: None,
+                pending: HashSet::from([0]),
+                stopped: HashSet::from([pid]),
+                observed: HashSet::new(),
+                checking_since: None,
+                selected: pid,
+                status: None,
+                owner: Some(owner.clone()),
+                first_new_id: jobs.next_job_id,
+                done,
+                failed: false,
+            });
+            assert!(
+                Command::new("kill")
+                    .args(["-CONT", &pid.to_string()])
+                    .status()?
+                    .success()
+            );
+            child.await_change()?;
+            jobs.reaped(None, 0, ExitStatus::Exited(0));
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert_eq!(owner.collect_pids(), [pid]);
+            if !rapid {
+                assert!(matches!(child.consume_change()?, Some(None)));
+                jobs.continued(id, pid);
+                assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            }
+            // In rapid cases allow exit or a new STOP to supersede CONT.
+            drop(child.as_mut().stdin.take());
+            let event = loop {
+                child.await_change()?;
+                match child.consume_change()? {
+                    Some(None) => jobs.continued(id, pid),
+                    None => continue,
+                    event => break event,
+                }
+            };
+            match event {
+                Some(Some(ForegroundWaitStatus::Finished(status))) => {
+                    assert_eq!(next, "exit 7");
+                    jobs.reaped(Some(id), pid, status);
+                    let (status, refrozen) = rx.try_recv().unwrap()?;
+                    assert!(matches!(status, Some(ExitStatus::Exited(7))));
+                    assert!(refrozen.is_empty());
+                }
+                Some(Some(ForegroundWaitStatus::Frozen(_))) => {
+                    assert_ne!(next, "exit 7");
+                    jobs.refrozen(id);
+                    jobs.stopped(pid);
+                    let (status, refrozen) = rx.try_recv().unwrap()?;
+                    assert!(status.is_none());
+                    assert_eq!(refrozen, [id]);
+                    assert!(jobs.is_frozen(id));
+                    child.abort_start()?;
+                }
+                _ => panic!("missing stop or exit"),
+            }
+            assert!(owner.collect_pids().is_empty());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unavailable_probe_cancels_without_reporting_exit() {
+        let mut jobs = Jobs::default();
+        let (done, rx) = mpsc::channel();
+        // No managed handle: exercise the same unavailable-probe path as
+        // persistent waitid errors without relying on scheduler delays.
+        jobs.resumes.push(Resume {
+            group: 42,
+            foreground: false,
+            anchor: None,
+            pending: HashSet::from([42]),
+            stopped: HashSet::new(),
+            observed: HashSet::new(),
+            checking_since: None,
+            selected: 42,
+            status: None,
+            owner: None,
+            first_new_id: jobs.next_job_id,
+            done,
+            failed: false,
+        });
+        jobs.stopped(42);
+        let start = jobs.resumes[0].checking_since.unwrap();
+        jobs.check_completion(0, start + Duration::from_secs(2));
+        assert!(rx.try_recv().unwrap().is_err());
+        assert!(jobs.resumes.is_empty());
+        assert!(jobs.uncertain.contains(&42));
+        jobs.stopped(42);
+        assert!(!jobs.uncertain.contains(&42));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lost_wait_clears_signal_target_and_fails_resume() -> std::io::Result<()> {
+        use std::process::Command;
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 0"]);
+        let mut child = ForegroundChild::spawn(command, false, true, &Arc::default())?;
+        let pid = child.pid();
+        let mut jobs = Jobs::default();
+        jobs.track(child.wait_handle());
+        let id = jobs.add_job(Job::Frozen(FrozenJob {
+            unfreeze: child.wait_handle(),
+            description: None,
+        }));
+        let (done, result) = mpsc::channel();
+        jobs.resumes.push(Resume {
+            group: pid as i32,
+            foreground: false,
+            anchor: None,
+            pending: HashSet::from([pid]),
+            stopped: HashSet::new(),
+            observed: HashSet::new(),
+            checking_since: None,
+            selected: pid,
+            status: None,
+            owner: None,
+            first_new_id: jobs.next_job_id,
+            done,
+            failed: false,
+        });
+        // Simulate a status already consumed outside this managed waiter.
+        child.as_mut().wait()?;
+        jobs.lose_wait(Some(id), pid);
+        assert!(jobs.lost_wait(id));
+        assert!(jobs.lookup(id).is_none());
+        assert!(jobs.most_recent_frozen_job_id().is_none());
+        assert!(!jobs.managed.contains_key(&pid));
+        assert!(result.try_recv().unwrap().is_err());
+        Ok(())
+    }
 
     #[test]
     fn has_thread_jobs_tracks_thread_jobs() {

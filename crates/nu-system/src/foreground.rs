@@ -34,7 +34,29 @@ pub struct ForegroundState {
 #[derive(Debug, Default)]
 struct ForegroundInner {
     pgrp: u32,
+    // A fresh allocation for each group we create, even if the ID is reused.
+    origin: Option<Arc<Pid>>,
     count: u32,
+    // A resumed group belongs to a fixed set of waiters. A late spawn
+    // cannot join their barrier or replace the group behind their guard.
+    resuming: bool,
+    // Launch identity only; the selected PID may be gone at final release.
+    selected: Option<UnfreezeHandle>,
+    anchor: Option<Arc<Mutex<bool>>>,
+    cancelled: Option<CancelledReturn>,
+}
+
+#[cfg(unix)]
+type ReturnAction = Box<dyn FnOnce(&UnfreezeHandle) -> io::Result<()> + Send>;
+
+#[cfg(unix)]
+struct CancelledReturn(ReturnAction);
+
+#[cfg(unix)]
+impl std::fmt::Debug for CancelledReturn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CancelledReturn")
+    }
 }
 
 impl ForegroundState {
@@ -66,27 +88,63 @@ impl ForegroundState {
         }
     }
 
-    /// Spawn `command` in the process group of this pipeline and count it, also if it fails.
+    /// Reserve a lease before spawning. Rejections before reservation need no release.
     ///
     /// The first child creates the group. That and recording the group happen under the lock,
     /// otherwise externals spawned at the same time, as in `par-each`, each create their own group
     /// and Ctrl+C only reaches one of them. Children that join a group don't wait for each other.
     #[cfg(unix)]
-    fn spawn(&self, command: &mut Command, background: bool) -> io::Result<Child> {
+    fn spawn(
+        &self,
+        command: &mut Command,
+        background: bool,
+        may_join: bool,
+        reserved: &mut bool,
+    ) -> io::Result<(Child, Option<Arc<Pid>>)> {
+        use std::os::fd::AsFd;
         // The child reads the group from here, so that `command` can be spawned again.
         let group = Arc::new(AtomicU32::new(0));
-        child_pgroup::prepare_command(command, group.clone(), background);
-
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // ThreadJob::try_spawn holds its PID lock. Such callers must never
+        // become the last lease and enter the cancellation callback under it.
+        if inner.resuming && (!may_join || background || inner.anchor.is_none()) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        *reserved = true;
         inner.count += 1;
+        if inner.resuming {
+            let target = inner.pgrp;
+            let origin = inner.origin.clone();
+            let anchor = inner.anchor.clone();
+            drop(inner);
+            let anchor = anchor.ok_or(io::ErrorKind::WouldBlock)?;
+            // Reserve only the leader's unreaped PID through pre_exec.
+            // The caller releases the lease on any error, without retry.
+            let open = anchor.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+            if !*open {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let leader = Pid::from_raw(target as i32);
+            let tty = std::io::stdin().as_fd().try_clone_to_owned()?;
+            if nix::unistd::getpgid(Some(leader))? != leader
+                || nix::unistd::tcgetpgrp(&tty)? != leader
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            group.store(target, Ordering::Relaxed);
+            child_pgroup::prepare_command(command, group, false, Some(tty));
+            return command.spawn().map(|child| (child, origin));
+        }
+        child_pgroup::prepare_command(command, group.clone(), background, None);
 
         if inner.pgrp != 0 {
             let existing = inner.pgrp;
+            let origin = inner.origin.clone();
             drop(inner);
             group.store(existing, Ordering::Relaxed);
             match command.spawn() {
                 Err(err) if child_pgroup::is_group_gone(&err) => {}
-                child => return child,
+                child => return child.map(|child| (child, origin)),
             }
 
             // All other processes in the group have ended before the child joined it. Another
@@ -96,7 +154,7 @@ impl ForegroundState {
                 group.store(inner.pgrp, Ordering::Relaxed);
                 match command.spawn() {
                     Err(err) if child_pgroup::is_group_gone(&err) => {}
-                    child => return child,
+                    child => return child.map(|child| (child, inner.origin.clone())),
                 }
             }
         }
@@ -104,11 +162,15 @@ impl ForegroundState {
         group.store(0, Ordering::Relaxed);
         let child = command.spawn()?;
         inner.pgrp = child.id();
+        let leader = Pid::from_raw(child.id() as i32);
+        // Detached launches can ignore setpgid failure. Never infer a
+        // dedicated group from a child PID alone.
+        inner.origin = (nix::unistd::getpgid(Some(leader)) == Ok(leader)).then(|| Arc::new(leader));
         if !background {
             // The child can only do this itself if its stdin is the terminal.
             child_pgroup::set_foreground(Pid::from_raw(child.id() as i32));
         }
-        Ok(child)
+        Ok((child, inner.origin.clone()))
     }
 
     #[cfg(unix)]
@@ -116,10 +178,30 @@ impl ForegroundState {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.count = inner.count.saturating_sub(1);
         if inner.count == 0 {
-            inner.pgrp = 0;
-            if reset_terminal {
+            if let Some(return_terminal) = inner.cancelled.take() {
+                // The last lease may belong to a late joiner. Do not use
+                // the ordinary unconditional reset after an uncertain stop.
+                // Reserve the terminal, but release the mutex before taking
+                // Jobs. No spawn, guard or idle waiter can pass this lease.
+                inner.count = 1;
+                inner.anchor = None;
+                let selected = inner.selected.take();
+                drop(inner);
+                if let Some(selected) = selected
+                    && let Err(err) = (return_terminal.0)(&selected)
+                {
+                    log::warn!("cannot return terminal after cancelled resume: {err}");
+                }
+                inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.count = 0;
+            } else if reset_terminal || inner.resuming {
                 child_pgroup::reset();
             }
+            inner.pgrp = 0;
+            inner.origin = None;
+            inner.selected = None;
+            inner.resuming = false;
+            inner.anchor = None;
             self.idle.notify_all();
         }
     }
@@ -170,6 +252,8 @@ use nix::{sys::signal, sys::wait, unistd::Pid};
 pub struct ForegroundChild {
     inner: Child,
     #[cfg(unix)]
+    origin: Option<Arc<Pid>>,
+    #[cfg(unix)]
     pipeline_state: Option<Arc<ForegroundState>>,
 
     // this is unix-only since we don't have to deal with process groups in windows
@@ -211,10 +295,23 @@ impl ForegroundChild {
 
     #[cfg(unix)]
     pub fn spawn(
+        command: Command,
+        interactive: bool,
+        background: bool,
+        pipeline_state: &Arc<ForegroundState>,
+    ) -> io::Result<Self> {
+        Self::spawn_external(command, interactive, background, pipeline_state, false)
+    }
+
+    /// Only ordinary interactive externals without a thread-job owner
+    /// may share a resumed foreground group.
+    #[cfg(unix)]
+    pub fn spawn_external(
         mut command: Command,
         interactive: bool,
         background: bool,
         pipeline_state: &Arc<ForegroundState>,
+        may_join: bool,
     ) -> io::Result<Self> {
         let interactive = interactive && io::stdin().is_terminal();
         settle_before_fork();
@@ -222,30 +319,60 @@ impl ForegroundChild {
         let uses_dedicated_process_group = interactive || background;
 
         if uses_dedicated_process_group {
-            let child = pipeline_state.spawn(&mut command, background);
-            if child.is_err() {
+            let mut reserved = false;
+            let child = pipeline_state.spawn(
+                &mut command,
+                background,
+                interactive && may_join,
+                &mut reserved,
+            );
+            if reserved && child.is_err() {
                 pipeline_state.release(interactive);
             }
-            child.map(|child| Self {
+            child.map(|(child, origin)| Self {
                 inner: child,
+                origin,
                 pipeline_state: Some(pipeline_state.clone()),
                 interactive,
             })
         } else {
             command.spawn().map(|child| Self {
                 inner: child,
+                origin: None,
                 pipeline_state: None,
                 interactive,
             })
         }
     }
 
+    /// Called by the creator if it cannot hand the child to its waiter.
+    #[cfg(unix)]
+    pub fn abort_start(&mut self) -> io::Result<()> {
+        self.inner.kill()?;
+        self.inner.wait().map(|_| ())
+    }
+
+    /// A stopped child outlives its pipeline. Release the terminal lease
+    /// once, without dropping the child or giving away the right to reap it.
+    #[cfg(unix)]
+    pub fn release_pipeline(&mut self) {
+        if let Some(state) = self.pipeline_state.take() {
+            state.release(self.interactive);
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn wait_handle(&self) -> UnfreezeHandle {
+        UnfreezeHandle {
+            child_pid: Pid::from_raw(self.inner.id() as i32),
+            origin: self.origin.clone(),
+        }
+    }
+
     pub fn wait(&mut self) -> io::Result<ForegroundWaitStatus> {
         #[cfg(unix)]
         {
-            let child_pid = Pid::from_raw(self.inner.id() as i32);
-
-            unix_wait(child_pid).inspect(|result| {
+            unix_wait(self.wait_handle()).inspect(|result| {
                 if let (true, ForegroundWaitStatus::Frozen(_)) = (self.interactive, result) {
                     child_pgroup::reset();
                 }
@@ -261,12 +388,12 @@ impl ForegroundChild {
 }
 
 #[cfg(unix)]
-fn unix_wait(child_pid: Pid) -> std::io::Result<ForegroundWaitStatus> {
+fn unix_wait(handle: UnfreezeHandle) -> std::io::Result<ForegroundWaitStatus> {
     use ForegroundWaitStatus::*;
 
     // the child may be stopped multiple times, we loop until it exits
     loop {
-        let status = wait::waitpid(child_pid, Some(wait::WaitPidFlag::WUNTRACED));
+        let status = wait::waitpid(handle.child_pid, Some(wait::WaitPidFlag::WUNTRACED));
         match status {
             Err(e) => {
                 return Err(e.into());
@@ -281,7 +408,7 @@ fn unix_wait(child_pid: Pid) -> std::io::Result<ForegroundWaitStatus> {
                 }));
             }
             Ok(wait::WaitStatus::Stopped(_, _)) => {
-                return Ok(Frozen(UnfreezeHandle { child_pid }));
+                return Ok(Frozen(handle));
             }
             Ok(_) => {
                 // keep waiting
@@ -305,28 +432,209 @@ impl From<std::process::ExitStatus> for ForegroundWaitStatus {
 pub struct UnfreezeHandle {
     #[cfg(unix)]
     child_pid: Pid,
+    #[cfg(unix)]
+    origin: Option<Arc<Pid>>,
+}
+
+#[cfg(unix)]
+impl ForegroundChild {
+    /// A wakeup only: SIGCONT may invalidate the stop before we acquire the
+    /// jobs mutex. Never publish an event based on this observation alone.
+    pub fn await_change(&self) -> io::Result<()> {
+        loop {
+            let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            // SAFETY: waitid writes to an aligned siginfo_t; we read no fields.
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.pid() as _,
+                    info.as_mut_ptr(),
+                    libc::WSTOPPED | libc::WCONTINUED | libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
+    }
+
+    /// Only the original waiter consumes events. The outer None denotes
+    /// a stale wakeup; Some(None) denotes a continued child.
+    pub fn consume_change(&mut self) -> io::Result<Option<Option<ForegroundWaitStatus>>> {
+        use std::os::unix::process::ExitStatusExt;
+        // nix can report EINVAL while decoding an unknown signal *after*
+        // waitpid reaped the child. Only syscall failures may be retried.
+        let mut raw = 0;
+        // Linux can retain a continued notification alongside a later
+        // stop. Asking for both at once returns STOP first and then the
+        // stale CONT. Consume a pending CONT before checking for STOP.
+        // Both calls are nonblocking and may also return the final exit.
+        for flag in [libc::WCONTINUED, libc::WUNTRACED] {
+            // SAFETY: raw is writable and waitpid does not retain its address.
+            let rc = unsafe { libc::waitpid(self.pid() as _, &mut raw, libc::WNOHANG | flag) };
+            if rc == 0 {
+                continue;
+            }
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                return if err.kind() == io::ErrorKind::Interrupted {
+                    Ok(None)
+                } else {
+                    Err(err)
+                };
+            }
+            let status = std::process::ExitStatus::from_raw(raw);
+            if status.continued() {
+                return Ok(Some(None));
+            }
+            if status.stopped_signal().is_some() {
+                return Ok(Some(Some(ForegroundWaitStatus::Frozen(self.wait_handle()))));
+            }
+            return Ok(Some(Some(status.into())));
+        }
+        Ok(None)
+    }
 }
 
 impl UnfreezeHandle {
+    /// Probe only. Even an undecodable signal status belongs to the original
+    /// waiter, which uses raw waitpid and publishes under the jobs lock.
     #[cfg(unix)]
-    pub fn unfreeze(
-        self,
-        pipeline_state: Option<Arc<ForegroundState>>,
-    ) -> io::Result<ForegroundWaitStatus> {
-        // bring child's process group back into foreground and continue it
-
-        // we only keep the guard for its drop impl
-        let _guard = pipeline_state.map(|pipeline_state| {
-            ForegroundGuard::new(self.child_pid.as_raw() as u32, &pipeline_state)
-        });
-
-        if let Err(err) = signal::killpg(self.child_pid, signal::SIGCONT) {
-            return Err(err.into());
+    pub fn change_pending(&self) -> io::Result<bool> {
+        // POSIX clears si_signo when WNOHANG finds nothing. Zero it also
+        // for older kernels, and avoid decoding the child's signal number.
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+        // SAFETY: aligned, writable siginfo_t; read only its initialized signo.
+        unsafe {
+            if libc::waitid(
+                libc::P_PID,
+                self.pid() as _,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WSTOPPED | libc::WCONTINUED | libc::WNOWAIT | libc::WNOHANG,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((*info.as_ptr()).si_signo != 0)
         }
+    }
 
-        let child_pid = self.child_pid;
+    /// Called with a real member pinned by the jobs table.
+    #[cfg(unix)]
+    pub fn return_cancelled_terminal(&self) -> io::Result<()> {
+        use nix::unistd::{getpgrp, tcgetpgrp, tcsetpgrp};
+        // SAFETY: borrow only for the terminal ioctls below.
+        let tty = unsafe { stdin_fd() };
+        let shell = getpgrp();
+        let group = self.original_group()?;
+        let current = tcgetpgrp(&tty)?;
+        if current == shell {
+            return Ok(());
+        }
+        if current.as_raw() != group {
+            return Err(io::Error::other("terminal changed hands"));
+        }
+        tcsetpgrp(&tty, shell)?;
+        Ok(())
+    }
 
-        unix_wait(child_pid)
+    /// The launch group, never a group chosen by the program after exec.
+    #[cfg(unix)]
+    pub fn original_group(&self) -> io::Result<i32> {
+        let group = self
+            .origin
+            .as_ref()
+            .ok_or_else(|| io::Error::other("unknown launch group"))?;
+        if self.group()? != group.as_raw()
+            || nix::unistd::getsid(Some(self.child_pid))? != nix::unistd::getsid(None)?
+        {
+            return Err(io::Error::other("process changed group or session"));
+        }
+        Ok(group.as_raw())
+    }
+
+    /// Compare launch generations, not just recyclable numeric PGIDs.
+    #[cfg(unix)]
+    pub fn same_origin(&self, other: &Self) -> bool {
+        matches!((&self.origin, &other.origin), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+    }
+
+    #[cfg(unix)]
+    pub fn group(&self) -> io::Result<i32> {
+        Ok(nix::unistd::getpgid(Some(self.child_pid))?.as_raw())
+    }
+
+    /// Unlike a plugin guard, a resume must never join another group.
+    #[cfg(unix)]
+    pub fn resume_group(
+        &self,
+        group: i32,
+        state: Option<&Arc<ForegroundState>>,
+        anchor: Option<Arc<Mutex<bool>>>,
+    ) -> io::Result<Option<ForegroundGuard>> {
+        use nix::unistd::{getpgrp, tcgetpgrp};
+        let target = Pid::from_raw(group);
+        if group <= 1
+            || target == getpgrp()
+            || self.original_group()? != group
+            || self.change_pending()?
+        {
+            return Err(io::Error::other("invalid foreground process group"));
+        }
+        let Some(state) = state else {
+            signal::killpg(target, signal::SIGCONT)?;
+            return Ok(None);
+        };
+        // SAFETY: borrowed only for terminal ioctls.
+        let terminal = unsafe { stdin_fd() };
+        // Jobs and possibly the owner's PID lock are held. Never wait
+        // for a concurrent creator to finish spawning under this lock.
+        let mut inner = state
+            .inner
+            .try_lock()
+            .map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))?;
+        if inner.count != 0 || tcgetpgrp(&terminal)? != getpgrp() {
+            return Err(io::Error::other("terminal already in use"));
+        }
+        nix::unistd::tcsetpgrp(&terminal, target)?;
+        // Publish the lease only on success. An ordinary guard drop
+        // would reclaim the terminal even if another group took over.
+        let handoff = || -> io::Result<()> {
+            if self.original_group()? != group || self.change_pending()? {
+                return Err(io::Error::other("process group or state changed"));
+            }
+            if tcgetpgrp(&terminal)? != target {
+                return Err(io::Error::other("failed to acquire foreground group"));
+            }
+            signal::killpg(target, signal::SIGCONT)?;
+            Ok(())
+        };
+        if let Err(error) = handoff() {
+            if let Err(rollback) = self.return_cancelled_terminal() {
+                return Err(io::Error::other(format!(
+                    "{error}; terminal rollback: {rollback}"
+                )));
+            }
+            return Err(error);
+        }
+        inner.pgrp = group as u32;
+        inner.origin = self.origin.clone();
+        inner.selected = Some(UnfreezeHandle {
+            child_pid: self.child_pid,
+            origin: self.origin.clone(),
+        });
+        inner.count = 1;
+        inner.resuming = true;
+        inner.anchor = anchor;
+        drop(inner);
+        Ok(Some(ForegroundGuard {
+            pgrp: None,
+            pipeline_state: state.clone(),
+        }))
     }
 
     pub fn pid(&self) -> u32 {
@@ -349,9 +657,7 @@ impl AsMut<Child> for ForegroundChild {
 #[cfg(unix)]
 impl Drop for ForegroundChild {
     fn drop(&mut self) {
-        if let Some(pipeline_state) = self.pipeline_state.as_deref() {
-            pipeline_state.release(self.interactive);
-        }
+        self.release_pipeline();
     }
 }
 
@@ -381,6 +687,22 @@ pub struct ForegroundGuard {
 }
 
 impl ForegroundGuard {
+    /// Install the conservative return policy before releasing this lease.
+    /// The final release invokes the callback outside the foreground lock.
+    #[cfg(unix)]
+    pub fn on_cancel(
+        &self,
+        action: impl FnOnce(&UnfreezeHandle) -> io::Result<()> + Send + 'static,
+    ) {
+        let mut inner = self
+            .pipeline_state
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        inner.anchor = None;
+        inner.cancelled = Some(CancelledReturn(Box::new(action)));
+    }
+
     /// Move the given process to the foreground.
     #[cfg(unix)]
     pub fn new(
@@ -394,6 +716,10 @@ impl ForegroundGuard {
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+
+        if inner.resuming {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
 
         if inner.pgrp == 0 {
             inner.pgrp = pid;
@@ -578,6 +904,7 @@ mod child_pgroup {
         external_command: &mut Command,
         group: Arc<AtomicU32>,
         background: bool,
+        terminal: Option<std::os::fd::OwnedFd>,
     ) {
         unsafe {
             // Safety:
@@ -593,7 +920,18 @@ mod child_pgroup {
                 // https://www.gnu.org/software/libc/manual/html_node/Launching-Jobs.html
                 // `Command::spawn` returns once this has run, so the parent doesn't have to set the
                 // group as well.
-                join_group(group.load(Ordering::Relaxed), background)?;
+                let target = group.load(Ordering::Relaxed);
+                if let Some(tty) = &terminal {
+                    // stdin may now be a pipe. Check the CLOEXEC copy after
+                    // joining, without taking the terminal from another group.
+                    let group = Pid::from_raw(target as i32);
+                    unistd::setpgid(Pid::this(), group)?;
+                    if unistd::tcgetpgrp(tty)? != group {
+                        return Err(Errno::EAGAIN.into());
+                    }
+                } else {
+                    join_group(target, background)?;
+                }
 
                 // `terminal.rs` makes the shell process ignore some signals,
                 //  so we set them to their default behavior for our child
@@ -725,5 +1063,143 @@ mod tests {
         assert!(ForegroundChild::spawn(command, false, true, &state).is_err());
         assert_eq!(state.pgrp(), 0);
         state.wait();
+    }
+
+    #[test]
+    fn busy_or_closed_anchor_does_not_replace_the_group() {
+        let state = ForegroundState::new();
+        let anchor = Arc::new(Mutex::new(true));
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.pgrp = 42;
+            inner.count = 1;
+            inner.resuming = true;
+            inner.anchor = Some(anchor.clone());
+        }
+        let rejected = || {
+            let mut reserved = false;
+            assert!(matches!(
+                state.spawn(&mut Command::new("true"), false, true, &mut reserved),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock
+            ));
+            assert!(reserved);
+            state.release(false);
+            let inner = state.inner.lock().unwrap();
+            assert_eq!((inner.pgrp, inner.count), (42, 1));
+        };
+        let mut reservation = anchor.lock().unwrap();
+        rejected();
+        *reservation = false;
+        drop(reservation);
+        rejected();
+    }
+
+    #[test]
+    fn cancelled_return_reserves_the_last_lease_without_holding_the_mutex() {
+        let state = Arc::new(ForegroundState::new());
+        let guard = ForegroundGuard {
+            pgrp: None,
+            pipeline_state: state.clone(),
+        };
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.resuming = true;
+            inner.pgrp = 42;
+            inner.count = 2;
+            inner.selected = Some(UnfreezeHandle {
+                child_pid: Pid::from_raw(43),
+                origin: Some(Arc::new(Pid::from_raw(42))),
+            });
+        }
+        let check = state.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        guard.on_cancel(move |selected| {
+            let inner = check.inner.try_lock().unwrap();
+            assert_eq!((inner.count, inner.pgrp, selected.pid()), (1, 42, 43));
+            assert!(inner.resuming && inner.anchor.is_none());
+            drop(inner);
+            assert!(ForegroundGuard::new(44, &check).is_err());
+            tx.send(()).unwrap();
+            Ok(())
+        });
+        drop(guard);
+        assert!(rx.try_recv().is_err());
+        state.release(false);
+        rx.try_recv().unwrap();
+        assert_eq!(state.pgrp(), 0);
+    }
+
+    #[test]
+    fn rejected_join_does_not_replace_a_resumed_group() {
+        let state = Arc::new(ForegroundState::new());
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.pgrp = 42;
+            inner.count = 1;
+            inner.resuming = true;
+        }
+        assert!(matches!(
+            ForegroundChild::spawn(Command::new("true"), false, true, &state),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock
+        ));
+        assert!(matches!(
+            ForegroundGuard::new(43, &state),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock
+        ));
+        let inner = state.inner.lock().unwrap();
+        assert_eq!((inner.pgrp, inner.count), (42, 1));
+        assert!(inner.resuming);
+    }
+
+    #[test]
+    fn failed_handoff_reaps_the_child() -> io::Result<()> {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let mut child = ForegroundChild::spawn(command, false, true, &Arc::default())?;
+        child.abort_start()?;
+        assert!(child.as_mut().try_wait()?.is_some());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn realtime_signal_is_a_consumed_exit() -> io::Result<()> {
+        let signal = libc::SIGRTMIN();
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("kill -{signal} $$")]);
+        let mut child = ForegroundChild::spawn(command, false, true, &Arc::default())?;
+        child.await_change()?;
+        assert!(matches!(
+            child.consume_change()?,
+            Some(Some(ForegroundWaitStatus::Finished(ExitStatus::Signaled {
+                signal: actual,
+                core_dumped: false,
+            }))) if actual == signal
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn observe_then_consume_stop_and_reap_after_external_continue() -> io::Result<()> {
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -STOP $$; exit 7"]);
+        let state = Arc::default();
+        let mut child = ForegroundChild::spawn(command, false, true, &state)?;
+        child.await_change()?;
+        assert!(matches!(
+            child.consume_change()?,
+            Some(Some(ForegroundWaitStatus::Frozen(_)))
+        ));
+        child.release_pipeline();
+        assert_eq!(state.pgrp(), 0);
+        signal::kill(Pid::from_raw(child.pid() as i32), signal::SIGCONT)?;
+        loop {
+            child.await_change()?;
+            if let Some(Some(ForegroundWaitStatus::Finished(status))) = child.consume_change()? {
+                assert!(matches!(status, ExitStatus::Exited(7)));
+                break;
+            }
+        }
+        Ok(())
     }
 }

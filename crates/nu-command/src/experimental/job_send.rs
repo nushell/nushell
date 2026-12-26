@@ -86,12 +86,21 @@ This command never blocks.
                             }
                         })?;
                     }
-                    nu_protocol::engine::Job::Frozen(_) => {
+                    nu_protocol::engine::Job::Frozen(_) if jobs.is_frozen(id) => {
                         return Err(JobError::AlreadyFrozen {
                             span: id_arg.span,
                             id,
                         }
                         .into());
+                    }
+                    nu_protocol::engine::Job::Frozen(_) => {
+                        return Err(ShellError::Generic(
+                            nu_protocol::shell_error::generic::GenericError::new(
+                                format!("External job {id} has no mailbox"),
+                                "Only Nushell jobs can receive messages",
+                                id_arg.span,
+                            ),
+                        ));
                     }
                 }
             } else {
