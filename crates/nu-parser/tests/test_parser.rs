@@ -3260,6 +3260,44 @@ mod mock {
             todo!()
         }
     }
+
+    #[derive(Clone)]
+    pub struct For;
+
+    impl Command for For {
+        fn name(&self) -> &str {
+            "for"
+        }
+
+        fn description(&self) -> &str {
+            "Mock for command."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            Signature::build("for")
+                .required("var_name", SyntaxShape::VarWithOptType, "Loop variable.")
+                .required(
+                    "range",
+                    SyntaxShape::Keyword(b"in".to_vec(), Box::new(SyntaxShape::Any)),
+                    "Values to iterate.",
+                )
+                .required("block", SyntaxShape::Block, "Loop block.")
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+
+        fn command_type(&self) -> nu_protocol::engine::CommandType {
+            nu_protocol::engine::CommandType::Keyword
+        }
+    }
     /// Counts how often its signature is built.
     #[derive(Clone)]
     pub struct CountsSignatures(pub Arc<AtomicUsize>);
@@ -7137,44 +7175,6 @@ fn engine_for_missing_space_tests() -> EngineState {
     }
 
     #[derive(Clone)]
-    struct ForMocked;
-
-    impl Command for ForMocked {
-        fn name(&self) -> &str {
-            "for"
-        }
-
-        fn description(&self) -> &str {
-            "Mock for command."
-        }
-
-        fn signature(&self) -> Signature {
-            Signature::build("for")
-                .required("var_name", SyntaxShape::VarWithOptType, "Loop variable.")
-                .required(
-                    "range",
-                    SyntaxShape::Keyword(b"in".to_vec(), Box::new(SyntaxShape::Any)),
-                    "Values to iterate.",
-                )
-                .required("block", SyntaxShape::Block, "Loop block.")
-        }
-
-        fn run(
-            &self,
-            _engine_state: &EngineState,
-            _stack: &mut Stack,
-            _call: &nu_protocol::engine::Call,
-            _input: nu_protocol::PipelineData,
-        ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
-            todo!()
-        }
-
-        fn command_type(&self) -> nu_protocol::engine::CommandType {
-            nu_protocol::engine::CommandType::Keyword
-        }
-    }
-
-    #[derive(Clone)]
     struct ClosureWithFlagMocked;
 
     impl Command for ClosureWithFlagMocked {
@@ -7246,7 +7246,7 @@ fn engine_for_missing_space_tests() -> EngineState {
     working_set.add_decl(Box::new(TryMocked));
     working_set.add_decl(Box::new(MatchMocked));
     working_set.add_decl(Box::new(TimeitMocked));
-    working_set.add_decl(Box::new(ForMocked));
+    working_set.add_decl(Box::new(mock::For));
     working_set.add_decl(Box::new(Where));
     working_set.add_decl(Box::new(ClosureWithFlagMocked));
     working_set.add_decl(Box::new(NonBlockKeywordMocked));
@@ -7467,4 +7467,133 @@ fn missing_space_works_with_bracket_table_in_large_files() {
             ("no space between `else` and block".to_string(), 18),
         ]
     );
+}
+
+fn engine_for_multiline_type_tests() -> EngineState {
+    let mut engine_state = export_test_engine();
+    let mut setup_ws = StateWorkingSet::new(&engine_state);
+    setup_ws.add_decl(Box::new(mock::Let));
+    setup_ws.add_decl(Box::new(mock::Mut));
+    setup_ws.add_decl(Box::new(mock::For));
+    setup_ws.add_decl(Box::new(mock::Extern));
+    engine_state
+        .merge_delta(setup_ws.render())
+        .expect("merging mock declarations");
+    engine_state
+}
+
+#[rstest]
+// `let` / `mut` / `const` / destructuring
+#[case::let_record("let x: record<\n  a: int,\n  b: string\n> = {a: 1, b: \"hi\"}")]
+#[case::mut_table("mut x: table<\n  a: int,\n  b: string\n> = [[a b]; [1 \"hi\"]]")]
+#[case::const_list("const x: list<\n  int\n> = [1, 2]")]
+#[case::let_destructuring("let {$a}: record<\n  a: int\n> = {a: 1}")]
+// `def` output, input+output, space before `:`, params, `extern`
+#[case::def_output(
+    "def f []: nothing -> record<\n  a: int,\n  b: string\n> {\n  {a: 1, b: \"hi\"}\n}"
+)]
+#[case::def_input_and_output(
+    "def f []: record<\n  a: int\n> -> table<\n  b: string\n> {\n  [[b]; [\"ok\"]]\n}"
+)]
+#[case::def_space_before_colon("def f [] : nothing -> list<\n  int\n> { [1] }")]
+#[case::def_with_param_oneof("def f [x: int]: nothing -> oneof<\n  int,\n  string\n> { $x }")]
+#[case::extern_output("extern ext []: nothing -> table<\n  name: string,\n  size: filesize\n>")]
+// Quoted keys containing angle brackets and redirection-shaped column names
+#[case::quoted_keys_with_angle_brackets(
+    "let x: record<\n  \"a>b\": int,\n  'c<d': string,\n  `e>>f`: bool\n> = {\"a>b\": 1, 'c<d': \"x\", `e>>f`: true}"
+)]
+#[case::table_trailing_o_column("let x: table<\n  a,\n  o> = []")]
+#[case::table_trailing_e_column("let x: table<\n  a,\n  e> = []")]
+#[case::nested_list_table_trailing_o("let x: list<table<\n  a,\n  o>> = []")]
+// Nested generic types with comments inside `<...>`
+#[case::nested_generics_with_comments(
+    "let x: record<\n  # outer comment\n  a: list<\n    record<\n      x: int, # inline\n      y: string\n    >\n  >\n> = {a: [{x: 1, y: \"ok\"}]}"
+)]
+fn multiline_type_annotations_parse(#[case] source: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, source.as_bytes(), false);
+    assert!(
+        ws.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        ws.parse_errors
+    );
+}
+
+#[test]
+fn multiline_type_annotations_preserve_doc_comments() {
+    let engine_state = engine_for_multiline_type_tests();
+    // Comments inside a multiline type annotation must not overwrite or pollute a command's doc comment.
+    let doc_source = "\
+# Returns a record
+def documented []: nothing -> record<
+  # field comment
+  a: int, # inline comment
+  b: string
+> {
+  {a: 1, b: \"hi\"}
+}";
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, doc_source.as_bytes(), false);
+    assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+    let decl_id = ws
+        .find_decl(b"documented")
+        .expect("documented command should be declared");
+    assert_eq!(ws.get_decl(decl_id).description(), "Returns a record");
+}
+
+// Unclosed `<` in unfinished statements reports `Unclosed(">")` first (so REPL continues).
+#[rstest]
+#[case::let_open("let x: record<")]
+#[case::let_multiline("let x: record<\n  a: int,")]
+#[case::mut_open("mut x: record<")]
+#[case::const_open("const x: record<")]
+#[case::for_open("for x: list<")]
+#[case::def_output_open("def f []: nothing -> record<")]
+#[case::def_input_open("def f []: record<")]
+#[case::extern_output_open("extern f []: nothing -> record<")]
+fn multiline_type_annotations_unclosed_reports_unclosed_first(#[case] incomplete: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, incomplete.as_bytes(), false);
+    assert!(
+        matches!(
+            ws.parse_errors.first(),
+            Some(ParseError::Unclosed(delim, ..)) if delim == ">"
+        ),
+        "expected Unclosed(\">\") first for `{incomplete}`, got {:?}",
+        ws.parse_errors
+    );
+}
+
+// Unclosed `<` before `=`, `in`, or `{` recovers and does not swallow the following statement.
+#[rstest]
+#[case::before_assignment("let x: record<\n  a: int\n= {a: 1}\nlet y = 2")]
+#[case::before_for_in("for x: list<int in [[1]] { }\nlet y = 2")]
+#[case::before_def_body("def f []: nothing -> record<\n  a: int\n{ {a: 1} }\nlet y = 2")]
+fn multiline_type_annotations_unclosed_recovers_before_next_statement(#[case] recovery_case: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, recovery_case.as_bytes(), false);
+    assert_eq!(
+        block.pipelines.len(),
+        2,
+        "expected recovery to keep second statement separate for `{recovery_case}`"
+    );
+    assert!(
+        ws.parse_errors
+            .iter()
+            .any(|e| matches!(e, ParseError::Unclosed(delim, ..) if delim == ">")),
+        "expected Unclosed(\">\") for `{recovery_case}`, got {:?}",
+        ws.parse_errors
+    );
+}
+
+#[test]
+fn non_type_less_than_at_eol_does_not_absorb_next_line() {
+    // Ordinary `<` comparison at EOL in a binding value must not absorb the next line.
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, b"let x = 1 <\nlet y = 2", false);
+    assert_eq!(block.pipelines.len(), 2);
 }

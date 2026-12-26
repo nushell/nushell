@@ -1938,7 +1938,45 @@ pub fn parse_internal_call(
 
         // Parse a positional arg if there is one
         if let Some(positional) = signature.get_positional(positional_idx) {
-            let end = calculate_end_span(working_set, &signature, spans, spans_idx, positional_idx);
+            let mut end =
+                calculate_end_span(working_set, &signature, spans, spans_idx, positional_idx);
+
+            // When a type annotation has an unclosed `<...>` and the following argument (`{ ... }`,
+            // `=`, `in`) hasn't been written yet (e.g. mid-input in the REPL), include the rest of
+            // the command in the type span so the parser reports `Unclosed(">")` rather than
+            // splitting the unfinished type into the next positional.
+            if end < spans.len() {
+                let type_spans = match positional.shape {
+                    SyntaxShape::Signature
+                        if !working_set.get_span_contents(spans[end]).starts_with(b"{") =>
+                    {
+                        Some(&spans[spans_idx..])
+                    }
+                    SyntaxShape::VarWithOptType
+                        if working_set
+                            .get_span_contents(spans[spans_idx])
+                            .ends_with(b":")
+                            && !spans[end..].iter().any(|&s| {
+                                matches!(working_set.get_span_contents(s), b"=" | b"in")
+                            }) =>
+                    {
+                        Some(&spans[spans_idx + 1..])
+                    }
+                    _ => None,
+                };
+                if let Some(type_spans) = type_spans {
+                    let mut depth = 0;
+                    for &span in type_spans {
+                        crate::lite_parser::update_type_angle_depth(
+                            working_set.get_span_contents(span),
+                            &mut depth,
+                        );
+                    }
+                    if depth > 0 {
+                        end = spans.len();
+                    }
+                }
+            }
 
             // Missing arguments before next keyword
             if end == spans_idx {
