@@ -135,7 +135,27 @@ Using `save file.ods` automatically converts structured data with `to ods`."
             .with_content_type(Some(ODS_MIME_TYPE.into()));
 
         let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
-        let columns: Option<Vec<String>> = call.get_flag(engine_state, stack, "columns")?;
+        let columns: Option<Vec<Spanned<String>>> =
+            call.get_flag(engine_state, stack, "columns")?;
+        if let Some(cols) = &columns {
+            let mut seen: HashSet<Cow<'_, str>> = HashSet::with_capacity(cols.len());
+            for col in cols {
+                let key = if noheaders {
+                    Cow::Borrowed(col.item.as_str())
+                } else {
+                    sanitize_xml_text(&col.item)
+                };
+                if !seen.insert(key) {
+                    return Err(ShellError::IncorrectValue {
+                        msg: format!("duplicate column name '{}'", col.item),
+                        val_span: col.span,
+                        call_span: head,
+                    });
+                }
+            }
+        }
+        let columns: Option<Vec<String>> =
+            columns.map(|cols| cols.into_iter().map(|col| col.item).collect());
         let mut sheet_flag: Option<Spanned<String>> =
             call.get_flag(engine_state, stack, "sheet")?;
 

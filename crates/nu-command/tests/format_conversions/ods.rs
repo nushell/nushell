@@ -341,9 +341,20 @@ fn to_ods_error_cases() -> Result {
         "{\"\": [[a]; [1]]} | to ods",
         r#"{"\u{1}": [[a]; [1]]} | to ods"#,
         r#"{"\u{1}a": [[a]; [1]], a: [[a]; [2]]} | to ods"#,
+        "[[a b]; [1 2]] | to ods --noheaders --columns [b b]",
+        r#"[[a b]; [1 2]] | to ods --columns [$"(ansi red)b" b]"#,
     ] {
         test().run(bad_runtime).expect_shell_error()?;
     }
+
+    let dup_err = test()
+        .run("[[a b]; [1 2]] | to ods --columns [b b]")
+        .expect_shell_error()?;
+    assert!(matches!(
+        dup_err,
+        nu_protocol::ShellError::IncorrectValue { ref msg, .. }
+            if msg == "duplicate column name 'b'"
+    ));
 
     Ok(())
 }
