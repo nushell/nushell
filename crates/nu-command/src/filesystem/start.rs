@@ -298,10 +298,8 @@ mod tests {
             Span,
             engine::{EngineState, Stack},
         };
-        use std::{
-            process::Command,
-            time::{Duration, Instant},
-        };
+        use nu_utils::time::Instant;
+        use std::{process::Command, time::Duration};
 
         let mut command = Command::new("sleep");
         command.arg("2");
