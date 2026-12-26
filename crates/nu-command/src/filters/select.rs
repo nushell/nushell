@@ -172,6 +172,13 @@ produce a table, a list will produce a list, and a record will produce a record.
                 result: None,
             },
             Example {
+                description: "Select a column from one row.",
+                example: "[[a b]; [1 2] [3 4]] | select 1.a",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "a" => Value::test_int(3),
+                })])),
+            },
+            Example {
                 description: "Select multiple columns.",
                 example: "[[name type size]; [Cargo.toml toml 1kb] [Cargo.lock toml 2kb]] | select name type",
                 result: Some(Value::test_list(vec![
@@ -210,29 +217,39 @@ fn select(
     mut input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
     let mut unique_rows: BTreeSet<usize> = BTreeSet::new();
+    let mut row_path_span = None;
 
     let mut new_columns: Vec<CellPath> = vec![];
 
     for column in columns {
-        let CellPath { ref members } = column;
-        match members.first() {
-            Some(PathMember::Int { val, span, .. }) => {
-                if members.len() > 1 {
-                    return Err(ShellError::Generic(GenericError::new(
-                        "Select only allows row numbers for rows",
-                        "extra after row number",
-                        *span,
-                    )));
-                }
+        let column = match column.members.split_first() {
+            Some((PathMember::Int { val, span, .. }, rest)) => {
                 unique_rows.insert(*val);
-            }
-            _ => {
-                if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
-                    new_columns.push(column)
+                if rest.is_empty() {
+                    continue;
+                }
+                row_path_span.get_or_insert(*span);
+                CellPath {
+                    members: rest.to_vec(),
                 }
             }
+            _ => column,
         };
+        if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
+            new_columns.push(column)
+        }
     }
+
+    if let Some(span) = row_path_span
+        && unique_rows.len() > 1
+    {
+        return Err(ShellError::Generic(GenericError::new(
+            "Select can only combine columns with a single row number",
+            "row number with columns",
+            span,
+        )));
+    }
+
     let columns = new_columns;
 
     let input = if !unique_rows.is_empty() {
