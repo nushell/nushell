@@ -127,3 +127,12 @@ def "xaccess descendant selector works" [] {
         ]
     )
 }
+
+@test
+def "xaccess descendant selector excludes document wrapper" [] {
+    let sample_xml = $in.sample_xml
+    let result = $sample_xml | xaccess **
+
+    assert equal ($result | first) $sample_xml
+    assert equal ($result | get tag) [a b c d c e e null null]
+}

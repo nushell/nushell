@@ -24,6 +24,8 @@ def descendant-or-self []: list<record<content: list<record>>> -> list<record>  
     recurse { __children_1 }
     | get item
     | flatten
+    # Skip the synthetic document node used to anchor queries at the root.
+    | where {|node| ($node.tag != null) or (($node.content | describe) == "string") }
 }
 
 def make-list []: any -> list {
