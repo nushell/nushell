@@ -493,13 +493,21 @@ impl Module {
         {
             definitions.decls.push((name.to_vec(), *decl_id));
         }
-        if let Some(var_id) = self.constants.get(name)
-            && !definitions
+        if let Some(var_id) = self.constants.get(name) {
+            // The parent module already exports a constant record under this name (for example,
+            // from `export use submodule`). Prefer its variable over the record generated from
+            // the submodule itself so references keep resolving to the parent's binding.
+            let record_name = normalize_module_name(name);
+            definitions
+                .constant_values
+                .retain(|(const_name, _)| const_name != &record_name);
+            if !definitions
                 .constants
                 .iter()
                 .any(|(const_name, id)| const_name == name && id == var_id)
-        {
-            definitions.constants.push((name.to_vec(), *var_id));
+            {
+                definitions.constants.push((name.to_vec(), *var_id));
+            }
         }
 
         (definitions, errors)
