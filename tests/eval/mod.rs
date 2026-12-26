@@ -478,13 +478,3 @@ fn early_return_in_module_export_env_does_not_abort_caller(playground: Playgroun
         .run("def foo [] { use mod.nu *; hi }; foo")
         .expect_value_eq("hi")
 }
-
-#[rstest]
-#[case::same_line("{ # comment\n |x| $x + 1 }")]
-#[case::own_line("{\n  # comment\n  # another\n\n  |x|\n  $x + 1\n}")]
-#[case::with_a_pipe("{ # |y| $y\n |x| $x + 1 }")]
-#[case::no_params("{ # comment\n || $in + 1 }")]
-#[nu_test_support::test]
-fn comment_before_the_parameters(#[case] closure: &str) -> Result {
-    test().run(format!("5 | do {closure} 5")).expect_value_eq(6)
-}

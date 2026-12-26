@@ -275,6 +275,16 @@ fn comment_skipping_in_pipeline_3() -> Result {
     test().run(code).expect_value_eq(12)
 }
 
+#[rstest]
+#[case::same_line("{ # comment\n |x| $x + 1 }")]
+#[case::own_line("{\n  # comment\n  # another\n\n  |x|\n  $x + 1\n}")]
+#[case::with_a_pipe("{ # |y| $y\n |x| $x + 1 }")]
+#[case::no_params("{ # comment\n || $in + 1 }")]
+#[nu_test_support::test]
+fn comment_before_the_parameters(#[case] closure: &str) -> Result {
+    test().run(format!("5 | do {closure} 5")).expect_value_eq(6)
+}
+
 #[test]
 fn still_string_if_hashtag_is_middle_of_string() -> Result {
     test()
