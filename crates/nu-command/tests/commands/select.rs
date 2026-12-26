@@ -357,3 +357,25 @@ fn select_row_and_nested_column() -> Result {
         .run("[{b: {c: 1}} {b: {c: 2}}] | select $.1.b.c | to nuon")
         .expect_value_eq(r#"[["b.c"]; [2]]"#)
 }
+
+#[test]
+fn select_multiple_columns_from_one_row() -> Result {
+    test()
+        .run("[[a b c]; [1 2 3] [4 5 6]] | select 0.a 0.c | to nuon")
+        .expect_value_eq("[[a, c]; [1, 3]]")
+}
+
+#[test]
+fn select_columns_with_multiple_rows_errors() -> Result {
+    for code in [
+        "[[a b]; [1 2] [3 4]] | select 0.a 1.b",
+        "[[a b]; [1 2] [3 4]] | select 0 1.a",
+    ] {
+        let err = test().run(code).expect_shell_error()?;
+        assert_contains(
+            "Select can only combine columns with a single row number",
+            err.to_string(),
+        );
+    }
+    Ok(())
+}
