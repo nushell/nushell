@@ -13,6 +13,7 @@ pub enum TokenContents {
     Comment,
     Pipe,
     PipePipe,
+    AndAnd,
     AssignmentOperator,
     ErrGreaterPipe,
     OutErrGreaterPipe,
@@ -1034,6 +1035,10 @@ fn lex_item_scan<B: Brackets>(
         },
         b"out+err>|" | b"err+out>|" | b"o+e>|" | b"e+o>|" if allow_redirection => Token {
             contents: TokenContents::OutErrGreaterPipe,
+            span,
+        },
+        b"&&" if nu_experimental::COMMAND_CHAINING.get() => Token {
+            contents: TokenContents::AndAnd,
             span,
         },
         b"&&" => {

@@ -46,6 +46,7 @@ fn find_pipe_or_redirection(
     tokens.iter().find_map(|token| match token.contents {
         TokenContents::Pipe
         | TokenContents::PipePipe
+        | TokenContents::AndAnd
         | TokenContents::ErrGreaterPipe
         | TokenContents::OutErrGreaterPipe => Some(("pipeline", token.span)),
         TokenContents::OutGreaterThan

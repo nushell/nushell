@@ -7,6 +7,9 @@ use crate::{
     eval_const::eval_constant,
 };
 
+/// Marks a call of `try` that the parser made from `a || b`, see [`Call::parser_info`].
+pub const OR_OPERATOR_PARSER_INFO: &str = "or_operator";
+
 /// Parsed command arguments
 ///
 /// Primarily for internal commands

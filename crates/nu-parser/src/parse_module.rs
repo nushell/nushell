@@ -516,7 +516,7 @@ fn parse_module_block_inner(
     let module_comments = collect_first_comments(working_set, &output);
 
     let (output, err) = lite_parse(&output, working_set);
-    if let Some(err) = err {
+    if let Some(err) = err.or(output.chain_error()) {
         working_set.error(err)
     }
 

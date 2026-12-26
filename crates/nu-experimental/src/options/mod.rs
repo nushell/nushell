@@ -6,6 +6,7 @@
 use crate::*;
 
 mod cell_path_types;
+mod command_chaining;
 mod dc_glob;
 mod enforce_runtime_annotations;
 mod example;
@@ -63,6 +64,7 @@ pub(crate) trait ExperimentalOptionMarker {
 // Export only the static values.
 // The marker structs are not relevant and needlessly clutter the generated docs.
 pub use cell_path_types::CELL_PATH_TYPES;
+pub use command_chaining::COMMAND_CHAINING;
 pub use dc_glob::DC_GLOB;
 pub use enforce_runtime_annotations::ENFORCE_RUNTIME_ANNOTATIONS;
 pub use example::EXAMPLE;
@@ -87,6 +89,7 @@ pub static ALL: &[&ExperimentalOption] = &[
     &NATIVE_CLIP,
     &CELL_PATH_TYPES,
     &FRAME_PAINTER,
+    &COMMAND_CHAINING,
 ];
 
 #[cfg(test)]

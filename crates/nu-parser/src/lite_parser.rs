@@ -186,9 +186,30 @@ impl LiteCommand {
     }
 }
 
+/// An operator between two pipelines, see [`nu_experimental::COMMAND_CHAINING`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainOperator {
+    /// `&&`
+    And,
+    /// `||`
+    Or,
+}
+
+impl ChainOperator {
+    /// The error for the places where commands can't be connected.
+    pub fn not_supported(self, span: Span) -> ParseError {
+        match self {
+            ChainOperator::And => ParseError::ShellAndAnd(span),
+            ChainOperator::Or => ParseError::ShellOrOr(span),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LitePipeline {
     pub commands: Vec<LiteCommand>,
+    /// The operator that connects this pipeline to the one before it
+    pub chained_with: Option<(ChainOperator, Span)>,
 }
 
 impl LitePipeline {
@@ -209,6 +230,24 @@ impl LiteBlock {
         if !pipeline.commands.is_empty() {
             self.block.push(mem::take(pipeline));
         }
+    }
+
+    /// The error if pipelines are connected with `&&` or `||` where that isn't possible, like in a
+    /// list.
+    pub fn chain_error(&self) -> Option<ParseError> {
+        self.block
+            .iter()
+            .find_map(|pipeline| pipeline.chained_with)
+            .map(|(operator, span)| operator.not_supported(span))
+    }
+}
+
+/// Whether the statement goes on in the next line after this token.
+fn continues_statement(token: Option<TokenContents>) -> bool {
+    match token {
+        Some(TokenContents::Pipe | TokenContents::AndAnd) => true,
+        Some(TokenContents::PipePipe) => nu_experimental::COMMAND_CHAINING.get(),
+        _ => false,
     }
 }
 
@@ -284,7 +323,7 @@ pub fn lite_parse(
                         // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
                         // and so `[Comment] | [Eol]` should be ignore to make it work
                         let actual_token = last_non_comment_token(tokens, idx);
-                        if actual_token != Some(TokenContents::Pipe) {
+                        if !continues_statement(actual_token) {
                             mode = Mode::Normal;
                             pipeline.push(&mut command);
                             block.push(&mut pipeline);
@@ -310,6 +349,11 @@ pub fn lite_parse(
             Mode::Normal => {
                 if let Some((source, append, span)) = file_redirection.take() {
                     match &token.contents {
+                        TokenContents::AndAnd => {
+                            error = error.or(Some(ParseError::ShellAndAnd(token.span)));
+                            command.push(span);
+                            command.push(token.span);
+                        }
                         TokenContents::PipePipe => {
                             error = error.or(Some(ParseError::ShellOrOr(token.span)));
                             command.push(span);
@@ -376,6 +420,25 @@ pub fn lite_parse(
                     }
                 } else {
                     match &token.contents {
+                        TokenContents::AndAnd | TokenContents::PipePipe
+                            if nu_experimental::COMMAND_CHAINING.get() =>
+                        {
+                            pipeline.push(&mut command);
+                            if pipeline.commands.is_empty() {
+                                empty_pipe_error = empty_pipe_error
+                                    .or(Some(ParseError::Expected("command", token.span)));
+                            }
+                            block.push(&mut pipeline);
+                            let operator = match token.contents {
+                                TokenContents::AndAnd => ChainOperator::And,
+                                _ => ChainOperator::Or,
+                            };
+                            pipeline.chained_with = Some((operator, token.span));
+                        }
+                        TokenContents::AndAnd => {
+                            error = error.or(Some(ParseError::ShellAndAnd(token.span)));
+                            command.push(token.span);
+                        }
                         TokenContents::PipePipe => {
                             error = error.or(Some(ParseError::ShellOrOr(token.span)));
                             command.push(token.span);
@@ -480,7 +543,7 @@ pub fn lite_parse(
                             // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
                             // and so `[Comment] | [Eol]` should be ignore to make it work
                             let actual_token = last_non_comment_token(tokens, idx);
-                            if actual_token != Some(TokenContents::Pipe) {
+                            if !continues_statement(actual_token) {
                                 pipeline.push(&mut command);
                                 block.push(&mut pipeline);
                             }
@@ -492,6 +555,9 @@ pub fn lite_parse(
                         }
                         TokenContents::Semicolon => {
                             pipeline.push(&mut command);
+                            if pipeline.commands.is_empty() && pipeline.chained_with.is_some() {
+                                error = error.or(Some(ParseError::Expected("command", token.span)));
+                            }
                             block.push(&mut pipeline);
                         }
                         TokenContents::Comment => {
@@ -534,7 +600,7 @@ pub fn lite_parse(
         .rposition(|token| token.contents != TokenContents::Eol)
         .map_or(0, |idx| idx + 1);
     let error = error.or(empty_pipe_error).or_else(|| {
-        (last_non_comment_token(tokens, end) == Some(TokenContents::Pipe)).then(|| {
+        continues_statement(last_non_comment_token(tokens, end)).then(|| {
             ParseError::UnexpectedEof("pipeline missing end".into(), tokens[tokens.len() - 1].span)
         })
     });

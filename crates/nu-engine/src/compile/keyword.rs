@@ -1,6 +1,6 @@
 use nu_protocol::{
     IntoSpanned, RegId, Span, Type, VarId,
-    ast::{Block, Call, Expr, Expression},
+    ast::{Block, Call, Expr, Expression, OR_OPERATOR_PARSER_INFO},
     engine::StateWorkingSet,
     ir::Instruction,
 };
@@ -707,6 +707,9 @@ pub(crate) fn compile_try(
                         .into_spanned(catch_span),
                     )?;
                 }
+                // The right side of `||` doesn't get the error as its input.
+                let input_reg =
+                    (!call.parser_info.contains_key(OR_OPERATOR_PARSER_INFO)).then_some(io_reg);
                 // Compile the block, now that the variable is set
                 compile_block(
                     working_set,
@@ -714,7 +717,7 @@ pub(crate) fn compile_try(
                     block,
                     true,
                     redirect_modes.clone(),
-                    Some(io_reg),
+                    input_reg,
                     io_reg,
                 )?;
             }

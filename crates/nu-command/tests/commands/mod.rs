@@ -14,6 +14,7 @@ mod chunk_by;
 mod chunks;
 mod collect;
 mod columns;
+mod command_chaining;
 mod compact;
 mod complete;
 mod config_env_default;

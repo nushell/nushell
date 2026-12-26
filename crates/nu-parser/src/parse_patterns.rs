@@ -554,7 +554,7 @@ fn parse_list_pattern(
     }
 
     let (output, err) = lite_parse(&output, working_set);
-    if let Some(err) = err {
+    if let Some(err) = err.or(output.chain_error()) {
         working_set.error(err);
     }
 

@@ -3,8 +3,8 @@ use nu_protocol::{
     DeclId, GetSpan, Span, SyntaxShape, VarId,
     ast::{
         Argument, Block, Expr, Expression, ExternalArgument, ImportPatternMember, ListItem,
-        MatchPattern, PathMember, Pattern, Pipeline, PipelineElement, PipelineRedirection,
-        RecordItem, RedirectionTarget,
+        MatchPattern, OR_OPERATOR_PARSER_INFO, PathMember, Pattern, Pipeline, PipelineElement,
+        PipelineRedirection, RecordItem, RedirectionTarget,
     },
     engine::StateWorkingSet,
 };
@@ -325,6 +325,20 @@ fn flatten_expression_into(
                 && inner.end < outer_span.end
             {
                 output.push((Span::new(inner.end, outer_span.end), FlatShape::Block));
+            }
+        }
+        // `left || right`
+        Expr::Call(call) if call.parser_info.contains_key(OR_OPERATOR_PARSER_INFO) => {
+            let mut sides = call
+                .positional_iter()
+                .filter_map(|side| side.as_keyword().unwrap_or(side).as_block())
+                .map(|block_id| working_set.get_block(block_id));
+            if let Some(left) = sides.next() {
+                flatten_block_into(working_set, left, output);
+            }
+            output.push((call.head, FlatShape::Operator));
+            if let Some(right) = sides.next() {
+                flatten_block_into(working_set, right, output);
             }
         }
         Expr::Call(call) => {
