@@ -294,10 +294,14 @@ fn is_cut_condition(
             let is_comparison = part(1)
                 .and_then(operator_from_bytes)
                 .is_some_and(|operator| matches!(operator, Operator::Comparison(_)));
-            let is_bool = right
-                .elements
-                .first()
-                .is_some_and(|element| element.expr.ty == Type::Bool);
+            // `$b` has no type if it's a parameter, like in `def f [b] { ... }`.
+            let is_bool = right.elements.first().is_some_and(|element| {
+                let is_variable = match &element.expr.expr {
+                    Expr::FullCellPath(path) => matches!(path.head.expr, Expr::Var(_)),
+                    expr => matches!(expr, Expr::Var(_)),
+                };
+                element.expr.ty == Type::Bool || (is_variable && element.expr.ty == Type::Any)
+            });
             is_comparison || is_bool || part(0).is_some_and(|part| part.starts_with(b"$it"))
         }
         _ => false,

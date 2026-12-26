@@ -54,6 +54,7 @@ fn and_fails_like_a_semicolon() -> Result {
 #[case::while_("while true || false { }", "or")]
 #[case::where_("[[a]; [1]] | where a == 1 && a == 2", "and")]
 #[case::where_with_a_variable("let b = false; [[a]; [1]] | where a == 1 && $b", "and")]
+#[case::where_with_an_untyped_parameter("def f [b] { [[a]; [1]] | where a == 1 && $b }", "and")]
 #[case::where_with_a_word("[[a]; [x]] | where a == x || a not-like y", "or")]
 #[case::list("[a || b]", "or")]
 #[nu_test_support::test]
