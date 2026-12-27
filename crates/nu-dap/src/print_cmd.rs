@@ -414,6 +414,20 @@ impl DapPrint {
                     .output(opts.category, String::from_utf8_lossy(bytes).into_owned());
                 return Ok(());
             }
+            // Mirror upstream `PipelineData::print_raw` by streaming `ByteStream`
+            // directly through `write_to` (carrying incomplete UTF-8 tails across
+            // chunk boundaries) rather than falling through to decimal array formatting.
+            if let PipelineData::ByteStream(stream, ..) = data {
+                let mut writer = DapLossyWriter {
+                    writer: &self.writer,
+                    category: opts.category,
+                    pending: Vec::new(),
+                };
+                // Flush any trailing incomplete UTF-8 even if the stream errors mid-way.
+                let result = stream.write_to(&mut writer);
+                writer.finish();
+                return result;
+            }
             return self.emit_values(engine_state, data, opts);
         }
 
@@ -447,5 +461,241 @@ impl DapPrint {
             self.writer.output(opts.category, out);
         }
         Ok(())
+    }
+}
+
+/// `std::io::Write` adapter that forwards streamed bytes to DAP `output` events
+/// as lossy UTF-8 while holding back incomplete trailing multi-byte sequences
+/// across chunk boundaries.
+struct DapLossyWriter<'a> {
+    writer: &'a DapWriter,
+    category: &'a str,
+    pending: Vec<u8>,
+}
+
+impl DapLossyWriter<'_> {
+    fn finish(mut self) {
+        if !self.pending.is_empty() {
+            self.writer.output(
+                self.category,
+                String::from_utf8_lossy(&self.pending).into_owned(),
+            );
+            self.pending.clear();
+        }
+    }
+}
+
+impl std::io::Write for DapLossyWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        self.pending.extend_from_slice(buf);
+        let emitted = drain_complete_utf8(&mut self.pending);
+        if !emitted.is_empty() {
+            self.writer.output(self.category, emitted);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Decode complete UTF-8 (and malformed interior bytes as U+FFFD) from `buf`,
+/// leaving any trailing incomplete multi-byte UTF-8 sequence in `buf`.
+fn drain_complete_utf8(buf: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    let mut consumed = 0;
+    loop {
+        match std::str::from_utf8(&buf[consumed..]) {
+            Ok(valid) => {
+                out.push_str(valid);
+                consumed = buf.len();
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    out.push_str(
+                        std::str::from_utf8(&buf[consumed..consumed + valid_len])
+                            .expect("valid_up_to guarantees valid UTF-8"),
+                    );
+                    consumed += valid_len;
+                }
+                match err.error_len() {
+                    Some(bad_len) => {
+                        out.push('\u{FFFD}');
+                        consumed += bad_len;
+                    }
+                    None => break, // incomplete UTF-8 tail at end of chunk: hold back
+                }
+            }
+        }
+    }
+    if consumed > 0 {
+        buf.drain(..consumed);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DapLossyWriter, drain_complete_utf8};
+    use crate::dap::protocol::DapWriter;
+    use nu_protocol::{ByteStream, ByteStreamType, ShellError, Signals, Span};
+    use std::io::{self, Read, Write};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Clone, Default)]
+    struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("sink lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Parse all DAP `output` event bodies emitted to `sink`.
+    fn output_events(sink: &SharedSink) -> Vec<String> {
+        let bytes = sink.0.lock().expect("sink lock").clone();
+        let text = String::from_utf8(bytes).expect("DAP wire frames are UTF-8");
+        let mut bodies = Vec::new();
+        let mut rest = text.as_str();
+        while let Some(sep) = rest.find("\r\n\r\n") {
+            let header = &rest[..sep];
+            let len: usize = header
+                .strip_prefix("Content-Length: ")
+                .expect("Content-Length header")
+                .trim()
+                .parse()
+                .expect("numeric Content-Length");
+            let body_start = sep + 4;
+            let body = &rest[body_start..body_start + len];
+            let json: serde_json::Value = serde_json::from_str(body).expect("valid DAP JSON");
+            if json.get("event").and_then(|v| v.as_str()) == Some("output") {
+                bodies.push(
+                    json["body"]["output"]
+                        .as_str()
+                        .expect("output string")
+                        .to_string(),
+                );
+            }
+            rest = &rest[body_start + len..];
+        }
+        bodies
+    }
+
+    struct SplitThenErrorReader {
+        sent_first: bool,
+    }
+
+    impl Read for SplitThenErrorReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.sent_first {
+                self.sent_first = true;
+                let chunk = b"ok \xf0\x9f";
+                buf[..chunk.len()].copy_from_slice(chunk);
+                Ok(chunk.len())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "stream failed mid-character",
+                ))
+            }
+        }
+    }
+
+    struct SplitThenInterruptReader {
+        sent_first: bool,
+        interrupt: Arc<AtomicBool>,
+    }
+
+    impl Read for SplitThenInterruptReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.sent_first {
+                self.sent_first = true;
+                self.interrupt.store(true, Ordering::SeqCst);
+                let chunk = b"part \xf0\x9f";
+                buf[..chunk.len()].copy_from_slice(chunk);
+                Ok(chunk.len())
+            } else {
+                Ok(0)
+            }
+        }
+    }
+
+    #[test]
+    fn drain_complete_utf8_preserves_split_multibyte_and_replaces_invalid() {
+        // Split 4-byte emoji (🦀 = F0 9F A6 80) across two chunks.
+        let mut buf = b"hi \xf0\x9f".to_vec();
+        assert_eq!(drain_complete_utf8(&mut buf), "hi ");
+        assert_eq!(buf, b"\xf0\x9f");
+
+        buf.extend_from_slice(b"\xa6\x80!\xffok\xe2\x82");
+        assert_eq!(drain_complete_utf8(&mut buf), "🦀!\u{FFFD}ok");
+        assert_eq!(buf, b"\xe2\x82");
+    }
+
+    #[test]
+    fn raw_byte_stream_flushes_split_tail_and_propagates_io_error() {
+        let sink = SharedSink::default();
+        let dap_writer = DapWriter::new(Box::new(sink.clone()));
+        let stream = ByteStream::read(
+            SplitThenErrorReader { sent_first: false },
+            Span::test_data(),
+            Signals::empty(),
+            ByteStreamType::Binary,
+        );
+
+        let mut writer = DapLossyWriter {
+            writer: &dap_writer,
+            category: "stdout",
+            pending: Vec::new(),
+        };
+        let result = stream.write_to(&mut writer);
+        writer.finish();
+
+        assert!(result.is_err(), "I/O error must propagate to caller");
+        assert_eq!(output_events(&sink), vec!["ok ", "\u{FFFD}"]);
+    }
+
+    #[test]
+    fn raw_byte_stream_flushes_split_tail_and_propagates_interrupt() {
+        let sink = SharedSink::default();
+        let dap_writer = DapWriter::new(Box::new(sink.clone()));
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let signals = Signals::new(interrupt.clone());
+        let stream = ByteStream::read(
+            SplitThenInterruptReader {
+                sent_first: false,
+                interrupt,
+            },
+            Span::test_data(),
+            signals,
+            ByteStreamType::Binary,
+        );
+
+        let mut writer = DapLossyWriter {
+            writer: &dap_writer,
+            category: "stdout",
+            pending: Vec::new(),
+        };
+        let result = stream.write_to(&mut writer);
+        writer.finish();
+
+        assert!(
+            matches!(result, Err(ShellError::Interrupted { .. })),
+            "expected Interrupted error, got {result:?}"
+        );
+        assert_eq!(output_events(&sink), vec!["part ", "\u{FFFD}"]);
     }
 }
