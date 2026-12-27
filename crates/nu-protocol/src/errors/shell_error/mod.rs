@@ -1597,6 +1597,16 @@ impl ShellError {
         matches!(self, Self::Interrupted { .. })
     }
 
+    /// Whether this error comes from ctrl-c: nushell's own interrupt, or an external process ended
+    /// by SIGINT. Unlike [`Self::is_interrupt`], other signals, such as a crash, don't count.
+    pub fn is_ctrl_c(&self) -> bool {
+        #[cfg(unix)]
+        if let Self::TerminatedBySignal { signal, .. } = self {
+            return *signal == nix::libc::SIGINT;
+        }
+        matches!(self, Self::Interrupted { .. })
+    }
+
     /// Whether this is `exit` asking to end the script, rather than something that went wrong.
     pub fn is_exit(&self) -> bool {
         matches!(self, Self::Exit { .. })

@@ -3402,6 +3402,7 @@ fn command_watch_with_filecompletion() {
         "test_b\\",
         ".hidden_file",
         ".hidden_folder\\",
+        "watch time",
     ];
     #[cfg(not(windows))]
     let expected_paths: Vec<_> = vec![
@@ -3414,6 +3415,7 @@ fn command_watch_with_filecompletion() {
         "test_b/",
         ".hidden_file",
         ".hidden_folder/",
+        "watch time",
     ];
 
     match_suggestions(&expected_paths, &suggestions)

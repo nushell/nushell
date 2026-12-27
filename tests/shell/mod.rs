@@ -6,6 +6,7 @@ mod background_jobs;
 mod environment;
 mod pipeline;
 mod repl;
+mod watch_time;
 
 //FIXME: jt: we need to focus some fixes on wix as the plugins will differ
 #[ignore]
