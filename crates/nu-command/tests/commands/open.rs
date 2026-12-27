@@ -35,6 +35,23 @@ fn parses_file_with_uppercase_extension(playground: Playground) -> Result {
 }
 
 #[test]
+fn filename_converter_precedes_extensions(playground: Playground) -> Result {
+    playground.file("fstab", "first")?;
+    playground.file("service.conf", "second")?;
+    playground.file("other.filename service.conf", "THIRD")?;
+    let code = r#"
+        def "from filename fstab" [] { str uppercase }
+        def "from filename service.conf" [] { str uppercase }
+        def "from conf" [] { str lowercase }
+        [(open fstab) (open service.conf) (open 'other.filename service.conf') (open -r service.conf)]
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["FIRST", "SECOND", "third", "second"])
+}
+
+#[test]
 fn parses_file_with_tar_gz_extension(playground: Playground) -> Result {
     playground.file("file.tar.gz", "this is a tar.gz file")?;
 
