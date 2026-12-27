@@ -716,24 +716,28 @@ fn build_multipart_body(
         let data = match &val {
             Value::Binary { val, .. } => val.as_slice(),
             Value::Record { val: part, .. } => {
+                if let Some(key) = part
+                    .columns()
+                    .find(|k| !matches!(k.as_str(), "data" | "filename" | "content_type"))
+                {
+                    return Err(ShellError::IncorrectValue {
+                        msg: format!(
+                            "Unknown key '{key}' in a multipart file record. Expected 'data', 'filename' or 'content_type'."
+                        ),
+                        val_span: val.span(),
+                        call_span: span,
+                    }
+                    .into());
+                }
                 if let Some(name) = part.get("filename") {
                     filename = name.as_str()?;
                 }
                 if let Some(mime) = part.get("content_type") {
                     content_type = mime.as_str()?;
-                    // Check the whole header for unsafe bytes, but parse only the
-                    // type/subtype. Preserve parameter quoting and whitespace verbatim.
-                    let media_type = content_type
-                        .split_once(';')
-                        .map_or(content_type, |(ty, _)| ty)
-                        .trim_matches([' ', '\t']);
-                    if http::HeaderValue::from_str(content_type).is_err()
-                        || media_type.ends_with('/')
-                        || media_type.parse::<mime::Mime>().is_err()
-                        || content_type.trim_end().ends_with('=')
-                    {
+                    if http::HeaderValue::from_str(content_type).is_err() {
                         return Err(ShellError::IncorrectValue {
-                            msg: "Expected a valid MIME type for the multipart file.".into(),
+                            msg: "The multipart 'content_type' must be a valid HTTP header value."
+                                .into(),
                             val_span: mime.span(),
                             call_span: span,
                         }
@@ -742,11 +746,11 @@ fn build_multipart_body(
                 }
                 part.get("data")
                     .ok_or_else(|| ShellError::IncorrectValue {
-                        msg: "A multipart file record requires a binary 'data' field.".into(),
+                        msg: "A multipart file record requires a 'data' field.".into(),
                         val_span: val.span(),
                         call_span: span,
                     })?
-                    .as_binary()?
+                    .coerce_binary()?
             }
             _ => {
                 builder
@@ -2149,6 +2153,19 @@ mod test {
         assert!(body.contains(r#"name="upload"; filename="my%22file.pdf""#));
         assert!(body.contains("Content-Type: application/pdf\r\n"));
         assert!(body.contains("\r\n\r\n%PDF"));
+    }
+
+    #[test]
+    fn multipart_file_rejects_header_injection_in_content_type() {
+        let mut rec = Record::new();
+        rec.push(
+            "upload",
+            Value::test_record(nu_protocol::record! {
+                "content_type" => Value::test_string("text/plain\r\nX-Injected: 1"),
+                "data" => Value::test_binary(b"A".to_vec()),
+            }),
+        );
+        assert!(build_multipart_body(rec, Span::test_data()).is_err());
     }
 
     #[test]

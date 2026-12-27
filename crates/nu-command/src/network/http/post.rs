@@ -105,7 +105,7 @@ impl Command for HttpPost {
     }
 
     fn extra_description(&self) -> &str {
-        "For multipart/form-data, a file field can be binary data or a record with binary `data` and optional `filename` and `content_type`. These default to the field name and application/octet-stream."
+        "For multipart/form-data, a file field can be binary data or a record with binary or string `data` and optional `filename` and `content_type`. These default to the field name and application/octet-stream."
     }
 
     fn search_terms(&self) -> Vec<&str> {
