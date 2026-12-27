@@ -1220,7 +1220,7 @@ impl EngineState {
     /// [`HistoryPath::Disabled`](crate::HistoryPath::Disabled).
     pub fn history_path(&self) -> Option<std::path::PathBuf> {
         self.history_config()?
-            .file_path(&self.config_dirs.config_home)
+            .file_path(&self.config_dirs.history_dir)
     }
 
     pub fn get_var(&self, var_id: VarId) -> &Variable {
