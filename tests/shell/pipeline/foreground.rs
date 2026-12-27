@@ -490,11 +490,12 @@ fn unfreeze_reports_only_the_member_that_stopped_again() -> Result {
 #[test]
 #[deps(NU)]
 fn resume_pipeline_returns_terminal_after_every_member_exits() -> Result {
-    // The producer deliberately closes its output after forwarding readiness:
-    // a stopped writer retaining the pipe would independently prevent EOF.
+    // Forward readiness only after EOF, so Ctrl+Z cannot stop the producer
+    // before it closes its pipe. Keep both shells in builtins so the signal
+    // cannot race with spawning a sleep process.
     let code = r#"
-        ^sh -c 'trap "echo producer >&2; exit 0" CONT; echo ready; exec 1>&-; while :; do sleep 0.05; done'
-        | ^sh -c 'trap "echo consumer >&2; exit 0" CONT; read -r line && echo "$line"; while :; do sleep 0.05; done'
+        ^sh -c 'trap "echo producer >&2; exit 0" CONT; echo ready; exec 1>&-; while :; do :; done'
+        | ^sh -c 'trap "echo consumer >&2; exit 0" CONT; read -r line && ! read -r extra && echo "$line"; while :; do :; done'
         job unfreeze
         print (job list | is-empty)
     "#;
