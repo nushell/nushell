@@ -478,6 +478,7 @@ pub(crate) fn compile_try(
     //       clone %io_reg, %result_reg
     //       store-variable $finally_var, %io_reg    // `finally` with a parameter (via a clone)
     //       %io_reg <- <...finally block...> <- %io_reg
+    //       drain %io_reg
     //       move %io_reg, %result_reg
     //       end-finally
     // END:
@@ -713,7 +714,7 @@ pub(crate) fn compile_try(
                     builder,
                     block,
                     true,
-                    redirect_modes.clone(),
+                    redirect_modes,
                     Some(io_reg),
                     io_reg,
                 )?;
@@ -776,10 +777,13 @@ pub(crate) fn compile_try(
             builder,
             finally_part.block,
             true,
-            redirect_modes,
+            // The next command gets the preserved result, not the output of this block.
+            RedirectModes::default(),
             Some(io_reg),
             io_reg,
         )?;
+        // Finish the last pipeline and raise its errors, as `;` does for the ones before.
+        builder.drain_statement(io_reg, call.head)?;
         builder.push(
             Instruction::Move {
                 dst: io_reg,
