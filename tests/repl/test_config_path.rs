@@ -796,6 +796,35 @@ fn login_commands_load_autoload_scripts(playground: Playground) -> Result {
     Ok(())
 }
 
+/// A config directory that can't be created must be named in the error (#15004).
+#[test]
+#[deps(NU)]
+fn config_dir_creation_error_names_directory(playground: Playground) -> Result {
+    use std::process::Command;
+
+    // A file where the parent directory should be makes creation fail on every platform.
+    let blocker = playground.path().join("blocker");
+    fs::write(&blocker, "")?;
+    let config_home = blocker.join("nushell");
+
+    let output = Command::new(NU.path())
+        .args(["--login", "--commands", "print ok"])
+        .env("XDG_CONFIG_HOME", &blocker)
+        .output()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout.trim(), "ok", "stderr={stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Failed to create config directory ({})",
+            config_home.display()
+        )),
+        "expected the directory in the error, stderr={stderr}"
+    );
+    Ok(())
+}
+
 /// Default `config.nu` as a dangling symlink must not block startup: use
 /// built-in defaults, warn on stderr, and never remove the symlink.
 #[cfg(not(windows))]
