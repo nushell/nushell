@@ -275,6 +275,11 @@ pub fn parse_block(
     is_subexpression: bool,
     input_type: Option<&Type>,
 ) -> Block {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        let mut block = Block::new();
+        block.span = Some(span);
+        return block;
+    };
     let (lite_block, err) = lite_parse(tokens, working_set);
     if let Some(err) = err {
         working_set.error(err);

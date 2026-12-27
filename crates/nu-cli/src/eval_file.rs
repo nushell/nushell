@@ -91,13 +91,57 @@ pub fn evaluate_file(
         .file_name()
         .expect("internal error: missing filename");
 
+    evaluate_script(
+        &source_filename.to_string_lossy(),
+        file_path_str,
+        &file,
+        args,
+        engine_state,
+        stack,
+        input,
+    )
+}
+
+/// Entry point for evaluating a script that was read from stdin.
+///
+/// It runs like a file without arguments, but there is no file that `FILE_PWD` or `CURRENT_FILE`
+/// could name.
+pub fn evaluate_stdin_script(
+    script: &[u8],
+    engine_state: &mut EngineState,
+    stack: &mut Stack,
+) -> Result<(), ShellError> {
+    evaluate_script(
+        "stdin",
+        "<stdin>",
+        script,
+        &[],
+        engine_state,
+        stack,
+        PipelineData::empty(),
+    )
+}
+
+/// Evaluate the `contents` of a script, and its `main` command if there is one.
+///
+/// `script_name` replaces `main` in help and error messages. `source_name` is where the script
+/// comes from, normally the path of the file.
+fn evaluate_script(
+    script_name: &str,
+    source_name: &str,
+    contents: &[u8],
+    args: &[String],
+    engine_state: &mut EngineState,
+    stack: &mut Stack,
+    input: PipelineData,
+) -> Result<(), ShellError> {
     // we'll need the script name repeatedly; keep both String and bytes
-    let script_name = source_filename.to_string_lossy().to_string();
+    let script_name = script_name.to_string();
     let script_name_bytes = script_name.as_bytes().to_vec();
 
     let mut working_set = StateWorkingSet::new(engine_state);
-    trace!("parsing file: {file_path_str}");
-    let block = parse(&mut working_set, Some(file_path_str), &file, false);
+    trace!("parsing file: {source_name}");
+    let block = parse(&mut working_set, Some(source_name), contents, false);
 
     report_parse_warnings(None, &working_set);
 
@@ -202,7 +246,7 @@ pub fn evaluate_file(
         // eval_source. Re-parsing can return stale `source` blocks whose
         // VarIds no longer match re-declared `let`/`mut` variables.
         // See https://github.com/nushell/nushell/issues/18515
-        eval_parsed_block_source(engine_state, stack, &block, file_path_str, input, true)
+        eval_parsed_block_source(engine_state, stack, &block, source_name, input, true)
     };
 
     if exit_code != 0 {

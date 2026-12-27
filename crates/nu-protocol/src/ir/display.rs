@@ -87,6 +87,9 @@ impl fmt::Display for FmtInstruction<'_> {
             Instruction::Collect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "collect")
             }
+            Instruction::CheckedCollect { src_dst } => {
+                write!(f, "{:WIDTH$} {src_dst}", "checked-collect")
+            }
             Instruction::TryCollect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "try-collect")
             }

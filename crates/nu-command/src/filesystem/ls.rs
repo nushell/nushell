@@ -624,6 +624,14 @@ fn glob_match_options(all: bool, ignore_permission_errors: bool) -> Option<Match
     })
 }
 
+/// Whether `pattern` can match other names than itself. One that doesn't parse is a literal name,
+/// like `$"(ansi red)dir"`, which has a `[` in its escape sequence.
+fn is_valid_glob(pattern: &NuGlob) -> bool {
+    pattern.is_expand()
+        && nu_glob::is_glob_with_backend(pattern.as_ref())
+        && nu_glob::Pattern::new(pattern.as_ref()).is_ok()
+}
+
 fn validate_pattern(
     pattern: &Spanned<NuGlob>,
     cwd: &Path,
@@ -633,9 +641,7 @@ fn validate_pattern(
     if pattern.item.as_ref().is_empty() {
         return Err(empty_pattern_error(pattern));
     }
-    // `ls_for_one_pattern` strips ANSI before it resolves the path, so do the same here.
-    let pattern = pattern.clone().map(NuGlob::strip_ansi_string_unlikely);
-    let is_glob = pattern.item.is_expand() && nu_glob::is_glob_with_backend(pattern.item.as_ref());
+    let is_glob = is_valid_glob(&pattern.item);
 
     // Resolve the path the way `ls_for_one_pattern` does: open a directory, and look
     // anything else up with `glob_from`. Neither keeps a handle open.
@@ -650,7 +656,8 @@ fn validate_pattern(
         }
     }
     let options = glob_match_options(args.all, args.ignore_permission_errors);
-    let (_, mut paths) = glob_from(&pattern, cwd, pattern.span, options, signals.clone())?;
+    let (_, mut paths) = glob_from(pattern, cwd, pattern.span, options, signals.clone())?;
+    
     let first = paths.next();
     signals.check(&pattern.span)?;
     match first {
@@ -692,7 +699,7 @@ fn ls_for_one_pattern(
         if path.item.as_ref().is_empty() {
             return Err(empty_pattern_error(&path));
         }
-        Some(path.map(NuGlob::strip_ansi_string_unlikely))
+        Some(path)
     } else {
         None
     };
@@ -746,8 +753,7 @@ fn ls_for_one_pattern(
                 || (pat.item.is_expand() && expand_to_real_path(pat.item.as_ref()).is_absolute());
 
             if !directory && tmp_expanded.is_dir() {
-                let is_direct =
-                    !(pat.item.is_expand() && nu_glob::is_glob_with_backend(pat.item.as_ref()));
+                let is_direct = !is_valid_glob(&pat.item);
                 if is_direct {
                     PatternSource::DirectDir {
                         dir: tmp_expanded,

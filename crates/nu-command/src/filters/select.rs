@@ -1,10 +1,11 @@
+use super::utils::push_unique_cell_path;
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
 use nu_engine::command_prelude::*;
 use nu_protocol::{
     PipelineIterator, ast::PathMember, casing::Casing, shell_error::generic::GenericError,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone)]
 pub struct Select;
@@ -212,6 +213,7 @@ fn select(
     let mut unique_rows: BTreeSet<usize> = BTreeSet::new();
 
     let mut new_columns: Vec<CellPath> = vec![];
+    let mut seen_columns = HashSet::with_capacity(columns.len());
 
     for column in columns {
         let CellPath { ref members } = column;
@@ -227,9 +229,7 @@ fn select(
                 unique_rows.insert(*val);
             }
             _ => {
-                if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
-                    new_columns.push(column)
-                }
+                push_unique_cell_path(&mut new_columns, &mut seen_columns, column);
             }
         };
     }

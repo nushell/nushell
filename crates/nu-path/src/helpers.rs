@@ -54,10 +54,7 @@ pub fn is_windows_device_path(path: &Path) -> bool {
         Path::new("LPT²"),
         Path::new("LPT³"),
     ];
-    if special_paths.contains(&path) {
-        return true;
-    }
-    false
+    special_paths.contains(&path)
 }
 
 #[cfg(not(windows))]

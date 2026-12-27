@@ -437,6 +437,21 @@ impl ByteStream {
         )
     }
 
+    /// End the stream at its first error, like a `try` block ends at an error.
+    ///
+    /// The bytes before the error are kept. `exit` and Ctrl-C aren't held back.
+    ///
+    /// This only covers a [`ByteStreamSource::Read`]: files and externals can be handed to another
+    /// process as they are, without reading them here.
+    pub fn end_at_error(mut self) -> Self {
+        if let ByteStreamSource::Read(reader) = self.stream {
+            self.stream = ByteStreamSource::Read(Box::new(EndAtErrorReader {
+                reader: Some(reader),
+            }));
+        }
+        self
+    }
+
     pub fn with_type(mut self, type_: ByteStreamType) -> Self {
         self.type_ = type_;
         self
@@ -906,6 +921,34 @@ where
             }
         }
         Ok(0)
+    }
+}
+
+/// See [`ByteStream::end_at_error`].
+struct EndAtErrorReader {
+    /// `None` once an error has ended the stream.
+    reader: Option<Box<dyn Read + Send + 'static>>,
+}
+
+impl Read for EndAtErrorReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(reader) = &mut self.reader else {
+            return Ok(0);
+        };
+        match reader.read(buf) {
+            // Readers try again after this one.
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => Err(err),
+            Err(err) => match ShellErrorBridge::try_from(err) {
+                Ok(ShellErrorBridge(err)) if !err.ends_try_stream() => {
+                    Err(ShellErrorBridge(err).into())
+                }
+                _ => {
+                    self.reader = None;
+                    Ok(0)
+                }
+            },
+            read => read,
+        }
     }
 }
 

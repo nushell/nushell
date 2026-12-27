@@ -6,7 +6,7 @@ use nu_protocol::{
     ast::CellPath,
     engine::{Call, EngineState, Stack, StateWorkingSet},
 };
-use std::{borrow::Cow, iter, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, iter, sync::Arc};
 
 /// Convert a float already rounded by `op` (floor, ceiling) to an int. NaN, infinity and values
 /// outside the `i64` range are errors instead of saturating.
@@ -143,6 +143,10 @@ pub fn calculate(
     }
 }
 
+/// Above this many requested columns, track seen names in a `HashSet` to avoid
+/// quadratic `Record::contains` scans. Narrow calls skip the extra allocation.
+const HASH_THRESHOLD: usize = 32;
+
 /// Reduce the values under each cell path over all rows of a table, giving one
 /// record keyed by [`CellPath::to_column_name`] (the keys `select` would use).
 /// A column named twice is reduced once.
@@ -153,10 +157,16 @@ fn reduce_table_columns(
     name: Span,
     mf: impl Fn(&[Value], Span, Span) -> Result<Value, ShellError>,
 ) -> Result<Value, ShellError> {
-    let mut record = Record::new();
+    let mut record = Record::with_capacity(cell_paths.len());
+    let mut seen =
+        (cell_paths.len() > HASH_THRESHOLD).then(|| HashSet::with_capacity(cell_paths.len()));
     for path in cell_paths {
         let column = path.to_column_name();
-        if record.contains(&column) {
+        let is_duplicate = match seen.as_mut() {
+            Some(set) => !set.insert(column.clone()),
+            None => record.contains(&column),
+        };
+        if is_duplicate {
             continue;
         }
         // An error row comes back as its own error from `follow_cell_path`.

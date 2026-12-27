@@ -1,7 +1,7 @@
 [workspace.package]
 authors = ["The Nushell Project Developers"]
 edition = "2024"
-rust-version = "1.98.1"
+rust-version = "1.99.1"
 license = "MIT"
 version = "0.118.1"
 
@@ -268,6 +268,9 @@ serde = { version = "1.0" }
 serde_json = "1.0.157"
 serde_urlencoded = "0.7.1"
 sha2 = "0.11.0"
+# Same minor version as crossterm, so only one gets built. Bump them together.
+signal-hook = "0.3.18"
+stacker = "0.1.23"
 strip-ansi-escapes = "0.2.1"
 strum = { version = "0.28.0", features = ["derive"] }
 strum_macros = "0.28.0"
@@ -365,6 +368,7 @@ dirs = { workspace = true }
 log = { workspace = true }
 lexopt = { workspace = true }
 miette = { workspace = true, features = ["fancy-no-backtrace", "fancy"] }
+mimalloc = { version = "3.7.3", optional = true }
 serde_json = { workspace = true }
 simplelog = "0.12"
 time = "0.3.55"
@@ -384,6 +388,7 @@ nix = { workspace = true, default-features = false, features = [
   "fs",
   "term",
 ] }
+signal-hook = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # `GetCommandLineW` lets us recover the raw, still-quoted command line for the
@@ -417,6 +422,7 @@ full = [
   "dap",
   "lsp",
   "mcp",
+  "mimalloc",
   "network",
   "plugin",
   "rustls-tls",
@@ -449,6 +455,10 @@ mcp = [
   "nu-mcp/mcp",
 ]
 
+# Allocate memory with mimalloc instead of the allocator of the system, which is much slower with many
+# small values. Version 2 leaked memory on Windows (#15311), so don't go below version 3.
+mimalloc = ["dep:mimalloc"]
+
 network = ["nu-command/network"]
 native-tls = ["nu-command/native-tls"]
 rustls-tls = ["nu-command/rustls-tls"]
@@ -457,6 +467,7 @@ default = [
   "dap",
   "lsp",
   "mcp",
+  "mimalloc",
   "network",
   "plugin",
   "rustls-tls",
@@ -500,6 +511,10 @@ lto = "thin"
 inherits = "release"
 strip = false
 debug = true
+
+# mimalloc is C code: without this, `dev` and `ci` builds compile it at -O0
+[profile.dev.package.libmimalloc-sys]
+opt-level = 3
 
 # build with `cargo build --profile ci`
 # to analyze performance with tooling like linux perf

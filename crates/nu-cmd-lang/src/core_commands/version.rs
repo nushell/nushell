@@ -244,7 +244,12 @@ pub fn version(engine_state: &EngineState, span: Span) -> Result<PipelineData, S
 }
 
 fn global_allocator() -> &'static str {
-    "standard"
+    let features = VERSION_NU_FEATURES.get().map(Vec::as_slice);
+    if features.is_some_and(|features| features.iter().any(|feature| feature == "mimalloc")) {
+        "mimalloc"
+    } else {
+        "standard"
+    }
 }
 
 #[cfg(test)]

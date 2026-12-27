@@ -1,4 +1,4 @@
-use crate::RegId;
+use crate::{RegId, WaitingFinally};
 
 /// Describes where a `catch` or `finally` handler lives during IR evaluation.
 #[derive(Debug, Clone, Copy)]
@@ -14,13 +14,13 @@ pub struct ErrorHandler {
 /// Entries are pushed in the order they are set up, so the innermost handler is always on top.
 /// When control flow unwinds out of a `try` body (an error, `return`, `exit`, `break`, or
 /// `continue`), the evaluator pops entries from the top until one takes over.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum TryHandler {
     /// A `catch` block. Only errors are directed here; other unwinding just discards the entry.
     Catch(ErrorHandler),
     /// A `finally` block that has not run yet. Every kind of unwinding is directed here first,
     /// and resumes once the block finishes.
-    Finally(ErrorHandler),
+    Finally(ErrorHandler, WaitingFinally),
     /// A `finally` block that is currently running. It replaces the [`TryHandler::Finally`]
     /// entry for the duration of the block so that unwinding out of the block itself (for
     /// example a `return` inside `finally`) knows to abandon whatever the block was going to

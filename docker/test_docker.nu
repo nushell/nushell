@@ -45,7 +45,7 @@ def print_results [results: list<record<name: string, result: string>>] {
     }
 }
 
-def print_summary [results: list<record<name: string, result: string>>]: nothing -> bool {
+def print_summary [results: list<record<name: string, result: string>>]: nothing -> nothing {
     let success = $results | where ($it.result == "PASS") | length
     let failure = $results | where ($it.result == "FAIL") | length
     let count = $results | length
@@ -69,9 +69,8 @@ def run_test [test: record<name: string, execute: closure>]: nothing -> record<n
 def format_error [error: string] {
     $error
         # Get the value for the text key in a partly non-json error message
-        | parse --regex ".+text: \"(.+)\""
-        | first
-        | get capture1
+        | parse --regex ".+text: \"(?<text>.+)\""
+        | get text.0? | default $error
         | str replace --all --regex "\\\\n" " "
         | str replace --all --regex " +" " "
 }
@@ -143,7 +142,7 @@ def "test config initialised" [] {
     let files = ls ~/.config/nushell
         | select name size
         | where name ends-with '.nu'
-        | insert file { |row| $row.name | parse --regex ".+/(.+\\.nu)" | first | get capture1 }
+        | insert file { |row| $row.name | path basename }
 
     let env_size = $files | where file == "env.nu" | get size | first
     let config_size = $files | where file == "config.nu" | get size | first

@@ -11,6 +11,7 @@ use crate::{
         parse_full_signature, parse_internal_call, parse_string,
     },
     type_check::check_block_input_output,
+    type_check::type_compatible,
 };
 
 use itertools::Itertools;
@@ -136,7 +137,17 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     let starting_error_count = working_set.parse_errors.len();
 
     working_set.enter_scope();
-    let sig = parse_full_signature(working_set, &spans[signature_pos..], is_extern);
+    // Leave out the body. It would be read as a type, and a type with an unknown name is looked up
+    // in the signatures of all commands, which takes several milliseconds the first time.
+    let signature_spans = match &spans[signature_pos..] {
+        [signature @ .., body]
+            if !is_extern && working_set.get_span_contents(*body).starts_with(b"{") =>
+        {
+            signature
+        }
+        signature => signature,
+    };
+    let sig = parse_full_signature(working_set, signature_spans, is_extern);
     working_set.parse_errors.truncate(starting_error_count);
     working_set.exit_scope();
 
@@ -288,7 +299,26 @@ pub fn parse_for(working_set: &mut StateWorkingSet, lite_command: &LiteCommand) 
     }
 
     if let (Some(var_id), Some(block_id)) = (var_decl.as_var(), block_expr.as_block()) {
-        working_set.set_variable_type(var_id, var_type.clone());
+        // Like for `let`, the type of an annotation is the type of the variable.
+        let var_type = match working_set.get_variable(var_id).ty.clone() {
+            Type::Any => {
+                working_set.set_variable_type(var_id, var_type.clone());
+                var_type
+            }
+            annotation => {
+                if !type_compatible(&annotation, &var_type) {
+                    let value_span = iteration_expr
+                        .as_keyword()
+                        .map_or(iteration_expr.span, |expr| expr.span);
+                    working_set.error(ParseError::TypeMismatch(
+                        annotation.clone(),
+                        var_type,
+                        value_span,
+                    ));
+                }
+                annotation
+            }
+        };
 
         let block = working_set.get_block_mut(block_id);
         block.signature.required_positional.insert(

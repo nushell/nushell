@@ -1171,7 +1171,7 @@ pub(crate) fn compile_return(
     Ok(())
 }
 
-/// Compile a call to `collect` as a `Collect` instruction.
+/// Compile a call to `collect` as a `CheckedCollect` instruction.
 ///
 /// This makes it possible to check pipefail exit status when calling the
 /// `collect` command.
@@ -1184,18 +1184,18 @@ pub(crate) fn compile_collect(
 ) -> Result<(), CompileError> {
     // Pseudocode (no closure argument):
     //
-    // collect %io_reg
+    // checked-collect %io_reg
     //
     // With closure argument:
     //
-    // collect %io_reg
+    // checked-collect %io_reg
     // %closure_reg <- <arg expr>
     // clone %arg_reg, %io_reg
     // push-positional %closure_reg
     // push-positional %arg_reg
     // call "do", %io_reg
 
-    builder.push(Instruction::Collect { src_dst: io_reg }.into_spanned(call.head))?;
+    builder.push(Instruction::CheckedCollect { src_dst: io_reg }.into_spanned(call.head))?;
 
     if let Some(arg_expr) = call.positional_iter().next() {
         // We have to compile the expression into a closure,

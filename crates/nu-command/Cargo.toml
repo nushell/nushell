@@ -35,6 +35,7 @@ nu-glob.workspace = true
 nu-json = { workspace = true, features = ["nu-protocol", "preserve_order"] }
 nu-parser.workspace = true
 ndarray = { workspace = true }
+same-file = { workspace = true }
 semver = { workspace = true }
 typetag = "0.2"
 nu-path.workspace = true

@@ -162,6 +162,98 @@ pub fn trim_quotes_str(s: &str) -> &str {
     }
 }
 
+/// Minimum stack headroom kept free before aborting recursive parsing with
+/// [`ParseError::NestingTooDeep`].
+///
+/// Checking remaining stack adapts automatically across build profiles (debug
+/// frames are much larger than release frames) and thread stack sizes (from
+/// 8 MiB main threads down to 2 MiB worker threads).
+///
+/// 256 KiB leaves headroom for unwinding and the non-guarded helper
+/// frames between recursive parser entry points in unoptimized builds.
+const PARSE_STACK_RED_ZONE: usize = 256 * 1024;
+
+/// Fallback nesting depth limit used only on targets where
+/// [`stacker::remaining_stack`] returns `None`.
+pub(crate) const MAX_PARSE_DEPTH: usize = 1024;
+
+std::thread_local! {
+    static PARSE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// RAII guard that tracks fallback parse nesting depth when remaining stack
+/// cannot be queried.
+pub(crate) struct ParseDepthGuard {
+    decrement: bool,
+}
+
+impl Drop for ParseDepthGuard {
+    fn drop(&mut self) {
+        if self.decrement {
+            PARSE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+}
+
+/// Runs `f` on a stacker-allocated 8 MiB stack on musl, once per thread.
+///
+/// musl's `pthread_getattr_np` reports only the mapped part of the main thread's
+/// stack (rust-lang/stacker#155), so `stacker::remaining_stack` is right there
+/// only inside a stack that stacker allocated. Other targets call `f` directly.
+pub(crate) fn with_parse_stack<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_env = "musl")]
+    {
+        std::thread_local! {
+            static IN_GROWN_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !IN_GROWN_STACK.get() {
+            struct ResetGuard;
+            impl Drop for ResetGuard {
+                fn drop(&mut self) {
+                    IN_GROWN_STACK.set(false);
+                }
+            }
+            IN_GROWN_STACK.set(true);
+            let _reset = ResetGuard;
+            return stacker::grow(8 * 1024 * 1024, f);
+        }
+    }
+    f()
+}
+
+/// Record entry into a nested parser construct.
+///
+/// Returns `None` and records [`ParseError::NestingTooDeep`] when the thread
+/// is running low on stack space (or when [`MAX_PARSE_DEPTH`] would be exceeded
+/// on targets where remaining stack cannot be queried).
+pub(crate) fn enter_parse_depth(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+) -> Option<ParseDepthGuard> {
+    let guard = match stacker::remaining_stack() {
+        Some(remaining) if remaining < PARSE_STACK_RED_ZONE => None,
+        Some(_) => Some(ParseDepthGuard { decrement: false }),
+        None => PARSE_DEPTH.with(|depth| {
+            let current = depth.get();
+            if current >= MAX_PARSE_DEPTH {
+                return None;
+            }
+            depth.set(current + 1);
+            Some(ParseDepthGuard { decrement: true })
+        }),
+    };
+    if guard.is_some() {
+        return guard;
+    }
+    if !matches!(
+        working_set.parse_errors.last(),
+        Some(ParseError::NestingTooDeep(_))
+    ) {
+        working_set.error(ParseError::NestingTooDeep(span));
+    }
+    None
+}
+
 #[cfg(test)]
 mod identifier_tests {
     use super::is_identifier_byte;
