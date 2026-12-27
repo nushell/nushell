@@ -259,6 +259,8 @@ pub struct ForegroundChild {
     // this is unix-only since we don't have to deal with process groups in windows
     #[cfg(unix)]
     interactive: bool,
+    #[cfg(target_os = "macos")]
+    stopped: bool,
 }
 
 impl ForegroundChild {
@@ -334,6 +336,8 @@ impl ForegroundChild {
                 origin,
                 pipeline_state: Some(pipeline_state.clone()),
                 interactive,
+                #[cfg(target_os = "macos")]
+                stopped: false,
             })
         } else {
             command.spawn().map(|child| Self {
@@ -341,6 +345,8 @@ impl ForegroundChild {
                 origin: None,
                 pipeline_state: None,
                 interactive,
+                #[cfg(target_os = "macos")]
+                stopped: false,
             })
         }
     }
@@ -441,6 +447,21 @@ impl ForegroundChild {
     /// A wakeup only: SIGCONT may invalidate the stop before we acquire the
     /// jobs mutex. Never publish an event based on this observation alone.
     pub fn await_change(&self) -> io::Result<()> {
+        // On macOS, SIGCONT can be pending without waking a blocked waitid.
+        // Poll only after a stop, outside Jobs. The waiter still consumes
+        // the event under the jobs lock, just as on the blocking path.
+        #[cfg(target_os = "macos")]
+        if self.stopped {
+            let handle = self.wait_handle();
+            loop {
+                match handle.change_pending() {
+                    Ok(true) => return Ok(()),
+                    Err(err) if err.kind() != io::ErrorKind::Interrupted => return Err(err),
+                    _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            }
+        }
+
         loop {
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
             // SAFETY: waitid writes to an aligned siginfo_t; we read no fields.
@@ -488,6 +509,10 @@ impl ForegroundChild {
                 };
             }
             let status = std::process::ExitStatus::from_raw(raw);
+            #[cfg(target_os = "macos")]
+            {
+                self.stopped = status.stopped_signal().is_some();
+            }
             if status.continued() {
                 return Ok(Some(None));
             }
