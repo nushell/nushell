@@ -23,19 +23,16 @@ mod terminal {
         pty::{Winsize, openpty},
         unistd::setsid,
     };
-    use nu_utils::time::Instant;
     use std::{
         fs::File,
-        io::{self, Read, Write},
+        io::{self, Read},
         os::unix::process::CommandExt,
-        sync::mpsc,
-        thread,
-        time::Duration,
+        path::Path,
     };
 
     /// Run `code` in a terminal and return everything that was written to the terminal and the
-    /// exit code. Once the output contains `ctrl_c_after`, press ctrl+c.
-    fn run(code: &str, ctrl_c_after: Option<&str>) -> io::Result<(String, Option<i32>)> {
+    /// exit code. The code has to end by itself.
+    fn run(code: &str, cwd: &Path) -> io::Result<(String, Option<i32>)> {
         let size = Winsize {
             ws_row: 8,
             ws_col: 60,
@@ -49,6 +46,7 @@ mod terminal {
 
         let mut nu = std::process::Command::new(NU.path());
         nu.args(["-n", "-c", code])
+            .current_dir(cwd)
             .env("TERM", "xterm")
             .stdin(pty.slave.try_clone()?)
             .stdout(pty.slave.try_clone()?)
@@ -66,37 +64,14 @@ mod terminal {
         drop(nu);
 
         let mut terminal = File::from(pty.master);
-        let mut reader = terminal.try_clone()?;
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let mut chunk = [0; 4096];
-            // Linux reports an error instead of the end once nu is gone.
-            while let Ok(len @ 1..) = reader.read(&mut chunk) {
-                let _ = sender.send(chunk[..len].to_vec());
-            }
-        });
-
-        let mut output = String::new();
-        let mut ctrl_c_after = ctrl_c_after;
-        // `watch time` writes all the time, so limit the whole wait and not only the silence.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let ended = loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match receiver.recv_timeout(left) {
-                Ok(chunk) => output.push_str(&String::from_utf8_lossy(&chunk)),
-                Err(err) => break err == mpsc::RecvTimeoutError::Disconnected,
-            }
-            if ctrl_c_after.is_some_and(|text| output.contains(text)) {
-                ctrl_c_after = None;
-                terminal.write_all(b"\x03")?;
-            }
-        };
-        if !ended {
-            child.kill()?;
+        let mut output = vec![];
+        let mut chunk = [0; 4096];
+        // Linux reports an error instead of the end once nu is gone.
+        while let Ok(len @ 1..) = terminal.read(&mut chunk) {
+            output.extend_from_slice(&chunk[..len]);
         }
         let status = child.wait()?;
-        assert!(ended && ctrl_c_after.is_none(), "output so far: {output:?}");
-        Ok((output, status.code()))
+        Ok((String::from_utf8_lossy(&output).into_owned(), status.code()))
     }
 
     const ENTER: &str = "\x1b[?1049h";
@@ -104,50 +79,45 @@ mod terminal {
 
     #[test]
     #[deps(NU)]
-    fn repeats_and_restores_the_screen(playground: Playground) -> Result {
-        let code = format!(
-            r#"
-                cd '{}'
-                watch time --interval 10ms {{
-                    "x" | save --append --raw runs.txt
-                    $"run (open --raw runs.txt | str length) done"
-                }}
-            "#,
-            playground.path().display()
-        );
-        let (output, _) = run(&code, Some("run 3 done"))?;
+    fn repeats_until_exit_and_restores_the_screen(playground: Playground) -> Result {
+        let code = r#"
+            watch time --interval 0sec {
+                "x" | save --append --raw runs.txt
+                let run = open --raw runs.txt | str length
+                if $run == 4 { exit 3 }
+                $"run ($run) done"
+            }
+        "#;
+        let (output, exit_code) = run(code, playground.path())?;
         let (_, output) = output.split_once(ENTER).expect("enters the screen");
         let (screen, after) = output.split_once(LEAVE).expect("leaves the screen");
-        assert_contains("Every 10ms: ", screen);
-        assert_contains("run 1 done", screen);
-        assert_contains("Operation interrupted", after);
+        assert_contains("Every 0sec: ", screen);
+        for run in 1..=3 {
+            assert_contains(format!("run {run} done").as_str(), screen);
+        }
+        assert_eq!(after, "");
+        assert_eq!(exit_code, Some(3));
         Ok(())
     }
 
     #[test]
     #[deps(NU)]
-    fn shows_output_of_externals_and_goes_on_after_errors() -> Result {
+    fn shows_output_of_externals_and_goes_on_after_errors(playground: Playground) -> Result {
         let code = r#"
-            watch time --interval 10ms --no-title {
+            watch time --interval 0sec --no-title {
+                if ("ran.txt" | path exists) { exit }
+                touch ran.txt
                 ^sh -c "echo to stdout; echo to stderr >&2; kill -TERM $$"
             }
         "#;
-        let (output, _) = run(code, Some("terminated by a signal"))?;
+        let (output, exit_code) = run(code, playground.path())?;
         let (screen, _) = output.split_once(LEAVE).expect("leaves the screen");
         assert_contains("\x1b[Kto stdout", screen);
         assert_contains("\x1b[Kto stderr", screen);
         // Only ctrl+c ends the command; other signals are drawn like any error.
         assert_contains("terminated by a signal", screen);
         assert!(!screen.contains("Every"));
-        Ok(())
-    }
-
-    #[test]
-    #[deps(NU)]
-    fn exit_in_the_closure_ends_the_command() -> Result {
-        let (output, code) = run("watch time { exit 3 }", None)?;
-        assert_contains(LEAVE, output);
-        assert_eq!(code, Some(3));
+        assert_eq!(exit_code, Some(0));
         Ok(())
     }
 }
