@@ -8,6 +8,8 @@ use std::time::Duration;
 #[cfg(unix)]
 mod unfreeze {
     use super::*;
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
     use nu_protocol::{
         JobId, Span,
         engine::Jobs,
@@ -158,12 +160,7 @@ mod unfreeze {
             Err(std::sync::mpsc::TryRecvError::Empty)
         ));
         drop(jobs);
-        assert!(
-            Command::new("kill")
-                .args(["-CONT", &a.pid.to_string()])
-                .status()?
-                .success()
-        );
+        kill(Pid::from_raw(a.pid as i32), Signal::SIGCONT).unwrap();
         let (jobs, timed) = changed
             .wait_timeout_while(table.lock().unwrap(), timeout, |jobs| jobs.is_frozen(a.id))
             .unwrap();
@@ -221,12 +218,7 @@ mod unfreeze {
         // first child immediately stops itself again on return from SIGCONT.
         let jobs = first.jobs.lock().unwrap();
         assert_eq!(jobs.most_recent_frozen_job_id(), Some(other.id));
-        assert!(
-            Command::new("kill")
-                .args(["-CONT", &first.pid.to_string()])
-                .status()?
-                .success()
-        );
+        kill(Pid::from_raw(first.pid as i32), Signal::SIGCONT).unwrap();
         let changed = jobs.job_removed();
         let (jobs, timeout) = changed
             .wait_timeout_while(jobs, Duration::from_secs(5), |jobs| {
@@ -258,12 +250,7 @@ mod unfreeze {
         };
         let (child, stdin) = FrozenProcess::group(&mut tester, &[script], 0)?.remove(0);
         let (id, pid) = (child.id, child.pid);
-        assert!(
-            Command::new("kill")
-                .args(["-CONT", &pid.to_string()])
-                .status()?
-                .success()
-        );
+        kill(Pid::from_raw(pid as i32), Signal::SIGCONT).unwrap();
         let jobs = child.jobs.lock().unwrap();
         let changed = jobs.job_removed();
         let (jobs, timeout) = changed
@@ -298,13 +285,7 @@ mod unfreeze {
         }
         release.join().unwrap();
         tester.run("job list | is-empty").expect_value_eq(true)?;
-        assert!(
-            !Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stderr(Stdio::null())
-                .status()?
-                .success()
-        );
+        assert!(kill(Pid::from_raw(pid as i32), None).is_err());
         Ok(())
     }
 

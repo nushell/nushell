@@ -947,6 +947,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn interrupt_stopped_writer_without_reaping_it() {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
         use std::{
             process::{Command, Stdio},
             time::Duration,
@@ -977,13 +979,7 @@ mod tests {
         let still_frozen = jobs.is_frozen(id);
         let removed = jobs.job_removed();
         drop(jobs);
-        assert!(
-            Command::new("kill")
-                .args(["-CONT", &pid.to_string()])
-                .status()
-                .unwrap()
-                .success()
-        );
+        kill(Pid::from_raw(pid as i32), Signal::SIGCONT).unwrap();
         let (jobs, _) = removed
             .wait_timeout_while(
                 engine.jobs.lock().unwrap(),

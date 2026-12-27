@@ -936,6 +936,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn last_exit_checks_unpublished_continue() -> std::io::Result<()> {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
         use nu_system::ForegroundWaitStatus;
         use std::process::{Command, Stdio};
         for (next, rapid) in [
@@ -985,12 +987,7 @@ mod tests {
                 done,
                 failed: false,
             });
-            assert!(
-                Command::new("kill")
-                    .args(["-CONT", &pid.to_string()])
-                    .status()?
-                    .success()
-            );
+            kill(Pid::from_raw(pid as i32), Signal::SIGCONT)?;
             child.await_change()?;
             jobs.reaped(None, 0, ExitStatus::Exited(0));
             assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
