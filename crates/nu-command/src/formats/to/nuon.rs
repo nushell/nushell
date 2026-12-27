@@ -74,13 +74,8 @@ impl Command for ToNuon {
     ) -> Result<PipelineData, ShellError> {
         // The serializer can only see permanent blocks. Resolve closures from
         // this parse while their source is still in the working set.
-        if working_set.num_blocks() > working_set.permanent().num_blocks()
-            && call.has_flag_const(working_set, stack, "serialize")?
-        {
-            let metadata = input.take_metadata();
-            let mut value = input.into_value(call.head)?;
-            super::resolve_const_closures(working_set, &mut value)?;
-            input = value.into_pipeline_data_with_metadata(metadata);
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
         }
 
         // A failed conversion must fail the declaration even if the constant is never read.

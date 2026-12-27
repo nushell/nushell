@@ -1,6 +1,6 @@
 use crate::formats::{preserve_toml_document, read_toml_source_from_metadata, remove_null_fields};
 use nu_engine::command_prelude::*;
-use nu_protocol::{PipelineMetadata, ast::PathMember};
+use nu_protocol::{PipelineMetadata, ast::PathMember, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct ToToml;
@@ -49,18 +49,14 @@ impl Command for ToToml {
         working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let serialize_types = call.has_flag_const(working_set, stack, "serialize")?;
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
 
         // A failed conversion must fail the declaration even if the constant is never read.
-        match to_toml(
-            working_set.permanent(),
-            Some(working_set),
-            input,
-            call.head,
-            serialize_types,
-        )? {
+        match self.run(working_set.permanent(), stack, call, input)? {
             PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
             data => Ok(data),
         }
@@ -74,9 +70,9 @@ impl Command for ToToml {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let serialize_types = call_has_flag(call, stack, self, "serialize")?;
 
-        to_toml(engine_state, None, input, head, serialize_types)
+        to_toml(engine_state, input, head, serialize_types)
     }
 }
 
@@ -223,7 +219,6 @@ fn value_to_toml_value(
 
 fn to_toml(
     engine_state: &EngineState,
-    working_set: Option<&StateWorkingSet>,
     mut input: PipelineData,
     span: Span,
     serialize_types: bool,
@@ -231,9 +226,6 @@ fn to_toml(
     let metadata = input.take_metadata();
     let mut value = input.into_value(span)?;
     remove_null_fields(&mut value)?;
-    if serialize_types && let Some(working_set) = working_set {
-        super::resolve_const_closures(working_set, &mut value)?;
-    }
 
     if !serialize_types
         && let Some(original_source) = read_toml_source_from_metadata(metadata.as_ref())

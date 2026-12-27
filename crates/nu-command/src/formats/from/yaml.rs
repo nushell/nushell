@@ -1,6 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::yaml::{ParseOptions, Spec};
-use nu_protocol::{ast::PathMember, casing::Casing};
+use nu_protocol::{ast::PathMember, casing::Casing, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct FromYamlLike(&'static str);
@@ -95,17 +95,7 @@ impl Command for FromYamlLike {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let spec: Option<Spec> = call.get_flag_const(stack, "spec")?;
-        let multiple = call.get_flag_const(stack, "multiple")?;
-        let ignore_tags = call.has_flag_const(working_set, stack, "ignore-tags")?;
-        let plain_scalar_key_mode = call.get_flag_const(stack, "key-resolution")?;
-        let options = ParseOptions::default()
-            .with_spec(spec)
-            .with_multiple(multiple.unwrap_or_default())
-            .with_ignore_tags(ignore_tags)
-            .with_key_resolution(plain_scalar_key_mode.unwrap_or_default())
-            .with_signals(working_set.permanent().signals().clone());
-        from_yaml(call.head, input, options)
+        self.run(working_set.permanent(), stack, call, input)
     }
 
     fn run(
@@ -113,11 +103,16 @@ impl Command for FromYamlLike {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        let metadata = input
+            .take_metadata()
+            .map(|meta| meta.with_content_type(None));
+        let (yaml, yaml_span, ..) = input.collect_string_strict(call.head)?;
+        let yaml = yaml.as_str().into_spanned(yaml_span);
         let spec: Option<Spec> = call.get_flag(engine_state, stack, "spec")?;
         let multiple = call.get_flag(engine_state, stack, "multiple")?;
-        let ignore_tags = call.has_flag(engine_state, stack, "ignore-tags")?;
+        let ignore_tags = call_has_flag(call, stack, self, "ignore-tags")?;
         let plain_scalar_key_mode = call.get_flag(engine_state, stack, "key-resolution")?;
         let options = ParseOptions::default()
             .with_spec(spec)
@@ -125,21 +120,9 @@ impl Command for FromYamlLike {
             .with_ignore_tags(ignore_tags)
             .with_key_resolution(plain_scalar_key_mode.unwrap_or_default())
             .with_signals(engine_state.signals().clone());
-        from_yaml(call.head, input, options)
+        nu_heavy_utils::yaml::parse(yaml, call.head, options)
+            .map(|val| PipelineData::value(val, metadata))
     }
-}
-
-fn from_yaml(
-    head: Span,
-    mut input: PipelineData,
-    options: ParseOptions,
-) -> Result<PipelineData, ShellError> {
-    let metadata = input
-        .take_metadata()
-        .map(|meta| meta.with_content_type(None));
-    let (yaml, yaml_span, ..) = input.collect_string_strict(head)?;
-    let yaml = yaml.as_str().into_spanned(yaml_span);
-    nu_heavy_utils::yaml::parse(yaml, head, options).map(|val| PipelineData::value(val, metadata))
 }
 
 #[cfg(test)]

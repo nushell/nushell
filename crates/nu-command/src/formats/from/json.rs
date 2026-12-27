@@ -5,6 +5,7 @@ use serde::de::DeserializeSeed;
 use nu_engine::command_prelude::*;
 use nu_protocol::{
     DEFAULT_ERROR_CONTEXT, ListStream, Signals,
+    engine::named_flags::call_has_flag,
     shell_error::{bridge::ShellErrorBridge, generic::GenericError},
     truncated_source_window,
 };
@@ -81,15 +82,7 @@ impl Command for FromJson {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let strict = call.has_flag_const(working_set, stack, "strict")?;
-        let objects = call.has_flag_const(working_set, stack, "objects")?;
-        from_json(
-            working_set.permanent().signals(),
-            call.head,
-            input,
-            strict,
-            objects,
-        )
+        self.run(working_set.permanent(), stack, call, input)
     }
 
     fn run(
@@ -97,62 +90,64 @@ impl Command for FromJson {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let strict = call.has_flag(engine_state, stack, "strict")?;
-        let objects = call.has_flag(engine_state, stack, "objects")?;
-        from_json(engine_state.signals(), call.head, input, strict, objects)
-    }
-}
+        let span = call.head;
 
-fn from_json(
-    signals: &Signals,
-    span: Span,
-    mut input: PipelineData,
-    strict: bool,
-    objects: bool,
-) -> Result<PipelineData, ShellError> {
-    let metadata = input.take_metadata().map(|md| md.with_content_type(None));
+        let strict = call_has_flag(call, stack, self, "strict")?;
+        let metadata = input.take_metadata().map(|md| md.with_content_type(None));
 
-    // TODO: turn this into a structured underline of the nu_json error
-    if objects {
-        // Return a stream of JSON values, one for each non-empty line
-        match input {
-            PipelineData::Value(Value::String { val, .. }, ..) => Ok(PipelineData::list_stream(
-                read_json_lines(Cursor::new(val), span, strict, signals.clone()),
-                metadata,
-            )),
-            PipelineData::ByteStream(stream, ..) if stream.type_() != ByteStreamType::Binary => {
-                if let Some(reader) = stream.reader() {
+        // TODO: turn this into a structured underline of the nu_json error
+        if call_has_flag(call, stack, self, "objects")? {
+            // Return a stream of JSON values, one for each non-empty line
+            match input {
+                PipelineData::Value(Value::String { val, .. }, ..) => {
                     Ok(PipelineData::list_stream(
-                        read_json_lines(reader, span, strict, signals.clone()),
+                        read_json_lines(
+                            Cursor::new(val),
+                            span,
+                            strict,
+                            engine_state.signals().clone(),
+                        ),
                         metadata,
                     ))
-                } else {
-                    Ok(PipelineData::empty())
                 }
+                PipelineData::ByteStream(stream, ..)
+                    if stream.type_() != ByteStreamType::Binary =>
+                {
+                    if let Some(reader) = stream.reader() {
+                        Ok(PipelineData::list_stream(
+                            read_json_lines(reader, span, strict, engine_state.signals().clone()),
+                            metadata,
+                        ))
+                    } else {
+                        Ok(PipelineData::empty())
+                    }
+                }
+                _ => Err(ShellError::OnlySupportsThisInputType {
+                    exp_input_type: "string".into(),
+                    wrong_type: input.get_type().to_string(),
+                    dst_span: call.head,
+                    src_span: input.span().unwrap_or(call.head),
+                }),
             }
-            _ => Err(ShellError::OnlySupportsThisInputType {
-                exp_input_type: "string".into(),
-                wrong_type: input.get_type().to_string(),
-                dst_span: span,
-                src_span: input.span().unwrap_or(span),
-            }),
-        }
-    } else {
-        // Return a single JSON value
-        let (string_input, span, ..) = input.collect_string_strict(span)?;
+        } else {
+            // Return a single JSON value
+            let (string_input, span, ..) = input.collect_string_strict(span)?;
 
-        if string_input
-            .strip_prefix('\u{feff}')
-            .unwrap_or(&string_input)
-            .is_empty()
-        {
-            return Ok(Value::nothing(span).into_pipeline_data_with_metadata(metadata));
-        }
+            if string_input
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&string_input)
+                .is_empty()
+            {
+                return Ok(Value::nothing(span).into_pipeline_data_with_metadata(metadata));
+            }
 
-        Ok(try_str_to_value(&string_input, span, strict, signals)?
-            .into_pipeline_data_with_metadata(metadata))
+            Ok(
+                try_str_to_value(&string_input, span, strict, engine_state.signals())?
+                    .into_pipeline_data_with_metadata(metadata),
+            )
+        }
     }
 }
 
