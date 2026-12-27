@@ -782,8 +782,9 @@ fn piped_data_no_widget_can_show_is_an_error() -> Result {
 #[test]
 fn closing_the_tui_stops_an_external_producer() -> Result {
     // `tail -f` never exits on its own; `tui debug` must still return.
-    // The test shell has no PATH; `tail` lives here on macOS and Linux.
-    let live: bool = test().run("^/usr/bin/tail -f /dev/null | tui log | tui debug | get live")?;
+    let live: bool = test()
+        .inherit_path()
+        .run("^tail -f /dev/null | tui log | tui debug | get live")?;
     assert!(live);
     Ok(())
 }
