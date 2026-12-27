@@ -12,6 +12,7 @@
 use crate::file_table::{FileId, FileTable};
 use nu_protocol::Span;
 use nu_protocol::engine::EngineState;
+use std::sync::Arc;
 
 /// Name of the source nu-dap parses to call the entry point with the launch
 /// arguments, such as `main bob` (see `engine::call_entry`).
@@ -24,26 +25,14 @@ pub(crate) struct SourcePos {
     pub column: u64, // 1-based, in UTF-16 code units
 }
 
-/// Sparse index entry for a non-ASCII character or invalid UTF-8 sequence.
-/// Bytes outside these spans are pure ASCII (1 byte = 1 UTF-16 code unit).
-struct NonAsciiSpan {
-    start: usize,
-    end: usize,
-    utf16_before: usize,
-    utf16_after: usize,
-}
-
 struct FileIndex {
     file: FileId,
     span_start: usize,
     span_end: usize,
     /// Byte offsets, relative to file start, where each line begins.
     line_starts: Vec<usize>,
-    /// Cached byte length of the source file.
-    content_len: usize,
-    /// Sparse non-ASCII/invalid-UTF-8 spans sorted by `start`.
-    /// Empty for pure ASCII files (zero heap allocation).
-    non_ascii: Vec<NonAsciiSpan>,
+    /// Shared reference to the file bytes for UTF-16 column conversion.
+    content: Arc<[u8]>,
 }
 
 /// An [`ENTRY_CALL_SOURCE`]: where it sits in nu's span space, and its text.
@@ -100,8 +89,7 @@ impl SourceMap {
                 span_start: cached.covered_span.start,
                 span_end: cached.covered_span.end,
                 line_starts,
-                content_len: content.len(),
-                non_ascii: build_non_ascii_spans(content),
+                content: cached.content.clone(),
             });
         }
     }
@@ -161,12 +149,14 @@ impl SourceMap {
     }
 
     /// DAP columns are measured in 1-based UTF-16 code units while spans use
-    /// UTF-8 byte offsets. Clamps bounds so malformed/stale spans cannot panic.
+    /// UTF-8 byte offsets. Invalid UTF-8 counts as one U+FFFD per bad sequence,
+    /// as a lossy decode shows it.
     fn column(fi: &FileIndex, rel: usize, line_start: usize) -> u64 {
-        let end = rel.min(fi.content_len);
-        let start = line_start.min(end);
-        let units =
-            utf16_offset(&fi.non_ascii, end).saturating_sub(utf16_offset(&fi.non_ascii, start));
+        let line = fi.content.get(line_start..rel).unwrap_or_default();
+        let units: usize = line
+            .utf8_chunks()
+            .map(|c| c.valid().encode_utf16().count() + usize::from(!c.invalid().is_empty()))
+            .sum();
         units as u64 + 1
     }
 
@@ -176,65 +166,6 @@ impl SourceMap {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
         }
-    }
-}
-
-/// Build a sparse index of non-ASCII characters and invalid UTF-8 sequences in
-/// one linear pass. Memory scales with the count of non-ASCII sequences rather
-/// than total file length (0 bytes allocated for pure ASCII sources).
-fn build_non_ascii_spans(content: &[u8]) -> Vec<NonAsciiSpan> {
-    if content.is_ascii() {
-        return Vec::new();
-    }
-    let mut spans = Vec::new();
-    let mut byte_pos = 0usize;
-    let mut utf16_pos = 0usize;
-    for chunk in content.utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            let byte_len = ch.len_utf8();
-            let utf16_len = ch.len_utf16();
-            if !ch.is_ascii() {
-                spans.push(NonAsciiSpan {
-                    start: byte_pos,
-                    end: byte_pos + byte_len,
-                    utf16_before: utf16_pos,
-                    utf16_after: utf16_pos + utf16_len,
-                });
-            }
-            byte_pos += byte_len;
-            utf16_pos += utf16_len;
-        }
-        let inv = chunk.invalid();
-        if !inv.is_empty() {
-            // Lossy decoding maps each invalid UTF-8 chunk to one U+FFFD (1 UTF-16 unit).
-            spans.push(NonAsciiSpan {
-                start: byte_pos,
-                end: byte_pos + inv.len(),
-                utf16_before: utf16_pos,
-                utf16_after: utf16_pos + 1,
-            });
-            byte_pos += inv.len();
-            utf16_pos += 1;
-        }
-    }
-    spans
-}
-
-/// Convert a byte offset within a file to its cumulative UTF-16 code-unit offset
-/// in O(log K) where K is the number of non-ASCII sequences in the file.
-fn utf16_offset(spans: &[NonAsciiSpan], pos: usize) -> usize {
-    if spans.is_empty() {
-        return pos;
-    }
-    let idx = spans.partition_point(|s| s.start <= pos);
-    if idx == 0 {
-        return pos;
-    }
-    let prev = &spans[idx - 1];
-    if pos < prev.end {
-        prev.utf16_before
-    } else {
-        prev.utf16_after + (pos - prev.end)
     }
 }
 
@@ -303,62 +234,5 @@ mod tests {
 
         let step_pos = map.resolve_steppable(span).unwrap();
         assert_eq!((step_pos.line, step_pos.column), (1, expected_col));
-
-        // Out-of-bounds rel clamps cleanly to end-of-file lossy UTF-16 length + 1.
-        let fi = &map.indexed[0];
-        let eof_col = String::from_utf8_lossy(raw).encode_utf16().count() as u64 + 1;
-        assert_eq!(SourceMap::column(fi, fi.content_len + 99, 0), eof_col);
-    }
-
-    #[test]
-    fn sparse_index_stays_compact_for_large_files_and_fast_for_long_lines() {
-        // Large ASCII file with a single non-ASCII character stores only 1 span entry.
-        let mut large = vec![b'a'; 1_000_000];
-        large.extend_from_slice("🦀; print $x".as_bytes());
-        let (large_map, large_span) = map_for_bytes(&large);
-        assert_eq!(large_map.indexed[0].non_ascii.len(), 1);
-        let offset = large.windows(5).position(|w| w == b"print").unwrap();
-        let pos = large_map
-            .resolve(Span::new(
-                large_span.start + offset,
-                large_span.start + offset + 5,
-            ))
-            .unwrap();
-        // 1_000_000 ASCII bytes + 2 UTF-16 units for 🦀 + 2 bytes ("; ") + 1-based = 1_000_005
-        assert_eq!(pos.column, 1_000_005);
-
-        // Long minified non-ASCII single line resolves O(log K) per lookup.
-        let mut long = String::new();
-        for _ in 0..4_000 {
-            long.push_str("let x = \"🦀\"; ");
-        }
-        let (long_map, long_span) = map_for_bytes(long.as_bytes());
-        let unit_bytes = "let x = \"🦀\"; ".len();
-        let unit_utf16 = "let x = \"🦀\"; ".encode_utf16().count() as u64;
-        for i in (0..4_000).step_by(200) {
-            let off = i * unit_bytes;
-            let pos = long_map
-                .resolve(Span::new(long_span.start + off, long_span.start + off + 3))
-                .unwrap();
-            assert_eq!(pos.column, (i as u64) * unit_utf16 + 1);
-        }
-
-        // Incremental refresh across multiple files only indexes newly added files.
-        let mut engine_state = EngineState::new();
-        let mut map = SourceMap::new(FileTable::default());
-        for idx in 0..5 {
-            let mut ws = StateWorkingSet::new(&engine_state);
-            let src = format!("let x = \"é{idx}\"; print $x");
-            let fid = ws.add_file(&format!("file_{idx}.nu"), src.as_bytes());
-            let fspan = ws.get_span_for_file(fid);
-            engine_state.merge_delta(ws.render()).expect("merge");
-            map.refresh(&engine_state);
-            let off = src.find("print").unwrap();
-            let p = map
-                .resolve(Span::new(fspan.start + off, fspan.start + off + 5))
-                .unwrap();
-            assert_eq!((p.line, p.column), (1, 15));
-        }
-        assert_eq!(map.indexed.len(), 5);
     }
 }

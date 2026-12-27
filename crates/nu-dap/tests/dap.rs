@@ -1369,6 +1369,27 @@ fn print_raw_byte_stream(playground: Playground) -> nu_test_support::Result {
     Ok(())
 }
 
+/// `--raw` on a text byte stream ends an unfinished last line unless `-n` is
+/// passed, matching upstream `print`.
+#[test]
+#[deps(NU)]
+fn print_raw_text_byte_stream_ends_unfinished_line(
+    playground: Playground,
+) -> nu_test_support::Result {
+    let script = playground.path().join("raw_text_stream.nu");
+    std::fs::write(
+        &script,
+        "[a b] | str join | print --raw\nprint next\n[c d] | str join | print --raw -n\nprint same\n",
+    )?;
+
+    let mut d = Dap::spawn();
+    d.start(&script.to_string_lossy(), json!({}), &[]);
+
+    let out = d.output_until_terminated();
+    assert!(out.ends_with("ab\nnext\ncdsame\n"), "out: {out:?}");
+    Ok(())
+}
+
 #[test]
 #[deps(NU, TESTBIN_INPUT_BYTES_LENGTH)]
 fn external_command_gets_empty_stdin() -> nu_test_support::Result {
