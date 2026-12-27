@@ -47,7 +47,11 @@ pub fn is_math_expression_like(working_set: &mut StateWorkingSet, span: Span) ->
         [] => return false,
         b"true" | b"false" | b"null" | b"not" | b"if" | b"match" => return true,
         [b'r', b'#', ..] => return true,
-        [b'(' | b'{' | b'[' | b'$' | b'"' | b'\'' | b'-', ..] => return true,
+        [b'(' | b'{' | b'[' | b'$' | b'"' | b'\'', ..] => return true,
+        // Unary negation (`-$x`, `-(expr)`) and `-(` bareword interpolations start with `-`,
+        // while negative literals (`-1`, `-10kb`, `-5sec`, `-1..5`) are matched by
+        // `is_literal_like` below; other leading-`-` words are command names (#11723).
+        [b'-', b'$', _, ..] | [b'-', b'(', ..] => return true,
         _ => {}
     }
 

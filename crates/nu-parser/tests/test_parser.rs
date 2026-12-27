@@ -146,15 +146,15 @@ pub fn multi_test_parse_int() {
         ),
         Test("rad10 with leading - sign", b"0 + +42", Expr::Int(42), None),
         Test(
-            "flag char is string, not (invalid) int",
+            "flag char is not (invalid) int",
             b"-x",
-            Expr::String("-x".into()),
+            Expr::GlobPattern("-x".into(), false),
             None,
         ),
         Test(
-            "keyword parameter is string",
+            "keyword parameter is not (invalid) int",
             b"--exact",
-            Expr::String("--exact".into()),
+            Expr::GlobPattern("--exact".into(), false),
             None,
         ),
         Test(
@@ -1262,6 +1262,12 @@ pub fn parse_rejects_uncallable_command_names(#[case] name: &str) {
 #[case::float_spelling_infinity("infinity", "infinity")]
 #[case::float_spelling_inf("INF", "INF")]
 #[case::float_spelling_nan("Nan", "Nan")]
+#[case::leading_hyphen("-test", "-test")]
+#[case::single_hyphen("-", "-")]
+#[case::double_hyphen("--flag", "--flag")]
+#[case::leading_hyphen_hex_without_digits("-0xZZ", "-0xZZ")]
+#[case::leading_hyphen_float_spelling_inf("-INF", "-INF")]
+#[case::leading_hyphen_dollar("-$", "-$")]
 pub fn parse_accepts_bare_word_names_that_are_not_values(#[case] name: &str, #[case] call: &str) {
     // https://github.com/nushell/nushell/issues/16815
     // These are read as bare words rather than as values, so they name a command that can still
