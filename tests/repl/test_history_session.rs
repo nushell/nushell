@@ -25,7 +25,8 @@ fn history_session_id_reported_during_startup_config(playground: Playground) -> 
         .arg("--interactive")
         .arg("--config")
         .arg(config)
-        .env("XDG_CONFIG_HOME", xdg)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("XDG_STATE_HOME", &xdg)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .output()?;
