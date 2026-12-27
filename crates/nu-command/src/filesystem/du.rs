@@ -295,14 +295,15 @@ fn du_for_one_pattern(
 }
 
 fn build_exclude_glob(pattern: &str, span: Span) -> Result<ExcludeGlob, ShellError> {
+    let pattern = super::util::collapse_repeated_separators(pattern);
     match nu_experimental::DC_GLOB.get() {
-        true => nu_glob::dc_glob::DcPattern::new(pattern)
+        true => nu_glob::dc_glob::DcPattern::new(pattern.as_ref())
             .map(ExcludeGlob::DcGlob)
             .map_err(|e| ShellError::InvalidGlobPattern {
                 msg: e.to_string(),
                 span,
             }),
-        false => nu_glob::Pattern::new(pattern)
+        false => nu_glob::Pattern::new(pattern.as_ref())
             .map(ExcludeGlob::Legacy)
             .map_err(|e| ShellError::InvalidGlobPattern {
                 msg: e.msg.into(),

@@ -30,6 +30,26 @@ enum WatchGlob {
 }
 
 impl WatchGlob {
+    fn build(path: &Path, span: Span, use_dc_glob: bool) -> Result<Self, ShellError> {
+        let path_str = path.to_string_lossy();
+        let pattern = super::util::collapse_repeated_separators(path_str.as_ref());
+        if use_dc_glob {
+            nu_glob::dc_glob::DcPattern::new(pattern.as_ref())
+                .map(WatchGlob::DcGlob)
+                .map_err(|_| ShellError::TypeMismatch {
+                    err_message: "Glob pattern is invalid".to_string(),
+                    span,
+                })
+        } else {
+            nu_glob::Pattern::new(pattern.as_ref())
+                .map(WatchGlob::Legacy)
+                .map_err(|_| ShellError::TypeMismatch {
+                    err_message: "Glob pattern is invalid".to_string(),
+                    span,
+                })
+        }
+    }
+
     fn matches_path(&self, path: &Path) -> bool {
         match self {
             WatchGlob::Legacy(p) => p.matches_path(path),
@@ -170,22 +190,7 @@ impl Command for Watch {
                         engine_state.signals(),
                     );
                 }
-                let path_str = absolute_path.to_string_lossy();
-                if nu_experimental::DC_GLOB.get() {
-                    nu_glob::dc_glob::DcPattern::new(path_str.as_ref())
-                        .map(WatchGlob::DcGlob)
-                        .map_err(|_| ShellError::TypeMismatch {
-                            err_message: "Glob pattern is invalid".to_string(),
-                            span: glob.span,
-                        })
-                } else {
-                    nu_glob::Pattern::new(path_str.as_ref())
-                        .map(WatchGlob::Legacy)
-                        .map_err(|_| ShellError::TypeMismatch {
-                            err_message: "Glob pattern is invalid".to_string(),
-                            span: glob.span,
-                        })
-                }
+                WatchGlob::build(&absolute_path, glob.span, nu_experimental::DC_GLOB.get())
             })
             .transpose()?;
 
@@ -506,5 +511,19 @@ mod tests {
             glob_filter(Some(&glob), &ev),
             "--glob should report a rename whose new path matches"
         );
+    }
+
+    #[test]
+    fn watch_glob_collapses_repeated_separators() {
+        let joined = Path::new("/tmp/watch").join("**//*.rs");
+        let target = Path::new("/tmp/watch/sub/foo.rs");
+        for use_dc_glob in [false, true] {
+            let glob = WatchGlob::build(&joined, Span::test_data(), use_dc_glob)
+                .expect("repeated separators in watch --glob should compile");
+            assert!(
+                glob.matches_path(target),
+                "expected watch --glob to match with dc_glob={use_dc_glob}"
+            );
+        }
     }
 }
