@@ -637,7 +637,7 @@ fn take_exit_of_signal(ctx: &EvalContext<'_>, span: Span) -> Option<Unwind> {
 /// Collect a value that is being returned from a `try`, like `try-collect` does at the end of the
 /// `try` body.
 fn collect_returned(
-    ctx: &EvalContext<'_>,
+    #[cfg_attr(not(feature = "os"), allow(unused_variables))] ctx: &EvalContext<'_>,
     data: PipelineExecutionData,
     span: Span,
 ) -> Result<PipelineExecutionData, Spanned<ShellError>> {
@@ -1088,13 +1088,14 @@ fn eval_instruction<D: DebugContext>(
             };
             match src.body.write_stdout_to(file.as_ref()) {
                 Ok(rest) => {
-                    let mut rest = PipelineExecutionData::from(rest);
-                    // Keep the exit statuses even when nothing is left to pass on, so that pipefail
-                    // still checks the externals before this command.
-                    #[cfg(feature = "os")]
-                    {
-                        rest.exit = src.exit;
-                    }
+                    let rest = PipelineExecutionData {
+                        body: rest,
+                        // Keep the exit statuses even when nothing is left to pass on, so that
+                        // pipefail still checks the externals before this command.
+                        #[cfg(feature = "os")]
+                        exit: src.exit,
+                        early_return: false,
+                    };
                     ctx.put_reg(*src_reg, rest);
                     Ok(Continue)
                 }
