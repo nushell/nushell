@@ -35,6 +35,7 @@ Output of the nodeset results depends on the flags used:
     - You have to specify `--output-string-value` to include `string_value` in the output when using any other `--output-*` flags.
     - `--output-type` includes `type` column with node type.
     - `--output-names` includes `local_name`, `prefixed_name`, and `namespace` columns.
+    - `--output-attributes` includes an `attributes` record keyed by prefixed name for elements, or null for other nodes.
     - `--output-path` includes `path` column with the node's XPath-like location in the document.
         "
     }
@@ -64,6 +65,11 @@ Output of the nodeset results depends on the flags used:
                 None,
             )
             .switch(
+                "output-attributes",
+                "Include the attributes of each matched element.",
+                None,
+            )
+            .switch(
                 "output-path",
                 "Include `path` in the nodeset output. Off by default.",
                 None,
@@ -88,6 +94,11 @@ Output of the nodeset results depends on the flags used:
                 description: "Query the language of Nushell blog (`xml:` prefix is always available)",
                 example: "http get --raw https://www.nushell.sh/atom.xml
     | query xml 'string(/*/@xml:lang)'",
+                result: None,
+            },
+            Example {
+                description: "Get attributes alongside the text of each matching element",
+                example: r#"'<root><item id="1">one</item></root>' | query xml '//item' --output-attributes --output-string-value"#,
                 result: None,
             },
             // query attributes
@@ -145,7 +156,7 @@ pub fn execute_xpath_query(
         }
     };
 
-    let node_output_options = NodeOutputOptions::from_call(call);
+    let node_output_options = NodeOutputOptions::from_call(call)?;
 
     let xpath = build_xpath(query_string, span)?;
     let input_string = input.coerce_str()?;
@@ -263,6 +274,26 @@ fn node_to_record<'a>(
         );
     }
 
+    if options.attributes {
+        let attributes = match n {
+            Node::Element(element) => {
+                let mut attributes = Record::new();
+                for attribute in element.attributes() {
+                    // Looking up a prefix by URI can pick a shadowed prefix from an ancestor.
+                    let local = attribute.name().local_part();
+                    let name = match attribute.preferred_prefix() {
+                        Some(prefix) => format!("{prefix}:{local}"),
+                        None => local.to_owned(),
+                    };
+                    attributes.push(name, Value::string(attribute.value(), span));
+                }
+                Value::record(attributes, span)
+            }
+            _ => Value::nothing(span),
+        };
+        record.push("attributes", attributes);
+    }
+
     if options.path {
         record.push("path", Value::string(node_path(n, path_cache), span));
     }
@@ -367,32 +398,26 @@ struct NodeOutputOptions {
     string_value: bool,
     type_: bool,
     names: bool,
+    attributes: bool,
     path: bool,
 }
 
 impl NodeOutputOptions {
-    fn from_call(call: &EvaluatedCall) -> Self {
-        match (
-            call.has_flag("output-string-value")
-                .expect("output-string-value flag"),
-            call.has_flag("output-type").expect("output-type flag"),
-            call.has_flag("output-names").expect("output-names flag"),
-            call.has_flag("output-path").expect("output-path flag"),
-        ) {
-            // no flags - old behavior - single column
-            (false, false, false, false) => NodeOutputOptions {
-                string_value: true,
-                type_: false,
-                names: false,
-                path: false,
-            },
-            (string_value, type_, names, path) => NodeOutputOptions {
-                string_value,
-                type_,
-                names,
-                path,
-            },
-        }
+    fn from_call(call: &EvaluatedCall) -> Result<Self, LabeledError> {
+        let type_ = call.has_flag("output-type")?;
+        let names = call.has_flag("output-names")?;
+        let attributes = call.has_flag("output-attributes")?;
+        let path = call.has_flag("output-path")?;
+        // Keep string_value as the default when no output columns are requested.
+        let string_value =
+            call.has_flag("output-string-value")? || !(type_ || names || attributes || path);
+        Ok(Self {
+            string_value,
+            type_,
+            names,
+            attributes,
+            path,
+        })
     }
 }
 
@@ -677,6 +702,31 @@ mod tests {
         })]);
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn output_attributes_keeps_prefixed_names_and_distinguishes_non_elements() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span).with_flag("output-attributes".into_spanned(span));
+        let text = Value::test_string(
+            r#"<root xmlns:a="urn:1"><group xmlns:b="urn:1"><item xmlns:b="urn:2" id="0" a:id="1" b:id="2">one</item><item/></group></root>"#,
+        );
+        let xpath = "//item | //text()".to_string().into_spanned(span);
+
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
+
+        assert_eq!(
+            actual,
+            Value::test_list(vec![
+                Value::test_record(record! { "attributes" => Value::test_record(record! {
+                    "id" => Value::test_string("0"),
+                    "a:id" => Value::test_string("1"),
+                    "b:id" => Value::test_string("2"),
+                }) }),
+                Value::test_record(record! { "attributes" => Value::test_nothing() }),
+                Value::test_record(record! { "attributes" => Value::test_record(record! {}) }),
+            ])
+        );
     }
 
     #[test]
