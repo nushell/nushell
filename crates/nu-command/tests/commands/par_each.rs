@@ -1,3 +1,4 @@
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
 
 #[test]
@@ -269,4 +270,23 @@ fn starts_no_more_items_after_ctrl_c(playground: Playground) -> Result {
         "{started:?}"
     );
     Ok(())
+}
+
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn single_value_checks_pipefail_in_closure() -> Result {
+    test()
+        .run("1 | par-each { fail | relay }; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+/// A failed external before the last command of the closure's last pipeline is ignored, as in `let`.
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn list_items_ignore_failure_before_the_last_command() -> Result {
+    test()
+        .run("[1] | par-each { fail | relay }; 'continued'")
+        .expect_value_eq("continued")
 }
