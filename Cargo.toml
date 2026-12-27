@@ -310,6 +310,7 @@ windows = "0.62.2"
 windows-sys = "0.61.2"
 winnow = "1.0.4"
 winreg = "0.56"
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 # This denies all rustc warnings (including the ones that were causing noise)
