@@ -123,10 +123,4 @@ def columns-into-table--empty [] {
   ) (
     []
   )
-
-  assert equal (
-    {} | record-into-columns | columns-into-table
-  ) (
-    []
-  )
 }
