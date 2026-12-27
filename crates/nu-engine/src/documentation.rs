@@ -62,9 +62,26 @@ pub fn get_full_help(
 
     let nu_config = stack.get_config(engine_state);
 
-    let sig = engine_state
+    let mut sig = engine_state
         .get_signature(command)
         .update_from_command(command);
+
+    // In `try`, `finally` can appear with or without `catch`. Show each keyword's
+    // own argument in help without changing the parser's alternatives.
+    if command.command_type() == CommandType::Keyword {
+        for positional in &mut sig.optional_positional {
+            if let SyntaxShape::OneOf(choices) = &positional.shape
+                && let Some(shape) = choices.iter().find_map(|choice| match choice {
+                    SyntaxShape::Keyword(kw, inner) if kw == positional.name.as_bytes() => {
+                        Some(inner.as_ref())
+                    }
+                    _ => None,
+                })
+            {
+                positional.shape = shape.clone();
+            }
+        }
+    }
 
     // Create ansi colors
     let mut help_style = HelpStyle::default();
