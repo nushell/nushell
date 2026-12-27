@@ -398,9 +398,11 @@ fn runs_no_subcommand_when_the_help_lists_no_help_option(
     Ok(())
 }
 
-/// A tool that prints more than any help text, as macOS's `yes --help` does.
+/// A tool that prints more than any help text, as macOS's `yes --help` does. It finds `yes`
+/// on the PATH of the test, which it gets as `HOST_PATH`: its own PATH is the playground, and
+/// NixOS has no `yes` in /usr/bin or /bin.
 #[cfg(unix)]
-const FLOOD_SCRIPT: &str = "#!/bin/sh\nPATH=/usr/bin:/bin exec yes '  --flood  Flood'\n";
+const FLOOD_SCRIPT: &str = "#!/bin/sh\nPATH=${HOST_PATH:-$PATH} exec yes '  --flood  Flood'\n";
 
 /// Output longer than any help text gives no text, and the program is stopped. Without
 /// --source, the man page is then used alone.
@@ -413,10 +415,16 @@ fn stops_a_tool_that_prints_too_much(
     #[case] source: &str,
     #[case] expected: std::result::Result<&str, &str>,
 ) -> Result {
+    // A tool that prints nothing gives the same results as one that floods.
+    let host_path = std::env::var("PATH").expect("PATH is set");
+    assert!(
+        std::env::split_paths(&host_path).any(|dir| dir.join("yes").is_file()),
+        "the flood needs `yes` on the PATH"
+    );
     write_script(&playground, "tool", FLOOD_SCRIPT);
     write_script(&playground, "man", MAN_SCRIPT);
     let code = format!("with-env {{ PATH: (pwd) }} {{ generate completions tool {source} }}");
-    let mut tester = test().cwd(playground.path());
+    let mut tester = test().cwd(playground.path()).env("HOST_PATH", host_path);
     match expected {
         Ok(origin) => {
             let module: String = tester.run(code)?;
