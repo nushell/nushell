@@ -23,8 +23,8 @@ fn help_shows_signature() -> Result {
     assert!(!outcome.contains("Input/output types"));
 
     let outcome: String = tester.run("help try | ansi strip")?;
-    assert_contains("catch <oneof<closure(), closure(any)>>", &outcome);
-    assert_contains("finally <oneof<closure(), closure(any)>>", &outcome);
+    assert_contains(r#""catch" + <oneof<closure(), closure(any)>>"#, &outcome);
+    assert_contains(r#""finally" + <oneof<closure(), closure(any)>>"#, &outcome);
 
     Ok(())
 }
