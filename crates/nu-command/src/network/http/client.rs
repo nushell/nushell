@@ -703,30 +703,67 @@ fn build_multipart_body(
         ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
     };
 
-    for (col, val) in record {
-        // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
-        let escaped_col = col
-            .replace('"', "%22")
+    // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
+    let escape = |name: &str| {
+        name.replace('"', "%22")
             .replace('\r', "%0D")
-            .replace('\n', "%0A");
-        if let Value::Binary { val, .. } = val {
-            let headers = [
-                "Content-Type: application/octet-stream".to_string(),
-                "Content-Transfer-Encoding: binary".to_string(),
-                format!(
-                    "Content-Disposition: form-data; name=\"{escaped_col}\"; filename=\"{escaped_col}\""
-                ),
-                format!("Content-Length: {}", val.len()),
-            ];
-            builder
-                .add(&mut Cursor::new(val), &headers.join("\r\n"))
-                .map_err(err)?;
-        } else {
-            let headers = format!(r#"Content-Disposition: form-data; name="{escaped_col}""#);
-            builder
-                .add(val.coerce_into_string()?.as_bytes(), &headers)
-                .map_err(err)?;
-        }
+            .replace('\n', "%0A")
+    };
+    for (col, val) in record {
+        let disposition = format!(r#"Content-Disposition: form-data; name="{}""#, escape(&col));
+        let mut filename = col.as_str();
+        let mut content_type = "application/octet-stream";
+        let data = match &val {
+            Value::Binary { val, .. } => val.as_slice(),
+            Value::Record { val: part, .. } => {
+                if let Some(name) = part.get("filename") {
+                    filename = name.as_str()?;
+                }
+                if let Some(mime) = part.get("content_type") {
+                    content_type = mime.as_str()?;
+                    // Check the whole header for unsafe bytes, but parse only the
+                    // type/subtype. Preserve parameter quoting and whitespace verbatim.
+                    let media_type = content_type
+                        .split_once(';')
+                        .map_or(content_type, |(ty, _)| ty)
+                        .trim_matches([' ', '\t']);
+                    if http::HeaderValue::from_str(content_type).is_err()
+                        || media_type.ends_with('/')
+                        || media_type.parse::<mime::Mime>().is_err()
+                        || content_type.trim_end().ends_with('=')
+                    {
+                        return Err(ShellError::IncorrectValue {
+                            msg: "Expected a valid MIME type for the multipart file.".into(),
+                            val_span: mime.span(),
+                            call_span: span,
+                        }
+                        .into());
+                    }
+                }
+                part.get("data")
+                    .ok_or_else(|| ShellError::IncorrectValue {
+                        msg: "A multipart file record requires a binary 'data' field.".into(),
+                        val_span: val.span(),
+                        call_span: span,
+                    })?
+                    .as_binary()?
+            }
+            _ => {
+                builder
+                    .add(val.coerce_into_string()?.as_bytes(), &disposition)
+                    .map_err(err)?;
+                continue;
+            }
+        };
+        let headers = [
+            format!("Content-Type: {content_type}"),
+            "Content-Transfer-Encoding: binary".to_string(),
+            format!(r#"{disposition}; filename="{}""#, escape(filename)),
+            format!("Content-Length: {}", data.len()),
+        ];
+        builder
+            .add(&mut Cursor::new(data), &headers.join("\r\n"))
+            .map_err(err)?;
     }
     builder.finish().map_err(err)?;
 
@@ -2094,6 +2131,24 @@ mod test {
         ]);
 
         assert!(request_add_custom_headers(Some(headers), request).is_err());
+    }
+
+    #[test]
+    fn multipart_file_uses_explicit_filename_and_content_type() {
+        let mut rec = Record::new();
+        rec.push(
+            "upload",
+            Value::test_record(nu_protocol::record! {
+                "filename" => Value::test_string("my\"file.pdf"),
+                "content_type" => Value::test_string("application/pdf"),
+                "data" => Value::test_binary(b"%PDF".to_vec()),
+            }),
+        );
+        let (_, data) = build_multipart_body(rec, Span::test_data()).expect("valid file");
+        let body = String::from_utf8_lossy(&data);
+        assert!(body.contains(r#"name="upload"; filename="my%22file.pdf""#));
+        assert!(body.contains("Content-Type: application/pdf\r\n"));
+        assert!(body.contains("\r\n\r\n%PDF"));
     }
 
     #[test]

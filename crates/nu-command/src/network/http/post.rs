@@ -105,7 +105,7 @@ impl Command for HttpPost {
     }
 
     fn extra_description(&self) -> &str {
-        "Performs HTTP POST operation."
+        "For multipart/form-data, a file field can be binary data or a record with binary `data` and optional `filename` and `content_type`. These default to the field name and application/octet-stream."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -152,6 +152,11 @@ impl Command for HttpPost {
             Example {
                 description: "Post JSON content from a pipeline to example.com.",
                 example: "open --raw foo.json | http post https://www.example.com",
+                result: None,
+            },
+            Example {
+                description: "Upload a file with a specific filename and content type.",
+                example: "http post --content-type multipart/form-data https://www.example.com { file: { data: (open --raw report.pdf | into binary), filename: 'report.pdf', content_type: 'application/pdf' } }",
                 result: None,
             },
             Example {
