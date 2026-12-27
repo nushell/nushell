@@ -234,8 +234,18 @@ pub fn parse_completer(
         // Command completions
         Value::String { val, .. } => working_set
             .find_command_decl(val.as_bytes(), span, &[])
-            .map(Completion::Command)
-            .ok_or(ParseError::UnknownCommand(span)),
+            .ok_or(ParseError::UnknownCommand(span))
+            .and_then(|decl_id| {
+                if command_block_uses_env(working_set, decl_id) {
+                    Err(ParseError::IncorrectValue(
+                        "`def --env` completer".into(),
+                        span,
+                        "Environment changes made by a completion function are discarded; declare the completer with `def` instead of `def --env`.".into(),
+                    ))
+                } else {
+                    Ok(Completion::Command(decl_id))
+                }
+            }),
 
         val => Err(ParseError::OperatorUnsupportedType {
             op: "parameter completer",
@@ -258,6 +268,23 @@ pub fn parse_completer(
             working_set.error(err);
             None
         }
+    }
+}
+
+/// Whether the command a completer names is (or aliases) a `def --env` custom command.
+fn command_block_uses_env(working_set: &StateWorkingSet, decl_id: nu_protocol::DeclId) -> bool {
+    let mut command = working_set.get_decl(decl_id);
+    loop {
+        if let Some(block_id) = command.block_id() {
+            return working_set.get_block(block_id).redirect_env;
+        }
+        let Some(alias) = command.as_alias() else {
+            return false;
+        };
+        let Some(next) = alias.command.as_deref() else {
+            return false;
+        };
+        command = next;
     }
 }
 
