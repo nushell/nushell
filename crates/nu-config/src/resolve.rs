@@ -180,7 +180,8 @@ fn resolve_config_home_with_source(
 /// Resolve the directory for the history file.
 ///
 /// Earlier versions kept the history in the config directory. A history file that is
-/// already there stays in use, unless the state directory has one too.
+/// already there stays in use, even if the state directory has one too: a session with
+/// another config directory may have created that one.
 fn resolve_history_dir(env: &impl EnvAccess, cli: &CliOverrides, config_home: &Path) -> PathBuf {
     // `--config-home` keeps everything of a session in one place.
     if cli.config_home.is_some() {
@@ -200,7 +201,7 @@ fn resolve_history_dir(env: &impl EnvAccess, cli: &CliOverrides, config_home: &P
             .any(|name| dir.join(name).symlink_metadata().is_ok())
     };
 
-    if !has_history(&state_home) && has_history(config_home) {
+    if has_history(config_home) {
         config_home.to_path_buf()
     } else {
         state_home
@@ -468,10 +469,10 @@ mod tests {
             write_history(&config, name);
             assert_eq!(history_dir(&env, &CliOverrides::default()), config);
 
-            // Once there is one in the state directory, that one is used.
+            // Also if a session with another config directory left one in the state directory.
             let state = root.join("state").join("nushell");
             write_history(&state, "history.txt");
-            assert_eq!(history_dir(&env, &CliOverrides::default()), state);
+            assert_eq!(history_dir(&env, &CliOverrides::default()), config);
         }
     }
 

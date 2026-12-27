@@ -84,7 +84,7 @@ $env.config.history.isolation = false
 $env.config.history.path = "~/custom/my-history.txt"
 
 # Default behavior:
-# If not set (null), Nushell stores history in `$XDG_STATE_HOME/nushell`
+# If not set (an empty string), Nushell stores history in `$XDG_STATE_HOME/nushell`
 # (`~/.local/state/nushell` on Linux). It stays in the default config directory if there
 # is already a history file, and on macOS and Windows if XDG_STATE_HOME isn't set.
 # If set to a directory, the appropriate file name (e.g., history.txt) is used.

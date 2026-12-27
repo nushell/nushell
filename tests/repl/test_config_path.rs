@@ -716,33 +716,19 @@ fn config_home_cli_affects_default_config_dir(playground: Playground) -> Result 
     Ok(())
 }
 
-/// The history is in the state directory, unless the config directory already has one (#10100).
+/// The history is in the state directory (#10100). The tests in `nu-config`'s
+/// `resolve.rs` cover `--config-home` and a history file in the config directory.
 #[test]
 #[deps(NU)]
 fn history_path_uses_xdg_state_home(playground: Playground) -> Result {
-    let config = playground.path().join("config");
-    let state = playground.path().join("state");
-    let history_path = |args: &[&str]| {
-        let output = std::process::Command::new(NU.path())
-            .args(["--no-config-file", "--no-std-lib"])
-            .args(args)
-            .args(["--commands", "$nu.history-path"])
-            .env("XDG_CONFIG_HOME", &config)
-            .env("XDG_STATE_HOME", &state)
-            .output()
-            .expect("run nu");
-        PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
-    };
-
-    let path = history_path(&[]);
+    let output = std::process::Command::new(NU.path())
+        .args(["--no-config-file", "--no-std-lib"])
+        .args(["--commands", "$nu.history-path"])
+        .env("XDG_CONFIG_HOME", playground.path().join("config"))
+        .env("XDG_STATE_HOME", playground.path().join("state"))
+        .output()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     assert!(path.ends_with("state/nushell/history.txt"), "{path:?}");
-
-    let path = history_path(&["--config-home", "other"]);
-    assert!(path.ends_with("other/history.txt"), "{path:?}");
-
-    playground.file("config/nushell/history.txt", "")?;
-    let path = history_path(&[]);
-    assert!(path.ends_with("config/nushell/history.txt"), "{path:?}");
     Ok(())
 }
 
