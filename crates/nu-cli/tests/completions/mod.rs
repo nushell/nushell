@@ -3452,6 +3452,34 @@ fn subcommand_vs_external_completer() {
     match_suggestions(&vec!["external", "foo-test-command bar"], &suggestions);
 }
 
+/// Regression test for #16982.
+#[test]
+fn external_commands_in_tilde_path_entry() -> std::io::Result<()> {
+    let dir = tempfile::tempdir_in(expand_tilde("~"))?;
+    let (source, command) = if cfg!(windows) {
+        ("sleep.exe", "tilde-command.exe")
+    } else {
+        ("sleep", "tilde-command")
+    };
+    let fixture = FIXTURES.join("external_completions/path").join(source);
+    std::fs::copy(fixture, dir.path().join(command))?;
+
+    let dir_name = dir.path().file_name().unwrap().to_string_lossy();
+    let mut engine = new_external_engine();
+    engine.add_env_var(
+        "PATH".into(),
+        Value::test_list(vec![Value::test_string(format!("~/{dir_name}"))]),
+    );
+
+    let mut completer = NuCompleter::new(
+        Arc::new(engine),
+        Arc::new(nu_protocol::engine::Stack::new()),
+    );
+    let suggestions = completer.complete_blocking("tilde-com", 9);
+    match_suggestions(&vec![command], &suggestions);
+    Ok(())
+}
+
 #[rstest]
 #[case::unresolved("fod test", Some("food test"))]
 #[case::resolved_external("sleep test", None)]
