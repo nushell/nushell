@@ -184,7 +184,7 @@ fn import(
 
 fn error_from_reedline(e: ReedlineError) -> ShellError {
     // TODO: Should we add a new ShellError variant?
-    ShellError::Generic(GenericError::new_internal("Reedline error", format!("{e}")))
+    ShellError::Generic(GenericError::new_internal("Reedline error", e.to_string()))
 }
 
 fn item_from_value(v: Value) -> Result<HistoryItem, ShellError> {
