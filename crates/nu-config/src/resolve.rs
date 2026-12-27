@@ -183,29 +183,20 @@ fn resolve_config_home_with_source(
 /// already there stays in use, even if the state directory has one too: a session with
 /// another config directory may have created that one.
 fn resolve_history_dir(env: &impl EnvAccess, cli: &CliOverrides, config_home: &Path) -> PathBuf {
-    // `--config-home` keeps everything of a session in one place.
-    if cli.config_home.is_some() {
-        return config_home.to_path_buf();
-    }
-
-    let Some(state_home) = resolve_xdg_base(env, "XDG_STATE_HOME", |e| e.state_dir()) else {
-        return config_home.to_path_buf();
-    };
-    let state_home = state_home.join("nushell");
-
-    // Look for both formats, so that `history import` finds the other one after a change
-    // of `history.file_format`. A broken symlink counts as well: it gets its own warning.
-    let has_history = |dir: &Path| {
-        ["history.txt", "history.sqlite3"]
+    // `--config-home` keeps everything of a session in one place. Look for both formats,
+    // so that `history import` finds the other one after a change of `history.file_format`.
+    // A broken symlink counts as well: it gets its own warning.
+    if cli.config_home.is_some()
+        || ["history.txt", "history.sqlite3"]
             .iter()
-            .any(|name| dir.join(name).symlink_metadata().is_ok())
-    };
-
-    if has_history(config_home) {
-        config_home.to_path_buf()
-    } else {
-        state_home
+            .any(|name| config_home.join(name).symlink_metadata().is_ok())
+    {
+        return config_home.to_path_buf();
     }
+
+    resolve_xdg_base(env, "XDG_STATE_HOME", |e| e.state_dir())
+        .map(|state_home| state_home.join("nushell"))
+        .unwrap_or_else(|| config_home.to_path_buf())
 }
 
 /// Resolve an XDG base directory (CONFIG, DATA, CACHE, STATE) with fallback.
