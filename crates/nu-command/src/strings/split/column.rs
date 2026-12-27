@@ -228,7 +228,7 @@ fn split_column(
             )?;
             let row = if let Some(fields) = fields {
                 let mut record = Record::new();
-                for (i, field) in fields.into_strings().enumerate() {
+                for (i, field) in fields.enumerate() {
                     let name = names
                         .get(i)
                         .map_or_else(|| format!("column{i}"), |n| n.item.clone());

@@ -59,7 +59,7 @@ fn stream_fields(
     limit: Option<usize>,
     collapse_empty: bool,
     keep: Option<usize>,
-) -> Result<Option<SplitFields>, ShellError> {
+) -> Result<Option<impl Iterator<Item = String> + use<>>, ShellError> {
     let mut remaining = limit.unwrap_or(usize::MAX);
     let mut wanted = keep.unwrap_or(usize::MAX);
     let mut fields = SplitFields::default();
@@ -140,10 +140,15 @@ fn stream_fields(
         return Ok(None);
     }
     feed("", true);
-    if remaining > 0 {
-        emit(&field[..end]);
-    }
-    Ok(Some(fields))
+    // The final field can hold most of the input with --number. Move it
+    // directly into the output instead of copying it through SplitFields.
+    field.truncate(end);
+    let last = (remaining > 0 && wanted > 0 && (!collapse_empty || !field.is_empty())).then(|| {
+        // An earlier field or trailing line endings may have grown the buffer.
+        field.shrink_to_fit();
+        field
+    });
+    Ok(Some(fields.into_strings().chain(last)))
 }
 
 /// Split `s` given the bounds of the separators in `sep_bounds`.
