@@ -617,7 +617,7 @@ fn copy(
 ) -> Result<(), ShellError> {
     uu_cp::copy(sources, target, options).map_err(|error| {
         ShellError::Generic(GenericError::new(
-            format!("{error}"),
+            error.to_string(),
             translate!(&error.to_string()),
             span,
         ))

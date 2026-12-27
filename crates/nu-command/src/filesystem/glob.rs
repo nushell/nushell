@@ -552,7 +552,7 @@ fn run_legacy_glob(
         Err(e) => {
             return Err(ShellError::Generic(GenericError::new(
                 "error with glob pattern",
-                format!("{e}"),
+                e.to_string(),
                 glob_span,
             )));
         }
@@ -561,7 +561,7 @@ fn run_legacy_glob(
     let cwd = engine_state.cwd_as_string(Some(stack))?;
 
     let path = nu_path::absolute_with(&prefix, &cwd).map_err(|e| {
-        ShellError::Generic(GenericError::new("invalid path", format!("{e}"), glob_span))
+        ShellError::Generic(GenericError::new("invalid path", e.to_string(), glob_span))
     })?;
     let path = match path.try_exists() {
         Ok(true) => path,
@@ -569,7 +569,7 @@ fn run_legacy_glob(
         Err(e) => {
             return Err(ShellError::Generic(GenericError::new(
                 "error accessing path",
-                format!("{e}"),
+                e.to_string(),
                 glob_span,
             )));
         }
@@ -599,7 +599,7 @@ fn run_legacy_glob(
         let exclude_error = |err: wax::BuildError| {
             ShellError::Generic(GenericError::new(
                 "error with glob's not pattern",
-                format!("{err}"),
+                err.to_string(),
                 not_pattern_span,
             ))
         };

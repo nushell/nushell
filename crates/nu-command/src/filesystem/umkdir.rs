@@ -170,7 +170,7 @@ impl Command for UMkdir {
 
             if let Err(error) = mkdir(&dir, &config) {
                 let shell_error = ShellError::Generic(GenericError::new(
-                    format!("{error}"),
+                    error.to_string(),
                     translate!(&error.to_string()),
                     dir_span,
                 ));
@@ -180,7 +180,7 @@ impl Command for UMkdir {
                         record! {
                             "path" => Value::string(dir.display().to_string(), call.head),
                             "created" => Value::bool(false, call.head),
-                            "error" => Value::string(format!("{error}"), call.head),
+                            "error" => Value::string(error.to_string(), call.head),
                         }
                         .into_value(call.head),
                     )

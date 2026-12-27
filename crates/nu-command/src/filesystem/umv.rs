@@ -465,7 +465,7 @@ fn move_sources(
             .collect();
         uu_mv::mv(&files, &options).map_err(|error| {
             ShellError::Generic(GenericError::new_internal(
-                format!("{error}"),
+                error.to_string(),
                 translate!(&error.to_string()),
             ))
         })
