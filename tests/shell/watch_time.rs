@@ -25,14 +25,19 @@ mod terminal {
     };
     use std::{
         fs::File,
-        io::{self, Read},
+        io::{self, Read, Write},
         os::unix::process::CommandExt,
         path::Path,
     };
 
     /// Run `code` in a terminal and return everything that was written to the terminal and the
-    /// exit code. The code has to end by itself.
-    fn run(code: &str, cwd: &Path) -> io::Result<(String, Option<i32>)> {
+    /// exit code. Once the output contains `ctrl_c_after`, press ctrl+c. Otherwise the code has to
+    /// end by itself.
+    fn run(
+        code: &str,
+        cwd: &Path,
+        mut ctrl_c_after: Option<&str>,
+    ) -> io::Result<(String, Option<i32>)> {
         let size = Winsize {
             ws_row: 8,
             ws_col: 60,
@@ -69,6 +74,12 @@ mod terminal {
         // Linux reports an error instead of the end once nu is gone.
         while let Ok(len @ 1..) = terminal.read(&mut chunk) {
             output.extend_from_slice(&chunk[..len]);
+            if ctrl_c_after
+                .take_if(|text| String::from_utf8_lossy(&output).contains(*text))
+                .is_some()
+            {
+                terminal.write_all(b"\x03")?;
+            }
         }
         let status = child.wait()?;
         Ok((String::from_utf8_lossy(&output).into_owned(), status.code()))
@@ -88,7 +99,7 @@ mod terminal {
                 $"run ($run) done"
             }
         "#;
-        let (output, exit_code) = run(code, playground.path())?;
+        let (output, exit_code) = run(code, playground.path(), None)?;
         let (_, output) = output.split_once(ENTER).expect("enters the screen");
         let (screen, after) = output.split_once(LEAVE).expect("leaves the screen");
         assert_contains("Every 0sec: ", screen);
@@ -102,6 +113,16 @@ mod terminal {
 
     #[test]
     #[deps(NU)]
+    fn ctrl_c_ends_the_wait_and_restores_the_screen(playground: Playground) -> Result {
+        let code = "watch time --interval 1hr { 'ran' }";
+        let (output, _) = run(code, playground.path(), Some("Every 1hr: "))?;
+        let (_, after) = output.split_once(LEAVE).expect("leaves the screen");
+        assert_contains("Operation interrupted", after);
+        Ok(())
+    }
+
+    #[test]
+    #[deps(NU)]
     fn shows_output_of_externals_and_goes_on_after_errors(playground: Playground) -> Result {
         let code = r#"
             watch time --interval 0sec --no-title {
@@ -110,7 +131,7 @@ mod terminal {
                 ^sh -c "echo to stdout; echo to stderr >&2; kill -TERM $$"
             }
         "#;
-        let (output, exit_code) = run(code, playground.path())?;
+        let (output, exit_code) = run(code, playground.path(), None)?;
         let (screen, _) = output.split_once(LEAVE).expect("leaves the screen");
         assert_contains("\x1b[Kto stdout", screen);
         assert_contains("\x1b[Kto stderr", screen);
