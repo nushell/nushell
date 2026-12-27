@@ -1,8 +1,7 @@
+use super::stream_fields;
 use fancy_regex::{Regex, escape};
 use nu_engine::command_prelude::*;
-use nu_protocol::shell_error::bridge::ShellErrorBridge;
 use std::collections::HashMap;
-use std::io::BufRead;
 
 use super::split;
 
@@ -213,62 +212,39 @@ fn split_column(
 ) -> Result<PipelineData, ShellError> {
     check_duplicate_columns(&args.rest)?;
     let name_span = call.head;
-    // Named columns bound the number of fields we keep before we know that
-    // the entire stream is UTF-8. Preserve flat_map's child process exit checks.
-    let separator = args.separator.item.as_bytes();
-    let input = match (input, separator.last()) {
-        (PipelineData::ByteStream(stream, metadata), Some(&last))
-            if !stream.source().is_external()
-                && !args.rest.is_empty()
-                && !args.has_regex
-                && args.max_split.is_none()
-                && !matches!(last, b'\r' | b'\n') =>
+    let input = match input {
+        PipelineData::ByteStream(stream, metadata)
+            if !args.has_regex && !(args.split_from_right && args.max_split.is_some()) =>
         {
-            let span = stream.span();
-            let Some(mut reader) = stream.reader() else {
-                return Ok(PipelineData::empty());
-            };
-            let mut record = Record::new();
-            let mut buf = Vec::new();
-            let io_error = |err| ShellErrorBridge::unpack(err, span);
-            let row = loop {
-                // Only a separator's last byte can complete a match, even across reads.
-                let n = reader.read_until(last, &mut buf).map_err(io_error)?;
-                // A nonempty tail without the requested byte also ends the stream.
-                let eof = n == 0 || buf.last() != Some(&last);
-                if !eof {
-                    if !buf.ends_with(separator) {
-                        continue;
-                    }
-                    buf.truncate(buf.len() - separator.len());
+            let src = stream.span();
+            let names = args.rest;
+            let keep = (!names.is_empty()).then_some(names.len());
+            let fields = stream_fields(
+                stream,
+                &args.separator.item,
+                args.max_split,
+                args.collapse_empty,
+                keep,
+            )?;
+            let row = if let Some(fields) = fields {
+                let mut record = Record::new();
+                for (i, field) in fields.into_strings().enumerate() {
+                    let name = names
+                        .get(i)
+                        .map_or_else(|| format!("column{i}"), |n| n.item.clone());
+                    record.push(name, Value::string(field, name_span));
                 }
-                let Ok(mut field) = str::from_utf8(&buf) else {
-                    // Drain the rest, including any later I/O error, as flat_map does.
-                    if !eof {
-                        std::io::copy(&mut reader, &mut std::io::sink()).map_err(io_error)?;
-                    }
-                    break non_string_error(Type::Binary, span, name_span);
-                };
-                if eof {
-                    field = field.trim_end_matches(['\r', '\n']);
-                }
-                if !(args.collapse_empty && field.is_empty())
-                    && let Some(name) = args.rest.get(record.len())
-                {
-                    record.push(name.item.clone(), Value::string(field, name_span));
-                }
-                if eof {
-                    break Value::record(record, name_span);
-                }
-                buf.clear();
+                Value::record(record, name_span)
+            } else {
+                non_string_error(Type::Binary, src, name_span)
             };
             return Ok(std::iter::once(row).into_pipeline_data_with_metadata(
-                span,
+                src,
                 engine_state.signals().clone(),
                 metadata,
             ));
         }
-        (input, _) => input,
+        input => input,
     };
     let pattern = if args.has_regex {
         std::borrow::Cow::Borrowed(args.separator.item.as_str())

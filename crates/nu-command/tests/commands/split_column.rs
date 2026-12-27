@@ -29,6 +29,23 @@ fn split_column_across_stream_chunks() -> Result {
 }
 
 #[test]
+fn split_column_stream_non_utf8_after_named_column() -> Result {
+    let span = Span::test_data();
+    let input = ByteStream::from_iter(
+        [b"a,".as_slice(), b"\xff,", b"c"],
+        span,
+        Signals::empty(),
+        ByteStreamType::String,
+    );
+    let err = test()
+        .run_raw_with_data("split column , x", PipelineData::byte_stream(input, None))
+        .and_then(|data| Ok(data.body.into_value(span)?))
+        .expect_shell_error()?;
+    assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
+    Ok(())
+}
+
+#[test]
 fn split_column(playground: Playground) -> Result {
     playground.file(
         "sample.txt",
