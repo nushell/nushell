@@ -5,6 +5,7 @@ use serde::de::DeserializeSeed;
 use nu_engine::command_prelude::*;
 use nu_protocol::{
     DEFAULT_ERROR_CONTEXT, ListStream, Signals,
+    engine::named_flags::call_has_flag,
     shell_error::{bridge::ShellErrorBridge, generic::GenericError},
     truncated_source_window,
 };
@@ -70,6 +71,20 @@ impl Command for FromJson {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -79,11 +94,11 @@ impl Command for FromJson {
     ) -> Result<PipelineData, ShellError> {
         let span = call.head;
 
-        let strict = call.has_flag(engine_state, stack, "strict")?;
+        let strict = call_has_flag(call, stack, self, "strict")?;
         let metadata = input.take_metadata().map(|md| md.with_content_type(None));
 
         // TODO: turn this into a structured underline of the nu_json error
-        if call.has_flag(engine_state, stack, "objects")? {
+        if call_has_flag(call, stack, self, "objects")? {
             // Return a stream of JSON values, one for each non-empty line
             match input {
                 PipelineData::Value(Value::String { val, .. }, ..) => {

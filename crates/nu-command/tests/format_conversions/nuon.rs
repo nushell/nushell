@@ -45,6 +45,22 @@ fn const_to_nuon_rejects_closures_at_parse_time() -> Result {
 }
 
 #[test]
+fn const_from_nuon() -> Result {
+    test()
+        .run("const data = '{a: 1, b: [2, 3]}' | from nuon; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_from_nuon_rejects_invalid_input_at_parse_time() -> Result {
+    let err = test()
+        .run("const data = '{a:' | from nuon; 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}
+
+#[test]
 fn to_nuon_correct_compaction() -> Result {
     let code = "
         open appveyor.yml
