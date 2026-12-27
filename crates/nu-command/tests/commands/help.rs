@@ -26,6 +26,16 @@ fn help_shows_signature() -> Result {
     assert_contains(r#""catch" + <oneof<closure(), closure(any)>>"#, &outcome);
     assert_contains(r#""finally" + <oneof<closure(), closure(any)>>"#, &outcome);
 
+    let outcome: String = tester.run("alias t = try; help commands t | ansi strip")?;
+    assert_contains(
+        "> t <try_block> (catch <catch>) (finally <finally>)",
+        &outcome,
+    );
+
+    let outcome: String =
+        tester.run("alias bound = try { 42 }; help commands bound | ansi strip")?;
+    assert_contains("> bound (catch <catch>) (finally <finally>)", &outcome);
+
     Ok(())
 }
 

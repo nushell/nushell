@@ -293,6 +293,16 @@ mod tests {
             "activeParameter": 0
         }]})
     )]
+    #[case::try_finally_without_catch(
+        None,
+        (18, 16),
+        serde_json::json!({ "signatures": [{ "activeParameter": 2 }], "activeSignature": 0 })
+    )]
+    #[case::try_incomplete_keyword_after_catch(
+        None,
+        (19, 19),
+        serde_json::json!({ "signatures": [{ "activeParameter": 2 }], "activeSignature": 0 })
+    )]
     #[case::custom_command_foo_bar(
         Some(r#"export def "foo bar" [
     p1: int
