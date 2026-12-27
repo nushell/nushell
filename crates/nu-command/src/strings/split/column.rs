@@ -1,6 +1,8 @@
 use fancy_regex::{Regex, escape};
 use nu_engine::command_prelude::*;
+use nu_protocol::shell_error::bridge::ShellErrorBridge;
 use std::collections::HashMap;
+use std::io::BufRead;
 
 use super::split;
 
@@ -211,6 +213,63 @@ fn split_column(
 ) -> Result<PipelineData, ShellError> {
     check_duplicate_columns(&args.rest)?;
     let name_span = call.head;
+    // Named columns bound the number of fields we keep before we know that
+    // the entire stream is UTF-8. Preserve flat_map's child process exit checks.
+    let separator = args.separator.item.as_bytes();
+    let input = match (input, separator.last()) {
+        (PipelineData::ByteStream(stream, metadata), Some(&last))
+            if !stream.source().is_external()
+                && !args.rest.is_empty()
+                && !args.has_regex
+                && args.max_split.is_none()
+                && !matches!(last, b'\r' | b'\n') =>
+        {
+            let span = stream.span();
+            let Some(mut reader) = stream.reader() else {
+                return Ok(PipelineData::empty());
+            };
+            let mut record = Record::new();
+            let mut buf = Vec::new();
+            let io_error = |err| ShellErrorBridge::unpack(err, span);
+            let row = loop {
+                // Only a separator's last byte can complete a match, even across reads.
+                let n = reader.read_until(last, &mut buf).map_err(io_error)?;
+                // A nonempty tail without the requested byte also ends the stream.
+                let eof = n == 0 || buf.last() != Some(&last);
+                if !eof {
+                    if !buf.ends_with(separator) {
+                        continue;
+                    }
+                    buf.truncate(buf.len() - separator.len());
+                }
+                let Ok(mut field) = str::from_utf8(&buf) else {
+                    // Drain the rest, including any later I/O error, as flat_map does.
+                    if !eof {
+                        std::io::copy(&mut reader, &mut std::io::sink()).map_err(io_error)?;
+                    }
+                    break non_string_error(Type::Binary, span, name_span);
+                };
+                if eof {
+                    field = field.trim_end_matches(['\r', '\n']);
+                }
+                if !(args.collapse_empty && field.is_empty())
+                    && let Some(name) = args.rest.get(record.len())
+                {
+                    record.push(name.item.clone(), Value::string(field, name_span));
+                }
+                if eof {
+                    break Value::record(record, name_span);
+                }
+                buf.clear();
+            };
+            return Ok(std::iter::once(row).into_pipeline_data_with_metadata(
+                span,
+                engine_state.signals().clone(),
+                metadata,
+            ));
+        }
+        (input, _) => input,
+    };
     let pattern = if args.has_regex {
         std::borrow::Cow::Borrowed(args.separator.item.as_str())
     } else {
@@ -288,20 +347,21 @@ fn split_column_helper(
             Value::Error { error, .. } => {
                 vec![Value::error(*error.clone(), head)]
             }
-            v => {
-                let span = v.span();
-                vec![Value::error(
-                    ShellError::OnlySupportsThisInputType {
-                        exp_input_type: "string".into(),
-                        wrong_type: v.get_type().to_string(),
-                        dst_span: head,
-                        src_span: span,
-                    },
-                    span,
-                )]
-            }
+            v => vec![non_string_error(v.get_type(), v.span(), head)],
         }
     }
+}
+
+fn non_string_error(ty: Type, span: Span, head: Span) -> Value {
+    Value::error(
+        ShellError::OnlySupportsThisInputType {
+            exp_input_type: "string".into(),
+            wrong_type: ty.to_string(),
+            dst_span: head,
+            src_span: span,
+        },
+        span,
+    )
 }
 
 /// Reject repeated column names, pointing at both uses.
