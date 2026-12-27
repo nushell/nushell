@@ -1346,6 +1346,50 @@ fn print_accepts_the_same_flags_as_upstream() -> nu_test_support::Result {
     Ok(())
 }
 
+/// `--raw` on a byte stream (here `open --raw` on non-UTF-8 bytes) has to
+/// write the bytes themselves, as upstream `print --raw` does, rather than the
+/// decimal rendering of each binary chunk.
+#[test]
+#[deps(NU)]
+fn print_raw_byte_stream(playground: Playground) -> nu_test_support::Result {
+    let bin = playground.path().join("raw_bytes.bin");
+    let script = playground.path().join("raw_bytes.nu");
+    std::fs::write(&bin, [0xff, b'h', b'i'])?;
+    std::fs::write(&script, "open --raw raw_bytes.bin | print --raw\n")?;
+
+    let mut d = Dap::spawn();
+    d.start(&script.to_string_lossy(), json!({}), &[]);
+
+    let out = d.output_until_terminated();
+    assert!(out.contains("hi"), "raw bytes not written through: {out}");
+    assert!(
+        !out.contains("[255, 104, 105]"),
+        "binary was formatted: {out}"
+    );
+    Ok(())
+}
+
+/// `--raw` on a text byte stream ends an unfinished last line unless `-n` is
+/// passed, matching upstream `print`.
+#[test]
+#[deps(NU)]
+fn print_raw_text_byte_stream_ends_unfinished_line(
+    playground: Playground,
+) -> nu_test_support::Result {
+    let script = playground.path().join("raw_text_stream.nu");
+    std::fs::write(
+        &script,
+        "[a b] | str join | print --raw\nprint next\n[c d] | str join | print --raw -n\nprint same\n",
+    )?;
+
+    let mut d = Dap::spawn();
+    d.start(&script.to_string_lossy(), json!({}), &[]);
+
+    let out = d.output_until_terminated();
+    assert!(out.ends_with("ab\nnext\ncdsame\n"), "out: {out:?}");
+    Ok(())
+}
+
 #[test]
 #[deps(NU, TESTBIN_INPUT_BYTES_LENGTH)]
 fn external_command_gets_empty_stdin() -> nu_test_support::Result {
