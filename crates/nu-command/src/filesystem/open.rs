@@ -31,7 +31,7 @@ impl Command for Open {
     }
 
     fn extra_description(&self) -> &str {
-        "Define a top-level command like `from filename nix.conf` to match an exact file name, including case, before checking extensions. A `from xyz` command handles files with the extension `.xyz`. Files named like `.env`, `.env.local` or `prod.env` are parsed with `from dotenv` when they hold text."
+        "Define a top-level command like `from filename nix.conf` to match an exact file name, including case, before checking extensions. When SQLite support is enabled, `open` recognizes SQLite databases before checking any converter. A `from xyz` command handles files with the extension `.xyz`. Files named like `.env`, `.env.local` or `prod.env` are parsed with `from dotenv` when they hold text."
     }
 
     fn search_terms(&self) -> Vec<&str> {
