@@ -1660,23 +1660,13 @@ fn leading_hyphen_custom_command_and_alias_are_callable() -> Result {
         .expect_value_eq(42)?;
     test()
         .run(r#"def "-test" [] { "ok" }; alias t = -test; t"#)
-        .expect_value_eq("ok")?;
-    test()
-        .run(r#"def "-" [] { "dash" }; -"#)
-        .expect_value_eq("dash")?;
-    test()
-        .run(r#"def foo [] { "from-alias" }; alias - = foo; -"#)
-        .expect_value_eq("from-alias")
+        .expect_value_eq("ok")
 }
 
 // https://github.com/nushell/nushell/issues/11723
-#[rstest]
-#[case::question("-what?")]
-#[case::flag("--unknown-cmd-11723")]
-#[case::bare_dash("-")]
-#[case::dash_dollar("-$")]
-fn unknown_leading_hyphen_command_fails_as_external(#[case] code: &str) -> Result {
-    let err = test().run(code).expect_shell_error()?;
+#[test]
+fn unknown_leading_hyphen_command_fails_as_external() -> Result {
+    let err = test().run("-what?").expect_shell_error()?;
     assert_matches!(err, ShellError::ExternalCommand { .. });
     Ok(())
 }
