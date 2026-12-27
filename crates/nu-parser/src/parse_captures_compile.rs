@@ -343,24 +343,37 @@ fn assigned_mutable_capture(
     block: &Block,
     captures: &[(VarId, Span)],
 ) -> Option<Span> {
+    // Most `where` conditions capture only immutable variables, so skip walking the AST.
+    if !captures
+        .iter()
+        .any(|(var_id, _)| working_set.get_variable(*var_id).mutable)
+    {
+        return None;
+    }
+
+    let is_mutable_capture = |var_id: VarId| {
+        captures.iter().any(|(captured, _)| *captured == var_id)
+            && working_set.get_variable(var_id).mutable
+    };
+
     block.find_map(working_set, &|expr: &Expression| {
         let Expr::BinaryOp(lhs, op, _) = &expr.expr else {
             return ControlFlow::Continue(());
         };
-        let targets = match &lhs.expr {
-            Expr::Var(var_id) => vec![*var_id],
+        if !matches!(op.expr, Expr::Operator(Operator::Assignment(_))) {
+            return ControlFlow::Continue(());
+        }
+        let assigns_capture = match &lhs.expr {
+            Expr::Var(var_id) => is_mutable_capture(*var_id),
             Expr::FullCellPath(path) => match path.head.expr {
-                Expr::Var(var_id) => vec![var_id],
-                _ => vec![],
+                Expr::Var(var_id) => is_mutable_capture(var_id),
+                _ => false,
             },
-            Expr::AssignmentPattern(pattern) => pattern.variables(),
-            _ => vec![],
+            Expr::AssignmentPattern(pattern) => {
+                pattern.variables().into_iter().any(is_mutable_capture)
+            }
+            _ => false,
         };
-        let assigns_capture = matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
-            && targets.iter().any(|var_id| {
-                captures.iter().any(|(captured, _)| captured == var_id)
-                    && working_set.get_variable(*var_id).mutable
-            });
         if assigns_capture {
             ControlFlow::Break(Some(lhs.span))
         } else {

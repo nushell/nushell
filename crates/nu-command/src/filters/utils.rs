@@ -2,10 +2,11 @@ use itertools::Itertools;
 use nu_engine::{CallExt, ClosureEval};
 use nu_protocol::{
     FloatRange, IntRange, IntoPipelineData, PipelineData, Range, ShellError, Signals, Span, Value,
+    ast::CellPath,
     engine::{Call, Closure, EngineState, Stack},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
-use std::ops::Bound;
+use std::{collections::HashSet, ops::Bound};
 
 /// Wraps an error a closure raised while running on one input value, so the error reports as
 /// itself with a `source value` label at `span`, the input value's span.
@@ -352,4 +353,24 @@ pub fn boolean_fold(
     }
 
     Ok(Value::bool(!accumulator, head).into_pipeline_data())
+}
+
+/// A cell path made case-insensitive with [`CellPath::make_insensitive`], so `a` and `a!`
+/// hash and compare equal, like [`CellPath::eq_ignore_casing`].
+#[derive(PartialEq, Hash)]
+pub(crate) struct CellPathKey(CellPath);
+
+impl Eq for CellPathKey {}
+
+/// Pushes `column` onto `out` unless an equal path, ignoring casing, is already there.
+pub(crate) fn push_unique_cell_path(
+    out: &mut Vec<CellPath>,
+    seen: &mut HashSet<CellPathKey>,
+    column: CellPath,
+) {
+    let mut key = column.clone();
+    key.make_insensitive();
+    if seen.insert(CellPathKey(key)) {
+        out.push(column);
+    }
 }

@@ -1,7 +1,7 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::{
-    Signals,
+    PipelineExecutionData, Signals,
     engine::{Closure, RunningJob},
     shell_error::generic::GenericError,
 };
@@ -204,6 +204,17 @@ impl Command for ParEach {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         let head = call.head;
         let closure: Closure = call.req(engine_state, stack, 0)?;
         let threads: Option<usize> = call.get_flag(engine_state, stack, "threads")?;
@@ -227,7 +238,7 @@ impl Command for ParEach {
         // never constructs an evaluator, so it stays a no-op like in `each`.
         // Every worker clones this evaluator instead of building its own.
         if matches!(input, PipelineData::Empty) {
-            return Ok(PipelineData::empty());
+            return Ok(PipelineExecutionData::empty());
         }
         let mut closure_eval = ClosureEval::try_new(engine_state, stack, closure, head)?;
 
@@ -303,7 +314,14 @@ impl Command for ParEach {
                     }
                     // This match allows non-iterables to be accepted,
                     // which is currently considered undesirable (Nov 2022).
-                    value => closure_eval.run_with_value(value),
+                    value => {
+                        let mut output = closure_eval.run_with_value_and_exit_status(value)?;
+                        output.body = output
+                            .body
+                            .filter(|v| !v.is_nothing(), engine_state.signals())?
+                            .set_metadata(metadata);
+                        return Ok(output);
+                    }
                 }
             }
             PipelineData::ListStream(stream, ..) => {
@@ -361,7 +379,7 @@ impl Command for ParEach {
             }
         }
         .and_then(|x| x.filter(|v| !v.is_nothing(), engine_state.signals()))
-        .map(|data| data.set_metadata(metadata))
+        .map(|data| data.set_metadata(metadata).into())
     }
 }
 

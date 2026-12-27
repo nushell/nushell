@@ -339,6 +339,20 @@ fn wall_clock(text: &str, format: &str) -> Result<String, DateParseError> {
 }
 
 #[test]
+fn unix_timestamps_with_adjacent_fractions() {
+    for format in ["%s%3f", "%s%3N"] {
+        assert_eq!(
+            instant("1769503677954", format).as_deref(),
+            Ok("2026-01-27T08:47:57.954+00:00")
+        );
+    }
+    assert_eq!(
+        instant("-1999999", "%s%6f").as_deref(),
+        Ok("1969-12-31T23:59:59.999999+00:00")
+    );
+}
+
+#[test]
 fn signed_unix_timestamps() {
     assert_eq!(
         instant("-5", "%s").as_deref(),

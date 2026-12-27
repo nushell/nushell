@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 /// must report the real (nonzero) id during initialization.
 ///
 /// `run_repl` evaluates the config before `evaluate_repl` checks for a TTY,
-/// so driving the binary with a closed stdin prints the id and then fails
+/// so driving the binary with `-i` and a closed stdin prints the id and then fails
 /// with the "STDIN is not a TTY" error; only stdout matters here.
 #[test]
 #[deps(NU)]
@@ -22,6 +22,7 @@ fn history_session_id_reported_during_startup_config(playground: Playground) -> 
 
     let output = Command::new(NU.path())
         .current_dir(playground.path())
+        .arg("--interactive")
         .arg("--config")
         .arg(config)
         .env("XDG_CONFIG_HOME", xdg)

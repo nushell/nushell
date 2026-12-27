@@ -91,6 +91,7 @@ mod network;
 mod nu_check;
 mod nu_check_examples;
 mod open;
+mod other_shell_syntax;
 mod par_each;
 mod parse;
 mod path;

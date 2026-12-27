@@ -325,3 +325,12 @@ fn to_xml_single_dashes_in_comment_round_trip() -> Result {
 
     test().run(code).expect_value_eq("-a - b")
 }
+
+#[test]
+fn from_xml_keeps_comment_and_pi_nodes() -> Result {
+    let code = "'<r><?pi some val?><!-- c --></r>' | from xml --keep-comments --keep-pi | to nuon";
+
+    test().run(code).expect_value_eq(
+        r#"{tag: r, attributes: {}, content: [[tag, attributes, content]; ["?pi", null, "some val"], ["!", null, " c "]]}"#,
+    )
+}
