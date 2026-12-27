@@ -66,7 +66,7 @@ Output of the nodeset results depends on the flags used:
             )
             .switch(
                 "output-attributes",
-                "Include the attributes of each matched element.",
+                "Include `attributes` in the nodeset output. Off by default.",
                 None,
             )
             .switch(
