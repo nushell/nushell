@@ -41,56 +41,48 @@ impl Command for ToJson {
         "Converts table data into JSON text."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let options = ToJsonOptions {
+            raw: call.has_flag_const(working_set, stack, "raw")?,
+            use_tabs: call.get_flag_const(stack, "tabs")?,
+            indent: call.get_flag_const(stack, "indent")?,
+            serialize_types: call.has_flag_const(working_set, stack, "serialize")?,
+        };
+
+        to_json(
+            working_set.permanent(),
+            Some(working_set),
+            call.head,
+            input,
+            options,
+        )
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        mut input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let raw = call.has_flag(engine_state, stack, "raw")?;
-        let use_tabs = call.get_flag(engine_state, stack, "tabs")?;
-        let indent = call.get_flag(engine_state, stack, "indent")?;
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let options = ToJsonOptions {
+            raw: call.has_flag(engine_state, stack, "raw")?,
+            use_tabs: call.get_flag(engine_state, stack, "tabs")?,
+            indent: call.get_flag(engine_state, stack, "indent")?,
+            serialize_types: call.has_flag(engine_state, stack, "serialize")?,
+        };
 
-        let span = call.head;
-        let mut metadata = input
-            .take_metadata()
-            .and_then(|md| md.for_collect())
-            .unwrap_or_default();
-        // The JSON output is a new value, so a KDL format hint no longer describes it.
-        crate::formats::kdl::KdlMetadata::clear(&mut metadata);
-        let metadata = metadata.with_content_type(Some(mime::APPLICATION_JSON.to_string()));
-        // allow ranges to expand and turn into array
-        let input = input.try_expand_range()?;
-        let value = input.into_value(span)?;
-        // Serialize straight from the nushell value, without a JSON value tree in between.
-        let json_result =
-            nu_json::write_nu_value(&value, serialize_types.then_some(engine_state), |json| {
-                if raw {
-                    nu_json::to_string_raw(json)
-                } else if let Some(tab_count) = use_tabs {
-                    nu_json::to_string_with_tab_indentation(json, tab_count)
-                } else if let Some(indent) = indent {
-                    nu_json::to_string_with_indent(json, indent)
-                } else {
-                    nu_json::to_string(json)
-                }
-            })
-            .map_err(|err| closure_error(err, span, value.span()))?;
-
-        match json_result {
-            Ok(serde_json_string) => {
-                let res = Value::string(serde_json_string, span);
-                Ok(PipelineData::value(res, Some(metadata)))
-            }
-            _ => Err(ShellError::CantConvert {
-                to_type: "JSON".into(),
-                from_type: value.get_type().to_string(),
-                span,
-                help: None,
-            }),
-        }
+        to_json(engine_state, None, call.head, input, options)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -113,6 +105,67 @@ impl Command for ToJson {
                 result: Some(Value::test_string("[1,2,3]")),
             },
         ]
+    }
+}
+
+struct ToJsonOptions {
+    raw: bool,
+    use_tabs: Option<usize>,
+    indent: Option<usize>,
+    serialize_types: bool,
+}
+
+fn to_json(
+    engine_state: &EngineState,
+    working_set: Option<&StateWorkingSet>,
+    span: Span,
+    mut input: PipelineData,
+    options: ToJsonOptions,
+) -> Result<PipelineData, ShellError> {
+    let mut metadata = input
+        .take_metadata()
+        .and_then(|md| md.for_collect())
+        .unwrap_or_default();
+    // The JSON output is a new value, so a KDL format hint no longer describes it.
+    crate::formats::kdl::KdlMetadata::clear(&mut metadata);
+    let metadata = metadata.with_content_type(Some(mime::APPLICATION_JSON.to_string()));
+    // allow ranges to expand and turn into array
+    let input = input.try_expand_range()?;
+    let mut value = input.into_value(span)?;
+    if options.serialize_types
+        && let Some(working_set) = working_set
+    {
+        super::resolve_const_closures(working_set, &mut value)?;
+    }
+    // Serialize straight from the nushell value, without a JSON value tree in between.
+    let json_result = nu_json::write_nu_value(
+        &value,
+        options.serialize_types.then_some(engine_state),
+        |json| {
+            if options.raw {
+                nu_json::to_string_raw(json)
+            } else if let Some(tab_count) = options.use_tabs {
+                nu_json::to_string_with_tab_indentation(json, tab_count)
+            } else if let Some(indent) = options.indent {
+                nu_json::to_string_with_indent(json, indent)
+            } else {
+                nu_json::to_string(json)
+            }
+        },
+    )
+    .map_err(|err| closure_error(err, span, value.span()))?;
+
+    match json_result {
+        Ok(serde_json_string) => {
+            let res = Value::string(serde_json_string, span);
+            Ok(PipelineData::value(res, Some(metadata)))
+        }
+        _ => Err(ShellError::CantConvert {
+            to_type: "JSON".into(),
+            from_type: value.get_type().to_string(),
+            span,
+            help: None,
+        }),
     }
 }
 

@@ -89,69 +89,129 @@ impl Command for ToYamlLike {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let args = ToYamlArgs {
+            spec: call.get_flag_const(stack, "spec")?,
+            add_directives: call.has_flag_const(working_set, stack, "add-directives")?,
+            multiple: call.has_flag_const(working_set, stack, "multiple")?,
+            indent: call.get_flag_const(stack, "indent")?,
+            list_indent_style: call.get_flag_const(stack, "list-indent")?,
+            quote_style: call.get_flag_const(stack, "quote")?,
+            non_roundtrip: call.get_flag_const(stack, "non-roundtrip")?,
+            serialize: call.has_flag_const(working_set, stack, "serialize")?,
+        };
+        to_yaml(
+            working_set.permanent(),
+            Some(working_set),
+            stack,
+            call,
+            input,
+            args,
+        )
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        mut input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let metadata = input
-            .take_metadata()
-            .unwrap_or_default()
-            .with_content_type(Some(String::from("application/yaml")));
-        let value = input.into_value(call.head)?;
-        let spec = call.get_flag(engine_state, stack, "spec")?;
-        let add_directives = call.has_flag(engine_state, stack, "add-directives")?;
-        let multiple = call.has_flag(engine_state, stack, "multiple")?;
-        let indent = call.get_flag(engine_state, stack, "indent")?;
-        let list_indent_style = call.get_flag(engine_state, stack, "list-indent")?;
-        let quote_style = call.get_flag(engine_state, stack, "quote")?;
-        let non_roundtrip =
-            call.get_flag::<Spanned<Option<String>>>(engine_state, stack, "non-roundtrip")?;
-        let non_roundtrip = match (
-            call.has_flag(engine_state, stack, "serialize")?,
-            non_roundtrip
-                .as_ref()
-                .map(|nr| nr.item.as_ref().map(|nr| nr.as_ref())),
-        ) {
-            // matching the spanned is way less comprehendible here, so we expect spans instead
-            (false, None | Some(Some("error"))) => NonRoundtrip::Error,
-            (true, None) | (_, Some(Some("lossy"))) => NonRoundtrip::Lossy {
-                engine_state: Box::new(engine_state.clone()),
-            },
-            (false, Some(Some("null") | None)) => NonRoundtrip::Null,
-            (false, Some(_)) => {
-                return Err(ShellError::IncompatibleParametersSingle {
-                    msg: "expected `error`, `null` or `lossy`".into(),
-                    span: non_roundtrip.expect("non_roundtrip is some").span,
-                });
-            }
-            (true, Some(_)) => {
-                return Err(ShellError::IncompatibleParameters {
-                    left_message: "this is a shorthand to".into(),
-                    left_span: call
-                        .get_flag_span(stack, "serialize")
-                        .expect("serialize is some"),
-                    right_message: "this with `lossy`".into(),
-                    right_span: non_roundtrip.expect("non_roundtrip is some").span,
-                });
-            }
+        let args = ToYamlArgs {
+            spec: call.get_flag(engine_state, stack, "spec")?,
+            add_directives: call.has_flag(engine_state, stack, "add-directives")?,
+            multiple: call.has_flag(engine_state, stack, "multiple")?,
+            indent: call.get_flag(engine_state, stack, "indent")?,
+            list_indent_style: call.get_flag(engine_state, stack, "list-indent")?,
+            quote_style: call.get_flag(engine_state, stack, "quote")?,
+            non_roundtrip: call.get_flag(engine_state, stack, "non-roundtrip")?,
+            serialize: call.has_flag(engine_state, stack, "serialize")?,
         };
-
-        let defaults = SerializeOptions::default();
-        let options = SerializeOptions::default()
-            .with_spec(spec.unwrap_or(defaults.spec))
-            .with_non_roundtrip(non_roundtrip)
-            .with_add_directives(add_directives)
-            .with_multiple(multiple)
-            .with_indent(indent.unwrap_or(defaults.indent))
-            .with_list_indent_style(list_indent_style.unwrap_or(defaults.list_indent_style))
-            .with_quote_style(quote_style.unwrap_or(defaults.quote_style));
-
-        nu_heavy_utils::yaml::serialize(&value, call.head, options)
-            .map(|s| PipelineData::value(Value::string(s, call.head), metadata))
+        to_yaml(engine_state, None, stack, call, input, args)
     }
+}
+
+struct ToYamlArgs {
+    spec: Option<nu_heavy_utils::yaml::Spec>,
+    add_directives: bool,
+    multiple: bool,
+    indent: Option<usize>,
+    list_indent_style: Option<nu_heavy_utils::yaml::ListIndentStyle>,
+    quote_style: Option<nu_heavy_utils::yaml::QuoteStyle>,
+    non_roundtrip: Option<Spanned<Option<String>>>,
+    serialize: bool,
+}
+
+fn to_yaml(
+    engine_state: &EngineState,
+    working_set: Option<&StateWorkingSet>,
+    stack: &Stack,
+    call: &Call,
+    mut input: PipelineData,
+    args: ToYamlArgs,
+) -> Result<PipelineData, ShellError> {
+    let metadata = input
+        .take_metadata()
+        .unwrap_or_default()
+        .with_content_type(Some(String::from("application/yaml")));
+    let value = input.into_value(call.head)?;
+    let non_roundtrip = match (
+        args.serialize,
+        args.non_roundtrip
+            .as_ref()
+            .map(|nr| nr.item.as_ref().map(|nr| nr.as_ref())),
+    ) {
+        // matching the spanned is way less comprehendible here, so we expect spans instead
+        (false, None | Some(Some("error"))) => NonRoundtrip::Error,
+        (true, None) | (_, Some(Some("lossy"))) => NonRoundtrip::Lossy {
+            engine_state: Box::new(engine_state.clone()),
+        },
+        (false, Some(Some("null") | None)) => NonRoundtrip::Null,
+        (false, Some(_)) => {
+            return Err(ShellError::IncompatibleParametersSingle {
+                msg: "expected `error`, `null` or `lossy`".into(),
+                span: args.non_roundtrip.expect("non_roundtrip is some").span,
+            });
+        }
+        (true, Some(_)) => {
+            return Err(ShellError::IncompatibleParameters {
+                left_message: "this is a shorthand to".into(),
+                left_span: call
+                    .get_flag_span(stack, "serialize")
+                    .expect("serialize is some"),
+                right_message: "this with `lossy`".into(),
+                right_span: args.non_roundtrip.expect("non_roundtrip is some").span,
+            });
+        }
+    };
+
+    let defaults = SerializeOptions::default();
+    let options = SerializeOptions::default()
+        .with_spec(args.spec.unwrap_or(defaults.spec))
+        .with_non_roundtrip(non_roundtrip)
+        .with_add_directives(args.add_directives)
+        .with_multiple(args.multiple)
+        .with_indent(args.indent.unwrap_or(defaults.indent))
+        .with_list_indent_style(args.list_indent_style.unwrap_or(defaults.list_indent_style))
+        .with_quote_style(args.quote_style.unwrap_or(defaults.quote_style));
+
+    let serialized = match working_set {
+        Some(working_set) => {
+            nu_heavy_utils::yaml::serialize_const(&value, call.head, options, working_set)
+        }
+        None => nu_heavy_utils::yaml::serialize(&value, call.head, options),
+    };
+    serialized.map(|s| PipelineData::value(Value::string(s, call.head), metadata))
 }
 
 #[cfg(test)]

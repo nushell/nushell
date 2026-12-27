@@ -437,3 +437,37 @@ fn to_json_matches_raw_for_control_characters() -> Result {
     ";
     test().run(code).expect_value_eq(true)
 }
+
+#[test]
+fn const_to_and_from_json() -> Result {
+    test()
+        .run("const text = {a: 1, b: [2, 3]} | to json --raw; const data = $text | from json --strict; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_from_json_objects() -> Result {
+    test()
+        .run(
+            "const rows = \"{\\\"a\\\": 1}\\n{\\\"a\\\": 2}\" | from json --objects; $rows | get a",
+        )
+        .expect_value_eq([1, 2])
+}
+
+#[test]
+fn const_to_json_serializes_closure_source() -> Result {
+    test()
+        .run("const text = attr structured [-x] { from json } | to json --serialize; $text | from json | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[rstest]
+#[case::invalid_json("const x = '{bad' | from json; 'unused'")]
+#[case::strict_rejects_comments("const x = '{/*c*/ \"a\": 1}' | from json --strict; 'unused'")]
+#[case::invalid_objects_line("const x = \"{\\\"a\\\": 1}\\n{bad\" | from json --objects; 'unused'")]
+#[case::unserialized_closure("const x = attr structured [-x] { from json } | to json; 'unused'")]
+fn const_json_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

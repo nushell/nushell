@@ -40,6 +40,32 @@ impl Command for ToToml {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let serialize_types = call.has_flag_const(working_set, stack, "serialize")?;
+
+        // A failed conversion must fail the declaration even if the constant is never read.
+        match to_toml(
+            working_set.permanent(),
+            Some(working_set),
+            input,
+            call.head,
+            serialize_types,
+        )? {
+            PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
+            data => Ok(data),
+        }
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -50,7 +76,7 @@ impl Command for ToToml {
         let head = call.head;
         let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
 
-        to_toml(engine_state, input, head, serialize_types)
+        to_toml(engine_state, None, input, head, serialize_types)
     }
 }
 
@@ -197,6 +223,7 @@ fn value_to_toml_value(
 
 fn to_toml(
     engine_state: &EngineState,
+    working_set: Option<&StateWorkingSet>,
     mut input: PipelineData,
     span: Span,
     serialize_types: bool,
@@ -204,6 +231,9 @@ fn to_toml(
     let metadata = input.take_metadata();
     let mut value = input.into_value(span)?;
     remove_null_fields(&mut value)?;
+    if serialize_types && let Some(working_set) = working_set {
+        super::resolve_const_closures(working_set, &mut value)?;
+    }
 
     if !serialize_types
         && let Some(original_source) = read_toml_source_from_metadata(metadata.as_ref())
