@@ -64,6 +64,11 @@ impl Command for UCp {
             .switch("progress", "Display a progress bar.", Some('p'))
             .switch("no-clobber", "Do not overwrite an existing file.", Some('n'))
             .switch(
+                "no-reflink",
+                "Skip automatic reflink attempts on Linux, Android, and macOS. Other platforms keep their native copy behavior.",
+                None,
+            )
+            .switch(
                 "link",
                 "Create hard links to regular files instead of copying. Symbolic links are \
                     followed and their targets are linked (use --no-dereference to link the \
@@ -90,6 +95,11 @@ impl Command for UCp {
             Example {
                 description: "Copy myfile to dir_b.",
                 example: "cp myfile dir_b",
+                result: None,
+            },
+            Example {
+                description: "Skip the automatic copy-on-write clone attempt on Linux, Android, or macOS.",
+                example: "cp --no-reflink myfile backup",
                 result: None,
             },
             Example {
@@ -208,7 +218,11 @@ impl Command for UCp {
             uu_cp::OverwriteMode::Clobber(uu_cp::ClobberMode::Standard)
         };
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-        let reflink_mode = uu_cp::ReflinkMode::Auto;
+        let reflink_mode = if call.has_flag(engine_state, stack, "no-reflink")? {
+            uu_cp::ReflinkMode::Never
+        } else {
+            uu_cp::ReflinkMode::Auto
+        };
         #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
         let reflink_mode = uu_cp::ReflinkMode::Never;
         let mut paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
