@@ -642,11 +642,7 @@ fn is_valid_xml_char(c: char) -> bool {
 /// Strips ANSI escape sequences and any remaining characters disallowed in XML 1.0
 /// while preserving `\t`, `\n`, and `\r`.
 fn sanitize_xml_text(text: &str) -> Cow<'_, str> {
-    let needs_sanitization = text
-        .bytes()
-        .any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
-        || text.contains(['\u{FFFE}', '\u{FFFF}']);
-    if !needs_sanitization {
+    if text.chars().all(is_valid_xml_char) {
         return Cow::Borrowed(text);
     }
 
