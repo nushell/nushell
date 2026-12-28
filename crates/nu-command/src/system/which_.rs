@@ -1,6 +1,6 @@
 use nu_engine::{command_prelude::*, env, scope::ScopeData};
-use nu_protocol::PipelineMetadata;
 use nu_protocol::engine::CommandType;
+use nu_protocol::{DeclId, PipelineMetadata};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -35,6 +35,11 @@ impl Command for Which {
         "Finds a program file, alias or custom command. If `application` is not provided, all deduplicated commands will be returned."
     }
 
+    fn extra_description(&self) -> &str {
+        "This can be used in constants, for example to `source` a file only if a program is installed. In a script
+or `config.nu`, `PATH` is then the one from before the file runs."
+    }
+
     fn search_terms(&self) -> Vec<&str> {
         vec![
             "find",
@@ -46,6 +51,10 @@ impl Command for Which {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -53,7 +62,28 @@ impl Command for Which {
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        which(engine_state, stack, call)
+        let working_set = StateWorkingSet::new(engine_state);
+        let lookup = {
+            let stack = stack.clone();
+            // Why: local declarations depend on the call site, not where the argument originated.
+            move |name: &str| {
+                ScopeData::new(engine_state, &stack).find_decl(name.as_bytes(), call.head)
+            }
+        };
+        which(&working_set, stack, call, lookup)
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        _input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        // Also finds the commands and aliases defined further up in the file that is being parsed.
+        which(working_set, stack, call, |name| {
+            working_set.find_decl(name.as_bytes())
+        })
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -68,13 +98,18 @@ impl Command for Which {
                 example: "which -a",
                 result: None,
             },
+            Example {
+                description: "Load a file with aliases only if a program is installed",
+                example: "source (if (which bat | is-not-empty) { 'bat-aliases.nu' })",
+                result: None,
+            },
         ]
     }
 }
 
 /// Returns the source file path that covers `span`, if any.
-fn file_for_span(engine_state: &EngineState, span: Span) -> Option<String> {
-    engine_state
+fn file_for_span(working_set: &StateWorkingSet, span: Span) -> Option<String> {
+    working_set
         .files()
         .find(|f| f.covered_span.contains_span(span))
         .map(|f| f.name.to_string())
@@ -87,14 +122,14 @@ fn file_for_span(engine_state: &EngineState, span: Span) -> Option<String> {
 /// - Plugins: resolved from the plugin identity's filename
 /// - Known externals (`extern` declarations): resolved via `decl_span()`
 fn file_for_decl(
-    engine_state: &EngineState,
+    working_set: &StateWorkingSet,
     decl: &dyn nu_protocol::engine::Command,
 ) -> Option<String> {
     if let Some(block_id) = decl.block_id() {
-        return engine_state
+        return working_set
             .get_block(block_id)
             .span
-            .and_then(|sp| file_for_span(engine_state, sp));
+            .and_then(|sp| file_for_span(working_set, sp));
     }
     #[cfg(feature = "plugin")]
     if decl.is_plugin() {
@@ -103,7 +138,7 @@ fn file_for_decl(
             .map(|id| id.filename().to_string_lossy().to_string());
     }
     if let Some(span) = decl.decl_span() {
-        return file_for_span(engine_state, span);
+        return file_for_span(working_set, span);
     }
     None
 }
@@ -138,26 +173,19 @@ fn entry(
     Value::record(record, span)
 }
 
-fn get_entry_in_commands(
-    engine_state: &EngineState,
-    stack: &Stack,
-    head: Span,
-    name: &str,
-    span: Span,
-) -> Option<Value> {
-    // Why: local declarations depend on the call site, not where the argument originated.
-    let decl_id = ScopeData::new(engine_state, stack).find_decl(name.as_bytes(), head)?;
-    let decl = engine_state.get_decl(decl_id);
+/// The entry for a declaration that is called `name`.
+fn decl_entry(working_set: &StateWorkingSet, decl_id: DeclId, name: String, span: Span) -> Value {
+    let decl = working_set.get_decl(decl_id);
     let definition = if decl.command_type() == CommandType::Alias {
         decl.as_alias().map(|alias| {
-            String::from_utf8_lossy(engine_state.get_span_contents(alias.wrapped_call.span))
+            String::from_utf8_lossy(working_set.get_span_contents(alias.wrapped_call.span))
                 .to_string()
         })
     } else {
         None
     };
-    let file = file_for_decl(engine_state, decl);
-    Some(entry(name, "", decl.command_type(), definition, file, span))
+    let file = file_for_decl(working_set, decl);
+    entry(name, "", decl.command_type(), definition, file, span)
 }
 
 /// Reads `$env.PATHEXT` from the shell environment as an `OsString`, mirroring
@@ -313,13 +341,13 @@ fn get_all_entries_in_path(
 }
 
 fn list_all_executables(
-    engine_state: &EngineState,
+    working_set: &StateWorkingSet,
     paths: impl AsRef<OsStr>,
     path_ext: &Option<OsString>,
     all: bool,
     span: Span,
 ) -> Vec<Value> {
-    let decls = engine_state.get_decls_sorted(false);
+    let decls = working_set.permanent().get_decls_sorted(false);
 
     let mut results = Vec::with_capacity(decls.len());
     let mut seen_commands = HashSet::with_capacity(decls.len());
@@ -327,25 +355,7 @@ fn list_all_executables(
     for (name_bytes, decl_id) in decls {
         let name = String::from_utf8_lossy(&name_bytes).to_string();
         seen_commands.insert(name.clone());
-        let decl = engine_state.get_decl(decl_id);
-        let definition = if decl.command_type() == CommandType::Alias {
-            decl.as_alias().map(|alias| {
-                String::from_utf8_lossy(engine_state.get_span_contents(alias.wrapped_call.span))
-                    .to_string()
-            })
-        } else {
-            None
-        };
-        let file = file_for_decl(engine_state, decl);
-
-        results.push(entry(
-            name,
-            String::new(),
-            decl.command_type(),
-            definition,
-            file,
-            span,
-        ));
+        results.push(decl_entry(working_set, decl_id, name, span));
     }
 
     // Add PATH executables
@@ -433,10 +443,12 @@ fn which_single(
 }
 
 fn which(
-    engine_state: &EngineState,
+    working_set: &StateWorkingSet,
     stack: &mut Stack,
     call: &Call,
+    find_decl: impl Fn(&str) -> Option<DeclId>,
 ) -> Result<PipelineData, ShellError> {
+    let engine_state = working_set.permanent();
     let head = call.head;
     let which_args = WhichArgs {
         applications: call.rest(engine_state, stack, 0)?,
@@ -460,7 +472,7 @@ fn which(
 
     if which_args.applications.is_empty() {
         return Ok(
-            list_all_executables(engine_state, &paths, &path_ext, which_args.all, head)
+            list_all_executables(working_set, &paths, &path_ext, which_args.all, head)
                 .into_iter()
                 .into_pipeline_data(head, engine_state.signals().clone())
                 .set_metadata(Some(metadata)),
@@ -471,7 +483,9 @@ fn which(
         let values = which_single(
             app,
             which_args.all,
-            |name, span| get_entry_in_commands(engine_state, stack, head, name, span),
+            |name, span| {
+                find_decl(name).map(|id| decl_entry(working_set, id, name.to_string(), span))
+            },
             &cwd,
             &paths,
             &path_ext,

@@ -261,6 +261,50 @@ fn const_command_supported() -> Result {
     test().run(code).expect_value_eq(4)
 }
 
+#[rstest]
+#[case("[] | is-empty", true)]
+#[case("[1] | is-not-empty", true)]
+#[case("[[a]; [null]] | is-not-empty a", false)]
+#[case("[1 2 3] | length", 3)]
+#[case("which no_such_program | is-empty", true)]
+#[case("which ls | get type.0", "built-in")]
+fn const_filters_and_which(#[case] code: &str, #[case] expect: impl IntoValue) -> Result {
+    test()
+        .run(format!("const x = ({code}); $x"))
+        .expect_value_eq(expect)
+}
+
+// A command can be from the file that is being parsed.
+#[test]
+fn const_which_finds_earlier_definition() -> Result {
+    test()
+        .run("alias foo = echo hi; const x = (which foo | get definition.0); $x")
+        .expect_value_eq("echo hi")
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn const_which_finds_external() -> Result {
+    test()
+        .run("const x = (which cococo | get type.0); $x")
+        .expect_value_eq("external")
+}
+
+// #5068
+#[test]
+fn source_only_if_a_command_exists(playground: Playground) -> Result {
+    playground.file("aliases.nu", "alias foo = echo aliased")?;
+    let mut tester = test().cwd(playground.path());
+    // The file of a missing command isn't looked for.
+    tester
+        .run(
+            "source (if (which ls | is-not-empty) { 'aliases.nu' })
+            source (if (which no_such_program | is-not-empty) { 'missing.nu' })
+            foo",
+        )
+        .expect_value_eq("aliased")
+}
+
 #[test]
 fn const_command_unsupported() -> Result {
     let code = "

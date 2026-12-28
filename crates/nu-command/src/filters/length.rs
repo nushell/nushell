@@ -36,6 +36,10 @@ impl Command for Length {
         vec!["count", "size", "wc"]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
     fn run(
         &self,
         _engine_state: &EngineState,
@@ -44,6 +48,16 @@ impl Command for Length {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         length_row(call, input)
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

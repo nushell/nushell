@@ -24,6 +24,10 @@ impl Command for IsNotEmpty {
         "Check for non-empty values."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -33,6 +37,16 @@ impl Command for IsNotEmpty {
     ) -> Result<PipelineData, ShellError> {
         // Call the same `empty` function but negate the result
         empty(engine_state, stack, call, input, true)
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
