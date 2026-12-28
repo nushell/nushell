@@ -1,5 +1,7 @@
 use super::util::run_with_debugger;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
+#[cfg(feature = "os")]
+use nu_protocol::process::check_exit_status_future;
 use nu_protocol::{
     debugger::{DurationMode, Profiler, ProfilerOptions},
     engine::Closure,
@@ -139,12 +141,16 @@ confusing the id/parent_id hierarchy."#
 
         let ((), debugger) =
             run_with_debugger(engine_state, Box::new(profiler), call.head, || {
-                ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)?
-                    .run_with_input(input)
-                    // Collect the output
-                    .map(|pipeline_data| {
-                        let _ = pipeline_data.into_value(call.span());
-                    })
+                let output = ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)?
+                    .run_with_input_and_exit_status(input)?;
+                // Drain the output before waiting for the exit statuses, because an external that
+                // fills a pipe nobody reads never exits.
+                output.body.drain()?;
+                #[cfg(feature = "os")]
+                if nu_experimental::PIPE_FAIL.get() {
+                    check_exit_status_future(output.exit)?;
+                }
+                Ok(())
             })?;
         Ok(debugger
             .report(engine_state, call.span())?
