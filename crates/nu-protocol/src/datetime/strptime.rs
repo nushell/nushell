@@ -51,10 +51,14 @@ impl ParsedDate {
             let (seconds, fraction) = text
                 .split_at_checked(text.len().saturating_sub(fraction_digits))
                 .ok_or(DateParseError::Invalid)?;
+            // `format date` rounds %s down, so the fraction always counts up. jiff reads
+            // `-0` as 0, so keep the sign when the whole-second part is negative zero.
+            let negative_timestamp = seconds
+                .strip_prefix('-')
+                .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b == b'0'));
             return Ok(Self {
                 fields: BrokenDownTime::parse("%s.%f", format!("{seconds}.{fraction}"))?,
-                // `format date` rounds %s down, so the fraction always counts up.
-                negative_timestamp: false,
+                negative_timestamp,
             });
         }
 

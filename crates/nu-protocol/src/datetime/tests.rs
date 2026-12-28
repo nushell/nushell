@@ -350,6 +350,14 @@ fn unix_timestamps_with_adjacent_fractions() {
         instant("-1999999", "%s%6f").as_deref(),
         Ok("1969-12-31T23:59:59.999999+00:00")
     );
+    assert_eq!(
+        instant("-0500", "%s%3f").as_deref(),
+        Ok("1969-12-31T23:59:59.500+00:00")
+    );
+    assert_eq!(
+        instant("-0500000", "%s%6f").as_deref(),
+        Ok("1969-12-31T23:59:59.500+00:00")
+    );
 }
 
 #[test]
