@@ -33,6 +33,19 @@ pub(crate) enum NonRoundtrip<'a, 'b> {
     },
 }
 
+impl std::fmt::Debug for NonRoundtrip<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Error => f.write_str("Error"),
+            Self::Null => f.write_str("Null"),
+            Self::Lossy { working_set, .. } => f
+                .debug_struct("Lossy")
+                .field("has_working_set", &working_set.is_some())
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 /// Result of interpreting a KDL value with an optional type annotation.
 #[derive(Debug, Clone)]
 pub(crate) enum TypedValue {

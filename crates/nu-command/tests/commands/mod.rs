@@ -125,6 +125,7 @@ mod slice;
 mod sort;
 mod sort_by;
 mod source_env;
+mod split_chars;
 mod split_column;
 mod split_row;
 mod start;

@@ -6,6 +6,8 @@ use nu_protocol::{
     engine::{Call, Closure, EngineState, Stack},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
+#[cfg(feature = "os")]
+use nu_protocol::{PipelineExecutionData, process::check_exit_status_future};
 use std::{collections::HashSet, ops::Bound};
 
 /// Wraps an error a closure raised while running on one input value, so the error reports as
@@ -18,6 +20,26 @@ pub fn wrap_error_with_input(error: ShellError, input_is_error: bool, span: Span
         return error;
     }
     EvalBlockWithInputError::wrap(error, span, EvalBlockWithInputError::SOURCE_VALUE)
+}
+
+/// Iterates over `output`. If an external produces it and fails, its error is the last item.
+///
+/// Iterating over [`PipelineData`] directly ignores such a failure.
+pub fn into_iter_with_exit_status_error(
+    output: PipelineData,
+    head: Span,
+) -> impl Iterator<Item = Value> + use<> {
+    #[cfg(feature = "os")]
+    {
+        let PipelineExecutionData { body, exit, .. } = output.into();
+        // Read the output before waiting for the exit status. An external that fills a pipe
+        // nobody reads never exits.
+        let error = std::iter::once_with(|| check_exit_status_future(exit).err()).flatten();
+        body.into_iter()
+            .chain(error.map(move |error| Value::error(error, head)))
+    }
+    #[cfg(not(feature = "os"))]
+    output.into_iter()
 }
 
 /// Like [`Iterator::skip`], but an item that holds an error is kept, since skipping it would lose

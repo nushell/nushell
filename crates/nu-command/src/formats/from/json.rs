@@ -3,6 +3,7 @@ use std::io::{BufRead, Cursor};
 use serde::de::DeserializeSeed;
 
 use nu_engine::command_prelude::*;
+use nu_json::NuValueSeed;
 use nu_protocol::{
     DEFAULT_ERROR_CONTEXT, ListStream, Signals,
     engine::named_flags::call_has_flag,
@@ -31,7 +32,17 @@ impl Command for FromJson {
                 "Follow the json specification exactly.",
                 Some('s'),
             )
+            .switch(
+                "large-ints-as-strings",
+                "Read integers that don't fit in an `int` as strings, with all digits.",
+                Some('l'),
+            )
             .category(Category::Formats)
+    }
+
+    fn extra_description(&self) -> &str {
+        "An integer outside the 64-bit range of `int` becomes a float if that doesn't change it, and an
+error otherwise. With `--large-ints-as-strings`, every such integer becomes a string with all digits."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -57,6 +68,13 @@ impl Command for FromJson {
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                     "b" => Value::test_int(2),
+                })),
+            },
+            Example {
+                example: r#"'{ "id": 18446744073709551615 }' | from json --large-ints-as-strings"#,
+                description: "Keep all digits of an integer that is too large for `int`.",
+                result: Some(Value::test_record(record! {
+                    "id" => Value::test_string("18446744073709551615"),
                 })),
             },
             Example {
@@ -95,6 +113,7 @@ impl Command for FromJson {
         let span = call.head;
 
         let strict = call_has_flag(call, stack, self, "strict")?;
+        let large_ints = call_has_flag(call, stack, self, "large-ints-as-strings")?;
         let metadata = input.take_metadata().map(|md| md.with_content_type(None));
 
         // TODO: turn this into a structured underline of the nu_json error
@@ -107,6 +126,7 @@ impl Command for FromJson {
                             Cursor::new(val),
                             span,
                             strict,
+                            large_ints,
                             engine_state.signals().clone(),
                         ),
                         metadata,
@@ -117,7 +137,13 @@ impl Command for FromJson {
                 {
                     if let Some(reader) = stream.reader() {
                         Ok(PipelineData::list_stream(
-                            read_json_lines(reader, span, strict, engine_state.signals().clone()),
+                            read_json_lines(
+                                reader,
+                                span,
+                                strict,
+                                large_ints,
+                                engine_state.signals().clone(),
+                            ),
                             metadata,
                         ))
                     } else {
@@ -143,10 +169,14 @@ impl Command for FromJson {
                 return Ok(Value::nothing(span).into_pipeline_data_with_metadata(metadata));
             }
 
-            Ok(
-                try_str_to_value(&string_input, span, strict, engine_state.signals())?
-                    .into_pipeline_data_with_metadata(metadata),
-            )
+            Ok(str_to_value(
+                &string_input,
+                span,
+                strict,
+                large_ints,
+                engine_state.signals(),
+            )?
+            .into_pipeline_data_with_metadata(metadata))
         }
     }
 }
@@ -156,6 +186,7 @@ fn read_json_lines(
     input: impl BufRead + Send + 'static,
     span: Span,
     strict: bool,
+    large_ints: bool,
     signals: Signals,
 ) -> ListStream {
     let iter_signals = signals.clone();
@@ -172,7 +203,7 @@ fn read_json_lines(
         })
         .map(move |line| {
             let line = line.map_err(|err| ShellErrorBridge::unpack(err, span))?;
-            try_str_to_value(&line, span, strict, &iter_signals)
+            str_to_value(&line, span, strict, large_ints, &iter_signals)
         })
         .map(move |result| result.unwrap_or_else(|err| Value::error(err, span)));
 
@@ -185,13 +216,26 @@ pub fn try_str_to_value(
     strict: bool,
     signals: &Signals,
 ) -> Result<Value, ShellError> {
+    str_to_value(input, span, strict, false, signals)
+}
+
+fn str_to_value(
+    input: &str,
+    span: Span,
+    strict: bool,
+    large_ints_as_strings: bool,
+    signals: &Signals,
+) -> Result<Value, ShellError> {
     // Windows editors and PowerShell's `Out-File` write a UTF-8 BOM, which RFC 8259 lets a
     // parser ignore. Strip exactly one leading one: `U+FEFF` anywhere else is content.
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     // Both parsers build nushell values directly, with no JSON value tree in between.
-    let seed = nu_json::NuValueSeed { span };
-    match strict {
-        true => try_str_to_value_impl(
+    let seed = NuValueSeed {
+        span,
+        large_ints_as_strings,
+    };
+    if strict {
+        let value = try_str_to_value_impl(
             input,
             span,
             signals,
@@ -201,17 +245,32 @@ pub fn try_str_to_value(
                 de.end().map(|()| value)
             },
             |err| err.is_syntax().then_some((err.line(), err.column())),
-        ),
-        false => try_str_to_value_impl(
-            input,
-            span,
-            signals,
-            |s| nu_json::from_slice_seed(s.as_bytes(), seed),
-            |err| match err {
-                nu_json::Error::Syntax(_, row, col) => Some((*row, *col)),
-                _ => None,
-            },
-        ),
+        )?;
+        // `serde_json` turns large integers into floats and doesn't pass on the digits. Every
+        // JSON text is also valid for `nu_json`, so read it again with that.
+        if !has_large_float(&value) {
+            return Ok(value);
+        }
+    }
+    try_str_to_value_impl(
+        input,
+        span,
+        signals,
+        |s| seed.read(s),
+        |err| match err {
+            nu_json::Error::Syntax(_, row, col) => Some((*row, *col)),
+            _ => None,
+        },
+    )
+}
+
+/// Whether there is a float outside the range of `int` anywhere in `value`.
+fn has_large_float(value: &Value) -> bool {
+    match value {
+        Value::Float { val, .. } => val.abs() >= i64::MAX as f64,
+        Value::List { vals, .. } => vals.iter().any(has_large_float),
+        Value::Record { val, .. } => val.values().any(has_large_float),
+        _ => false,
     }
 }
 
@@ -378,9 +437,10 @@ mod test {
     #[test]
     fn json_lines_skip_bom_only_line() {
         let input = std::io::Cursor::new("\u{feff}\n{\"a\": 1}\n".as_bytes().to_vec());
-        let values: Vec<Value> = read_json_lines(input, Span::test_data(), false, Signals::empty())
-            .into_iter()
-            .collect();
+        let values: Vec<Value> =
+            read_json_lines(input, Span::test_data(), false, false, Signals::empty())
+                .into_iter()
+                .collect();
         assert_eq!(
             values,
             vec![Value::test_record(record! { "a" => Value::test_int(1) })]
@@ -390,9 +450,10 @@ mod test {
     #[test]
     fn json_lines_strip_bom_on_first_record() {
         let input = std::io::Cursor::new("\u{feff}{\"a\": 1}\n{\"a\": 2}\n".as_bytes().to_vec());
-        let values: Vec<Value> = read_json_lines(input, Span::test_data(), true, Signals::empty())
-            .into_iter()
-            .collect();
+        let values: Vec<Value> =
+            read_json_lines(input, Span::test_data(), true, false, Signals::empty())
+                .into_iter()
+                .collect();
         assert_eq!(
             values,
             vec![

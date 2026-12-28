@@ -36,8 +36,8 @@ use crate::{
 use itertools::Itertools;
 use log::trace;
 use nu_protocol::{
-    CompareTypes, IntoSpanned, ParseError, PositionalArg, Signature, Span, Spanned, SyntaxShape,
-    Type, TypeSet, VarId, ast::*, engine::StateWorkingSet,
+    CollectionColumns, CompareTypes, IntoSpanned, ParseError, PositionalArg, Signature, Span,
+    Spanned, SyntaxShape, Type, TypeSet, VarId, ast::*, engine::StateWorkingSet,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -2243,6 +2243,18 @@ fn record_key_position_help(found: &[u8]) -> String {
     }
 }
 
+/// Removes the field `name` from `fields` if it only came from an optional field of a spread record.
+fn forget_optional_field(
+    fields: &mut Vec<(String, Type)>,
+    optional_fields: &mut Vec<String>,
+    name: &str,
+) {
+    if let Some(idx) = optional_fields.iter().position(|field| field == name) {
+        optional_fields.remove(idx);
+        fields.retain(|(field, _)| field != name);
+    }
+}
+
 pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression {
     let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
         return garbage(working_set, span);
@@ -2344,6 +2356,8 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
     let mut idx = 0;
 
     let mut field_types = Some(vec![]);
+    // Fields that only come from an optional field of a spread record.
+    let mut optional_fields: Vec<String> = vec![];
     let mut field_names = HashMap::new();
     while idx < tokens.len() {
         let curr_span = tokens[idx].span;
@@ -2358,6 +2372,21 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
                 Type::Record(inner_fields) => {
                     if let Some(fields) = &mut field_types {
                         for (field, ty) in inner_fields.iter() {
+                            // An optional field may be missing from the spread record, so the
+                            // same field can be given elsewhere, and that one counts.
+                            if !inner_fields.is_optional(field) {
+                                forget_optional_field(fields, &mut optional_fields, field);
+                            } else if let Some((_, known)) =
+                                fields.iter_mut().find(|(name, _)| name == field)
+                            {
+                                // Either spread may leave it out, so either type can end up here.
+                                if optional_fields.contains(field) {
+                                    *known = known.clone().union(ty.clone());
+                                }
+                                continue;
+                            } else {
+                                optional_fields.push(field.clone());
+                            }
                             fields.push((field.clone(), ty.clone()));
                         }
                     }
@@ -2473,6 +2502,7 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
 
             if let Some(field) = field.as_string() {
                 if let Some(fields) = &mut field_types {
+                    forget_optional_field(fields, &mut optional_fields, &field);
                     fields.push((field, value.ty.clone()));
                 }
             } else {
@@ -2489,7 +2519,10 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
         Expr::Record(output),
         span,
         if let Some(fields) = field_types {
-            Type::Record(fields.into())
+            Type::Record(
+                CollectionColumns::from(fields)
+                    .with_optional(|name| optional_fields.iter().any(|field| field == name)),
+            )
         } else {
             Type::Any
         },
