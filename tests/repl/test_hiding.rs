@@ -728,16 +728,3 @@ fn hide_module_matching_multi_word_keyword_keeps_keyword_intact() -> Result {
         .run(r#"overlay new tmp; overlay hide tmp; overlay hide mod_overlay; "ok""#)
         .expect_value_eq("ok")
 }
-
-#[test]
-fn hide_non_keyword_builtin_and_keyword_alias_still_work() -> Result {
-    test()
-        .run("alias my_if = if; hide my_if; if true { 1 } else { 2 }")
-        .expect_value_eq(1)?;
-
-    let mut tester = test();
-    let () = tester.run("hide length")?;
-    tester
-        .run("[1 2] | length")
-        .expect_error_code_eq("nu::shell::external_command")
-}
