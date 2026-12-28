@@ -101,6 +101,19 @@ fn follow_cell_path_recursive<'a>(
             }
         }
 
+        // The path of any member that has it, such as the record in an optional field.
+        (Type::OneOf(types), _) => {
+            let (PathMember::String { optional, .. } | PathMember::Int { optional, .. }) = first;
+            let rest: Vec<_> = std::iter::once(first).chain(path_members).collect();
+            let found = types.iter().filter_map(|ty| match ty {
+                // `null.foo?` is `null`
+                Type::Nothing => optional.then_some(Type::Nothing),
+                ty => follow_cell_path_recursive(Cow::Borrowed(ty), &mut rest.iter().copied())
+                    .map(Cow::into_owned),
+            });
+            Type::supertype_of(found).map(Cow::Owned)
+        }
+
         _ => None,
     }
 }

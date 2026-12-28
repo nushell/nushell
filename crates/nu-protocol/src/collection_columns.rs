@@ -1,7 +1,7 @@
 use crate::{CompareTypes, Type, TypeRelation, TypeSet};
 use nu_utils::escape_quote_string;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeSeq};
-use std::{borrow::Cow, fmt::Display, marker::PhantomData};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
+use std::{borrow::Cow, fmt::Display};
 
 #[allow(unused_imports)]
 use crate::SyntaxShape;
@@ -338,39 +338,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for CollectionColumns<T> {
     }
 }
 
-/// One field of [`CollectionColumns`] as it is deserialized.
+/// One field of [`CollectionColumns`] as it is deserialized: `[name, type]`, or
+/// `[name, type, true]` if it is optional.
+#[derive(Deserialize)]
 struct Field<T> {
     name: String,
     ty: T,
+    #[serde(default)]
     optional: bool,
-}
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Field<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Visitor<T> {
-            type Value = Field<T>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a field name, its type and whether it is optional")
-            }
-
-            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Field<T>, A::Error> {
-                Ok(Field {
-                    name: seq
-                        .next_element()?
-                        .ok_or_else(|| de::Error::invalid_length(0, &self))?,
-                    ty: seq
-                        .next_element()?
-                        .ok_or_else(|| de::Error::invalid_length(1, &self))?,
-                    optional: seq.next_element()?.unwrap_or(false),
-                })
-            }
-        }
-
-        deserializer.deserialize_seq(Visitor(PhantomData))
-    }
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::repl::tests::{TestResult, fail_test, run_test, run_test_contains};
 use miette::Diagnostic;
 use nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS;
+use nu_protocol::Type;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -639,5 +640,25 @@ fn spread_record_with_an_optional_field() -> Result {
         def g [r: record<b: string>] { $r.b }
         [(f $copy) (g $full)]
     ";
-    test().run(code).expect_value_eq(["nothing", "2"])
+    test().run(code).expect_value_eq(["nothing", "2"])?;
+
+    // Only one of the spreads has the field, and it can be either of them.
+    let code = "
+        let a: record<c?: int> = {}
+        let b: record<c?: string> = {c: x}
+        let r = {...$a, ...$b}
+        $r.c
+    ";
+    test().run(code).expect_value_eq("x")
+}
+
+#[test]
+fn cell_path_below_an_optional_field() -> Result {
+    let code = "def f [u: record<address?: record<city: string>>] { let c: int = $u.address.city }";
+    let err = test().run(code).expect_parse_error()?;
+    assert!(
+        matches!(err, ParseError::TypeMismatch(Type::Int, Type::String, _)),
+        "{err:?}"
+    );
+    Ok(())
 }

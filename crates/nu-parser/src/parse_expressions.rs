@@ -2376,7 +2376,13 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
                             // same field can be given elsewhere, and that one counts.
                             if !inner_fields.is_optional(field) {
                                 forget_optional_field(fields, &mut optional_fields, field);
-                            } else if fields.iter().any(|(name, _)| name == field) {
+                            } else if let Some((_, known)) =
+                                fields.iter_mut().find(|(name, _)| name == field)
+                            {
+                                // Either spread may leave it out, so either type can end up here.
+                                if optional_fields.contains(field) {
+                                    *known = known.clone().union(ty.clone());
+                                }
                                 continue;
                             } else {
                                 optional_fields.push(field.clone());
