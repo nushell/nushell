@@ -17,3 +17,36 @@ fn sample_roundtrip() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn const_to_and_from_msgpackz() -> Result {
+    test()
+        .run("const bin = {a: 1, b: [2, 3]} | to msgpackz --quality 1 --window-size 16; const data = $bin | from msgpackz; $data.b.1")
+        .expect_value_eq(3)?;
+
+    test()
+        .run("const bin = {a: 1} | to msgpackz; const vals = $bin | from msgpackz --objects; $vals.0.a")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn const_to_msgpackz_serializes_closure_source() -> Result {
+    test()
+        .run("const bin = attr structured [-x] { from json } | to msgpackz --serialize; $bin | from msgpackz | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[test]
+fn const_msgpackz_errors_fail_at_parse_time() -> Result {
+    for code in [
+        "const x = 0x[ff] | from msgpackz; 'unused'",
+        "const x = attr structured [-x] { from json } | to msgpackz; 'unused'",
+    ] {
+        let err = test().run(code).expect_parse_error()?;
+        assert!(
+            matches!(err, ParseError::ParseTimeEval { .. }),
+            "expected ParseTimeEval for {code}, got {err:?}"
+        );
+    }
+    Ok(())
+}

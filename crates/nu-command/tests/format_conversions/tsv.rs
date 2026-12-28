@@ -324,3 +324,29 @@ fn uses_runtime_filesize_precision() -> Result {
     let code = "$env.config.filesize.precision = 3; [[size]; [10.1234MB]] | to tsv";
     test().run(code).expect_value_eq("size\n10.123 MB\n")
 }
+
+#[test]
+fn const_to_and_from_tsv() -> Result {
+    test()
+        .run("const text = [[a b]; [1 2]] | to tsv; const rows = $text | from tsv --infer; $rows.0.b")
+        .expect_value_eq(2)?;
+
+    test()
+        .run("const rows = \"1\\t2\" | from tsv --noheaders --infer; $rows.0.column1")
+        .expect_value_eq(2)
+}
+
+#[test]
+fn const_tsv_errors_fail_at_parse_time() -> Result {
+    for code in [
+        "const x = \"a\\tb\\n1\\t2\\t3\" | from tsv; 'unused'",
+        "const x = [{a: [1 2]}] | to tsv; 'unused'",
+    ] {
+        let err = test().run(code).expect_parse_error()?;
+        assert!(
+            matches!(err, ParseError::ParseTimeEval { .. }),
+            "expected ParseTimeEval for {code}, got {err:?}"
+        );
+    }
+    Ok(())
+}

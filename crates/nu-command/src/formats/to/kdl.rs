@@ -3,6 +3,7 @@ use crate::formats::kdl::{
     resolve_non_roundtrip, value_is_node_row, value_to_jik_document,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 #[derive(Clone)]
 pub struct ToKdl;
@@ -60,6 +61,28 @@ impl Command for ToKdl {
         vec!["convert", "export", "config"]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let serialize = call.has_flag_const(working_set, stack, "serialize")?;
+        let non_roundtrip: Option<Spanned<String>> = call.get_flag_const(stack, "non-roundtrip")?;
+        if matches!(
+            (serialize, non_roundtrip.as_ref().map(|nr| nr.item.as_str())),
+            (true, None | Some("lossy")) | (false, Some("lossy"))
+        ) {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -84,7 +107,7 @@ impl Command for ToKdl {
 
         let non_roundtrip_flag =
             call.get_flag::<Spanned<String>>(engine_state, stack, "non-roundtrip")?;
-        let serialize = call.has_flag(engine_state, stack, "serialize")?;
+        let serialize = call_has_flag(call, stack, self, "serialize")?;
 
         // Match YAML mutual exclusion for --serialize vs --non-roundtrip when both set with non-lossy.
         if serialize
@@ -250,6 +273,7 @@ mod test {
     use crate::{Get, Metadata};
     use nu_cmd_lang::eval_pipeline_without_terminal_expression;
     use nu_protocol::PipelineMetadata;
+    use nu_test_support::TestResultExt;
 
     fn eval_kdl(cmd: &str) -> Value {
         let mut engine_state = Box::new(EngineState::new());
@@ -569,6 +593,54 @@ mod test {
             .run("'a 1; b x=2' | from kdl | chunk-by {|r| $r.name} | to kdl --format nodes");
         assert!(err.is_err());
 
+        Ok(())
+    }
+
+    #[test]
+    fn const_to_and_from_kdl() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(
+                "const text = {a: 1, b: [2, 3]} | to kdl --spec 1; const data = $text | from kdl --spec 1 --format jik; $data.b.1",
+            )
+            .expect_value_eq(3)?;
+
+        nu_test_support::test()
+            .run("const rows = 'node (filesize)1024' | from kdl --ignore-types; $rows.0.args.0")
+            .expect_value_eq(1024)
+    }
+
+    #[test]
+    fn const_to_kdl_closure_modes() -> nu_test_support::Result {
+        let serialized: String = nu_test_support::test().run(
+            "const text = attr structured [-x] { from json } | to kdl --serialize; $text | from kdl --format jik | get decode",
+        )?;
+        assert_eq!(serialized, "{ from json }");
+
+        let lossy: String = nu_test_support::test().run(
+            "const text = attr structured [-x] { from json } | to kdl --non-roundtrip lossy; $text | from kdl --format jik | get decode",
+        )?;
+        assert_eq!(lossy, "{ from json }");
+
+        nu_test_support::test()
+            .run(
+                "const data = attr structured [-x] { from json } | to kdl --non-roundtrip 'null' | from kdl --format jik; $data.decode == null",
+            )
+            .expect_value_eq(true)
+    }
+
+    #[test]
+    fn const_kdl_errors_fail_at_parse_time() -> nu_test_support::Result {
+        for code in [
+            "const x = 'node {' | from kdl; 'unused'",
+            "const x = attr structured [-x] { from json } | to kdl; 'unused'",
+            "const x = {a: 1} | to kdl --serialize --non-roundtrip error; 'unused'",
+        ] {
+            let err = nu_test_support::test().run(code).expect_parse_error()?;
+            assert!(
+                matches!(err, nu_protocol::ParseError::ParseTimeEval { .. }),
+                "expected ParseTimeEval for {code}, got {err:?}"
+            );
+        }
         Ok(())
     }
 }

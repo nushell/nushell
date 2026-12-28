@@ -2,7 +2,8 @@ use crate::formats::nu_xml_format::{COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLU
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
 use nu_protocol::{
-    DEFAULT_ERROR_CONTEXT, Signals, shell_error::generic::GenericError, truncated_source_window,
+    DEFAULT_ERROR_CONTEXT, Signals, engine::named_flags::call_has_flag,
+    shell_error::generic::GenericError, truncated_source_window,
 };
 use std::collections::HashSet;
 
@@ -60,6 +61,20 @@ Unlike to xml command all null values are always present and text is never repre
 string. This way content of every tag is always a table and is easier to parse"#
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -68,10 +83,10 @@ string. This way content of every tag is always a table and is easier to parse"#
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let keep_comments = call.has_flag(engine_state, stack, "keep-comments")?;
-        let keep_processing_instructions = call.has_flag(engine_state, stack, "keep-pi")?;
-        let allow_dtd = call.has_flag(engine_state, stack, "allow-dtd")?;
-        let namespaces = call.has_flag(engine_state, stack, "namespaces")?;
+        let keep_comments = call_has_flag(call, stack, self, "keep-comments")?;
+        let keep_processing_instructions = call_has_flag(call, stack, self, "keep-pi")?;
+        let allow_dtd = call_has_flag(call, stack, self, "allow-dtd")?;
+        let namespaces = call_has_flag(call, stack, self, "namespaces")?;
         let info = ParsingInfo {
             span: head,
             keep_comments,

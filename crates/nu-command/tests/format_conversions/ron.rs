@@ -236,3 +236,25 @@ fn ron_rejects_duplicate_record_keys() -> Result {
     assert!(test().run::<Value>(code).is_err());
     Ok(())
 }
+
+#[test]
+fn const_to_and_from_ron() -> Result {
+    test()
+        .run("const text = {a: 1, b: [2, 3]} | to ron --raw; const data = $text | from ron; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_ron_errors_fail_at_parse_time() -> Result {
+    for code in [
+        "const x = '(a:' | from ron; 'unused'",
+        "const x = attr structured [-x] { from json } | to ron; 'unused'",
+    ] {
+        let err = test().run(code).expect_parse_error()?;
+        assert!(
+            matches!(err, ParseError::ParseTimeEval { .. }),
+            "expected ParseTimeEval for {code}, got {err:?}"
+        );
+    }
+    Ok(())
+}

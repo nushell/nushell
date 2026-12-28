@@ -1,5 +1,6 @@
 use mq_markdown::{AttrValue, Markdown, Node};
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 #[derive(Clone)]
 pub struct FromMd;
@@ -70,14 +71,28 @@ title: Demo
         ]
     }
 
-    fn run(
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
         &self,
-        engine_state: &EngineState,
+        working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let verbose = call.has_flag(engine_state, stack, "verbose")?;
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
+    fn run(
+        &self,
+        _engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let verbose = call_has_flag(call, stack, self, "verbose")?;
         from_md(input, call.head, verbose)
     }
 }
