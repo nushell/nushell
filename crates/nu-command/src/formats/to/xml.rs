@@ -138,7 +138,7 @@ can change parts of an HTML page."#
         let partial_escape = call_has_flag(call, stack, self, "partial-escape")?;
         let self_closed = call_has_flag(call, stack, self, "self-closed")?;
 
-        let html = call.has_flag(engine_state, stack, "html")?;
+        let html = call_has_flag(call, stack, self, "html")?;
         // Added whitespace shows on the page, and HTML ignores the slash of `<p/>`.
         let other = [("indent", indent.is_some()), ("self-closed", self_closed)]
             .into_iter()
