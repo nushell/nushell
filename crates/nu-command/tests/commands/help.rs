@@ -36,6 +36,10 @@ fn help_shows_signature() -> Result {
         tester.run("alias bound = try { 42 }; help commands bound | ansi strip")?;
     assert_contains("> bound (catch <catch>) (finally <finally>)", &outcome);
 
+    let outcome: String =
+        tester.run("alias tf = try {} finally {}; help commands tf | ansi strip")?;
+    assert!(outcome.lines().any(|line| line.trim() == "> tf"));
+
     Ok(())
 }
 
