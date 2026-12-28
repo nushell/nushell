@@ -39,26 +39,18 @@ impl IntoValue for JsonValue {
     }
 }
 
-/// What [`NuValueSeed`] does with an integer that doesn't fit in an `int`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LargeIntegers {
-    /// The value is an error, unless a float can hold the integer.
-    #[default]
-    Error,
-    /// The value is a string with all digits.
-    String,
-}
-
 /// Deserializes JSON or Hjson straight into a nushell [`NuValue`] with `span`.
 ///
 /// The result is the same as deserializing a [`JsonValue`] (with the `preserve_order` feature,
 /// which keeps keys in input order) and calling [`IntoValue::into_value`] on it, without building
-/// the [`JsonValue`] tree in between. Only [`Self::read`] follows `large_integers`: other serde
+/// the [`JsonValue`] tree in between. Only [`Self::read`] follows `large_ints_as_strings`: other serde
 /// deserializers don't pass on the digits.
 #[derive(Clone, Copy)]
 pub struct NuValueSeed {
     pub span: Span,
-    pub large_integers: LargeIntegers,
+    /// Whether an integer that doesn't fit in an `int` becomes a string with all digits. Otherwise
+    /// it is an error, unless a float can hold it.
+    pub large_ints_as_strings: bool,
 }
 
 impl NuValueSeed {
@@ -69,7 +61,7 @@ impl NuValueSeed {
 
     /// The value of an integer that doesn't fit in an `i64`.
     fn large_integer(self, digits: String) -> NuValue {
-        if self.large_integers == LargeIntegers::String {
+        if self.large_ints_as_strings {
             return NuValue::string(digits, self.span);
         }
         match digits.parse::<f64>() {
@@ -430,7 +422,7 @@ mod tests {
     fn seed(span: Span) -> NuValueSeed {
         NuValueSeed {
             span,
-            large_integers: LargeIntegers::default(),
+            large_ints_as_strings: false,
         }
     }
 

@@ -19,4 +19,4 @@ pub mod value;
 #[cfg(feature = "nu-protocol")]
 mod nu_value;
 #[cfg(feature = "nu-protocol")]
-pub use self::nu_value::{LargeIntegers, NuValueJson, NuValueSeed, write_nu_value};
+pub use self::nu_value::{NuValueJson, NuValueSeed, write_nu_value};

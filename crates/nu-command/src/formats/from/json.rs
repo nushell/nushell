@@ -3,7 +3,7 @@ use std::io::{BufRead, Cursor};
 use serde::de::DeserializeSeed;
 
 use nu_engine::command_prelude::*;
-use nu_json::{LargeIntegers, NuValueSeed};
+use nu_json::NuValueSeed;
 use nu_protocol::{
     DEFAULT_ERROR_CONTEXT, ListStream, Signals,
     engine::named_flags::call_has_flag,
@@ -113,10 +113,7 @@ error otherwise. With `--large-ints-as-strings`, every such integer becomes a st
         let span = call.head;
 
         let strict = call_has_flag(call, stack, self, "strict")?;
-        let large_ints = match call_has_flag(call, stack, self, "large-ints-as-strings")? {
-            true => LargeIntegers::String,
-            false => LargeIntegers::Error,
-        };
+        let large_ints = call_has_flag(call, stack, self, "large-ints-as-strings")?;
         let metadata = input.take_metadata().map(|md| md.with_content_type(None));
 
         // TODO: turn this into a structured underline of the nu_json error
@@ -189,7 +186,7 @@ fn read_json_lines(
     input: impl BufRead + Send + 'static,
     span: Span,
     strict: bool,
-    large_ints: LargeIntegers,
+    large_ints: bool,
     signals: Signals,
 ) -> ListStream {
     let iter_signals = signals.clone();
@@ -219,14 +216,14 @@ pub fn try_str_to_value(
     strict: bool,
     signals: &Signals,
 ) -> Result<Value, ShellError> {
-    str_to_value(input, span, strict, LargeIntegers::default(), signals)
+    str_to_value(input, span, strict, false, signals)
 }
 
 fn str_to_value(
     input: &str,
     span: Span,
     strict: bool,
-    large_integers: LargeIntegers,
+    large_ints_as_strings: bool,
     signals: &Signals,
 ) -> Result<Value, ShellError> {
     // Windows editors and PowerShell's `Out-File` write a UTF-8 BOM, which RFC 8259 lets a
@@ -235,7 +232,7 @@ fn str_to_value(
     // Both parsers build nushell values directly, with no JSON value tree in between.
     let seed = NuValueSeed {
         span,
-        large_integers,
+        large_ints_as_strings,
     };
     if strict {
         let value = try_str_to_value_impl(
@@ -440,15 +437,10 @@ mod test {
     #[test]
     fn json_lines_skip_bom_only_line() {
         let input = std::io::Cursor::new("\u{feff}\n{\"a\": 1}\n".as_bytes().to_vec());
-        let values: Vec<Value> = read_json_lines(
-            input,
-            Span::test_data(),
-            false,
-            LargeIntegers::Error,
-            Signals::empty(),
-        )
-        .into_iter()
-        .collect();
+        let values: Vec<Value> =
+            read_json_lines(input, Span::test_data(), false, false, Signals::empty())
+                .into_iter()
+                .collect();
         assert_eq!(
             values,
             vec![Value::test_record(record! { "a" => Value::test_int(1) })]
@@ -458,15 +450,10 @@ mod test {
     #[test]
     fn json_lines_strip_bom_on_first_record() {
         let input = std::io::Cursor::new("\u{feff}{\"a\": 1}\n{\"a\": 2}\n".as_bytes().to_vec());
-        let values: Vec<Value> = read_json_lines(
-            input,
-            Span::test_data(),
-            true,
-            LargeIntegers::Error,
-            Signals::empty(),
-        )
-        .into_iter()
-        .collect();
+        let values: Vec<Value> =
+            read_json_lines(input, Span::test_data(), true, false, Signals::empty())
+                .into_iter()
+                .collect();
         assert_eq!(
             values,
             vec![
