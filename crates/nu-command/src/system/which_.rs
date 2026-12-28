@@ -1,5 +1,5 @@
 use nu_engine::{command_prelude::*, env, scope::ScopeData};
-use nu_protocol::engine::CommandType;
+use nu_protocol::engine::{CommandType, named_flags::call_has_flag};
 use nu_protocol::{DeclId, PipelineMetadata};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -452,7 +452,7 @@ fn which(
     let head = call.head;
     let which_args = WhichArgs {
         applications: call.rest(engine_state, stack, 0)?,
-        all: call.has_flag(engine_state, stack, "all")?,
+        all: call_has_flag(call, stack, &Which, "all")?,
     };
 
     let mut output = vec![];
