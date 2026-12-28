@@ -105,6 +105,7 @@ export def scan [
                 {type: "range"} => { each --keep-empty {} | scan $closure }
                 {value: []} => []
                 {value: [$init]} => { skip 1 | scan-with-init $init $closure }
+                _ => { error make {msg: $"iter scan needs a list or a range, not ($md.peek.type) input", label: {text: "this input", span: $md.span}} }
             }}
         }
     }
