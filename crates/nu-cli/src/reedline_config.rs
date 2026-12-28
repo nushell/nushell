@@ -1093,6 +1093,13 @@ fn edit_from_record(
     if let Some(edit) = legacy_pair_edit(name, record, span)? {
         return Ok(edit);
     }
+    // `MoveWordRightEnd` left reedline as the same move as `MoveWordRight`. It still parses, so
+    // existing configs keep working.
+    let name = if name.eq_ignore_ascii_case("MoveWordRightEnd") {
+        "MoveWordRight"
+    } else {
+        name
+    };
     // When updating this implementation, also update `display_edit_command` function
     let edit = match ECD::from_str(name) {
         Ok(ECD::MoveToStart) => EditCommand::MoveToStart {
@@ -1161,12 +1168,6 @@ fn edit_from_record(
                 .unwrap_or(false),
         },
         Ok(ECD::MoveBigWordRightStart) => EditCommand::MoveBigWordRightStart {
-            select: extract_value("select", record, span)
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-        },
-        // Deprecated in reedline as the same move as `MoveWordRight`.
-        Ok(ECD::MoveWordRightEnd) => EditCommand::MoveWordRight {
             select: extract_value("select", record, span)
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false),
@@ -1457,7 +1458,6 @@ pub(crate) fn display_edit_command(edit: EditCommandDiscriminants) -> Option<&'s
         ECD::MoveWordLeft => "MoveWordLeft select?: <bool>",
         ECD::MoveBigWordLeft => "MoveBigWordLeft select?: <bool>",
         ECD::MoveWordRight => "MoveWordRight select?: <bool>",
-        ECD::MoveWordRightEnd => "MoveWordRightEnd select?: <bool>",
         ECD::MoveBigWordRightEnd => "MoveBigWordRightEnd select?: <bool>",
         ECD::MoveWordRightStart => "MoveWordRightStart select?: <bool>",
         ECD::MoveBigWordRightStart => "MoveBigWordRightStart select?: <bool>",
@@ -2126,6 +2126,23 @@ mod test {
                 new: TextObjectType::Brackets(TextObjectBracket::SquareBracket),
             }]))
         );
+    }
+
+    // The command left reedline; the name still parses, in any case, and keeps its `select`.
+    #[test]
+    fn test_edit_legacy_move_word_right_end_maps_to_move_word_right() {
+        for name in ["MoveWordRightEnd", "movewordrightend"] {
+            assert_eq!(
+                parse_edit(record! {
+                    "edit" => Value::test_string(name),
+                    "select" => Value::test_bool(true),
+                })
+                .unwrap(),
+                Some(ReedlineEvent::Edit(vec![EditCommand::MoveWordRight {
+                    select: true
+                }]))
+            );
+        }
     }
 
     // Adding or removing needs one pair to insert or delete; a whole kind
