@@ -232,6 +232,11 @@ impl Utf8Validator {
         }
     }
 
+    /// Returns whether a UTF-8 decoding failure has already been recorded.
+    pub(super) fn has_failure(&self) -> bool {
+        self.failure.is_some()
+    }
+
     /// Finalize validation at EOF, reporting any recorded failure or truncated trailing sequence.
     pub(crate) fn finish(self) -> Result<(), Utf8Failure> {
         if let Some(failure) = self.failure {
@@ -250,7 +255,7 @@ impl Utf8Validator {
 /// Pending trailing newline bytes held back when trimming one trailing `\n` or `\r\n`
 /// from external process streams (`ByteStreamSource::is_external()`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PendingNewline {
+pub(super) enum PendingNewline {
     None,
     Cr,
     Lf,
@@ -268,7 +273,11 @@ impl PendingNewline {
     }
 }
 
-fn emit_with_trim(pending: &mut PendingNewline, mut chunk: &str, on_chunk: &mut impl FnMut(&str)) {
+pub(super) fn emit_with_trim(
+    pending: &mut PendingNewline,
+    mut chunk: &str,
+    on_chunk: &mut impl FnMut(&str),
+) {
     if chunk.is_empty() {
         return;
     }
