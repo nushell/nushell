@@ -305,7 +305,7 @@ export def custom [
       ""
     }
 
-    let use_color = ($env.config?.use_ansi_coloring? | $in != false)
+    let use_color = (config use-colors)
     let ansi = if not $use_color {
         ""
     } else if ($ansi | is-empty) {
@@ -325,6 +325,7 @@ export def custom [
     } else {
         $ansi
     }
+    let ansi_stop = if $use_color { ansi reset } else { "" }
 
     print --stderr (
         $format
@@ -333,7 +334,7 @@ export def custom [
             | str replace --all "%LEVEL%" $prefix
             | str replace --all "%CONTEXT%" $context
             | str replace --all "%ANSI_START%" $ansi
-            | str replace --all "%ANSI_STOP%" (ansi reset)
+            | str replace --all "%ANSI_STOP%" $ansi_stop
 
     )
 }

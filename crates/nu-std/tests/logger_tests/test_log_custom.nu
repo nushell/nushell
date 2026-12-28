@@ -27,7 +27,7 @@ def run-command [
 
   let args = $args | str join ' '
 
-  ^$nu.current-exe --no-config-file --commands $'use std; use std/log; NU_LOG_LEVEL=($system_level) log custom ($args) "($message)" "($format)" ($log_level)'
+  ^$nu.current-exe --no-config-file --commands $'$env.config.use_ansi_coloring = true; use std; use std/log; NU_LOG_LEVEL=($system_level) log custom ($args) "($message)" "($format)" ($log_level)'
   | complete | get --optional stderr
 }
 
@@ -54,4 +54,13 @@ def log-level_handling [] {
     use std/log *
     assert equal (run-command "DEBUG" "msg" "%LEVEL% %MSG%" 20 | str trim --right) $"((log-prefix).INFO) msg"
     assert equal (run-command "WARNING" "msg" "%LEVEL% %MSG%" 20 | str trim --right) ""
+}
+
+@test
+def respects_disabled_ansi_coloring [] {
+    use std/log *
+    let disabled = (^$nu.current-exe --no-config-file --commands '$env.config.use_ansi_coloring = false; use std; use std/log; log custom "msg" "%ANSI_START%%MSG%%ANSI_STOP%" 20' | complete | get --optional stderr | str trim --right)
+    assert equal $disabled "msg"
+    let enabled = (^$nu.current-exe --no-config-file --commands '$env.config.use_ansi_coloring = true; use std; use std/log; log custom "msg" "%ANSI_START%%MSG%%ANSI_STOP%" 20' | complete | get --optional stderr | str trim --right)
+    assert equal $enabled $'((log-ansi).INFO)msg(ansi reset)'
 }
