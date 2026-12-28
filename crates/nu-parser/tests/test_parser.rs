@@ -2334,6 +2334,22 @@ fn failed_incomplete_redirection_keeps_existing_redirection_and_token() {
 }
 
 #[test]
+fn incomplete_redirection_in_list_pattern_reports_missing_target() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = parse(&mut working_set, None, b"match [1] { [$a o>] => 1 }", false);
+
+    assert!(
+        working_set
+            .parse_errors
+            .contains(&ParseError::Expected("redirection target", Span::new(16, 18))),
+        "parse errors: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
 fn test_nothing_comparison_neq() {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);

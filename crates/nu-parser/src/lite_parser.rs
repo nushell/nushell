@@ -103,20 +103,14 @@ impl LiteCommand {
                     target: out,
                 }),
                 RedirectionSource::Stderr,
-            ) => Ok(LiteRedirection::Separate {
-                out: out,
-                err: target,
-            }),
+            ) => Ok(LiteRedirection::Separate { out, err: target }),
             (
                 Some(LiteRedirection::Single {
                     source: RedirectionSource::Stderr,
                     target: err,
                 }),
                 RedirectionSource::Stdout,
-            ) => Ok(LiteRedirection::Separate {
-                out: target,
-                err: err,
-            }),
+            ) => Ok(LiteRedirection::Separate { out: target, err }),
             (
                 Some(LiteRedirection::Single {
                     source,
@@ -157,16 +151,15 @@ impl LiteCommand {
         &mut self,
         source: RedirectionSource,
         connector: Span,
-    ) -> Option<ParseError> {
+    ) -> ParseError {
         let target = LiteRedirectionTarget::Incomplete { connector };
-        // Accepted incomplete redirections report the missing target when parsed; a rejected
-        // one never reaches that stage.
         if self.try_add_redirection(source, target).is_err() {
             self.push(connector);
-            Some(ParseError::Expected("redirection target", connector))
-        } else {
-            None
         }
+        // Always report it: some accepted redirections are dropped before parsing
+        // (const, export-env, list patterns), so parse_redirection_target may never
+        // see them. It dedupes when it does.
+        ParseError::Expected("redirection target", connector)
     }
 
     pub fn parts_including_redirection(&self) -> impl Iterator<Item = Span> + '_ {
@@ -527,8 +520,10 @@ pub fn lite_parse(
                 } else if let Some((source, append, span)) = file_redirection.take() {
                     match &token.contents {
                         TokenContents::PipePipe => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
                             error = error.or(Some(ParseError::ShellOrOr(token.span)));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             command.push(token.span);
                         }
                         TokenContents::Item => {
@@ -544,7 +539,9 @@ pub fn lite_parse(
                             }
                         }
                         TokenContents::AssignmentOperator => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             command.push(token.span);
                         }
                         TokenContents::OutGreaterThan
@@ -553,7 +550,9 @@ pub fn lite_parse(
                         | TokenContents::ErrGreaterGreaterThan
                         | TokenContents::OutErrGreaterThan
                         | TokenContents::OutErrGreaterGreaterThan => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             error = error.or(command.check_accepts_redirection(token.span));
                             let (next_source, next_append) = match token.contents {
                                 TokenContents::OutGreaterThan => (RedirectionSource::Stdout, false),
@@ -572,7 +571,9 @@ pub fn lite_parse(
                             file_redirection = Some((next_source, next_append, token.span));
                         }
                         TokenContents::ErrGreaterPipe | TokenContents::OutErrGreaterPipe => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             let pipe_source = match token.contents {
                                 TokenContents::ErrGreaterPipe => RedirectionSource::Stderr,
                                 _ => RedirectionSource::StdoutAndStderr,
@@ -587,21 +588,29 @@ pub fn lite_parse(
                             pipeline.push(&mut command);
                         }
                         TokenContents::Pipe => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             command.pipe = Some(token.span);
                             pipeline.push(&mut command);
                         }
                         TokenContents::Eol => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             pipeline.push(&mut command);
                         }
                         TokenContents::Semicolon => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             pipeline.push(&mut command);
                             block.push(&mut pipeline);
                         }
                         TokenContents::Comment => {
-                            error = error.or(command.add_incomplete_redirection(source, span));
+                            error = error.or(Some(
+                                command.add_incomplete_redirection(source, span),
+                            ));
                             command.comments.push(token.span);
                             curr_comment = None;
                         }
@@ -755,7 +764,7 @@ pub fn lite_parse(
     }
 
     if let Some((source, _, span)) = file_redirection {
-        error = error.or(command.add_incomplete_redirection(source, span));
+        error = error.or(Some(command.add_incomplete_redirection(source, span)));
     }
 
     if let Mode::Attribute = mode {

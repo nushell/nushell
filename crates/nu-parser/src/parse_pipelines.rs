@@ -34,7 +34,10 @@ fn parse_redirection_target(
         LiteRedirectionTarget::Pipe { connector } => RedirectionTarget::Pipe { span: *connector },
         LiteRedirectionTarget::Incomplete { connector } => {
             // Recorded here so an earlier lite-parse error cannot hide it.
-            working_set.error(ParseError::Expected("redirection target", *connector));
+            let err = ParseError::Expected("redirection target", *connector);
+            if !working_set.parse_errors.contains(&err) {
+                working_set.error(err);
+            }
             RedirectionTarget::Incomplete { span: *connector }
         }
     }

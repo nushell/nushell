@@ -60,7 +60,7 @@ fn find_pipeline_element_by_position<'a>(
         | Expr::Block(block_id)
         | Expr::Closure(block_id) => {
             let block = working_set.get_block(*block_id);
-            check_redirection_in_block(block, working_set, pos)
+            check_redirection_in_block(block, pos)
                 .map_or(ControlFlow::Continue(()), found)
         }
         Expr::Call(call) => or_self(
@@ -480,24 +480,18 @@ fn promote_row_condition_file<'a>(
     site
 }
 
-/// A file redirection target the cursor touches. A missing target is garbage over
-/// the connector and owns the whitespace after it.
-fn check_redirection_target<'a>(
-    target: &'a RedirectionTarget,
-    working_set: &StateWorkingSet,
-    pos: usize,
-) -> Option<&'a Expression> {
-    let expr = target.expr()?;
-    let is_target = if expr.span == target.span() {
-        expr.span.end <= pos
-            && working_set
-                .get_span_contents(Span::new(expr.span.end, pos))
-                .iter()
-                .all(u8::is_ascii_whitespace)
-    } else {
-        matches!(expr.expr, Expr::String(_)) && touches(expr.span, pos)
-    };
-    is_target.then_some(expr)
+/// A redirection target the cursor touches, as a file path.
+fn check_redirection_target(target: &RedirectionTarget, pos: usize) -> Option<&Expression> {
+    let expr = target.expr();
+    expr.and_then(|expression| {
+        if let Expr::String(_) = expression.expr
+            && touches(expression.span, pos)
+        {
+            expr
+        } else {
+            None
+        }
+    })
 }
 
 /// Whether the cursor follows a redirection operator that has no target yet (`ls o> `).
@@ -524,23 +518,16 @@ fn trails_incomplete_redirection(block: &Block, working_set: &StateWorkingSet, p
 }
 
 /// A redirection target the cursor touches, in any block.
-fn check_redirection_in_block<'a>(
-    block: &'a Block,
-    working_set: &StateWorkingSet,
-    pos: usize,
-) -> Option<&'a Expression> {
+fn check_redirection_in_block(block: &Block, pos: usize) -> Option<&Expression> {
     block
         .pipelines
         .iter()
         .flat_map(|p| &p.elements)
         .filter_map(|e| e.redirection.as_ref())
         .find_map(|redir| match redir {
-            PipelineRedirection::Single { target, .. } => {
-                check_redirection_target(target, working_set, pos)
-            }
+            PipelineRedirection::Single { target, .. } => check_redirection_target(target, pos),
             PipelineRedirection::Separate { out, err } => {
-                check_redirection_target(out, working_set, pos)
-                    .or_else(|| check_redirection_target(err, working_set, pos))
+                check_redirection_target(out, pos).or_else(|| check_redirection_target(err, pos))
             }
         })
 }
@@ -1816,7 +1803,7 @@ impl<'engine> CompletionEngine<'engine> {
             .find_map(working_set, &|expression: &Expression| {
                 find_pipeline_element_by_position(expression, working_set, absolute_position)
             })
-            .or_else(|| check_redirection_in_block(block, working_set, absolute_position));
+            .or_else(|| check_redirection_in_block(block, absolute_position));
 
         // The block the cursor is in: the innermost one the chain descends into.
         let cursor_block = chain

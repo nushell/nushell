@@ -178,9 +178,7 @@ fn flatten_pipeline_element_into(
                 FlatShape::Redirection
             };
             output.push((span, shape));
-            if let Some(expr) = target.expr()
-                && expr.span != span
-            {
+            if let Some(expr) = target.expr() {
                 flatten_expression_into(working_set, expr, output);
             }
         };

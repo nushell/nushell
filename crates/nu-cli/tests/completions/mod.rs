@@ -4710,7 +4710,7 @@ fn filecompletions_for_redirection_target() {
     for command in ["echo 'foo' o> ", "(echo 'foo' o> "] {
         let suggestions = completer.complete_blocking(command, command.len());
         match_suggestions(&expected, &suggestions);
-  }  
+    }
 }
 
 #[rstest]
