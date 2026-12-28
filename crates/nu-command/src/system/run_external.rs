@@ -469,6 +469,18 @@ fn coerce_into_string(engine_state: &EngineState, val: Value) -> Result<String, 
             span: val.span(),
         }),
         Value::Glob { val, .. } => Ok(val),
+        // Other shells pass `{}` and `{{.Names}}` on, so it may not be clear that this is code.
+        Value::Record { .. } | Value::Closure { .. } => {
+            let text = String::from_utf8_lossy(engine_state.get_span_contents(val.span()));
+            let quoted = text.starts_with('{') && !text.contains(['\'', '\n']);
+            Err(ShellError::CantConvert {
+                to_type: "string".into(),
+                from_type: val.get_type().to_string(),
+                span: val.span(),
+                help: quoted
+                    .then(|| format!("To pass it to the command as text, quote it: `'{text}'`.")),
+            })
+        }
         _ => val.coerce_into_string(),
     }
 }

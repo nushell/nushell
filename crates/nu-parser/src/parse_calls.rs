@@ -452,6 +452,9 @@ fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span
             })
         };
 
+        if found.is_none() {
+            warn_about_variable_in_bare_word(working_set, span);
+        }
         if let Some((operator, help)) = found {
             let warning = ParseWarning::OtherShellSyntax {
                 span,
@@ -461,6 +464,110 @@ fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span
             working_set.warning(warning);
         }
     }
+}
+
+/// Warn about a variable in the middle of an unquoted argument, like `--prefix=$HOME/x`. Other
+/// shells insert its value there, but Nushell passes the name as text.
+fn warn_about_variable_in_bare_word(working_set: &mut StateWorkingSet, span: Span) {
+    let arg = working_set.get_span_contents(span);
+    // At the start, these are parsed as a variable or as code.
+    if matches!(arg, [] | [b'$' | b'(' | b'[' | b'{', ..])
+        || arg.starts_with(b"r#")
+        || extract_spread_list(arg.into_spanned(span)).is_some()
+    {
+        return;
+    }
+    let Some((range, name)) = find_bare_variable(arg) else {
+        return;
+    };
+
+    let name = String::from_utf8_lossy(name).into_owned();
+    let is_variable = |name: &str| {
+        matches!(name, "env" | "nu" | "in")
+            || working_set
+                .find_variable(format!("${name}").as_bytes())
+                .is_some()
+    };
+    let root = name.split('.').next().unwrap_or_default();
+    let is_env = !is_variable(root) && name.bytes().all(|b| !b.is_ascii_lowercase());
+    let value = match is_env {
+        true => format!("($env.{name})"),
+        false => format!("(${name})"),
+    };
+    let variable = String::from_utf8_lossy(&arg[range.clone()]).into_owned();
+    let replaced = [
+        String::from_utf8_lossy(&arg[..range.start]),
+        value.as_str().into(),
+        String::from_utf8_lossy(&arg[range.end..]),
+    ]
+    .concat();
+
+    working_set.warning(ParseWarning::OtherShellSyntax {
+        span: Span::new(span.start + range.start, span.start + range.end),
+        label: format!("`{variable}` is passed to the command as text"),
+        help: format!(
+            "To insert the value, use `{replaced}`. If the command needs it as text, put it in \
+             quotes."
+        ),
+    });
+}
+
+/// The first `$name` or `${name}` in `arg` that isn't in quotes or parentheses, and its name. The
+/// name of `$env` and `$nu` includes the field, as in `$env.HOME`.
+fn find_bare_variable(arg: &[u8]) -> Option<(std::ops::Range<usize>, &[u8])> {
+    let mut depth = 0;
+    let mut quote = None;
+    let mut index = 0;
+    while index < arg.len() {
+        let ch = arg[index];
+        match quote {
+            Some(end) => {
+                if ch == end {
+                    quote = None;
+                } else if ch == b'\\' && end == b'"' {
+                    index += 1;
+                }
+            }
+            None => match ch {
+                b'"' | b'\'' | b'`' => quote = Some(ch),
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                b'$' if depth == 0 => {
+                    let rest = &arg[index + 1..];
+                    let braces = rest.first() == Some(&b'{');
+                    let start = index + 1 + usize::from(braces);
+                    let len = variable_name_len(&arg[start..]);
+                    let end = start + len + usize::from(braces);
+                    if len > 0 && (!braces || arg.get(end - 1) == Some(&b'}')) {
+                        return Some((index..end, &arg[start..start + len]));
+                    }
+                }
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The length of the variable name at the start of `text`, or 0 if there is none.
+fn variable_name_len(text: &[u8]) -> usize {
+    let is_name = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    if !text
+        .first()
+        .is_some_and(|b| is_name(b) && !b.is_ascii_digit())
+    {
+        return 0;
+    }
+    let len = text.iter().take_while(|b| is_name(b)).count();
+    if !matches!(&text[..len], b"env" | b"nu") || text.get(len) != Some(&b'.') {
+        return len;
+    }
+    let field = text[len + 1..]
+        .iter()
+        .take_while(|b| is_name(b) || **b == b'-')
+        .count();
+    if field == 0 { len } else { len + 1 + field }
 }
 
 pub fn parse_external_call(
