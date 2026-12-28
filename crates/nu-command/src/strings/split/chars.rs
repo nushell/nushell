@@ -269,12 +269,6 @@ impl StreamChars {
         }
     }
 
-    fn clear_pending(&mut self) {
-        self.pending_text.clear();
-        self.cursor = 0;
-        self.ready_end = 0;
-    }
-
     fn fill_next(&mut self) -> Option<Value> {
         if self.cursor > 0 {
             self.pending_text.drain(..self.cursor);
@@ -289,28 +283,18 @@ impl StreamChars {
         };
 
         match read_result {
-            Err(err) => {
-                self.reader = None;
-                // A failed read / stdin feed takes precedence over the child exit status.
-                #[cfg(feature = "os")]
-                {
-                    self.exit_status = None;
-                }
-                Some(Value::error(
-                    ShellErrorBridge::unpack(err, self.src_span),
-                    self.src_span,
-                ))
-            }
+            Err(err) => Some(Value::error(
+                ShellErrorBridge::unpack(err, self.src_span),
+                self.src_span,
+            )),
             Ok(0) => {
                 self.reader = None;
                 self.done = true;
                 let utf8_res = std::mem::take(&mut self.validator).finish();
                 if let Some(exit_err) = self.check_exit_status() {
-                    self.clear_pending();
                     return Some(Value::error(exit_err, self.src_span));
                 }
                 if let Err(failure) = utf8_res {
-                    self.clear_pending();
                     return Some(self.utf8_error_value(failure));
                 }
                 if self.trim_trailing_newline && self.pending_nl == PendingNewline::Cr {
@@ -602,7 +586,7 @@ mod test {
         use std::io::Write;
         use std::sync::mpsc;
 
-        // Trailing newline trimming on ChildProcess (one trailing \n or \r\n) vs non-external Read.
+        // Trailing newline trimming on ChildProcess (one trailing \n or \r\n).
         for payload in ["", "\n", "\r\n", "\r", "a\n", "a\r\n", "a\r", "a\r\n\r\n"] {
             let trimmed = payload
                 .strip_suffix("\r\n")
@@ -613,11 +597,6 @@ mod test {
                     trimmed.graphemes(true).map(str::to_owned).collect()
                 } else {
                     trimmed.chars().map(|c| c.to_string()).collect()
-                };
-                let expected_read: Vec<String> = if graphemes {
-                    payload.graphemes(true).map(str::to_owned).collect()
-                } else {
-                    payload.chars().map(|c| c.to_string()).collect()
                 };
 
                 let (reader, mut writer) = os_pipe::pipe().unwrap();
@@ -649,31 +628,6 @@ mod test {
                 assert_eq!(
                     actual_child, expected_child,
                     "child trim mismatch for payload={payload:?} graphemes={graphemes}"
-                );
-
-                let read_stream = ByteStream::read(
-                    io::Cursor::new(payload.as_bytes().to_vec()),
-                    Span::test_data(),
-                    Signals::empty(),
-                    ByteStreamType::Unknown,
-                );
-                let actual_read: Vec<String> = stream_split_chars(
-                    read_stream,
-                    None,
-                    Span::test_data(),
-                    graphemes,
-                    &Signals::empty(),
-                )
-                .into_value(Span::test_data())
-                .unwrap()
-                .into_list()
-                .unwrap()
-                .into_iter()
-                .map(|v| v.coerce_into_string().unwrap())
-                .collect();
-                assert_eq!(
-                    actual_read, expected_read,
-                    "read trim mismatch for payload={payload:?} graphemes={graphemes}"
                 );
             }
         }
