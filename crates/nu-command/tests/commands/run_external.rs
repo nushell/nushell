@@ -386,21 +386,26 @@ fn external_command_receives_null_as_no_input(prefix: &str) -> Result {
 #[apply(run_external_prefixes)]
 #[nu_test_support::test]
 #[deps(TESTBIN_RELAY)]
-fn external_command_rejects_values_without_text_form(prefix: &str) -> Result {
-    for (input, from_type) in [("1kb", "filesize"), ("1hr", "duration")] {
-        let err = test()
+fn external_command_receives_no_input_for_values_without_text_form(prefix: &str) -> Result {
+    for input in ["1kb", "1hr"] {
+        test()
             .run(format!("{input} | {prefix}relay"))
-            .expect_shell_error()?;
-        assert!(
-            matches!(
-                &err,
-                ShellError::CantConvert { to_type, from_type: actual, .. }
-                    if to_type == "string" && actual == from_type
-            ),
-            "`{input} | {prefix}relay` failed with {err:?}"
-        );
+            .expect_value_eq("")?;
     }
     Ok(())
+}
+
+// `nonu` never reads its input, so a value it can't be given as text must not fail it.
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_NONU)]
+fn external_command_not_reading_values_without_text_form(prefix: &str) -> Result {
+    test()
+        .run(format!("[1kb 2kb] | each {{ {prefix}nonu hi }} | to nuon"))
+        .expect_value_eq("[hi, hi]")?;
+    test()
+        .run(format!("1kb | {prefix}nonu; 'continued'"))
+        .expect_value_eq("continued")
 }
 
 #[apply(run_external_prefixes)]
