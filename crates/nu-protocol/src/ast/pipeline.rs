@@ -70,14 +70,15 @@ impl RedirectionTarget {
         }
     }
 
-    pub fn replace_in_variable(
+    pub fn replace_variable(
         &mut self,
         working_set: &mut StateWorkingSet<'_>,
+        old_var_id: VarId,
         new_var_id: VarId,
     ) {
         match self {
             RedirectionTarget::File { expr, .. } => {
-                expr.replace_in_variable(working_set, new_var_id)
+                expr.replace_variable(working_set, old_var_id, new_var_id)
             }
             RedirectionTarget::Pipe { .. } | RedirectionTarget::Incomplete { .. } => {}
         }
@@ -96,18 +97,19 @@ pub enum PipelineRedirection {
     },
 }
 impl PipelineRedirection {
-    pub fn replace_in_variable(
+    pub fn replace_variable(
         &mut self,
         working_set: &mut StateWorkingSet<'_>,
+        old_var_id: VarId,
         new_var_id: VarId,
     ) {
         match self {
             PipelineRedirection::Single { source: _, target } => {
-                target.replace_in_variable(working_set, new_var_id)
+                target.replace_variable(working_set, old_var_id, new_var_id)
             }
             PipelineRedirection::Separate { out, err } => {
-                out.replace_in_variable(working_set, new_var_id);
-                err.replace_in_variable(working_set, new_var_id);
+                out.replace_variable(working_set, old_var_id, new_var_id);
+                err.replace_variable(working_set, old_var_id, new_var_id);
             }
         }
     }
@@ -158,14 +160,16 @@ impl PipelineElement {
         self.expr.expr.pipe_redirection(working_set)
     }
 
-    pub fn replace_in_variable(
+    pub fn replace_variable(
         &mut self,
         working_set: &mut StateWorkingSet<'_>,
+        old_var_id: VarId,
         new_var_id: VarId,
     ) {
-        self.expr.replace_in_variable(working_set, new_var_id);
+        self.expr
+            .replace_variable(working_set, old_var_id, new_var_id);
         if let Some(redirection) = &mut self.redirection {
-            redirection.replace_in_variable(working_set, new_var_id);
+            redirection.replace_variable(working_set, old_var_id, new_var_id);
         }
     }
 }

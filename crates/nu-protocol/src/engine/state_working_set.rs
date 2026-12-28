@@ -14,6 +14,7 @@ use crate::{
 use core::panic;
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -71,9 +72,9 @@ pub struct StateWorkingSet<'a> {
     /// has closed the body's scope, so the closure parser leaves the closure with this span
     /// uncompiled instead of compiling it a first time.
     pub def_body_span: Option<Span>,
-    /// Blocks below this id can be shared by the expansions of an alias defined in this working
-    /// set, so they must be copied rather than changed in place (#7562).
-    pub alias_blocks_end: usize,
+    /// The ids of the blocks that were created for the aliases defined in this working set. See
+    /// [`is_shared_block`](Self::is_shared_block).
+    pub alias_blocks: Vec<Range<usize>>,
     /// The exported commands of the module being parsed, under the names `use <module>` gives
     /// them (`mymod sub`, or `mymod` for `main`). The module's `@example` blocks are parsed with
     /// these names in scope, because an example calls a command by its public name. Commands
@@ -202,7 +203,7 @@ impl<'a> StateWorkingSet<'a> {
             lex_once: true,
             bracket_tables: vec![],
             def_body_span: None,
-            alias_blocks_end: 0,
+            alias_blocks: vec![],
             module_example_decls: vec![],
             module_example_rechecks: vec![],
             module_imports_stack: vec![],
@@ -280,6 +281,14 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn num_blocks(&self) -> usize {
         self.delta.num_blocks() + self.permanent_state.num_blocks()
+    }
+
+    /// Whether the block must be copied rather than changed in place, because it is in the
+    /// permanent state, or because the expansions of an alias can share it (#7562).
+    pub fn is_shared_block(&self, block_id: BlockId) -> bool {
+        let id = block_id.get();
+        id < self.permanent_state.num_blocks()
+            || self.alias_blocks.iter().any(|blocks| blocks.contains(&id))
     }
 
     pub fn num_modules(&self) -> usize {
