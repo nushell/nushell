@@ -497,12 +497,26 @@ impl HttpBody {
     }
 }
 
-pub fn send_request_no_body(
-    request: RequestBuilder<WithoutBody>,
+/// Sends a request without a body, retrying without redirects if the server
+/// sends a redirect that ureq cannot follow.
+///
+/// ureq reports a 3xx response with a missing or malformed `Location` header as
+/// an error, discarding the response. Retrying with `max_redirects(0)` returns
+/// that response as-is (like `--redirect-mode manual`), instead of failing or
+/// swallowing it as a transport error.
+pub fn send_request_no_body<F>(
+    mut build_request: F,
     request_span: Span,
     span: Span,
     signals: &Signals,
-) -> (Result<Response, ShellError>, Headers) {
+) -> (Result<Response, ShellError>, Headers)
+where
+    F: FnMut(Option<u32>) -> Result<RequestBuilder<WithoutBody>, ShellError>,
+{
+    let request = match build_request(None) {
+        Ok(request) => request,
+        Err(err) => return (Err(err), Headers::new()),
+    };
     let headers = extract_request_headers(&request);
     let request_url = request
         .uri_ref()
@@ -510,15 +524,51 @@ pub fn send_request_no_body(
         .unwrap_or_default()
         .to_string()
         .into_spanned(request_span);
-    let result = send_cancellable_request(
-        request_url.as_str(),
-        Box::new(|| request.call()),
-        span,
-        signals,
-    )
-    .map_err(|e| request_error_to_shell_error(span, e));
+    let send = |request: RequestBuilder<WithoutBody>| {
+        send_cancellable_request(
+            request_url.as_str(),
+            Box::new(|| request.call()),
+            span,
+            signals,
+        )
+    };
+    let result = match send(request) {
+        Err(ShellErrorOrRequestError::RequestError(_, err))
+            if is_unfollowable_redirect_error(&err) =>
+        {
+            match build_request(Some(0)) {
+                Ok(request) => send(request).map(|mut response| {
+                    response.extensions_mut().insert(UnfollowedRedirect);
+                    response
+                }),
+                Err(err) => return (Err(err), headers.unwrap_or_default()),
+            }
+        }
+        result => result,
+    };
+    let result = result.map_err(|e| request_error_to_shell_error(span, e));
 
     (result, headers.unwrap_or_default())
+}
+
+/// Marks a 3xx response that ureq could not follow because of a missing or
+/// malformed `Location` header and that was fetched again with redirects disabled.
+#[derive(Clone, Copy)]
+struct UnfollowedRedirect;
+
+/// Errors raised by ureq when it receives a 3xx response it cannot follow.
+/// `ureq` doesn't re-export `ureq_proto::Error`, so match the display text of
+/// the two redirect-specific protocol errors instead of adding a dependency.
+fn is_unfollowable_redirect_error(error: &Error) -> bool {
+    match error {
+        Error::RedirectFailed => true,
+        Error::Protocol(err) => {
+            let message = err.to_string();
+            message == "missing a location header"
+                || message.starts_with("location header is malformed:")
+        }
+        _ => false,
+    }
 }
 
 // remove once all commands have been migrated
@@ -1460,10 +1510,11 @@ pub(crate) fn handle_response_status(
     allow_errors: bool,
 ) -> Result<(), ShellError> {
     let manual_redirect = redirect_mode == RedirectMode::Manual;
+    let unfollowed_redirect = resp.extensions().get::<UnfollowedRedirect>().is_some();
 
     let is_success = resp.status().is_success()
         || allow_errors
-        || (resp.status().is_redirection() && manual_redirect);
+        || (resp.status().is_redirection() && (manual_redirect || unfollowed_redirect));
     if is_success {
         Ok(())
     } else {

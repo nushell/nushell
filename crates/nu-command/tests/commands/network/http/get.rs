@@ -252,6 +252,44 @@ fn http_get_follows_redirect() -> Result {
         .expect_value_eq("bar")
 }
 
+#[test]
+fn http_get_redirect_without_location_returns_response() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .with_status(307)
+        .with_header("content-type", "text/plain")
+        .with_body("redirect body")
+        .create();
+
+    test()
+        .run_with_data("http get $in", server.url())
+        .expect_value_eq("redirect body")
+}
+
+#[test]
+fn http_get_redirect_without_location_full_allow_errors_returns_response() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .with_status(307)
+        .with_header("content-type", "text/plain")
+        .with_body("redirect body")
+        .create();
+
+    #[derive(Debug, FromValue)]
+    struct Response {
+        status: u16,
+        body: String,
+    }
+
+    let response: Response =
+        test().run_with_data("http get --full --allow-errors $in", server.url())?;
+    assert_eq!(response.status, 307);
+    assert_eq!(response.body, "redirect body");
+    Ok(())
+}
+
 // IPv6 literals are wrapped in brackets in URLs (e.g. `http://[::1]:8080/`).
 // `url::Url` handles the brackets, but the resolver used to pass the bracketed
 // host to `getaddrinfo`, which cannot resolve it. This exercises the resolver
