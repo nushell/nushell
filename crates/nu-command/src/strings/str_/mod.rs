@@ -250,7 +250,7 @@ impl Utf8Validator {
 /// Pending trailing newline bytes held back when trimming one trailing `\n` or `\r\n`
 /// from external process streams (`ByteStreamSource::is_external()`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PendingNewline {
+pub(super) enum PendingNewline {
     None,
     Cr,
     Lf,
@@ -268,7 +268,11 @@ impl PendingNewline {
     }
 }
 
-fn emit_with_trim(pending: &mut PendingNewline, mut chunk: &str, on_chunk: &mut impl FnMut(&str)) {
+pub(super) fn emit_with_trim(
+    pending: &mut PendingNewline,
+    mut chunk: &str,
+    on_chunk: &mut impl FnMut(&str),
+) {
     if chunk.is_empty() {
         return;
     }
@@ -323,18 +327,17 @@ pub(super) fn finish_utf8_stream(
 ) -> Result<PipelineData, ShellError> {
     match outcome {
         Utf8StreamOutcome::Valid => Ok(on_valid().into_pipeline_data_with_metadata(metadata)),
-        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(head, stream_span, metadata)),
+        Utf8StreamOutcome::TypeMismatchBinary => {
+            Ok(binary_type_error(head, stream_span).into_pipeline_data_with_metadata(metadata))
+        }
         Utf8StreamOutcome::InvalidTaggedString(failure) => {
             Err(failure.into_shell_error(stream_span))
         }
     }
 }
 
-fn binary_type_error(
-    head: Span,
-    src_span: Span,
-    metadata: Option<PipelineMetadata>,
-) -> PipelineData {
+/// The error for a stream that is binary or isn't valid UTF-8.
+pub(super) fn binary_type_error(head: Span, src_span: Span) -> Value {
     Value::error(
         ShellError::OnlySupportsThisInputType {
             exp_input_type: "string".into(),
@@ -344,7 +347,6 @@ fn binary_type_error(
         },
         head,
     )
-    .into_pipeline_data_with_metadata(metadata)
 }
 
 /// Outcome of streaming a [`ByteStream`] as UTF-8 after draining to EOF and waiting on any child.
