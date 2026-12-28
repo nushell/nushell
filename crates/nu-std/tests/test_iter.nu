@@ -50,11 +50,27 @@ def iter_scan [] {
     let scanned = ([1 2 3] | iter scan --fold 0 {|x, y| $x + $y})
     assert equal $scanned [0, 1, 3, 6]
 
+    let scanned = ([1 2 3] | iter scan --fold null {|x, acc| $x})
+    assert equal $scanned [null, 1, 2, 3]
+
+    let scanned = ([null 2 3] | iter scan {|x, acc| $x})
+    assert equal $scanned [null, 2, 3]
+
+    let scanned = (1..3 | iter scan {|x, y| $x + $y})
+    assert equal $scanned [1, 3, 6]
+
+    let scanned = (0..<0 | iter scan {|x, y| $x + $y})
+    assert equal $scanned []
+
     let scanned = ([a b c d] | iter scan {|it, acc| [$acc, $it] | str join})
     assert equal $scanned ["a" "ab" "abc" "abcd"]
 
     let scanned = ([a b c d] | iter scan {|it, acc| append $it | str join})
     assert equal $scanned ["a" "ab" "abc" "abcd"]
+
+    # external commands give a byte stream, which gets past the input type check
+    let msg = try { ^$nu.current-exe -n -c "print hi" | iter scan {|x, acc| $x} } catch {|err| $err.msg }
+    assert equal $msg "iter scan needs a list or a range, not byte stream input"
 }
 
 @test

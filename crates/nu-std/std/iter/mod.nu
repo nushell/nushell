@@ -56,7 +56,8 @@ export def intersperse [
 }
 
 def scan-with-init [init: any, closure: closure] {
-    generate {|e, acc|
+    # The default lets `generate` start from a `null` initial value.
+    generate {|e, acc: any = null|
         let out = $acc | do $closure $e $acc
         {next: $out, out: $out}
     } $init
@@ -92,16 +93,19 @@ export def scan [
         $fold == null and not (if true {
             let span = (metadata $fold).span
             let src = view span $span.start $span.end
-            ($src starts-with "--foo" or $src starts-with "-f")
+            ($src starts-with "--fold" or $src starts-with "-f")
         })
     ) {
         # --fold
         false => { scan-with-init $fold $closure }
         # no --fold
         true => {
-            peek 1 | metadata access {|md| match $md.peek.value {
-                [] => []
-                [$init] => { skip 1 | scan-with-init $init $closure }
+            # `peek` doesn't buffer items of a range, so `each` streams it first
+            peek 1 | metadata access {|md| match $md.peek {
+                {type: "range"} => { each --keep-empty {} | scan $closure }
+                {value: []} => []
+                {value: [$init]} => { skip 1 | scan-with-init $init $closure }
+                _ => { error make {msg: $"iter scan needs a list or a range, not ($md.peek.type) input", label: {text: "this input", span: $md.span}} }
             }}
         }
     }
