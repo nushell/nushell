@@ -652,6 +652,18 @@ fn spread_record_with_an_optional_field() -> Result {
     test().run(code).expect_value_eq("x")
 }
 
+// `list` and `table` don't say what the path gives, so the other type alone isn't the answer.
+#[rstest]
+#[case::list("list")]
+#[case::table("table")]
+fn cell_path_in_oneof_with_an_unknown_type(#[case] ty: &str) -> Result {
+    let code = format!(
+        "def f [x: oneof<{ty}, record<name: string>>] {{ let names: list<string> = $x.name; $names }}
+        f [{{name: a}}]"
+    );
+    test().run(code).expect_value_eq(["a"])
+}
+
 #[test]
 fn cell_path_below_an_optional_field() -> Result {
     let code = "def f [u: record<address?: record<city: string>>] { let c: int = $u.address.city }";
