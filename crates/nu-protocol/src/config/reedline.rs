@@ -25,6 +25,8 @@ pub struct ParsedMenu {
     pub input_mode: Option<Value>,
     /// Optional reedline `OutputMode` ("suggested_span" / "full_buffer" / "extend_to_end").
     pub output_mode: Option<Value>,
+    /// Whether the first entry is selected when the menu opens. Absent selects it.
+    pub preselect: Option<Value>,
     pub style: Value,
     pub r#type: Value,
     pub source: Option<Closure>,

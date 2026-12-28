@@ -342,13 +342,8 @@ mod tests {
     }
 
     fn set_editor_line(editor: &mut Editor, line: &str) {
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer(line.to_owned());
-                buffer.set_insertion_point(line.len());
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer(line.to_owned(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(line.len());
     }
 
     #[rstest]
@@ -458,13 +453,8 @@ mod tests {
         menu.menu_event(MenuEvent::Activate(false));
         menu.update_values(&mut editor, &mut completer);
 
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("é!0 | pwd".into());
-                buffer.set_insertion_point(cursor);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("é!0 | pwd".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(cursor);
         menu.menu_event(MenuEvent::Edit(false));
         menu.update_values(&mut editor, &mut completer);
         menu.replace_in_buffer(&mut editor);

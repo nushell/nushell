@@ -7867,8 +7867,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.54.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9f6264605c18ca0419704a2be6557c26d43ee6807753048fe8892307d0e8af"
+source = "git+https://github.com/nushell/reedline?branch=main#b6d67b84f9b230b3a051d093623fd21df0679993"
 dependencies = [
  "arboard",
  "crossterm",
