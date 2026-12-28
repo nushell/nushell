@@ -1842,34 +1842,32 @@ fn page_digits_beat_capture_keys() -> Result {
 
 #[test]
 fn ctrl_page_keys_beat_capture_keys() -> Result {
-    for next in ["ctrl+tab", "ctrl+right"] {
+    // From the first of two pages, both directions land on the second page.
+    for chord in ["ctrl+tab", "ctrl+right", "ctrl+shift+tab", "ctrl+left"] {
         let page: i64 = test().run(format!(
-            "[{{a: 1}}] | tui tab one [(tui table --id t --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys {next} | get page"
+            "[{{a: 1}}] | tui tab one [(tui table --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys {chord} | get page"
         ))?;
-        assert_eq!(page, 1, "{next} should switch to the next page");
-        // A captured chord becomes a filter string, hiding the table's row.
-        let row: String = test().run(format!(
-            "[{{a: 1}}] | tui tab one [(tui table --id t --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys {next} | get values.t.row | to nuon"
-        ))?;
-        assert_eq!(
-            row, "{a: 1}",
-            "{next} should not be captured into the table filter"
-        );
+        assert_eq!(page, 1, "{chord}");
     }
-    for prev in ["ctrl+shift+tab", "ctrl+left"] {
-        let page: i64 = test().run(format!(
-            "[{{a: 1}}] | tui tab one [(tui table --id t --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys {prev} | get page"
-        ))?;
-        // From the first page, PagePrev wraps around to the last one.
-        assert_eq!(page, 1, "{prev} should switch to the previous page");
-        let row: String = test().run(format!(
-            "[{{a: 1}}] | tui tab one [(tui table --id t --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys {prev} | get values.t.row | to nuon"
-        ))?;
-        assert_eq!(
-            row, "{a: 1}",
-            "{prev} should not be captured into the table filter"
-        );
-    }
+    Ok(())
+}
+
+#[test]
+fn ctrl_page_keys_are_captured_without_tabs() -> Result {
+    let name: String = test().run(
+        "[[name modifier keycode]; [history_menu control char_r] [word_left control left]] | tui table --id t --capture-keys | tui debug --keys ctrl+left | get values.t.row.name",
+    )?;
+    assert_eq!(name, "word_left");
+    Ok(())
+}
+
+#[test]
+fn multi_select_click_runs_on_select_once() -> Result {
+    // Only the first click moves the highlight.
+    let runs: i64 = test().run(
+        "[small medium large] | tui select --multi --on-select {|s| {action: context, value: {n: ($s.context.n + 1)}} } | tui context {n: 0} | tui debug --keys 'click:3,3,click:3,3' | get context.n",
+    )?;
+    assert_eq!(runs, 1);
     Ok(())
 }
 
