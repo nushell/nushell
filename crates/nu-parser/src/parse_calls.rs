@@ -497,10 +497,11 @@ fn warn_about_variable_in_bare_word(working_set: &mut StateWorkingSet, span: Spa
     let mut end = 0;
     while let Some((range, name)) = find_bare_variable(&arg[end..]) {
         let name = String::from_utf8_lossy(name);
-        let is_env = name.bytes().all(|b| !b.is_ascii_lowercase())
-            && working_set
-                .find_variable(format!("${name}").as_bytes())
-                .is_none();
+        let is_env = working_set
+            .find_variable(format!("${name}").as_bytes())
+            .is_none()
+            && (name.bytes().all(|b| !b.is_ascii_lowercase())
+                || working_set.get_env_var(&name).is_some());
         let env = if is_env { "env." } else { "" };
         let before = String::from_utf8_lossy(&arg[end..end + range.start]);
         replaced.extend([&*before, "($", env, &*name, ")"]);

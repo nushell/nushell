@@ -7,8 +7,10 @@ const WARNING: &str = "nu::parser::other_shell_syntax";
 fn warnings(code: &str) -> Result<String> {
     let code =
         format!("extern known [--prefix: string, ...args]; alias e = ^echo; if false {{ {code} }}");
-    let result: CompleteResult =
-        test().run_with_data("let code; nu -n --no-std-lib -c $code | complete", code)?;
+    let result: CompleteResult = test().run_with_data(
+        "let code; with-env {lower_env: x} { nu -n --no-std-lib -c $code | complete }",
+        code,
+    )?;
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
     Ok(result.stderr)
 }
@@ -29,6 +31,8 @@ fn warnings(code: &str) -> Result<String> {
 #[case::two_variables("^echo a$HOME/b$USER", "a($env.HOME)/b($env.USER)")]
 #[case::undeclared_flag("let a = 1; known --other=$a", "--other=($a)")]
 #[case::env_variable("^echo --a=$env.HOME/x", "--a=($env.HOME)/x")]
+#[case::lowercase_env_variable("^echo --a=$lower_env", "--a=($env.lower_env)")]
+#[case::shadows_env_variable("let lower_env = 1; ^echo --a=$lower_env", "--a=($lower_env)")]
 #[case::known_external("known x > file", "o> file")]
 #[case::alias("e x > file", "o> file")]
 #[nu_test_support::test]
