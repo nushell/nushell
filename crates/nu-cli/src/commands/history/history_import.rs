@@ -8,7 +8,8 @@ use nu_protocol::{
 };
 
 use reedline::{
-    FileBackedHistory, History, HistoryItem, ReedlineError, SearchQuery, SqliteBackedHistory,
+    FileBackedHistory, History, HistoryItem, HistorySessionId, HistoryTimestamp, ReedlineError,
+    SearchQuery, SqliteBackedHistory,
 };
 
 use super::fields;
@@ -91,6 +92,20 @@ Note that history item IDs are ignored when importing from file."
                 engine_state.signals(),
             )?;
         }
+        // SQLite history isolation queries filter by
+        // `(session_id = :session_id OR start_timestamp < :session_timestamp)`.
+        // Entries with both fields NULL are skipped by SQL's three-valued logic,
+        // so default missing timestamps to the import time (making imported items
+        // reachable in future isolated sessions) and tag the current session when
+        // isolation is active (making them reachable immediately as well).
+        let (default_timestamp, default_session_id) = match history.file_format {
+            HistoryFileFormat::Sqlite => (
+                Some(HistoryTimestamp::now()),
+                (history.isolation && engine_state.history_session_id != 0)
+                    .then(|| HistorySessionId::new(engine_state.history_session_id)),
+            ),
+            HistoryFileFormat::Plaintext => (None, None),
+        };
         match input {
             PipelineData::Empty => {
                 let other_format = match history.file_format {
@@ -117,7 +132,7 @@ Note that history item IDs are ignored when importing from file."
                     .map_err(error_from_reedline)?
                     .into_iter()
                     .map(Ok);
-                import(dst.as_mut(), items)
+                import(dst.as_mut(), items, default_timestamp, default_session_id)
             }
             _ => {
                 let input = input.into_iter().map(item_from_value);
@@ -130,6 +145,8 @@ Note that history item IDs are ignored when importing from file."
                     )?
                     .as_mut(),
                     input,
+                    default_timestamp,
+                    default_session_id,
                 )
             }
         }?;
@@ -173,10 +190,18 @@ fn new_backend(
 fn import(
     dst: &mut dyn History,
     src: impl Iterator<Item = Result<HistoryItem, ShellError>>,
+    default_timestamp: Option<HistoryTimestamp>,
+    default_session_id: Option<HistorySessionId>,
 ) -> Result<(), ShellError> {
     for item in src {
         let mut item = item?;
         item.id = None;
+        if item.start_timestamp.is_none() {
+            item.start_timestamp = default_timestamp;
+        }
+        if item.session_id.is_none() {
+            item.session_id = default_session_id;
+        }
         dst.save(item).map_err(error_from_reedline)?;
     }
     Ok(())
