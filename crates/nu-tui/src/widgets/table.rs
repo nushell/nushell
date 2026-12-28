@@ -58,6 +58,10 @@ pub(crate) fn is_reserved_chord(chord: &str) -> bool {
             | "q"
             | "["
             | "]"
+            | "ctrl+left"
+            | "ctrl+shift+tab"
+            | "ctrl+right"
+            | "ctrl+tab"
     )
 }
 

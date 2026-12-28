@@ -4265,6 +4265,43 @@ mod tests {
     }
 
     #[test]
+    fn a_multi_select_click_emits_one_selected_effect() {
+        let mut session = Session::new(app(
+            vec![Widget::new(
+                "select-0",
+                WidgetKind::Select(SelectWidget {
+                    items: vec![
+                        Value::test_string("small"),
+                        Value::test_string("medium"),
+                        Value::test_string("large"),
+                    ],
+                    multi: true,
+                    index: false,
+                    display: None,
+                }),
+            )],
+            Value::test_nothing(),
+        ));
+        session.layout(frame());
+        let area = session.areas["select-0"];
+        let kind = session.kind("select-0").cloned().expect("select");
+        let mut state = session.state("select-0").cloned().expect("list state");
+        let selected = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::Selected(_)))
+                .count()
+        };
+        // Clicking another item both moves the highlight and toggles its
+        // check; only the highlight change is a Selected effect.
+        let effects = kind.click("select-0", &mut state, area, 3, 3, &session);
+        assert_eq!(selected(&effects), 1, "{effects:?}");
+        // Clicking the same item again only toggles its check.
+        let effects = kind.click("select-0", &mut state, area, 3, 3, &session);
+        assert_eq!(selected(&effects), 0, "{effects:?}");
+    }
+
+    #[test]
     fn replaced_data_keeps_the_tree_checks_still_in_it() {
         let mut fields = Record::new();
         fields.insert("a", Value::test_int(1));
