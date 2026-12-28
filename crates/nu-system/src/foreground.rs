@@ -447,38 +447,22 @@ impl ForegroundChild {
     /// A wakeup only: SIGCONT may invalidate the stop before we acquire the
     /// jobs mutex. Never publish an event based on this observation alone.
     pub fn await_change(&self) -> io::Result<()> {
+        let handle = self.wait_handle();
         // On macOS, SIGCONT can be pending without waking a blocked waitid.
         // Poll only after a stop, outside Jobs. The waiter still consumes
         // the event under the jobs lock, just as on the blocking path.
         #[cfg(target_os = "macos")]
         if self.stopped {
-            let handle = self.wait_handle();
-            loop {
-                match handle.change_pending() {
-                    Ok(true) => return Ok(()),
-                    Err(err) if err.kind() != io::ErrorKind::Interrupted => return Err(err),
-                    _ => std::thread::sleep(std::time::Duration::from_millis(50)),
-                }
+            while !handle.change_pending()? {
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
+            return Ok(());
         }
 
         loop {
-            let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
-            // SAFETY: waitid writes to an aligned siginfo_t; we read no fields.
-            let rc = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    self.pid() as _,
-                    info.as_mut_ptr(),
-                    libc::WSTOPPED | libc::WCONTINUED | libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            if rc == 0 {
-                return Ok(());
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                return Err(err);
+            match handle.peek_change(0) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                result => return result.map(drop),
             }
         }
     }
@@ -530,6 +514,12 @@ impl UnfreezeHandle {
     /// waiter, which uses raw waitpid and publishes under the jobs lock.
     #[cfg(unix)]
     pub fn change_pending(&self) -> io::Result<bool> {
+        self.peek_change(libc::WNOHANG)
+    }
+
+    /// Observe a child event without consuming it. Blocks unless given WNOHANG.
+    #[cfg(unix)]
+    fn peek_change(&self, flag: libc::c_int) -> io::Result<bool> {
         // POSIX clears si_signo when WNOHANG finds nothing. Zero it also
         // for older kernels, and avoid decoding the child's signal number.
         let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
@@ -539,7 +529,7 @@ impl UnfreezeHandle {
                 libc::P_PID,
                 self.pid() as _,
                 info.as_mut_ptr(),
-                libc::WEXITED | libc::WSTOPPED | libc::WCONTINUED | libc::WNOWAIT | libc::WNOHANG,
+                libc::WEXITED | libc::WSTOPPED | libc::WCONTINUED | libc::WNOWAIT | flag,
             ) != 0
             {
                 return Err(io::Error::last_os_error());

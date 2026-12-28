@@ -35,6 +35,25 @@ mod unfreeze {
             Ok(Self::group(tester, &[&script], 0)?.remove(0).0)
         }
 
+        // A killed external stays in the job table until its waiter reaps it.
+        fn wait_until_reaped(&self) {
+            let jobs = self.jobs.lock().unwrap();
+            let changed = jobs.job_removed();
+            let (jobs, timeout) = changed
+                .wait_timeout_while(jobs, Duration::from_secs(5), |jobs| {
+                    jobs.lookup(self.id).is_some()
+                })
+                .unwrap();
+            let lost_wait = jobs.lost_wait(self.id);
+            drop(jobs);
+            assert!(
+                !timeout.timed_out(),
+                "timed out waiting for job {:?}",
+                self.id
+            );
+            assert!(!lost_wait, "lost the waiter for job {:?}", self.id);
+        }
+
         fn group(
             tester: &mut NuTester,
             scripts: &[&str],
@@ -290,18 +309,29 @@ mod unfreeze {
     }
 
     #[rstest]
-    #[case("job kill 3")]
-    #[case("job unfreeze 3")]
+    #[case(true)]
+    #[case(false)]
     #[nu_test_support::test]
     #[cfg_attr(ci, serial)]
-    fn resumes_remaining_jobs_after_latest_is_removed(#[case] remove: &str) -> Result {
+    fn resumes_remaining_jobs_after_latest_is_removed(#[case] kill_latest: bool) -> Result {
         let mut tester = test();
         let _first = FrozenProcess::new(&mut tester, 1)?;
         let _second = FrozenProcess::new(&mut tester, 1)?;
-        let _third = FrozenProcess::new(&mut tester, 1)?;
+        let third = FrozenProcess::new(&mut tester, 1)?;
 
-        tester.run::<()>(remove)?;
+        if kill_latest {
+            tester.run::<()>("job kill 3")?;
+        } else {
+            tester.run::<()>("job unfreeze 3")?;
+            tester
+                .run("job list | get id | sort")
+                .expect_value_eq([1, 2])?;
+        }
+
         tester.run::<()>("job unfreeze")?;
+        if kill_latest {
+            third.wait_until_reaped();
+        }
         tester.run("job list | get id").expect_value_eq([1])?;
         tester.run::<()>("job unfreeze")?;
         tester.run("job list | is-empty").expect_value_eq(true)?;
@@ -335,11 +365,12 @@ mod unfreeze {
     fn skips_removed_older_jobs_and_thread_jobs() -> Result {
         let mut tester = test();
         let _first = FrozenProcess::new(&mut tester, 1)?;
-        let _second = FrozenProcess::new(&mut tester, 1)?;
+        let second = FrozenProcess::new(&mut tester, 1)?;
         let _third = FrozenProcess::new(&mut tester, 1)?;
 
         tester.run::<()>("job kill 2; let background = job spawn { job recv }")?;
         tester.run::<()>("job unfreeze")?;
+        second.wait_until_reaped();
         tester
             .run("job list | get id | sort")
             .expect_value_eq([1, 4])?;
