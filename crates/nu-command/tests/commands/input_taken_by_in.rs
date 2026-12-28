@@ -38,6 +38,7 @@ fn warns_if_a_later_in_takes_the_input(#[case] body: &str) -> Result {
 #[case::no_input("def h []: nothing -> any { let x = each {|| 1 }; $in }")]
 #[case::loop_body("for x in [a] { let y = str uppercase; print $in }")]
 #[case::later_if("let z = 1; if true { let y = str uppercase; $in }")]
+#[case::loop_in_parentheses("(print a; for x in [a] { let y = str uppercase; print $in })")]
 #[nu_test_support::test]
 #[deps(NU)]
 fn does_not_warn_otherwise(#[case] body: &str) -> Result {

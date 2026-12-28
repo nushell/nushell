@@ -38,7 +38,8 @@ pub use crate::parse_expressions::{
 // Re-exports from parse_captures_compile
 pub use crate::parse_captures_compile::{compile_block, compile_block_with_id, parse, parse_fresh};
 pub(crate) use crate::parse_captures_compile::{
-    unbind_in_variable_of_nested_blocks, wrap_element_with_collect, wrap_expr_with_collect,
+    unbind_in_variable_of_nested_blocks, withdraw_input_warnings_of_nested_blocks,
+    wrap_element_with_collect, wrap_expr_with_collect,
 };
 
 // Items needed by other parser-internal modules

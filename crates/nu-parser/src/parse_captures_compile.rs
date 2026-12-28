@@ -743,6 +743,24 @@ pub(crate) fn unbind_in_variable_of_nested_blocks(
     }
 }
 
+/// Call [`withdraw_input_warning`] for the blocks in `expr` that get no input, without unbinding
+/// their `$in`.
+pub(crate) fn withdraw_input_warnings_of_nested_blocks(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+) {
+    let mut blocks = Vec::new();
+    BlocksWithoutInput {
+        working_set,
+        found: &mut blocks,
+    }
+    .visit(expr, false);
+    for block in blocks {
+        let contents = Arc::clone(working_set.get_block(block.contents));
+        withdraw_input_warning(working_set, &contents);
+    }
+}
+
 /// A block whose whole contents are in an [`Expr::Collect`] that binds `$in` as `var_id`
 struct BindsInVariable {
     block_id: BlockId,

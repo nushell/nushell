@@ -13,7 +13,8 @@ use crate::{
     parse_keywords::parse_def_predecl,
     parser::{
         parse_builtin_commands, parse_expression, parse_value, unbind_in_variable_of_nested_blocks,
-        wrap_element_with_collect, wrap_expr_with_collect,
+        withdraw_input_warnings_of_nested_blocks, wrap_element_with_collect,
+        wrap_expr_with_collect,
     },
     type_check,
 };
@@ -416,6 +417,10 @@ pub fn parse_block(
 
         for lite_pipeline in rest {
             let pipeline = parse_pipeline(working_set, lite_pipeline, None);
+            // Nothing unbinds the `$in` of the blocks in a later statement of a subexpression.
+            if is_subexpression && let Some(element) = pipeline.elements.first() {
+                withdraw_input_warnings_of_nested_blocks(working_set, &element.expr);
+            }
             block.pipelines.push(pipeline);
         }
     }
