@@ -33,6 +33,9 @@ fn string_parses_as_code(input: &str) -> bool {
         // `$` reads a variable (the spread `...$x`, the range `0..$x`), an unmatched `)` is a
         // parse error, and every redirection (`o>`, `e>>`, `out+err>`, `2>`, ...) has a `>`.
         || input.contains(['$', ')', '>'])
+        // Unlike `true` and numeric literals, `null` cannot be coerced to a string, so an
+        // unquoted `null` script argument fails for `string` parameters.
+        || input == "null"
 }
 
 /// Escapes one command-line argument of `nu script.nu <args>` so that the call `main <args>`
@@ -44,7 +47,8 @@ fn string_parses_as_code(input: &str) -> bool {
 ///   `` ( [ { } ' ` " \ ; | # `` is double-quoted, with `"` and `\` escaped
 ///   (`two \words` -> `"two \\words"`).
 /// - Any other argument that would parse as code is quoted with backticks (`o>` -> `` `o>` ``):
-///   one containing `$`, `)` or `>`, an assignment operator (`=`, `+=`, ...), or `&&`. A
+///   one containing `$`, `)` or `>`, an assignment operator (`=`, `+=`, ...), `&&`, or `null`
+///   (which can't be coerced to a string). A
 ///   backtick string reads like a bare word, so a `glob` parameter still globs it and a `path`
 ///   parameter still expands `~` in it. It can't contain a backtick, since those are
 ///   double-quoted.
@@ -132,6 +136,9 @@ mod test {
             ("--x=o>", "--x=`o>`"),
             // A backtick can't go inside backticks.
             ("a`>", "\"a`>\""),
+            // `null` is a keyword that cannot be coerced to a string parameter.
+            ("null", "`null`"),
+            ("--x=null", "--x=`null`"),
         ];
 
         for (input, expected) in cases {

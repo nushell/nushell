@@ -345,6 +345,17 @@ mod tests {
             .expect_value_eq(expected)
     }
 
+    #[test]
+    #[deps(NU)]
+    fn evaluate_file_null_argument_is_a_string(playground: Playground) -> Result {
+        playground.file("test.nu", "def main [arg: string] { $arg }")?;
+
+        test()
+            .cwd(playground.path())
+            .run("nu test.nu null")
+            .expect_value_eq("null")
+    }
+
     #[rstest]
     #[case::validate_main("", Some("main"))]
     #[case::validate_arg("arg", Some("arg-arg"))]
