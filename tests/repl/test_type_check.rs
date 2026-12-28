@@ -410,10 +410,35 @@ fn mutable_cell_path_rejects_type_change_after_upsert(#[case] code: &str) -> Res
     r#"mut x: any = { a: 1 }; $x.a = "s"; $x | describe"#,
     "record<a: string>"
 )]
+#[case::field_under_any_annotation(
+    r#"mut x: record<a: any> = { a: { b: 1 } }; $x.a.b = "s"; $x | describe"#,
+    "record<a: record<b: string>>"
+)]
+#[case::column_under_list_any_annotation(
+    r#"mut l: list<any> = [{ a: 1 }]; $l.a = "s"; $l | describe"#,
+    "table<a: string>"
+)]
+#[case::null_placeholder(
+    "mut s = {}; $s.result = null; $s.result = 5; $s | describe",
+    "record<result: int>"
+)]
 #[nu_test_support::test]
 #[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
 fn mutable_cell_path_accepts_matching_type(#[case] code: &str, #[case] expected: &str) -> Result {
     test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::record_new_field_add_assign("mut x = { a: 1 }; $x.b = 1; $x.b += 0.5")]
+#[case::record_new_field_append_assign(r#"mut x = { a: 1 }; $x.b = [1]; $x.b ++= ["s"]"#)]
+#[nu_test_support::test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn mutable_cell_path_compound_assignment_rejects_type_change(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+
+    assert_eq!(err.code().unwrap().to_string(), "nu::shell::type_mismatch");
+
+    Ok(())
 }
 
 #[test]
