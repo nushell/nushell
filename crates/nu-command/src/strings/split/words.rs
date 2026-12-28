@@ -2,7 +2,7 @@ use super::TextReader;
 use crate::{grapheme_flags, grapheme_flags_const};
 use fancy_regex::Regex;
 use nu_engine::command_prelude::*;
-use nu_protocol::{ByteStreamType, ListStream};
+use nu_protocol::ListStream;
 use std::sync::LazyLock;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -177,24 +177,21 @@ fn split_words(
         }
     }
 
-    let input = match input {
-        PipelineData::ByteStream(stream, metadata) if stream.type_() != ByteStreamType::Binary => {
-            let src_span = stream.span();
-            let iter = StreamWords {
-                reader: TextReader::new(stream, span),
-                pending_text: String::new(),
-                words: Vec::new().into_iter(),
-                word_length: args.word_length,
-                graphemes: args.graphemes,
-                done: false,
-            };
-            return Ok(PipelineData::list_stream(
-                ListStream::new(iter, src_span, engine_state.signals().clone()),
-                metadata,
-            ));
-        }
-        input => input,
-    };
+    if let PipelineData::ByteStream(stream, metadata) = input {
+        let src_span = stream.span();
+        let iter = StreamWords {
+            reader: TextReader::new(stream, span),
+            pending_text: String::new(),
+            words: Vec::new().into_iter(),
+            word_length: args.word_length,
+            graphemes: args.graphemes,
+            done: false,
+        };
+        return Ok(PipelineData::list_stream(
+            ListStream::new(iter, src_span, engine_state.signals().clone()),
+            metadata,
+        ));
+    }
 
     input.map(
         move |x| split_words_helper(&x, args.word_length, span, args.graphemes),
@@ -481,7 +478,7 @@ fn split_words_helper(v: &Value, word_length: Option<usize>, span: Span, graphem
 mod test {
     use super::*;
     use crate::strings::str_::ChunkedReader;
-    use nu_protocol::{ByteStream, Signals};
+    use nu_protocol::{ByteStream, ByteStreamType, Signals};
     use nu_test_support::prelude::{Result, *};
     use std::io::Read;
 
