@@ -328,7 +328,9 @@ pub(crate) fn prepare_external_command(
     // expensive, especially on Windows where it probes every PATHEXT
     // extension in every PATH directory, so repeating it for each check
     // below tripled that cost per external command.
-    let executable_path = which(&expanded_name, &paths, cwd.as_ref());
+    let path_ext = super::which_::env_path_ext(engine_state, stack);
+    let executable_path =
+        super::which_::which_in_with_path_ext(&expanded_name, &paths, cwd.as_ref(), path_ext);
 
     // Upper-cased extension of the resolved path, shared by both Windows
     // checks below.
@@ -894,11 +896,9 @@ fn suggestion_signatures(engine_state: &EngineState, command_span: Span) -> Vec<
 /// files are recognized as executables on Windows.
 ///
 /// This is a wrapper around `which::which_in()` except that, on Windows, it
-/// also searches the current directory before any PATH entries.
-///
-/// Note: the `which.rs` crate always uses PATHEXT from the environment. As
-/// such, changing PATHEXT within Nushell doesn't work without updating the
-/// actual environment of the Nushell process.
+/// also searches the current directory before any PATH entries. It uses the
+/// process `PATHEXT`; external commands use the shell's `$env.PATHEXT` via
+/// `which_in_with_path_ext`.
 pub fn which(name: impl AsRef<OsStr>, paths: &str, cwd: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     let paths = format!("{};{}", cwd.display(), paths);

@@ -170,7 +170,7 @@ fn get_entry_in_commands(
 /// environment. Only when the shell has never seen `PATHEXT` do we fall back
 /// to the process `PATHEXT`, so default behavior is unchanged. Returns `None`
 /// when unset everywhere, which is the normal case on non-Windows systems.
-fn env_path_ext(engine_state: &EngineState, stack: &Stack) -> Option<OsString> {
+pub(super) fn env_path_ext(engine_state: &EngineState, stack: &Stack) -> Option<OsString> {
     if let Some(value) = stack.get_env_var(engine_state, "PATHEXT") {
         return env::env_to_string("PATHEXT", value, engine_state, stack)
             .ok()
@@ -244,6 +244,30 @@ impl Sys for NuWhichSys {
     fn is_valid_executable(&self, path: &Path) -> std::io::Result<bool> {
         RealSys.is_valid_executable(path)
     }
+}
+
+/// Resolves an executable using the same lookup as the `which` command,
+/// including the shell's `$env.PATHEXT` instead of the process `PATHEXT`.
+///
+/// On Windows, the current directory is searched before `PATH`, matching how
+/// external commands have always been resolved.
+pub(super) fn which_in_with_path_ext(
+    name: impl AsRef<OsStr>,
+    paths: &str,
+    cwd: &Path,
+    path_ext: Option<OsString>,
+) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let paths = OsString::from(format!("{};{}", cwd.display(), paths));
+    #[cfg(not(windows))]
+    let paths = OsString::from(paths);
+
+    WhichConfig::new_with_sys(NuWhichSys { path_ext })
+        .binary_name(name.as_ref().to_os_string())
+        .custom_cwd(cwd.to_path_buf())
+        .custom_path_list(paths)
+        .first_result()
+        .ok()
 }
 
 fn get_first_entry_in_path(

@@ -447,6 +447,37 @@ fn can_run_batch_files_without_bat_extension(
     Ok(())
 }
 
+#[cfg(windows)]
+#[nu_test_support::test]
+fn external_command_respects_pathext_from_env(playground: Playground) -> Result {
+    playground.file(
+        "foo.cmd",
+        indoc::indoc! {"
+            @echo off
+            echo CMD
+        "},
+    )?;
+    playground.file(
+        "foo.bat",
+        indoc::indoc! {"
+            @echo off
+            echo BAT
+        "},
+    )?;
+
+    let cmd: String = test()
+        .cwd(playground.path())
+        .run("with-env { PATHEXT: '.CMD;.BAT' } { ^foo }")?;
+    assert_eq!(cmd.trim(), "CMD");
+
+    let bat: String = test()
+        .cwd(playground.path())
+        .run("with-env { PATHEXT: '.BAT;.CMD' } { ^foo }")?;
+    assert_eq!(bat.trim(), "BAT");
+
+    Ok(())
+}
+
 #[apply(run_external_prefixes)]
 #[nu_test_support::test]
 #[deps(TESTBIN_COCOCO)]
