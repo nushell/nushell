@@ -305,6 +305,10 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     fn set_selection(&mut self, index: usize) {
         self.menu.set_selection(index);
     }
+
+    fn set_selection_shown(&mut self, shown: bool) {
+        self.menu.set_selection_shown(shown);
+    }
 }
 
 #[cfg(test)]
@@ -375,6 +379,23 @@ mod tests {
             MenuPlacement::Anchored { .. }
         ));
         assert_eq!(menu.placement(true), menu.menu.placement(true));
+    }
+
+    /// Reedline tells a menu with `preselect` off to draw no entry as selected until one is
+    /// chosen. Lost in the wrapper, the first entry looks selected but Enter does not take it.
+    #[test]
+    fn the_wrapped_menu_is_told_to_hide_its_selection() {
+        let mut editor = Editor::default();
+        let mut menu = SourcedMenu::abandoning(reedline::IdeMenu::default());
+        menu.menu_event(MenuEvent::Activate(false));
+        menu.update_values(&mut editor, &mut Recorder::default());
+        let selected = menu.menu_string(10, false);
+
+        menu.set_selection_shown(false);
+        assert_ne!(menu.menu_string(10, false), selected);
+
+        menu.set_selection_shown(true);
+        assert_eq!(menu.menu_string(10, false), selected);
     }
 
     fn active_menu() -> (Editor, SourcedMenu<ColumnarMenu>) {

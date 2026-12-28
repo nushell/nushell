@@ -220,6 +220,15 @@ fn apply_output_mode<M: MenuBuilder>(menu: M, output_mode: Option<MenuOutputMode
     }
 }
 
+/// Apply the optional `preselect`. Unset preserves reedline's default, which
+/// selects the first entry as the menu opens.
+fn apply_preselect<M: MenuBuilder>(menu: M, preselect: Option<bool>) -> M {
+    match preselect {
+        Some(preselect) => menu.with_preselect(preselect),
+        None => menu,
+    }
+}
+
 // Adds a columnar menu to the editor engine
 pub(crate) fn add_columnar_menu(
     line_editor: Reedline,
@@ -284,6 +293,7 @@ pub(crate) fn add_columnar_menu(
     let input_mode = resolve_input_mode(menu, config)?;
     columnar_menu = columnar_menu.with_input_mode(input_mode);
     columnar_menu = apply_output_mode(columnar_menu, menu.output_mode(config)?);
+    columnar_menu = apply_preselect(columnar_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         menu_with_source(
@@ -341,6 +351,7 @@ pub(crate) fn add_list_menu(
     let output_mode = menu.output_mode(&config)?;
     list_menu = list_menu.with_input_mode(input_mode);
     list_menu = apply_output_mode(list_menu, output_mode);
+    list_menu = apply_preselect(list_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         let mode = SourceMode::List {
@@ -519,6 +530,7 @@ pub(crate) fn add_ide_menu(
     let input_mode = resolve_input_mode(menu, &config)?;
     ide_menu = ide_menu.with_input_mode(input_mode);
     ide_menu = apply_output_mode(ide_menu, menu.output_mode(&config)?);
+    ide_menu = apply_preselect(ide_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         menu_with_source(
@@ -600,6 +612,7 @@ pub(crate) fn add_description_menu(
     let input_mode = resolve_input_mode(menu, &config)?;
     description_menu = description_menu.with_input_mode(input_mode);
     description_menu = apply_output_mode(description_menu, menu.output_mode(&config)?);
+    description_menu = apply_preselect(description_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         menu_with_source(
@@ -2165,6 +2178,7 @@ mod test {
             only_buffer_difference,
             input_mode,
             output_mode: None,
+            preselect: None,
             style: Value::test_nothing(),
             r#type: Value::test_nothing(),
             source: None,
