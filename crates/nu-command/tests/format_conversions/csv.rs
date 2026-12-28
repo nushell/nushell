@@ -1,5 +1,6 @@
 use nu_protocol::Type;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn table_to_csv_text_and_from_csv_text_back_into_table() -> Result {
@@ -697,18 +698,12 @@ fn const_to_and_from_csv() -> Result {
         .expect_value_eq("3")
 }
 
-#[test]
-fn const_csv_errors_fail_at_parse_time() -> Result {
-    for code in [
-        "const x = \"a,b\\n1,2,3\" | from csv; 'unused'",
-        "const x = \"a\\n1\" | from csv --infer --no-infer; 'unused'",
-        "const x = [{a: [1 2]}] | to csv; 'unused'",
-    ] {
-        let err = test().run(code).expect_parse_error()?;
-        assert!(
-            matches!(err, ParseError::ParseTimeEval { .. }),
-            "expected ParseTimeEval for {code}, got {err:?}"
-        );
-    }
+#[rstest]
+#[case::ragged_row("const x = \"a,b\\n1,2,3\" | from csv; 'unused'")]
+#[case::infer_and_no_infer("const x = \"a\\n1\" | from csv --infer --no-infer; 'unused'")]
+#[case::nested_list("const x = [{a: [1 2]}] | to csv; 'unused'")]
+fn const_csv_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }

@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 use std::io::{Cursor, Read};
 
 #[test]
@@ -370,17 +371,11 @@ fn const_to_and_from_ods() -> Result {
         .expect_value_eq(2)
 }
 
-#[test]
-fn const_ods_errors_fail_at_parse_time() -> Result {
-    for code in [
-        "const x = 0x[00] | from ods; 'unused'",
-        "const x = [[a b]; [1 2]] | to ods --columns [a a]; 'unused'",
-    ] {
-        let err = test().run(code).expect_parse_error()?;
-        assert!(
-            matches!(err, ParseError::ParseTimeEval { .. }),
-            "expected ParseTimeEval for {code}, got {err:?}"
-        );
-    }
+#[rstest]
+#[case::invalid_ods("const x = 0x[00] | from ods; 'unused'")]
+#[case::duplicate_columns("const x = [[a b]; [1 2]] | to ods --columns [a a]; 'unused'")]
+fn const_ods_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }

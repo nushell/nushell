@@ -225,20 +225,19 @@ fn kdl_diagnostic_message(diagnostic: &kdl::KdlDiagnostic) -> String {
     }
 }
 
-pub(crate) fn resolve_non_roundtrip(
+pub(crate) fn resolve_non_roundtrip<'a, 'b>(
     serialize: bool,
     non_roundtrip: Option<Spanned<String>>,
-    engine_state: &EngineState,
-) -> Result<NonRoundtrip, ShellError> {
+    engine_state: &'a EngineState,
+    working_set: Option<&'a StateWorkingSet<'b>>,
+) -> Result<NonRoundtrip<'a, 'b>, ShellError> {
     match (serialize, non_roundtrip.as_ref().map(|nr| nr.item.as_str())) {
         (false, None | Some("error")) => Ok(NonRoundtrip::Error),
-        (true, None | Some("lossy")) => Ok(NonRoundtrip::Lossy {
-            engine_state: Box::new(engine_state.clone()),
+        (true, None | Some("lossy")) | (false, Some("lossy")) => Ok(NonRoundtrip::Lossy {
+            engine_state,
+            working_set,
         }),
         (false, Some("null")) => Ok(NonRoundtrip::Null),
-        (false, Some("lossy")) => Ok(NonRoundtrip::Lossy {
-            engine_state: Box::new(engine_state.clone()),
-        }),
         (false, Some(_)) => Err(ShellError::IncompatibleParametersSingle {
             msg: "expected `error`, `null` or `lossy`".into(),
             span: non_roundtrip.expect("non_roundtrip is some").span,

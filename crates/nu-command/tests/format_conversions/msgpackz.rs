@@ -1,5 +1,6 @@
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_eq;
+use rstest::rstest;
 
 #[test]
 fn sample_roundtrip() -> Result {
@@ -36,17 +37,13 @@ fn const_to_msgpackz_serializes_closure_source() -> Result {
         .expect_value_eq("{ from json }")
 }
 
-#[test]
-fn const_msgpackz_errors_fail_at_parse_time() -> Result {
-    for code in [
-        "const x = 0x[ff] | from msgpackz; 'unused'",
-        "const x = attr structured [-x] { from json } | to msgpackz; 'unused'",
-    ] {
-        let err = test().run(code).expect_parse_error()?;
-        assert!(
-            matches!(err, ParseError::ParseTimeEval { .. }),
-            "expected ParseTimeEval for {code}, got {err:?}"
-        );
-    }
+#[rstest]
+#[case::invalid_brotli("const x = 0x[ff] | from msgpackz; 'unused'")]
+#[case::unserialized_closure(
+    "const x = attr structured [-x] { from json } | to msgpackz; 'unused'"
+)]
+fn const_msgpackz_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }

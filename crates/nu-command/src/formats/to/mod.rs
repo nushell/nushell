@@ -46,7 +46,7 @@ pub(crate) fn resolve_const_closures(
     mut input: nu_protocol::PipelineData,
     span: nu_protocol::Span,
 ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
-    use nu_protocol::IntoPipelineData;
+    use nu_protocol::{IntoInterruptiblePipelineData, IntoPipelineData};
 
     if matches!(
         input,
@@ -58,6 +58,10 @@ pub(crate) fn resolve_const_closures(
     if new_blocks.is_empty() {
         return Ok(input);
     }
+    let stream_span = match &input {
+        nu_protocol::PipelineData::ListStream(stream, _) => Some(stream.span()),
+        _ => None,
+    };
     let metadata = input.take_metadata();
     let mut value = input.into_value(span)?;
     value.recurse_mut(&mut |item| {
@@ -70,6 +74,13 @@ pub(crate) fn resolve_const_closures(
         }
         Ok::<(), nu_protocol::ShellError>(())
     })?;
+    if let Some(stream_span) = stream_span {
+        return Ok(value.into_list()?.into_pipeline_data_with_metadata(
+            stream_span,
+            nu_protocol::Signals::empty(),
+            metadata,
+        ));
+    }
     Ok(value.into_pipeline_data_with_metadata(metadata))
 }
 

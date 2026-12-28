@@ -70,17 +70,15 @@ impl Command for ToKdl {
         working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
-        mut input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let serialize = call.has_flag_const(working_set, stack, "serialize")?;
-        let non_roundtrip: Option<Spanned<String>> = call.get_flag_const(stack, "non-roundtrip")?;
-        if matches!(
-            (serialize, non_roundtrip.as_ref().map(|nr| nr.item.as_str())),
-            (true, None | Some("lossy")) | (false, Some("lossy"))
-        ) {
-            input = super::resolve_const_closures(working_set, input, call.head)?;
-        }
-        self.run(working_set.permanent(), stack, call, input)
+        self.to_kdl(
+            working_set.permanent(),
+            Some(working_set),
+            stack,
+            call,
+            input,
+        )
     }
 
     fn run(
@@ -88,68 +86,9 @@ impl Command for ToKdl {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        mut input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let call_span = input.span().unwrap_or(call.head);
-        let mut metadata = input.take_metadata().unwrap_or_default();
-
-        let from_meta = KdlMetadata::read_from(&metadata);
-        KdlMetadata::clear(&mut metadata);
-        let metadata = metadata.with_content_type(Some("application/x-kdl".to_owned()));
-
-        let spec = match call.get_flag::<i64>(engine_state, stack, "spec")? {
-            Some(n) => {
-                let flag_span = call.get_flag_span(stack, "spec").unwrap_or(call.head);
-                KdlSpec::from_i64(n, flag_span)?
-            }
-            None => from_meta.as_ref().map(|m| m.spec).unwrap_or_default(),
-        };
-
-        let non_roundtrip_flag =
-            call.get_flag::<Spanned<String>>(engine_state, stack, "non-roundtrip")?;
-        let serialize = call_has_flag(call, stack, self, "serialize")?;
-
-        // Match YAML mutual exclusion for --serialize vs --non-roundtrip when both set with non-lossy.
-        if serialize
-            && let Some(nr) = non_roundtrip_flag.as_ref()
-            && nr.item != "lossy"
-        {
-            return Err(ShellError::IncompatibleParameters {
-                left_message: "this is a shorthand to".into(),
-                left_span: call.get_flag_span(stack, "serialize").unwrap_or(call.head),
-                right_message: "this with `lossy`".into(),
-                right_span: nr.span,
-            });
-        }
-
-        let non_roundtrip = resolve_non_roundtrip(serialize, non_roundtrip_flag, engine_state)?;
-
-        let value = input.into_value(call_span)?;
-
-        let format = match call.get_flag::<String>(engine_state, stack, "format")? {
-            Some(s) => {
-                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
-                KdlFormat::parse(&s, flag_span)?
-            }
-            // `from kdl` asks for `nodes`, but a command in between may have changed the shape.
-            None if from_meta.is_some_and(|m| m.format == KdlFormat::Nodes)
-                && is_node_rows(&value) =>
-            {
-                KdlFormat::Nodes
-            }
-            None => KdlFormat::Jik,
-        };
-
-        let document = match format {
-            KdlFormat::Jik => value_to_jik_document(&value, &non_roundtrip, call_span)?,
-            KdlFormat::Nodes => node_rows_to_kdl_document(&value, &non_roundtrip, call_span)?,
-        };
-
-        let output_string = document_to_string(document, spec);
-
-        Ok(output_string
-            .into_value(call_span)
-            .into_pipeline_data_with_metadata(metadata))
+        self.to_kdl(engine_state, None, stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -263,6 +202,79 @@ impl Command for ToKdl {
     }
 }
 
+impl ToKdl {
+    fn to_kdl(
+        &self,
+        engine_state: &EngineState,
+        working_set: Option<&StateWorkingSet>,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let call_span = input.span().unwrap_or(call.head);
+        let mut metadata = input.take_metadata().unwrap_or_default();
+
+        let from_meta = KdlMetadata::read_from(&metadata);
+        KdlMetadata::clear(&mut metadata);
+        let metadata = metadata.with_content_type(Some("application/x-kdl".to_owned()));
+
+        let spec = match call.get_flag::<i64>(engine_state, stack, "spec")? {
+            Some(n) => {
+                let flag_span = call.get_flag_span(stack, "spec").unwrap_or(call.head);
+                KdlSpec::from_i64(n, flag_span)?
+            }
+            None => from_meta.as_ref().map(|m| m.spec).unwrap_or_default(),
+        };
+
+        let non_roundtrip_flag =
+            call.get_flag::<Spanned<String>>(engine_state, stack, "non-roundtrip")?;
+        let serialize = call_has_flag(call, stack, self, "serialize")?;
+
+        // Match YAML mutual exclusion for --serialize vs --non-roundtrip when both set with non-lossy.
+        if serialize
+            && let Some(nr) = non_roundtrip_flag.as_ref()
+            && nr.item != "lossy"
+        {
+            return Err(ShellError::IncompatibleParameters {
+                left_message: "this is a shorthand to".into(),
+                left_span: call.get_flag_span(stack, "serialize").unwrap_or(call.head),
+                right_message: "this with `lossy`".into(),
+                right_span: nr.span,
+            });
+        }
+
+        let non_roundtrip =
+            resolve_non_roundtrip(serialize, non_roundtrip_flag, engine_state, working_set)?;
+
+        let value = input.into_value(call_span)?;
+
+        let format = match call.get_flag::<String>(engine_state, stack, "format")? {
+            Some(s) => {
+                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
+                KdlFormat::parse(&s, flag_span)?
+            }
+            // `from kdl` asks for `nodes`, but a command in between may have changed the shape.
+            None if from_meta.is_some_and(|m| m.format == KdlFormat::Nodes)
+                && is_node_rows(&value) =>
+            {
+                KdlFormat::Nodes
+            }
+            None => KdlFormat::Jik,
+        };
+
+        let document = match format {
+            KdlFormat::Jik => value_to_jik_document(&value, &non_roundtrip, call_span)?,
+            KdlFormat::Nodes => node_rows_to_kdl_document(&value, &non_roundtrip, call_span)?,
+        };
+
+        let output_string = document_to_string(document, spec);
+
+        Ok(output_string
+            .into_value(call_span)
+            .into_pipeline_data_with_metadata(metadata))
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -274,6 +286,7 @@ mod test {
     use nu_cmd_lang::eval_pipeline_without_terminal_expression;
     use nu_protocol::PipelineMetadata;
     use nu_test_support::TestResultExt;
+    use rstest::rstest;
 
     fn eval_kdl(cmd: &str) -> Value {
         let mut engine_state = Box::new(EngineState::new());
@@ -611,15 +624,22 @@ mod test {
 
     #[test]
     fn const_to_kdl_closure_modes() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(
+                "const text = attr structured [-x] { from json } | to kdl --serialize; $text == (attr structured [-x] { from json } | to kdl --serialize)",
+            )
+            .expect_value_eq(true)?;
+
+        nu_test_support::test()
+            .run(
+                "const text = attr structured [-x] { from json } | to kdl --non-roundtrip lossy; $text == (attr structured [-x] { from json } | to kdl --non-roundtrip lossy)",
+            )
+            .expect_value_eq(true)?;
+
         let serialized: String = nu_test_support::test().run(
             "const text = attr structured [-x] { from json } | to kdl --serialize; $text | from kdl --format jik | get decode",
         )?;
         assert_eq!(serialized, "{ from json }");
-
-        let lossy: String = nu_test_support::test().run(
-            "const text = attr structured [-x] { from json } | to kdl --non-roundtrip lossy; $text | from kdl --format jik | get decode",
-        )?;
-        assert_eq!(lossy, "{ from json }");
 
         nu_test_support::test()
             .run(
@@ -628,19 +648,15 @@ mod test {
             .expect_value_eq(true)
     }
 
-    #[test]
-    fn const_kdl_errors_fail_at_parse_time() -> nu_test_support::Result {
-        for code in [
-            "const x = 'node {' | from kdl; 'unused'",
-            "const x = attr structured [-x] { from json } | to kdl; 'unused'",
-            "const x = {a: 1} | to kdl --serialize --non-roundtrip error; 'unused'",
-        ] {
-            let err = nu_test_support::test().run(code).expect_parse_error()?;
-            assert!(
-                matches!(err, nu_protocol::ParseError::ParseTimeEval { .. }),
-                "expected ParseTimeEval for {code}, got {err:?}"
-            );
-        }
+    #[rstest]
+    #[case::unclosed_node("const x = 'node {' | from kdl; 'unused'")]
+    #[case::unserialized_closure("const x = attr structured [-x] { from json } | to kdl; 'unused'")]
+    #[case::incompatible_serialize_and_error(
+        "const x = {a: 1} | to kdl --serialize --non-roundtrip error; 'unused'"
+    )]
+    fn const_kdl_errors_fail_at_parse_time(#[case] code: &str) -> nu_test_support::Result {
+        let err = nu_test_support::test().run(code).expect_parse_error()?;
+        assert!(matches!(err, nu_protocol::ParseError::ParseTimeEval { .. }));
         Ok(())
     }
 }

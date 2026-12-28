@@ -1,5 +1,6 @@
 use nu_protocol::Type;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn table_to_tsv_text_and_from_tsv_text_back_into_table() -> Result {
@@ -336,17 +337,11 @@ fn const_to_and_from_tsv() -> Result {
         .expect_value_eq(2)
 }
 
-#[test]
-fn const_tsv_errors_fail_at_parse_time() -> Result {
-    for code in [
-        "const x = \"a\\tb\\n1\\t2\\t3\" | from tsv; 'unused'",
-        "const x = [{a: [1 2]}] | to tsv; 'unused'",
-    ] {
-        let err = test().run(code).expect_parse_error()?;
-        assert!(
-            matches!(err, ParseError::ParseTimeEval { .. }),
-            "expected ParseTimeEval for {code}, got {err:?}"
-        );
-    }
+#[rstest]
+#[case::ragged_row("const x = \"a\\tb\\n1\\t2\\t3\" | from tsv; 'unused'")]
+#[case::nested_list("const x = [{a: [1 2]}] | to tsv; 'unused'")]
+fn const_tsv_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }

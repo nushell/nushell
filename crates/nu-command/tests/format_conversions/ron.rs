@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn ron_roundtrip_string() -> Result {
@@ -244,17 +245,11 @@ fn const_to_and_from_ron() -> Result {
         .expect_value_eq(3)
 }
 
-#[test]
-fn const_ron_errors_fail_at_parse_time() -> Result {
-    for code in [
-        "const x = '(a:' | from ron; 'unused'",
-        "const x = attr structured [-x] { from json } | to ron; 'unused'",
-    ] {
-        let err = test().run(code).expect_parse_error()?;
-        assert!(
-            matches!(err, ParseError::ParseTimeEval { .. }),
-            "expected ParseTimeEval for {code}, got {err:?}"
-        );
-    }
+#[rstest]
+#[case::invalid_ron("const x = '(a:' | from ron; 'unused'")]
+#[case::unsupported_closure("const x = attr structured [-x] { from json } | to ron; 'unused'")]
+fn const_ron_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }

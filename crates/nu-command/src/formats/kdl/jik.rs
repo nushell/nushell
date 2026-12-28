@@ -271,7 +271,7 @@ fn invalid_jik(msg: &str, span: Span) -> ShellError {
 /// Serialize a Nushell value as a JiK document (single top-level `-` node).
 pub(crate) fn value_to_jik_document(
     value: &Value,
-    non_roundtrip: &NonRoundtrip,
+    non_roundtrip: &NonRoundtrip<'_, '_>,
     call_span: Span,
 ) -> Result<KdlDocument, ShellError> {
     let node = value_to_jik_node(value, ANON, non_roundtrip, call_span)?;
@@ -283,7 +283,7 @@ pub(crate) fn value_to_jik_document(
 fn value_to_jik_node(
     value: &Value,
     name: &str,
-    non_roundtrip: &NonRoundtrip,
+    non_roundtrip: &NonRoundtrip<'_, '_>,
     call_span: Span,
 ) -> Result<KdlNode, ShellError> {
     match value {
@@ -305,7 +305,7 @@ fn value_to_jik_node(
 fn list_to_jik_node(
     vals: &[Value],
     name: &str,
-    non_roundtrip: &NonRoundtrip,
+    non_roundtrip: &NonRoundtrip<'_, '_>,
     call_span: Span,
 ) -> Result<KdlNode, ShellError> {
     let mut node = KdlNode::new(identifier_for(name));
@@ -349,7 +349,7 @@ fn list_to_jik_node(
 fn record_to_jik_node(
     record: &Record,
     name: &str,
-    non_roundtrip: &NonRoundtrip,
+    non_roundtrip: &NonRoundtrip<'_, '_>,
     call_span: Span,
 ) -> Result<KdlNode, ShellError> {
     let mut node = KdlNode::new(identifier_for(name));

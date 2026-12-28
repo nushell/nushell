@@ -127,7 +127,15 @@ fn const_to_text_and_to_txt() -> Result {
 
     test()
         .run("const s = [[a]; [1]] | to csv | to text --serialize; $s")
-        .expect_value_eq("a\n1\n")
+        .expect_value_eq("a\n1\n")?;
+
+    test()
+        .run("const s = \"a,b\\n1,2\" | from csv | to text --serialize; $s == (\"a,b\\n1,2\" | from csv | to text --serialize)")
+        .expect_value_eq(true)?;
+
+    test()
+        .run("const s = \"a,b\\n1,2\" | from csv | to text --serialize --no-newline; $s == (\"a,b\\n1,2\" | from csv | to text --serialize --no-newline)")
+        .expect_value_eq(true)
 }
 
 #[test]
