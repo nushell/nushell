@@ -52,7 +52,7 @@ export def main [
 
             let times: list<duration> = (
                 seq 1 $rounds | each {|i|
-                    if $i mod 10 == 0 { print -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
+                    if $i mod 10 == 0 { print -e -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
                     if $progress { print -n $"Benchmark($bench_num): ($i) / ($rounds)\r" }
 
                     if $prepare != null { $idx | do $prepare $idx | ignore }
@@ -76,7 +76,7 @@ export def main [
     )
 
     if $cleanup != null { do $cleanup | ignore }
-    print -n $'(ansi osc)9;4;0(ansi st)'
+    print -e -n $'(ansi osc)9;4;0(ansi st)'
 
     # One benchmark
     if $num_commands == 1 {
