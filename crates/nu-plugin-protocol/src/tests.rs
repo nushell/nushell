@@ -50,3 +50,33 @@ fn protocol_info_compatible_with_nightly() -> Result<(), ShellError> {
     assert!(ver_1_2_3.is_compatible_with(&ver_1_1_0)?);
     Ok(())
 }
+
+#[test]
+fn features_decode_by_name() -> Result<(), rmp_serde::decode::Error> {
+    #[derive(Serialize)]
+    struct Named {
+        name: &'static str,
+    }
+    let decode = |name| {
+        let bytes = rmp_serde::to_vec_named(&Named { name }).expect("encode");
+        rmp_serde::from_slice::<Feature>(&bytes)
+    };
+    assert!(matches!(decode("DateTimeZones")?, Feature::DateTimeZones));
+    assert!(matches!(decode("LocalSocket")?, Feature::LocalSocket));
+    // A feature from a newer peer reads as Unknown, as DateTimeZones does for an older one.
+    assert!(matches!(decode("SomethingNewer")?, Feature::Unknown));
+    Ok(())
+}
+
+#[test]
+fn date_time_zones_are_a_default_feature() {
+    let info = ProtocolInfo::default();
+    assert!(info.supports_feature(&Feature::DateTimeZones));
+    assert!(
+        !ProtocolInfo {
+            features: vec![Feature::Unknown],
+            ..ProtocolInfo::default()
+        }
+        .supports_feature(&Feature::DateTimeZones)
+    );
+}

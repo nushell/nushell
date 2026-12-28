@@ -1,5 +1,3 @@
-use crate::env::is_automatic_env_var;
-use crate::env::var;
 use crate::named_flags::{
     can_rest_spread, expand_flag_record, find_signature_flag, list_spread_before_required_error,
     list_spread_without_rest_error,
@@ -9,15 +7,11 @@ use crate::{
     eval_ir::{eval_ir_block, expect_named_var_id},
 };
 use nu_protocol::{
-    BlockId, CompareTypes, Config, ENV_VARIABLE_ID, IntoPipelineData, PipelineData,
-    PipelineExecutionData, ShellError, Signature, Span, Value, VarId,
-    ast::{Assignment, Block, Call, Expr, Expression, ExternalArgument, PathMember},
+    CompareTypes, ENV_VARIABLE_ID, PipelineData, PipelineExecutionData, ShellError, Signature,
+    Span, Value, VarId,
+    ast::Block,
     debugger::{DebugContext, WithDebug, WithoutDebug},
-    engine::{
-        Argument as EngineArgument, Closure, EngineState, EnvName, EnvVars, Stack, env_var_eq,
-    },
-    eval_base::Eval,
-    shell_error::generic::GenericError,
+    engine::{Argument as EngineArgument, EngineState, EnvName, EnvVars, Stack},
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -27,8 +21,8 @@ use std::sync::Arc;
 ///
 /// It is intended as an internal interface in the engine, to make sure
 /// command and closure calls behave the same.
-/// If you want to evaluate a closure in a command, use [`ClosureEval`] or
-/// [`ClosureEvalOnce`]. If you want to call a command, use [`eval_ir_call`](crate::eval_ir_call).
+/// If you want to evaluate a closure in a command, use [`ClosureEval`](crate::ClosureEval) or
+/// [`ClosureEvalOnce`](crate::ClosureEvalOnce). If you want to call a command, use [`eval_ir_call`](crate::eval_ir_call).
 ///
 /// [`CallEval`] has a builder API.
 /// It is first created vial [`CallEval::new`],
@@ -195,7 +189,7 @@ impl CallEval {
         value: Value,
         spread_span: Span,
     ) -> Result<&mut Self, ShellError> {
-        match value {
+        match value.expand_bounded_range(spread_span)? {
             Value::Record { val, .. } => {
                 for arg in expand_flag_record(signature, val.into_owned(), spread_span)? {
                     match arg {
@@ -280,12 +274,12 @@ impl CallEval {
         engine_state: &EngineState,
         block: &Block,
         input: PipelineData,
-    ) -> Result<PipelineData, ShellError> {
+    ) -> Result<PipelineExecutionData, ShellError> {
         // Reset even when a parameter is missing, so the error doesn't leak into the next call.
         let finalized = self.finalize_arguments(&block.signature);
         self.reset_arguments();
         finalized?;
-        (self.eval)(engine_state, &mut self.callee_stack, block, input).map(|p| p.body)
+        (self.eval)(engine_state, &mut self.callee_stack, block, input)
     }
 
     /// Export the modified environment from callee to the caller.
@@ -367,103 +361,43 @@ impl CallEval {
 
 /// Redirect the environment from callee to the caller.
 pub fn redirect_env(engine_state: &EngineState, caller_stack: &mut Stack, callee_stack: &Stack) {
-    // Grab all environment variables from the callee
+    // Grab all environment variables from the caller
     let caller_env_vars = caller_stack.get_env_var_names(engine_state);
 
     // remove env vars that are present in the caller but not in the callee
     // (the callee hid them)
     for var in caller_env_vars.iter() {
         if !callee_stack.has_env_var(engine_state, var) {
-            caller_stack.hide_env_var(engine_state, var);
+            while caller_stack.hide_env_var(engine_state, var) {}
         }
     }
 
-    // add new env vars from callee to caller
-    for (var, value) in callee_stack.get_stack_env_vars() {
-        caller_stack.add_env_var(var, value);
+    // Propagate per-overlay hides (e.g. hiding a shadowed var in a top overlay
+    // so a lower overlay's value becomes visible in the caller as well).
+    for (overlay, hidden_vars) in callee_stack.env_hide_history.iter() {
+        for env_name in hidden_vars {
+            if !callee_stack.has_env_var_in_overlay(engine_state, overlay, env_name) {
+                caller_stack.hide_env_var_in_overlay(engine_state, overlay, env_name);
+            }
+        }
+    }
+
+    // Add env vars written by the callee to the caller.
+    // When the callee ran on a child frame created via `env_vars_for_callee`, only sync the
+    // callee's newly pushed frame(s) so inherited outer-overlay entries are not flattened into
+    // the caller's topmost overlay (which would undo per-overlay hides above).
+    let callee_scopes = if callee_stack.env_vars.len() > caller_stack.env_vars.len() {
+        &callee_stack.env_vars[caller_stack.env_vars.len()..]
+    } else {
+        &callee_stack.env_vars[..]
+    };
+    for (var, value) in callee_stack.get_env_vars_from_scopes(callee_scopes) {
+        caller_stack.add_env_var(var.into_string(), value);
     }
     caller_stack.last_exit_code_written |= callee_stack.last_exit_code_written;
 
     // set config to callee config, to capture any updates to that
     caller_stack.config.clone_from(&callee_stack.config);
-}
-
-pub fn eval_expression<D: DebugContext>(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-    expr: &Expression,
-) -> Result<Value, ShellError> {
-    let stack = &mut stack.start_collect_value();
-    <EvalRuntime as Eval>::eval::<D>(engine_state, stack, expr)
-}
-
-/// Evaluates `expr` with `input`. A collect or a subexpression gets `input` as its pipeline input,
-/// and any other expression sees it as `$in`. A command call is an error, because commands only
-/// run from compiled code.
-pub fn eval_expression_with_input<D: DebugContext>(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-    expr: &Expression,
-    mut input: PipelineData,
-) -> Result<PipelineData, ShellError> {
-    match &expr.expr {
-        // Fail before the catch-all arm below reads `input`, which could be an endless stream.
-        Expr::Call(call) => return Err(call_outside_ir_error(call.head)),
-        Expr::ExternalCall(..) => return Err(call_outside_ir_error(expr.span(&engine_state))),
-
-        Expr::Collect(var_id, expr) => {
-            input = eval_collect::<D>(engine_state, stack, *var_id, expr, input)?;
-        }
-
-        Expr::Subexpression(block_id) => {
-            let block = engine_state.get_block(*block_id);
-            // FIXME: protect this collect with ctrl-c
-            input = eval_subexpression::<D>(engine_state, stack, block, input)?;
-        }
-
-        Expr::FullCellPath(full_cell_path) => match &full_cell_path.head {
-            Expression {
-                expr: Expr::Subexpression(block_id),
-                span,
-                ..
-            } => {
-                let block = engine_state.get_block(*block_id);
-
-                if !full_cell_path.tail.is_empty() {
-                    let stack = &mut stack.start_collect_value();
-                    // FIXME: protect this collect with ctrl-c
-                    input = eval_subexpression::<D>(engine_state, stack, block, input)?
-                        .into_value(*span)?
-                        .follow_cell_path(&full_cell_path.tail)?
-                        .into_owned()
-                        .into_pipeline_data()
-                } else {
-                    input = eval_subexpression::<D>(engine_state, stack, block, input)?;
-                }
-            }
-            _ => {
-                let input_value = input.into_value(expr.span)?;
-                stack.add_var(nu_protocol::IN_VARIABLE_ID, input_value);
-                input = eval_expression::<D>(engine_state, stack, expr)?.into_pipeline_data();
-            }
-        },
-
-        Expr::StringInterpolation(_) | Expr::GlobInterpolation(_, _) => {
-            let input_value = input.into_value(expr.span)?;
-            stack.add_var(nu_protocol::IN_VARIABLE_ID, input_value);
-            let value = eval_expression::<D>(engine_state, stack, expr)?;
-            input = PipelineData::Value(value, None);
-        }
-
-        _ => {
-            let input_value = input.into_value(expr.span)?;
-            stack.add_var(nu_protocol::IN_VARIABLE_ID, input_value);
-            let value = eval_expression::<D>(engine_state, stack, expr)?;
-            input = PipelineData::Value(value, None);
-        }
-    };
-
-    Ok(input)
 }
 
 pub fn eval_block<D: DebugContext>(
@@ -507,44 +441,6 @@ pub fn eval_block_with_early_return<D: DebugContext>(
     Ok(result)
 }
 
-pub fn eval_collect<D: DebugContext>(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-    var_id: VarId,
-    expr: &Expression,
-    mut input: PipelineData,
-) -> Result<PipelineData, ShellError> {
-    // Evaluate the expression with the variable set to the collected input
-    let span = input.span().unwrap_or(expr.span);
-
-    let metadata = input.take_metadata().and_then(|m| m.for_collect());
-
-    let input = input.into_value(span)?;
-
-    stack.add_var(var_id, input.clone());
-
-    let result = eval_expression_with_input::<D>(
-        engine_state,
-        stack,
-        expr,
-        // We still have to pass it as input
-        input.into_pipeline_data_with_metadata(metadata),
-    );
-
-    stack.remove_var(var_id);
-
-    result
-}
-
-pub fn eval_subexpression<D: DebugContext>(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-    block: &Block,
-    input: PipelineData,
-) -> Result<PipelineData, ShellError> {
-    eval_block::<D>(engine_state, stack, block, input).map(|p| p.body)
-}
-
 pub fn eval_variable(
     engine_state: &EngineState,
     stack: &Stack,
@@ -583,265 +479,4 @@ pub fn eval_variable(
         }
         var_id => stack.get_var(var_id, span),
     }
-}
-
-struct EvalRuntime;
-
-impl Eval for EvalRuntime {
-    type State<'a> = &'a EngineState;
-
-    type MutState = Stack;
-
-    fn get_config(engine_state: Self::State<'_>, stack: &mut Stack) -> Arc<Config> {
-        stack.get_config(engine_state)
-    }
-
-    fn eval_var(
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        var_id: VarId,
-        span: Span,
-    ) -> Result<Value, ShellError> {
-        eval_variable(engine_state, stack, var_id, span)
-    }
-
-    // Commands run only from compiled code. `explain` reaches these for a call that is a keyword's
-    // argument, as in `else if` or `alias x = cmd`, and shows the error as that argument's value.
-    fn eval_call<D: DebugContext>(
-        _: &EngineState,
-        _: &mut Stack,
-        call: &Call,
-        _: Span,
-    ) -> Result<Value, ShellError> {
-        Err(call_outside_ir_error(call.head))
-    }
-
-    fn eval_external_call(
-        _: &EngineState,
-        _: &mut Stack,
-        _: &Expression,
-        _: &[ExternalArgument],
-        span: Span,
-    ) -> Result<Value, ShellError> {
-        Err(call_outside_ir_error(span))
-    }
-
-    fn eval_collect<D: DebugContext>(
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        var_id: VarId,
-        expr: &Expression,
-    ) -> Result<Value, ShellError> {
-        // It's a little bizarre, but the expression can still have some kind of result even with
-        // nothing input
-        eval_collect::<D>(engine_state, stack, var_id, expr, PipelineData::empty())?
-            .into_value(expr.span)
-    }
-
-    fn eval_subexpression<D: DebugContext>(
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        block_id: BlockId,
-        span: Span,
-    ) -> Result<Value, ShellError> {
-        let block = engine_state.get_block(block_id);
-        // FIXME: protect this collect with ctrl-c
-        eval_subexpression::<D>(engine_state, stack, block, PipelineData::empty())?.into_value(span)
-    }
-
-    fn regex_match(
-        engine_state: &EngineState,
-        op_span: Span,
-        lhs: &Value,
-        rhs: &Value,
-        invert: bool,
-        expr_span: Span,
-    ) -> Result<Value, ShellError> {
-        lhs.regex_match(engine_state, op_span, rhs, invert, expr_span)
-    }
-
-    fn check_point_in_time(_: &EngineState, _: &Value, _: Span) -> Result<(), ShellError> {
-        Ok(())
-    }
-
-    fn eval_assignment<D: DebugContext>(
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        lhs: &Expression,
-        rhs: &Expression,
-        assignment: Assignment,
-        op_span: Span,
-        _expr_span: Span,
-    ) -> Result<Value, ShellError> {
-        let rhs = eval_expression::<D>(engine_state, stack, rhs)?;
-
-        let rhs = match assignment {
-            Assignment::Assign => rhs,
-            Assignment::AddAssign => {
-                let lhs = eval_expression::<D>(engine_state, stack, lhs)?;
-                lhs.add(op_span, &rhs, op_span)?
-            }
-            Assignment::SubtractAssign => {
-                let lhs = eval_expression::<D>(engine_state, stack, lhs)?;
-                lhs.sub(op_span, &rhs, op_span)?
-            }
-            Assignment::MultiplyAssign => {
-                let lhs = eval_expression::<D>(engine_state, stack, lhs)?;
-                lhs.mul(op_span, &rhs, op_span)?
-            }
-            Assignment::DivideAssign => {
-                let lhs = eval_expression::<D>(engine_state, stack, lhs)?;
-                lhs.div(op_span, &rhs, op_span)?
-            }
-            Assignment::ConcatenateAssign => {
-                let lhs = eval_expression::<D>(engine_state, stack, lhs)?;
-                lhs.concat(op_span, &rhs, op_span)?
-            }
-        };
-
-        match &lhs.expr {
-            Expr::Var(var_id) | Expr::VarDecl(var_id) => {
-                let var_info = engine_state.get_var(*var_id);
-                if var_info.mutable {
-                    stack.add_var(*var_id, rhs);
-                    Ok(Value::nothing(lhs.span(&engine_state)))
-                } else {
-                    Err(ShellError::AssignmentRequiresMutableVar {
-                        lhs_span: lhs.span(&engine_state),
-                    })
-                }
-            }
-            Expr::FullCellPath(cell_path) => {
-                match &cell_path.head.expr {
-                    Expr::Var(var_id) | Expr::VarDecl(var_id) => {
-                        // The $env variable is considered "mutable" in Nushell.
-                        // As such, give it special treatment here.
-                        let is_env = var_id == &ENV_VARIABLE_ID;
-                        if is_env || engine_state.get_var(*var_id).mutable {
-                            if is_env {
-                                let mut lhs =
-                                    eval_expression::<D>(engine_state, stack, &cell_path.head)?;
-
-                                // Reject attempts to assign to the entire $env
-                                if cell_path.tail.is_empty() {
-                                    return Err(ShellError::CannotReplaceEnv {
-                                        span: cell_path.head.span(&engine_state),
-                                    });
-                                }
-
-                                // Updating environment variables should be case-preserving,
-                                // so we need to figure out the original key before we do anything.
-                                let (key, span) = match &cell_path.tail[0] {
-                                    PathMember::String { val, span, .. } => (val.to_string(), span),
-                                    PathMember::Int { val, span, .. } => (val.to_string(), span),
-                                };
-                                let original_key = if let Value::Record { val: record, .. } = &lhs {
-                                    record
-                                        .iter()
-                                        .rev()
-                                        .map(|(k, _)| k)
-                                        .find(|x| env_var_eq(x, &key))
-                                        .cloned()
-                                        .unwrap_or(key)
-                                } else {
-                                    key
-                                };
-
-                                // Retrieve the updated environment value.
-                                lhs.upsert_data_at_cell_path(&cell_path.tail, rhs)?;
-                                let value = lhs.follow_cell_path(&[{
-                                    let mut pm = cell_path.tail[0].clone();
-                                    pm.make_insensitive();
-                                    pm
-                                }])?;
-
-                                // Reject attempts to set automatic environment variables.
-                                if is_automatic_env_var(&original_key) {
-                                    return Err(ShellError::AutomaticEnvVarSetManually {
-                                        envvar_name: original_key,
-                                        span: *span,
-                                    });
-                                }
-
-                                let is_config = env_var_eq(&original_key, var::CONFIG);
-
-                                stack.add_env_var(original_key, value.into_owned());
-
-                                // Trigger the update to config, if we modified that.
-                                if is_config {
-                                    stack.update_config(engine_state)?;
-                                }
-                            } else {
-                                // Optimized: mutate the variable in-place on the stack,
-                                // avoiding the clone from lookup_var and the move-back from add_var.
-                                stack.upsert_var_cell_path(
-                                    *var_id,
-                                    &cell_path.tail,
-                                    rhs,
-                                    cell_path.head.span(&engine_state),
-                                )?;
-                            }
-                            Ok(Value::nothing(cell_path.head.span(&engine_state)))
-                        } else {
-                            Err(ShellError::AssignmentRequiresMutableVar {
-                                lhs_span: lhs.span(&engine_state),
-                            })
-                        }
-                    }
-                    _ => Err(ShellError::AssignmentRequiresVar {
-                        lhs_span: lhs.span(&engine_state),
-                    }),
-                }
-            }
-            _ => Err(ShellError::AssignmentRequiresVar {
-                lhs_span: lhs.span(&engine_state),
-            }),
-        }
-    }
-
-    fn eval_row_condition_or_closure(
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        block_id: BlockId,
-        span: Span,
-    ) -> Result<Value, ShellError> {
-        let captures = engine_state
-            .get_block(block_id)
-            .captures
-            .iter()
-            .map(|(id, span)| {
-                stack
-                    .get_var(*id, *span)
-                    .or_else(|_| {
-                        engine_state
-                            .get_var(*id)
-                            .const_val
-                            .clone()
-                            .ok_or(ShellError::VariableNotFoundAtRuntime { span: *span })
-                    })
-                    .map(|var| (*id, var))
-            })
-            .collect::<Result<_, _>>()?;
-
-        Ok(Value::closure(Closure { block_id, captures }, span))
-    }
-
-    fn eval_overlay(engine_state: &EngineState, span: Span) -> Result<Value, ShellError> {
-        let name = String::from_utf8_lossy(engine_state.get_span_contents(span)).to_string();
-
-        Ok(Value::string(name, span))
-    }
-
-    fn unreachable(engine_state: &EngineState, expr: &Expression) -> Result<Value, ShellError> {
-        Ok(Value::nothing(expr.span(&engine_state)))
-    }
-}
-
-/// The error for a call that reached the AST evaluator. Commands only run from compiled code.
-fn call_outside_ir_error(span: Span) -> ShellError {
-    ShellError::Generic(GenericError::new(
-        "Can't run a command outside compiled code",
-        "this call wasn't compiled on its own",
-        span,
-    ))
 }

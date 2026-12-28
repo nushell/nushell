@@ -3,65 +3,11 @@
 # this command returns a benchmark report in the form of a table/record, or a string if using `--pretty`
 #
 # if multiple commands are passed, it will show a comparison of their runtimes.
-@example "measure the performance of simple addition" { bench { 1 + 2 } } --result {
-    mean: 2308ns,
-    min: 2000ns,
-    max: 8500ns,
-    std: 895ns
-}
-@example "do 10 runs and show the time of each" { bench { 1 + 2 } -n 10 --verbose } --result {
-    mean: 3170ns,
-    min: 2200ns,
-    max: 9800ns,
-    std: 2228ns,
-    times: [
-        9800ns,
-        3100ns,
-        2800ns,
-        2300ns,
-        2500ns,
-        2200ns,
-        2300ns,
-        2300ns,
-        2200ns,
-        2200ns
-    ]
-}
-@example "get a pretty benchmark report" { bench { 1 + 2 } --pretty } --result "3µs 125ns +/- 2µs 408ns"
-@example "compare multiple commands" { bench { 2 + 4 } { 2 ** 4 } } --result [
-    [
-        code,
-        mean,
-        min,
-        max,
-        std,
-        ratio
-    ];
-    [
-        "{ 2 + 4 }",
-        2406ns,
-        2100ns,
-        9400ns,
-        1012ns,
-        1.02732707087959
-    ],
-    [
-        "{ 2 ** 4 }",
-        2342ns,
-        2100ns,
-        5300ns,
-        610ns,
-        1.0
-    ]
-]
-@example "compare multiple commands with pretty report" { bench { 2 + 4 } { 2 ** 4 } --pretty } --result "
-Benchmark 1: { 2 + 4 }
-    2µs 494ns +/- 1µs 105ns
-Benchmark 2: { 2 ** 4 }
-    2µs 348ns +/- 565ns
-
-{ 2 + 4 } ran
-    1 times faster than { 2 ** 4 }"
+@example "measure the performance of simple addition" { bench { 1 + 2 } }
+@example "do 10 runs and show the time of each" { bench { 1 + 2 } -n 10 --verbose }
+@example "get a pretty benchmark report" { bench { 1 + 2 } --pretty }
+@example "compare multiple commands" { bench { 2 + 4 } { 2 ** 4 } }
+@example "compare multiple commands with pretty report" { bench { 2 + 4 } { 2 ** 4 } --pretty }
 @example "use `--setup` to compile before benchmarking" { bench { ./target/release/foo } --setup { cargo build --release } }
 @example "use `--prepare` to benchmark rust compilation speed" { bench { cargo build --release } --prepare { cargo clean } }
 @example "use `--warmup` to fill the disk cache before benchmarking" { bench { fd } { jwalk . -k } -w 1 -n 10 }
@@ -96,18 +42,18 @@ export def main [
             let bench_num = if $num_commands > 1 { $" ($idx + 1)"}
 
             seq 1 $warmup | each {|i|
-                if $progress { print -n $"Warmup($bench_num): ($i) / ($warmup)\r" }
+                if $progress { print -e -n $"Warmup($bench_num): ($i) / ($warmup)\r" }
                 if $prepare != null { $idx | do $prepare $idx | ignore }
                 do --ignore-errors=$ignore_errors $code | ignore
                 if $conclude != null { $idx | do $conclude $idx | ignore }
             }
 
-            if $progress and $warmup > 0 { print $"Warmup($bench_num): ($warmup) / ($warmup)" }
+            if $progress and $warmup > 0 { print -e $"Warmup($bench_num): ($warmup) / ($warmup)" }
 
             let times: list<duration> = (
                 seq 1 $rounds | each {|i|
-                    if $i mod 10 == 0 { print -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
-                    if $progress { print -n $"Benchmark($bench_num): ($i) / ($rounds)\r" }
+                    if $i mod 10 == 0 and (is-terminal --stderr) { print -e -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
+                    if $progress { print -e -n $"Benchmark($bench_num): ($i) / ($rounds)\r" }
 
                     if $prepare != null { $idx | do $prepare $idx | ignore }
                     let time = timeit { do --ignore-errors=$ignore_errors $code | ignore }
@@ -117,7 +63,7 @@ export def main [
                 }
             )
 
-            if $progress { print $"Benchmark($bench_num): ($rounds) / ($rounds)" }
+            if $progress { print -e $"Benchmark($bench_num): ($rounds) / ($rounds)" }
 
             {
                 mean: ($times | math avg)
@@ -130,7 +76,7 @@ export def main [
     )
 
     if $cleanup != null { do $cleanup | ignore }
-    print -n $'(ansi osc)9;4;0(ansi st)'
+    if (is-terminal --stderr) { print -e -n $'(ansi osc)9;4;0(ansi st)' }
 
     # One benchmark
     if $num_commands == 1 {

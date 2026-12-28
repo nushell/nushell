@@ -1,6 +1,10 @@
+use crate::formats::to::{ascii_char_flag, parse_single_char_flag};
 use csv::{ReaderBuilder, Trim};
+use nu_engine::CallExt;
 use nu_protocol::{
-    ByteStream, ListStream, PipelineData, ShellError, Signals, Span, Value,
+    ByteStream, DeprecationEntry, DeprecationType, ListStream, PipelineData, ReportMode,
+    ShellError, Signals, Span, Value,
+    engine::{Call, Command, EngineState, Stack, named_flags::call_has_flag},
     shell_error::bridge::ShellErrorBridge,
 };
 use std::collections::{HashMap, HashSet};
@@ -25,7 +29,7 @@ fn from_delimited_stream(
         escape,
         noheaders,
         flexible,
-        no_infer,
+        infer,
         trim,
     }: DelimitedReaderConfig,
     input: ByteStream,
@@ -40,10 +44,10 @@ fn from_delimited_stream(
     let mut reader = ReaderBuilder::new()
         .has_headers(!noheaders)
         .flexible(flexible)
-        .delimiter(separator as u8)
-        .comment(comment.map(|c| c as u8))
-        .quote(quote as u8)
-        .escape(escape.map(|c| c as u8))
+        .delimiter(separator)
+        .comment(comment)
+        .quote(quote)
+        .escape(escape)
         .trim(trim)
         .from_reader(input_reader);
 
@@ -83,7 +87,7 @@ fn from_delimited_stream(
         };
         let columns = columns.clone();
         let values = row.into_iter().map(|s| {
-            if no_infer {
+            if !infer {
                 Value::string(s, span)
             } else if let Ok(i) = s.parse() {
                 Value::int(i, span)
@@ -105,7 +109,8 @@ fn from_delimited_stream(
 /// Records with duplicate keys lose the earlier values on every later
 /// name-based lookup (`get`, `to csv`, ...). A suffixed name never matches a
 /// name the header row already uses, so the names it spells out stay as they
-/// are. Used by `from csv`, `from tsv` and `headers`.
+/// are. Used by `from csv`, `from tsv`, `from ssv`, `headers` and SQLite
+/// queries.
 pub(crate) fn dedupe_headers(headers: Vec<String>) -> Vec<String> {
     let mut taken: HashSet<String> = headers.iter().cloned().collect();
     // The next suffix to try for each name, so a repeat picks up where the
@@ -130,14 +135,80 @@ pub(crate) fn dedupe_headers(headers: Vec<String>) -> Vec<String> {
 }
 
 pub(super) struct DelimitedReaderConfig {
-    pub separator: char,
-    pub comment: Option<char>,
-    pub quote: char,
-    pub escape: Option<char>,
+    pub separator: u8,
+    pub comment: Option<u8>,
+    pub quote: u8,
+    pub escape: Option<u8>,
     pub noheaders: bool,
     pub flexible: bool,
-    pub no_infer: bool,
+    /// Turn fields that parse as numbers into ints and floats. Off, every
+    /// field is a string.
+    pub infer: bool,
     pub trim: Trim,
+}
+
+/// Reads a single-character flag as the ASCII byte the `csv` reader takes.
+pub(super) fn ascii_byte_flag(
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    call: &Call,
+    flag_name: &str,
+) -> Result<Option<u8>, ShellError> {
+    call.get_flag(engine_state, stack, flag_name)?
+        .map(|v: Value| {
+            ascii_char_flag(parse_single_char_flag(v, flag_name)?, flag_name, call.head)
+        })
+        .transpose()
+}
+
+/// Help text of the `--infer` switch, shared by `from csv` and `from tsv`.
+pub(super) const INFER_FLAG_DESC: &str =
+    "Convert fields that parse as numbers into ints and floats. Every field is a string otherwise.";
+
+/// Help text of the deprecated `--no-infer` switch, shared by `from csv` and `from tsv`.
+pub(super) const NO_INFER_FLAG_DESC: &str =
+    "Keep every field a string (deprecated: this is the default now).";
+
+/// Extra help text shared by `from csv` and `from tsv`.
+pub(super) const INFER_EXTRA_DESC: &str = "Every field is read as a string, so values like `007` or `1E5` stay as written. Pass \
+     `--infer` to turn fields that parse as numbers into ints and floats, or convert the \
+     columns you need afterwards, e.g. `update id { into int }`. `open` and `http get` run \
+     this command without flags, so read the file or response with `--raw` to use `--infer`.";
+
+/// Read `--infer`, and accept the deprecated `--no-infer` as a no-op since
+/// keeping every field a string is the default. Passing both is an error.
+pub(super) fn infer_from_flags(
+    cmd: &dyn Command,
+    stack: &Stack,
+    call: &Call,
+) -> Result<bool, ShellError> {
+    let infer = call_has_flag(call, stack, cmd, "infer")?;
+    let no_infer = call_has_flag(call, stack, cmd, "no-infer")?;
+    if infer && no_infer {
+        let flag_span = |name| call.get_flag_span(stack, name).unwrap_or(call.head);
+        return Err(ShellError::IncompatibleParameters {
+            left_message: "--infer".into(),
+            left_span: flag_span("infer"),
+            right_message: "--no-infer".into(),
+            right_span: flag_span("no-infer"),
+        });
+    }
+    Ok(infer)
+}
+
+/// The `--no-infer` deprecation, shared by `from csv` and `from tsv`.
+pub(super) fn no_infer_deprecation() -> Vec<DeprecationEntry> {
+    vec![DeprecationEntry {
+        ty: DeprecationType::Flag("no-infer".into()),
+        report_mode: ReportMode::FirstUse,
+        since: Some("0.118.0".into()),
+        expected_removal: None,
+        help: Some(
+            "Every field is a string by default now, so the flag can be dropped. \
+             Use `--infer` to turn numeric fields into ints and floats."
+                .into(),
+        ),
+    }]
 }
 
 pub(super) fn from_delimited_data(

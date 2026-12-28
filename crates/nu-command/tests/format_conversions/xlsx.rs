@@ -83,3 +83,22 @@ fn from_excel_prefer_integers_non_whole_float_stays_float() -> Result {
         .run(code)
         .expect_value_eq("float")
 }
+
+#[test]
+fn const_from_xlsx() -> Result {
+    let bytes = std::fs::read(FIXTURES.join("formats").join("sample_headers.xlsx"))
+        .expect("sample_headers.xlsx fixture should exist");
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let code = format!(
+        "const book = 0x[{hex}] | from xlsx --sheets [Sheet1] --prefer-integers; $book.Sheet1 | columns"
+    );
+    test()
+        .run(code)
+        .expect_value_eq(vec!["header0", "column1", "header2", "column3"])?;
+
+    let err = test()
+        .run("const x = 0x[00] | from xlsx; 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

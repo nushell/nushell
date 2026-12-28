@@ -35,6 +35,21 @@ fn parses_single_path_stem() -> Result {
 }
 
 #[test]
+fn preserves_trailing_dots_in_the_stem() -> Result {
+    test()
+        .run("'report.' | path parse | get stem")
+        .expect_value_eq("report.")?;
+    test()
+        .run("'report.' | path parse | get extension")
+        .expect_value_eq("")?;
+    let code = "
+        let names = ['report.' 'report..' '.env.' 'report.txt' 'report..txt' '.env' 'report']
+        ($names | path parse | path join) == $names
+    ";
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
 fn parses_custom_extension_gets_extension() -> Result {
     let code = "
         echo 'home/viking/spam.tar.gz'
@@ -107,4 +122,15 @@ fn const_path_parse() -> Result {
     let code = "const name = ('spam/eggs.txt' | path parse); $name.extension";
     test().run(code).expect_value_eq("txt")?;
     Ok(())
+}
+
+#[test]
+fn parses_custom_extension_strips_it_only_once() -> Result {
+    let code = "
+        echo 'home/viking/notes.txt.txt'
+        | path parse --extension txt
+        | get stem
+    ";
+
+    test().cwd("tests").run(code).expect_value_eq("notes.txt")
 }

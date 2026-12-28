@@ -1,4 +1,4 @@
-use crate::database::{MEMORY_DB, SQLiteDatabase, get_shared_mem_conn};
+use crate::database::{MEMORY_DB, SQLiteDatabase, get_shared_mem_conn, quote_sqlite_identifier};
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
 use std::fmt::Write;
@@ -84,14 +84,15 @@ impl Command for StorDelete {
 
         if let Some(new_table_name) = table_name_opt {
             let conn = get_shared_mem_conn()?;
+            let quoted_table_name = quote_sqlite_identifier(&new_table_name);
             let sql_stmt = match where_clause_opt {
                 None => {
                     // We're deleting an entire table
-                    format!("DROP TABLE {new_table_name}")
+                    format!("DROP TABLE {quoted_table_name}")
                 }
                 Some(where_clause) => {
                     // We're just deleting some rows
-                    let mut delete_stmt = format!("DELETE FROM {new_table_name} ");
+                    let mut delete_stmt = format!("DELETE FROM {quoted_table_name} ");
 
                     // Yup, this is a bit janky, but I'm not sure a better way to do this without having
                     // --and and --or flags as well as supporting ==, !=, <>, is null, is not null, etc.

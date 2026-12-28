@@ -124,7 +124,7 @@ fn mkdir_umask_permission(playground: Playground) -> Result {
         .permissions()
         .mode();
 
-    let umask = nu_system::get_umask();
+    let umask = nu_command::get_umask();
     let default_mode = 0o40777;
     let expected: u32 = default_mode & !umask;
 
@@ -132,6 +132,51 @@ fn mkdir_umask_permission(playground: Playground) -> Result {
         actual, expected,
         "Umask should have been applied to created folder"
     );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[deps(NU)]
+fn mkdir_inherits_default_acl_mask(playground: Playground) -> Result {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        process::Command,
+    };
+
+    // A default ACL with a named entry makes new directories carry an ACL mask
+    let parent = playground.path().join("acl_parent");
+    fs::create_dir(&parent).unwrap();
+    let uid = fs::metadata(&parent).unwrap().uid();
+    let acl = format!("d:u:{uid}:rwx,d:g::rwx,d:o::rx");
+    let setfacl = Command::new("setfacl")
+        .args(["-m", &acl])
+        .arg(&parent)
+        .status();
+
+    if !setfacl.is_ok_and(|status| status.success()) {
+        if cfg!(ci) {
+            panic!("setfacl failed on CI, so this test would check nothing");
+        }
+        eprintln!("skipping: setfacl is unavailable or the filesystem has no ACL support");
+        return Ok(());
+    }
+
+    let result: CompleteResult = test().cwd(&parent).run_with_data(
+        "nu -n -c $in | complete",
+        "umask rwxr-xr-x; mkdir child nested/grandchild",
+    )?;
+    assert_eq!(result.exit_code, 0);
+
+    for dir in ["child", "nested", "nested/grandchild"] {
+        let mode = fs::metadata(parent.join(dir)).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o070,
+            0o070,
+            "{dir} should inherit an rwx ACL mask from the default ACL, got mode {mode:o}"
+        );
+    }
     Ok(())
 }
 

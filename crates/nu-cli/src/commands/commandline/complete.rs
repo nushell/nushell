@@ -160,7 +160,7 @@ completions, which is the supported way to develop and test a completer from ins
 
         // Interactive completers require the line editor's terminal.
         if completion_type.is_none()
-            && !engine_state.is_interactive
+            && (!engine_state.is_interactive || stack.suppress_stdin)
             && CompletionEngine::new(engine_state, stack)
                 .interactive_completer_at(&buffer, cursor_position)
         {

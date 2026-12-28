@@ -1,7 +1,8 @@
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
+use crate::math::utils::ensure_bounded;
 use nu_engine::command_prelude::*;
-use nu_protocol::shell_error::bridge::ShellErrorBridge;
+use nu_protocol::{Range, shell_error::bridge::ShellErrorBridge};
 use std::io::Read;
 
 #[derive(Clone)]
@@ -13,13 +14,15 @@ impl Command for Length {
     }
 
     fn description(&self) -> &str {
-        "Count the number of items in an input list, rows in a table, or bytes in binary data."
+        "Count the number of items in an input list or range, rows in a table, or bytes in binary data."
     }
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("length")
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::Int),
+                // Takes a range itself, so a range is counted without iterating it.
+                (Type::Range, Type::Int),
                 (Type::Binary, Type::Int),
                 (Type::Nothing, Type::Int),
                 #[cfg(feature = "sqlite")]
@@ -49,6 +52,11 @@ impl Command for Length {
                 description: "Count the number of items in a list",
                 example: "[1 2 3 4 5] | length",
                 result: Some(Value::test_int(5)),
+            },
+            Example {
+                description: "Count the number of items in a range",
+                example: "1..10 | length",
+                result: Some(Value::test_int(10)),
             },
             Example {
                 description: "Count the number of rows in a table",
@@ -103,6 +111,20 @@ fn length_row(call: &Call, input: PipelineData) -> Result<PipelineData, ShellErr
         PipelineData::Value(Value::List { vals, .. }, ..) => {
             Ok(Value::int(vals.len() as i64, call.head).into_pipeline_data())
         }
+        PipelineData::Value(Value::Range { val, .. }, ..) => {
+            ensure_bounded(&val, span, call.head)?;
+            // Iterating a range stops after its `item_count` items.
+            let count = match *val {
+                Range::IntRange(range) => range.item_count(),
+                Range::FloatRange(range) => range.item_count().map_or(0, u128::from),
+            };
+            let count = i64::try_from(count).map_err(|_| ShellError::OperatorOverflow {
+                msg: "the range has more items than an int can hold".into(),
+                span,
+                help: None,
+            })?;
+            Ok(Value::int(count, call.head).into_pipeline_data())
+        }
         PipelineData::ListStream(stream, ..) => {
             let mut count = 0;
             for value in stream {
@@ -126,7 +148,7 @@ fn length_row(call: &Call, input: PipelineData) -> Result<PipelineData, ShellErr
             .into_pipeline_data())
         }
         _ => Err(ShellError::OnlySupportsThisInputType {
-            exp_input_type: "list, table, binary, and nothing".into(),
+            exp_input_type: "list, table, range, binary, and nothing".into(),
             wrong_type: input.get_type().to_string(),
             dst_span: call.head,
             src_span: span,

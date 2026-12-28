@@ -1,5 +1,6 @@
 use nu_protocol::Type;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn table_to_tsv_text_and_from_tsv_text_back_into_table() -> Result {
@@ -72,7 +73,8 @@ fn table_to_tsv_text_skipping_headers_after_conversion(playground: Playground) -
 
 #[test]
 fn table_to_tsv_float_doesnt_become_int() -> Result {
-    let code = "[[a]; [1.0]] | to tsv | from tsv | get 0.a | describe";
+    // `to tsv` has to write `1.0`, not `1`, for `--infer` to read a float back.
+    let code = "[[a]; [1.0]] | to tsv | from tsv --infer | get 0.a | describe";
 
     test().run(code).expect_value_eq("float")
 }
@@ -264,7 +266,7 @@ fn from_tsv_text_with_multiple_char_comment(playground: Playground) -> Result {
         .cwd(playground.path())
         .run(code)
         .expect_shell_error()?;
-    assert_contains("single character separator", err.to_string());
+    assert_contains("single character comment", err.to_string());
     Ok(())
 }
 
@@ -315,5 +317,31 @@ fn streaming_heterogeneous_table_reports_tsv_specific_error() -> Result {
     let message = outcome.to_string();
     assert_contains("streamed tsv schema changed", message.as_str());
     assert!(!message.contains("csv"));
+    Ok(())
+}
+
+#[test]
+fn uses_runtime_filesize_precision() -> Result {
+    let code = "$env.config.filesize.precision = 3; [[size]; [10.1234MB]] | to tsv";
+    test().run(code).expect_value_eq("size\n10.123 MB\n")
+}
+
+#[test]
+fn const_to_and_from_tsv() -> Result {
+    test()
+        .run("const text = [[a b]; [1 2]] | to tsv; const rows = $text | from tsv --infer; $rows.0.b")
+        .expect_value_eq(2)?;
+
+    test()
+        .run("const rows = \"1\\t2\" | from tsv --noheaders --infer; $rows.0.column1")
+        .expect_value_eq(2)
+}
+
+#[rstest]
+#[case::ragged_row("const x = \"a\\tb\\n1\\t2\\t3\" | from tsv; 'unused'")]
+#[case::nested_list("const x = [{a: [1 2]}] | to tsv; 'unused'")]
+fn const_tsv_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }

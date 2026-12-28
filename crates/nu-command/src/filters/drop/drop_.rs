@@ -1,4 +1,6 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::ListStream;
+use std::collections::VecDeque;
 
 #[derive(Clone)]
 pub struct Drop;
@@ -140,10 +142,52 @@ impl Command for Drop {
                 let take = len.saturating_sub(rows);
                 Ok(Value::binary(&bytes[..take], head).into_pipeline_data_with_metadata(metadata))
             }
-            _ => {
+            // A stored list is in memory already. Only a value can be an `http` body, or be saved
+            // back to the file it was opened from.
+            PipelineData::Value(Value::List { .. }, ..) => {
                 let mut values = input.into_iter_strict(head)?.collect_values()?;
                 values.truncate(values.len().saturating_sub(rows));
                 Ok(Value::list(values, head).into_pipeline_data_with_metadata(metadata))
+            }
+            _ => {
+                // Hold back the last `rows` items in a ring buffer: once it is full, every new
+                // item pushes the oldest one out downstream, so the input is never collected.
+                let mut held: VecDeque<Option<Value>> =
+                    VecDeque::with_capacity(rows.min(1024).saturating_add(1));
+                let mut iter = input.into_iter_strict(head)?;
+                // An error that a row pushed out has to wait for, so the row goes first.
+                let mut pending_error = None;
+                let dropped = std::iter::from_fn(move || {
+                    if let Some(error) = pending_error.take() {
+                        return Some(error);
+                    }
+                    loop {
+                        let value = iter.next()?;
+                        if value.is_error() {
+                            // An error goes out at once, so nothing after it runs first. It still
+                            // takes a place in the buffer (as `None`), so later rows are counted
+                            // correctly.
+                            held.push_back(None);
+                            if held.len() > rows
+                                && let Some(row) = held.pop_front().flatten()
+                            {
+                                pending_error = Some(value);
+                                return Some(row);
+                            }
+                            return Some(value);
+                        }
+                        held.push_back(Some(value));
+                        if held.len() > rows
+                            && let Some(row) = held.pop_front().flatten()
+                        {
+                            return Some(row);
+                        }
+                    }
+                });
+                Ok(PipelineData::list_stream(
+                    ListStream::new(dropped, head, engine_state.signals().clone()),
+                    metadata,
+                ))
             }
         }
     }

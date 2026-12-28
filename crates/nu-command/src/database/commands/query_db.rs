@@ -32,7 +32,9 @@ impl Command for QueryDb {
     }
 
     fn extra_description(&self) -> &str {
-        "This command is only supported for local or in-memory SQLite databases."
+        "This command is only supported for local or in-memory SQLite databases.
+
+If the query returns several columns with the same name, for example from a join, the repeats get a `_N` suffix (`id`, `id_1`, ...). Use `AS` in the query to choose the names."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -109,7 +111,8 @@ stor open | query db "SELECT data->'baz' AS baz FROM my_table" | update baz {fro
 
         let params = nu_value_to_params(engine_state, params_value, call.head)?;
 
-        let db = SQLiteDatabase::try_from_pipeline(input, call.head)?;
+        let db =
+            SQLiteDatabase::try_from_pipeline(input, call.head, engine_state.signals().clone())?;
         db.query(&sql, params, call.head)
             .map(IntoPipelineData::into_pipeline_data)
     }

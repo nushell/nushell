@@ -1,6 +1,7 @@
 use crate::formats::nu_xml_format::{COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLUMN_TAG_NAME};
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 use quick_xml::{
     escape,
@@ -90,6 +91,20 @@ Additionally any field which is: empty record, empty list or null, can be omitte
         "Convert special record structure into .xml text."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -104,8 +119,8 @@ Additionally any field which is: empty record, empty list or null, can be omitte
         {
             return Err(ShellError::NeedsPositiveValue { span: indent.span });
         }
-        let partial_escape = call.has_flag(engine_state, stack, "partial-escape")?;
-        let self_closed = call.has_flag(engine_state, stack, "self-closed")?;
+        let partial_escape = call_has_flag(call, stack, self, "partial-escape")?;
+        let self_closed = call_has_flag(call, stack, self, "self-closed")?;
 
         let job = Job::new(indent, partial_escape, self_closed);
         let input = input.try_expand_range()?;
@@ -369,6 +384,16 @@ impl Job {
     ) -> Result<(), ShellError> {
         match (attrs, content) {
             (Value::Nothing { .. }, Value::String { val, .. }) => {
+                // Nothing in a comment can be escaped, so this text can't be written at all
+                if val.contains("--") || val.ends_with('-') {
+                    return Err(ShellError::CantConvert {
+                        to_type: "XML".into(),
+                        from_type: "string".into(),
+                        span: entry_span,
+                        help: Some("Comments can not contain `--` or end with `-`".into()),
+                    });
+                }
+
                 // Text in comments must NOT be escaped
                 // https://www.w3.org/TR/xml/#sec-comments
                 let comment_content = BytesText::from_escaped(val.as_str());
@@ -406,7 +431,21 @@ impl Job {
             });
         }
 
-        let content_text = format!("{tag} {content}");
+        // Nothing in a PI can be escaped, and `?>` would end it early
+        if tag.contains("?>") || content.contains("?>") {
+            return Err(ShellError::CantConvert {
+                to_type: "XML".into(),
+                from_type: "string".into(),
+                span: entry_span,
+                help: Some("PIs can not contain `?>`".into()),
+            });
+        }
+
+        let content_text = if content.is_empty() {
+            tag.to_string()
+        } else {
+            format!("{tag} {content}")
+        };
         // PI content must NOT be escaped
         // https://www.w3.org/TR/xml/#sec-pi
         let pi_content = BytesPI::new(content_text.as_str());

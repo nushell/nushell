@@ -48,10 +48,10 @@ impl PluginCommand for Over {
         vec![
             Example {
                 description: "Compute expression over an aggregation window",
-                example: r#"[[a b]; [x 2] [x 4] [y 6] [y 4]]
+                example: "[[a b]; [x 2] [x 4] [y 6] [y 4]]
         | polars into-lazy
         | polars select a (polars col b | polars cumulative sum | polars over a | polars as cum_b)
-        | polars collect"#,
+        | polars collect",
                 result: Some(
                     NuDataFrame::from(
                         df!(
@@ -65,10 +65,10 @@ impl PluginCommand for Over {
             },
             Example {
                 description: "Compute expression over an aggregation window where partitions are defined by expressions",
-                example: r#"[[a b]; [x 2] [X 4] [Y 6] [y 4]]
+                example: "[[a b]; [x 2] [X 4] [Y 6] [y 4]]
         | polars into-lazy
         | polars select a (polars col b | polars cumulative sum | polars over (polars col a | polars lowercase) | polars as cum_b)
-        | polars collect"#,
+        | polars collect",
                 result: Some(
                     NuDataFrame::from(
                         df!(

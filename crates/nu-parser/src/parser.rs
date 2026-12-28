@@ -26,7 +26,7 @@ pub use crate::parse_literals::{
 pub(crate) use crate::parse_signatures::ensure_not_reserved_variable_name;
 pub use crate::parse_signatures::{
     expand_to_cell_path, parse_full_signature, parse_import_pattern, parse_row_condition,
-    parse_signature, parse_signature_helper, parse_var_with_opt_type,
+    parse_signature, parse_var_with_opt_type,
 };
 
 // Re-exports from parse_expressions
@@ -37,6 +37,8 @@ pub use crate::parse_expressions::{
 
 // Re-exports from parse_captures_compile
 pub use crate::parse_captures_compile::{compile_block, compile_block_with_id, parse, parse_fresh};
-pub(crate) use crate::parse_captures_compile::{wrap_element_with_collect, wrap_expr_with_collect};
+pub(crate) use crate::parse_captures_compile::{
+    unbind_in_variable_of_nested_blocks, wrap_element_with_collect, wrap_expr_with_collect,
+};
 
 // Items needed by other parser-internal modules

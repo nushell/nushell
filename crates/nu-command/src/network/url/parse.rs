@@ -1,8 +1,23 @@
+use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::Config;
+use std::sync::Arc;
 use url::Url;
 
 use super::query::query_string_to_table;
+
+#[derive(Clone)]
+struct Arguments {
+    cell_paths: Option<Vec<CellPath>>,
+    config: Arc<Config>,
+    base: Option<Url>,
+}
+
+impl CmdArgument for Arguments {
+    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
+        self.cell_paths.take()
+    }
+}
 
 #[derive(Clone)]
 pub struct UrlParse;
@@ -16,6 +31,10 @@ impl Command for UrlParse {
         Signature::build("url parse")
             .input_output_types(vec![
                 (Type::String, Type::record()),
+                (
+                    Type::List(Box::new(Type::String)),
+                    Type::List(Box::new(Type::record())),
+                ),
                 (Type::table(), Type::table()),
                 (Type::record(), Type::record()),
             ])
@@ -51,14 +70,24 @@ impl Command for UrlParse {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let base: Option<Spanned<String>> = call.get_flag(engine_state, stack, "base")?;
-
-        parse(
-            input.into_value(call.head)?,
-            call.head,
-            &stack.get_config(engine_state),
-            base.map(|b| b.item),
-        )
+        let base = call
+            .get_flag::<Spanned<String>>(engine_state, stack, "base")?
+            .map(|base| {
+                Url::parse(&base.item).map_err(|_| ShellError::UnsupportedInput {
+                    msg: "Incomplete or incorrect base URL. Expected a full URL, e.g., https://www.example.com".to_string(),
+                    input: "value originates from here".into(),
+                    msg_span: call.head,
+                    input_span: base.span,
+                })
+            })
+            .transpose()?;
+        let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
+        let args = Arguments {
+            cell_paths: Some(cell_paths).filter(|v| !v.is_empty()),
+            config: stack.get_config(engine_state),
+            base,
+        };
+        operate(action, args, input, call.head, engine_state.signals())
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -98,6 +127,23 @@ impl Command for UrlParse {
                     "params" =>   Value::test_list(vec![]),
                 })),
             },
+            Example {
+                description: "Parses the URLs in a table column.",
+                example: "[[url]; ['https://example.com/a']] | url parse url",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "url" => Value::test_record(record! {
+                        "scheme" =>   Value::test_string("https"),
+                        "username" => Value::test_string(""),
+                        "password" => Value::test_string(""),
+                        "host" =>     Value::test_string("example.com"),
+                        "port" =>     Value::test_string(""),
+                        "path" =>     Value::test_string("/a"),
+                        "query" =>    Value::test_string(""),
+                        "fragment" => Value::test_string(""),
+                        "params" =>   Value::test_list(vec![]),
+                    }),
+                })])),
+            },
         ]
     }
 }
@@ -106,36 +152,34 @@ fn get_url_string(value: &Value, config: &Config) -> String {
     value.to_expanded_string("", config)
 }
 
+fn action(input: &Value, args: &Arguments, head: Span) -> Value {
+    match parse(input, head, &args.config, args.base.as_ref()) {
+        Ok(value) => value,
+        Err(err) => Value::error(err, head),
+    }
+}
+
 fn parse(
-    value: Value,
+    value: &Value,
     head: Span,
     config: &Config,
-    base_url: Option<String>,
-) -> Result<PipelineData, ShellError> {
-    let url_string = get_url_string(&value, config);
+    base_url: Option<&Url>,
+) -> Result<Value, ShellError> {
+    let url_string = get_url_string(value, config);
 
     // This is the span of the original string, not the call head.
     let span = value.span();
 
     let url = match base_url {
-        Some(base_url) => {
-            let base = Url::parse(base_url.as_str()).map_err(|_| {
-                ShellError::UnsupportedInput {
-                    msg: "Incomplete or incorrect base URL. Expected a full URL, e.g., https://www.example.com".to_string(),
-                    input: "value originates from here".into(),
-                    msg_span: head,
-                    input_span: span,
-                }
-            })?;
-
-            base.join(url_string.as_str()).map_err(|_| ShellError::UnsupportedInput {
+        Some(base) => base
+            .join(url_string.as_str())
+            .map_err(|_| ShellError::UnsupportedInput {
                 msg: "Incomplete or incorrect URL. Expected a valid URL, or a relative URL when using --base"
                     .to_string(),
                 input: "value originates from here".into(),
                 msg_span: head,
                 input_span: span,
-            })?
-        }
+            })?,
         None => Url::parse(url_string.as_str()).map_err(|_| ShellError::UnsupportedInput {
             msg: "Incomplete or incorrect URL. Expected a full URL, e.g., https://www.example.com"
                 .to_string(),
@@ -168,7 +212,7 @@ fn parse(
         "params" => params,
     };
 
-    Ok(PipelineData::value(Value::record(record, head), None))
+    Ok(Value::record(record, head))
 }
 
 #[cfg(test)]

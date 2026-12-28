@@ -20,6 +20,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::sync::Arc;
 use tui_tree_widget::{Tree, TreeState};
+use unicode_width::UnicodeWidthStr;
 
 /// Convert an ANSI-styled string to a ratatui Line.
 ///
@@ -697,13 +698,15 @@ impl App {
         // Show cursor when editing
         if is_editing && inner_area.width > 0 && inner_area.height > 0 {
             let cursor_y = (cursor_line.saturating_sub(self.editor_scroll)) as u16;
-            let cursor_x = cursor_col as u16;
+            let cursor_x = lines
+                .get(cursor_line)
+                .map_or(0, |line| {
+                    UnicodeWidthStr::width(&line[..line.floor_char_boundary(cursor_col)])
+                })
+                .min(usize::from(inner_area.width - 1)) as u16;
 
             if cursor_y < inner_area.height {
-                frame.set_cursor_position((
-                    inner_area.x + cursor_x.min(inner_area.width - 1),
-                    inner_area.y + cursor_y,
-                ));
+                frame.set_cursor_position((inner_area.x + cursor_x, inner_area.y + cursor_y));
             }
         }
 
@@ -874,6 +877,52 @@ impl App {
         } else {
             self.editor_scroll =
                 (self.editor_scroll + delta as usize).min(lines_count.saturating_sub(1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn editor_cursor_renders_at_display_width_on_multibyte_text() {
+        let mut app = App::new(
+            Value::Null,
+            None,
+            false,
+            None,
+            None,
+            Arc::new(EngineState::new()),
+            Arc::new(Stack::new()),
+        );
+        app.focus = Focus::Editor;
+        app.editor_mode = EditorMode::Editing;
+
+        let long_wide = "中文".repeat(25);
+        let cases = [
+            ("abc", "abc".len(), (4, 1)),
+            ("é", "é".len(), (2, 1)),
+            ("é", 1, (1, 1)),
+            ("❎", "❎".len(), (3, 1)),
+            ("中文", "中文".len(), (5, 1)),
+            ("é\néé", 3, (1, 2)),
+            ("é\néé", 5, (2, 2)),
+            ("a\n", 2, (1, 2)),
+            (long_wide.as_str(), long_wide.len(), (38, 1)),
+        ];
+
+        for (content, cursor, expected) in cases {
+            app.editor_content = content.to_string();
+            app.editor_cursor = cursor;
+
+            let backend = TestBackend::new(40, 10);
+            let mut terminal = Terminal::new(backend).expect("create test terminal");
+            terminal
+                .draw(|frame| app.draw_editor_widget(frame, Rect::new(0, 0, 40, 10)))
+                .expect("draw editor widget");
+            terminal.backend_mut().assert_cursor_position(expected);
         }
     }
 }

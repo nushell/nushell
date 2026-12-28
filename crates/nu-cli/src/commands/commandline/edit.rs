@@ -59,9 +59,9 @@ impl Command for CommandlineEdit {
         if call.has_flag(engine_state, stack, "append")? {
             repl.buffer.push_str(&str);
         } else if call.has_flag(engine_state, stack, "insert")? {
-            let cursor_pos = repl.cursor_pos;
+            let cursor_pos = repl.buffer.ceil_char_boundary(repl.cursor_pos);
             repl.buffer.insert_str(cursor_pos, &str);
-            repl.cursor_pos += str.len();
+            repl.cursor_pos = cursor_pos + str.len();
         } else {
             repl.buffer = str;
             repl.cursor_pos = repl.buffer.len();

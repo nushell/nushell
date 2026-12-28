@@ -1,3 +1,5 @@
+use nu_experimental::PIPE_FAIL;
+use nu_protocol::ParseError;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
 use rstest::rstest;
@@ -81,6 +83,18 @@ fn can_source_dynamic_path(playground: Playground) -> Result {
 }
 
 #[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn source_env_checks_pipefail_on_earlier_externals(playground: Playground) -> Result {
+    playground.file("spam.nu", "fail | relay")?;
+
+    test()
+        .cwd(playground.path())
+        .run("source-env spam.nu; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[test]
 fn source_env_eval_export_env(playground: Playground) -> Result {
     playground.file(
         "spam.nu",
@@ -138,6 +152,45 @@ fn source_env_do_cd_file_relative(playground: Playground) -> Result {
         .cwd(playground.path())
         .run("source-env test1/test2/spam.nu; $env.PWD | path basename")
         .expect_value_eq("test1")
+}
+
+// `FILE_PWD` and `CURRENT_FILE` name the file the parser read. After the `cd`, looking
+// `../env.nu` up again would point one directory too high.
+#[test]
+fn source_env_file_vars_name_the_parsed_file_after_cd(playground: Playground) -> Result {
+    playground.file("env.nu", "$env.FOO = [$env.FILE_PWD $env.CURRENT_FILE]")?;
+    playground.dir("sub")?;
+
+    let code = "
+        cd ..
+        source-env ../env.nu
+        let pwd = $env.PWD | path expand
+        [
+            (($env.FOO.0 | path expand) == $pwd)
+            (($env.FOO.1 | path expand) == ($pwd | path join env.nu))
+            ($env.FOO.0 | str contains '..')
+        ]
+    ";
+    test()
+        .cwd(playground.path().join("sub"))
+        .run(code)
+        .expect_value_eq([true, true, false])
+}
+
+// Like `source`, `source-env` checks that the file it parsed still exists when it runs.
+#[rstest]
+#[case::source_env("source-env")]
+#[case::source("source")]
+fn sourcing_a_file_removed_after_parsing_is_an_error(
+    #[ignore] playground: Playground,
+    #[case] command: &str,
+) -> Result {
+    playground.file("spam.nu", "$env.FOO = 'foo'")?;
+
+    test()
+        .cwd(playground.path())
+        .run(format!("rm spam.nu; {command} spam.nu"))
+        .expect_error_code_eq("nu::shell::io::file_not_found")
 }
 
 #[test]
@@ -214,6 +267,18 @@ fn source_respects_early_return() -> Result {
 }
 
 #[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn source_checks_pipefail_on_earlier_externals(playground: Playground) -> Result {
+    playground.file("spam.nu", "fail | relay")?;
+
+    test()
+        .cwd(playground.path())
+        .run("source spam.nu; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[test]
 fn source_after_use_should_not_error(playground: Playground) -> Result {
     playground.empty_file("spam.nu")?;
 
@@ -230,5 +295,32 @@ fn use_after_source_should_not_error(playground: Playground) -> Result {
     let () = test()
         .cwd(playground.path())
         .run("source spam.nu; use spam.nu")?;
+    Ok(())
+}
+
+// The help of this error points at `run`, which runs a script as part of a pipeline.
+#[test]
+fn source_in_pipeline_is_a_parse_error() -> Result {
+    let err = test().run("source spam.nu | length").expect_parse_error()?;
+    assert_matches!(err, ParseError::SourceInPipeline(_));
+    Ok(())
+}
+
+/// Sourcing a directory says it is a directory, instead of failing at run time with
+/// "Cannot find column 'block_id'" (#12042).
+#[test]
+fn sourcing_a_directory_is_a_parse_error(playground: Playground) -> Result {
+    playground.file("lib/mod.nu", r#"export-env { $env.FOO = "foo" }"#)?;
+
+    for command in ["source-env", "source"] {
+        let err = test()
+            .cwd(playground.path())
+            .run(format!("{command} lib"))
+            .expect_parse_error()?;
+        assert_matches!(
+            err,
+            ParseError::LabeledErrorWithHelp { ref label, .. } if label == "lib is a directory"
+        );
+    }
     Ok(())
 }

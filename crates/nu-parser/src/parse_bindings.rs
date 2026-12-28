@@ -1,7 +1,8 @@
 use crate::{
     lex_once::lex_span,
     parse_block,
-    parse_helpers::garbage_pipeline,
+    parse_helpers::{garbage_pipeline, trim_quotes},
+    parse_patterns::check_binding_type,
     parser::{
         ArgumentParsingLevel, ParsedInternalCall, parse_internal_call, parse_var_with_opt_type,
     },
@@ -10,12 +11,54 @@ use crate::{
 
 use log::trace;
 use nu_protocol::{
-    ParseError, Span, Type,
-    ast::{Argument, Call, Expr, Expression, Pipeline},
+    ParseError, Span, Type, Value, VarId,
+    ast::{Argument, Block, Call, Expr, Expression, MatchPattern, Pipeline},
     engine::StateWorkingSet,
     eval_const::eval_constant,
 };
 use std::{collections::HashMap, sync::Arc};
+
+/// Parses the value of a `let`, `mut` or `const`.
+///
+/// Inside `(...)` a newline doesn't end the statement, so without a `;` the next statement lands
+/// in the value as a second pipeline. Report that first, ahead of the errors it causes.
+fn parse_binding_value(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    input_type: Option<&Type>,
+    keyword: &str,
+) -> Block {
+    let (tokens, error) = lex_span(working_set, span, &[], &[], false);
+    if let Some(error) = error {
+        working_set.error(error);
+    }
+
+    let error_start = working_set.parse_errors.len();
+    let block = parse_block(working_set, &tokens, span, false, true, input_type);
+    if let [_, second, ..] = block.pipelines.as_slice()
+        && let Some(element) = second.elements.first()
+    {
+        let second_statement_span = element.expr.span;
+        let hint = ParseError::LabeledErrorWithHelp {
+            error: format!("Unexpected statement after the value of `{keyword}`"),
+            label: "this starts a new statement".into(),
+            help: format!(
+                "Separate statements inside `(...)` with `;`, for example `{keyword} x = ...; $x`, or wrap a value that spans lines in its own `(...)`."
+            ),
+            span: second_statement_span,
+        };
+        // An error in the value itself, or a misplaced `else`, already names the problem.
+        let index = working_set.parse_errors[error_start..]
+            .iter()
+            .take_while(|err| match err {
+                ParseError::ElseOnNewLine(span) => span.start <= second_statement_span.start,
+                _ => err.span().start < second_statement_span.start,
+            })
+            .count();
+        working_set.parse_errors.insert(error_start + index, hint);
+    }
+    block
+}
 
 // TODO: handle pipeline input type based inference
 pub fn parse_let(
@@ -30,21 +73,9 @@ pub fn parse_let(
             for span in spans.iter().enumerate() {
                 let item = working_set.get_span_contents(*span.1);
                 if item == b"=" && spans.len() > (span.0 + 1) && span.0 > 1 {
-                    let (tokens, parse_error) = lex_span(
-                        working_set,
-                        Span::concat(&spans[(span.0 + 1)..]),
-                        &[],
-                        &[],
-                        false,
-                    );
-
-                    if let Some(parse_error) = parse_error {
-                        working_set.error(parse_error)
-                    }
-
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
                     let rvalue_block =
-                        parse_block(working_set, &tokens, rvalue_span, false, true, input_type);
+                        parse_binding_value(working_set, rvalue_span, input_type, "let");
 
                     let output_type = match rvalue_block.pipelines.as_slice() {
                         [pipeline] if let Some(input) = input_type => {
@@ -82,6 +113,11 @@ pub fn parse_let(
 
                     let var_id = lvalue.as_var();
                     let rhs_type = rvalue.ty.clone();
+                    if let Expr::Pattern(pattern) = &lvalue.expr
+                        && explicit_type.is_none()
+                    {
+                        check_binding_type(working_set, pattern, &rhs_type, rvalue_span);
+                    }
 
                     if let Some(explicit_type) = &explicit_type
                         && !type_compatible(explicit_type, &rhs_type)
@@ -145,8 +181,12 @@ pub fn parse_let(
     garbage_pipeline(working_set, spans)
 }
 
-/// Additionally returns a span encompassing the variable name, if successful.
-pub fn parse_const(working_set: &mut StateWorkingSet, spans: &[Span]) -> (Pipeline, Option<Span>) {
+/// Additionally returns the constants it declares, each with its name: the one variable, or each
+/// variable of a destructuring pattern, as in `const {$a, $b} = {a: 1, b: 2}`.
+pub fn parse_const(
+    working_set: &mut StateWorkingSet,
+    spans: &[Span],
+) -> (Pipeline, Vec<(Vec<u8>, VarId)>) {
     trace!("parsing: const");
 
     if let Some(decl_id) = working_set.find_decl(b"const") {
@@ -156,13 +196,8 @@ pub fn parse_const(working_set: &mut StateWorkingSet, spans: &[Span]) -> (Pipeli
                 if item == b"=" && spans.len() > (span.0 + 1) && span.0 > 1 {
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
 
-                    let (rvalue_tokens, rvalue_error) =
-                        lex_span(working_set, rvalue_span, &[], &[], false);
-                    working_set.parse_errors.extend(rvalue_error);
-
                     trace!("parsing: const right-hand side subexpression");
-                    let rvalue_block =
-                        parse_block(working_set, &rvalue_tokens, rvalue_span, false, true, None);
+                    let rvalue_block = parse_binding_value(working_set, rvalue_span, None, "const");
                     let rvalue_ty = rvalue_block.output_type();
                     let rvalue_block_id = working_set.add_block(Arc::new(rvalue_block));
                     let rvalue = Expression::new(
@@ -187,6 +222,11 @@ pub fn parse_const(working_set: &mut StateWorkingSet, spans: &[Span]) -> (Pipeli
 
                     let var_id = lvalue.as_var();
                     let rhs_type = rvalue.ty.clone();
+                    if let Expr::Pattern(pattern) = &lvalue.expr
+                        && explicit_type.is_none()
+                    {
+                        check_binding_type(working_set, pattern, &rhs_type, rvalue_span);
+                    }
 
                     if let Some(explicit_type) = &explicit_type
                         && !type_compatible(explicit_type, &rhs_type)
@@ -236,6 +276,28 @@ pub fn parse_const(working_set: &mut StateWorkingSet, spans: &[Span]) -> (Pipeli
                         }
                     }
 
+                    let constants = match &lvalue.expr {
+                        Expr::Pattern(pattern) => {
+                            bind_const_pattern(working_set, pattern, &rvalue, &explicit_type);
+                            pattern
+                                .variables()
+                                .into_iter()
+                                .map(|var_id| {
+                                    let span = working_set.get_variable(var_id).declaration_span;
+                                    let name = working_set.get_span_contents(span);
+                                    (name.strip_prefix(b"$").unwrap_or(name).to_vec(), var_id)
+                                })
+                                .collect()
+                        }
+                        _ => var_id
+                            .map(|var_id| {
+                                let name = working_set.get_span_contents(lvalue.span);
+                                (trim_quotes(name).to_vec(), var_id)
+                            })
+                            .into_iter()
+                            .collect(),
+                    };
+
                     let call = Box::new(Call {
                         decl_id,
                         head: spans[0],
@@ -253,7 +315,7 @@ pub fn parse_const(working_set: &mut StateWorkingSet, spans: &[Span]) -> (Pipeli
                             Span::concat(spans),
                             Type::Any,
                         )]),
-                        Some(lvalue.span),
+                        constants,
                     );
                 }
             }
@@ -274,7 +336,7 @@ pub fn parse_const(working_set: &mut StateWorkingSet, spans: &[Span]) -> (Pipeli
                 Span::concat(spans),
                 output,
             )]),
-            None,
+            vec![],
         );
     } else {
         working_set.error(ParseError::UnknownState(
@@ -288,7 +350,47 @@ pub fn parse_const(working_set: &mut StateWorkingSet, spans: &[Span]) -> (Pipeli
         Span::concat(spans),
     ));
 
-    (garbage_pipeline(working_set, spans), None)
+    (garbage_pipeline(working_set, spans), vec![])
+}
+
+/// Evaluate the value of a destructuring `const` and give each variable of its pattern a
+/// constant value. `annotation` is the type written on the pattern, if any.
+fn bind_const_pattern(
+    working_set: &mut StateWorkingSet,
+    pattern: &MatchPattern,
+    rvalue: &Expression,
+    annotation: &Option<Type>,
+) {
+    let value = match eval_constant(working_set, rvalue) {
+        Ok(value) => value,
+        Err(err) => return working_set.error(err.wrap(working_set, rvalue.span)),
+    };
+    if let Some(annotation) = annotation
+        && !type_compatible(annotation, &value.get_type())
+    {
+        return working_set.error(ParseError::TypeMismatch(
+            annotation.clone(),
+            value.get_type(),
+            rvalue.span,
+        ));
+    }
+    let mut matches = vec![];
+    if let Err(mismatch) = pattern.check(&value, &mut matches) {
+        return working_set.error(mismatch.into_parse_error());
+    }
+    for (var_id, value) in matches {
+        // A string bound to a variable annotated `glob` becomes a glob, as in `const g: glob`.
+        let value = match value {
+            Value::String {
+                val, internal_span, ..
+            } if working_set.get_variable(var_id).ty == Type::Glob => {
+                Value::glob(val, false, internal_span)
+            }
+            value => value,
+        };
+        working_set.set_variable_type(var_id, value.get_type());
+        working_set.set_variable_const_val(var_id, value);
+    }
 }
 
 pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline {
@@ -299,21 +401,8 @@ pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline 
             for span in spans.iter().enumerate() {
                 let item = working_set.get_span_contents(*span.1);
                 if item == b"=" && spans.len() > (span.0 + 1) && span.0 > 1 {
-                    let (tokens, parse_error) = lex_span(
-                        working_set,
-                        Span::concat(&spans[(span.0 + 1)..]),
-                        &[],
-                        &[],
-                        false,
-                    );
-
-                    if let Some(parse_error) = parse_error {
-                        working_set.error(parse_error);
-                    }
-
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
-                    let rvalue_block =
-                        parse_block(working_set, &tokens, rvalue_span, false, true, None);
+                    let rvalue_block = parse_binding_value(working_set, rvalue_span, None, "mut");
 
                     let output_type = rvalue_block.output_type();
 
@@ -341,6 +430,11 @@ pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline 
 
                     let var_id = lvalue.as_var();
                     let rhs_type = rvalue.ty.clone();
+                    if let Expr::Pattern(pattern) = &lvalue.expr
+                        && explicit_type.is_none()
+                    {
+                        check_binding_type(working_set, pattern, &rhs_type, rvalue_span);
+                    }
 
                     if let Some(explicit_type) = &explicit_type
                         && !type_compatible(explicit_type, &rhs_type)

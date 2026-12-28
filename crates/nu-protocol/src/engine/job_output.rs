@@ -32,6 +32,9 @@ struct State {
     running_jobs: usize,
     /// When output was last queued, to tell a finished partial line from one still being written.
     last_queued: Option<Instant>,
+    /// Test-only override set by [`JobOutput::hold_for_test`] so headless tests without a PTY
+    /// still queue writes from routed engine states.
+    assume_terminal: bool,
 }
 
 impl JobOutput {
@@ -59,6 +62,17 @@ impl JobOutput {
         started
     }
 
+    /// Start queueing like [`Self::hold`], and treat writes from routed engine states as reaching
+    /// a terminal even when stdout/stderr are not TTYs. Cleared on [`Self::release`].
+    #[doc(hidden)]
+    pub fn hold_for_test(&self) -> bool {
+        let mut state = self.lock();
+        let started = state.held.is_none();
+        state.held.get_or_insert_with(Vec::new);
+        state.assume_terminal = true;
+        started
+    }
+
     /// Stop queueing and pass the output the line editor has not printed yet to `write`, now that
     /// the terminal is back in its normal mode.
     ///
@@ -67,6 +81,7 @@ impl JobOutput {
     /// what the shell prints next starts on a line of its own.
     pub fn release(&self, write: impl FnOnce(&[u8])) {
         let mut state = self.lock();
+        state.assume_terminal = false;
         if let Some(mut leftover) = state.held.take().filter(|leftover| !leftover.is_empty()) {
             if !leftover.ends_with(b"\n") {
                 leftover.push(b'\n');
@@ -79,7 +94,7 @@ impl JobOutput {
     ///
     /// Whoever prints it puts each drained piece on lines of its own, so a line still being
     /// written stays queued while more of it may follow: until its newline arrives, or no job
-    /// thread is running, or no output was queued for [`PARTIAL_LINE_IDLE`].
+    /// thread is running, or no output was queued for `PARTIAL_LINE_IDLE`.
     pub fn drain(&self) -> Option<String> {
         let mut state = self.lock();
         let jobs_running = state.running_jobs > 0;
@@ -204,8 +219,9 @@ impl<W: Write> Write for JobOutputWriter<'_, W> {
         };
         let mut state = job_output.lock();
         let state = &mut *state;
+        let assume_terminal = state.assume_terminal;
         match state.held.as_mut() {
-            Some(held) if self.reaches_terminal() => {
+            Some(held) if assume_terminal || self.reaches_terminal() => {
                 held.extend_from_slice(buf);
                 discard_overwritten(held);
                 state.last_queued = Some(Instant::now());
@@ -404,7 +420,7 @@ mod tests {
         assert_eq!(write(&output, true, b"after\n"), b"after\n");
     }
 
-    /// Make the queued output look as if nothing was written for [`PARTIAL_LINE_IDLE`].
+    /// Make the queued output look as if nothing was written for `PARTIAL_LINE_IDLE`.
     fn go_idle(output: &JobOutput) {
         output.lock().last_queued = Instant::now().checked_sub(PARTIAL_LINE_IDLE);
     }

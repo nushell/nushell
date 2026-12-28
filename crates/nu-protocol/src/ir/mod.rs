@@ -1,6 +1,6 @@
 use crate::{
-    BlockId, DeclId, Filesize, RegId, ShellError, Span, Value, VarId,
-    ast::{CellPath, Expression, Operator, Pattern, RangeInclusion},
+    BlockId, DeclId, Filesize, RegId, ShellError, Span, Spanned, Value, VarId,
+    ast::{CellPath, Operator, PathMember, Pattern, RangeInclusion},
     engine::{EngineState, ScopeBindings},
 };
 use serde::{Deserialize, Serialize};
@@ -8,9 +8,18 @@ use std::{fmt, sync::Arc};
 
 mod call;
 mod display;
+mod parser_info;
 
 pub use call::*;
 pub use display::{FmtInstruction, FmtIrBlock};
+pub use parser_info::ParserInfo;
+
+/// Shown when a list is given to a command parameter that takes a single value.
+///
+/// Used both by the parser, when the argument type is already known, and by argument
+/// conversion at runtime, so that both paths point at the same fix.
+pub const LIST_SPREAD_HINT: &str =
+    "to pass each item of the list as a separate argument, use the spread operator: `...$list`";
 
 /// Instruction-index range where a nested block's local command/module bindings apply.
 ///
@@ -116,6 +125,9 @@ pub enum Instruction {
     /// Because it collects to a value, nushell will ignore the errors in the stream.
     /// It's important when the stream is from an external command
     Collect { src_dst: RegId },
+    /// Collect a stream in a register to a value, then check the exit statuses of the externals
+    /// earlier in the pipeline if pipefail is enabled. Emitted for the explicit `collect` command.
+    CheckedCollect { src_dst: RegId },
     /// Collect a stream in a register to a value.
     /// But it's different from `Collect` in that if there is an error in the stream, it will be
     /// returned as an error instead of being ignored.
@@ -155,6 +167,15 @@ pub enum Instruction {
         #[serde(default)]
         preserve_origin: bool,
     },
+    /// Move the value of a variable into the `dst` register, leaving `nothing` behind, so that a
+    /// command can change it without copying it.
+    ///
+    /// Only used where the variable isn't loaded again before it's stored, as in
+    /// `$x = ($x | append 1)`, or for a parameter that's read only once. An error in between could
+    /// still leave the variable empty, so this loads a copy if anything could read the variable
+    /// after an error. A `scope variables` call that runs in the meantime still sees `nothing` for
+    /// the variable.
+    TakeVariable { dst: RegId, var_id: VarId },
     /// Store the value of a variable from the `src` register
     StoreVariable { var_id: VarId, src: RegId },
     /// Remove a variable from the stack, freeing up whatever resources were associated with it
@@ -175,13 +196,17 @@ pub enum Instruction {
     /// Add a short named arg with no value to the next (internal) call.
     PushShortFlag { short: DataSlice },
     /// Add a named arg with a value to the next (internal) call.
-    PushNamed { name: DataSlice, src: RegId },
+    PushNamed {
+        name: DataSlice,
+        src: RegId,
+        attached: bool,
+    },
     /// Add a short named arg with a value to the next (internal) call.
     PushShortNamed { short: DataSlice, src: RegId },
     /// Add parser info to the next (internal) call.
     PushParserInfo {
         name: DataSlice,
-        info: Box<Expression>,
+        info: Box<ParserInfo>,
     },
     /// Set the redirection for stdout for the next call (only).
     ///
@@ -260,6 +285,14 @@ pub enum Instruction {
         cell_path: RegId,
         new_value: RegId,
     },
+    /// Apply a compound assignment like `$x ++= [1]` or `$x.field ++= [1]` directly to a variable
+    /// in the stack. Combines LoadVariable + BinaryOp + StoreVariable, or LoadVariable +
+    /// FollowCellPath + BinaryOp + UpdateVarCellPath for a field, and appends to a list, string or
+    /// binary in place instead of copying it. The variable must be mutable.
+    UpdateVarBinaryOp {
+        update: Box<VarBinaryOp>,
+        rhs: RegId,
+    },
     /// Jump to an offset in this block
     Jump { index: usize },
     /// Branch to an offset in this block if the value of the `cond` register is a true boolean,
@@ -276,6 +309,10 @@ pub enum Instruction {
         src: RegId,
         index: usize,
     },
+    /// Bind the variables of a destructuring pattern, as in `let {$name} = $record`, from the
+    /// collected value in `src`. Raises [`PatternMismatch`](crate::ShellError::PatternMismatch)
+    /// if the value doesn't fit. The value is preserved in `src`.
+    Destructure { pattern: Box<Pattern>, src: RegId },
     /// Check that a match guard is a boolean, throwing
     /// [`MatchGuardNotBool`](crate::ShellError::MatchGuardNotBool) if it isn't. Preserves `src`.
     CheckMatchGuard { src: RegId },
@@ -304,6 +341,8 @@ pub enum Instruction {
     /// Mark the `finally` handler on top of the handler stack as running, on the way into its
     /// block from the `try`/`catch` fall-through path. The unwinder does this itself when it
     /// enters a `finally` block, so `index` of `finally` points just past this instruction.
+    /// A pending interrupt is raised before the marker is set, so it unwinds through the
+    /// `finally` block instead of interrupting it.
     BeginFinally,
     /// Leave a `finally` block: pops its running marker and, if the block was entered by
     /// unwinding (an error, `return`, `exit`, `break`, or `continue`), resumes that unwinding.
@@ -315,7 +354,8 @@ pub enum Instruction {
     /// Unlike `return`, this runs pending `finally` handlers first (collecting the value in that
     /// case, like the `try-collect` on the fall-through path), and flags the result as an early
     /// return. Custom command and closure calls clear that flag; only top-level file evaluation
-    /// reads it, to skip `main`.
+    /// reads it, to skip `main`. A pending interrupt is raised instead of returning, as `return`
+    /// does, so it unwinds through those `finally` handlers as an error.
     ReturnEarly { src: RegId },
     /// Return from the block with the value in the register
     Return { src: RegId },
@@ -345,12 +385,14 @@ impl Instruction {
             Instruction::Move { dst, .. } => Some(dst),
             Instruction::Clone { dst, .. } => Some(dst),
             Instruction::Collect { src_dst } => Some(src_dst),
+            Instruction::CheckedCollect { src_dst } => Some(src_dst),
             Instruction::TryCollect { src_dst } => Some(src_dst),
             Instruction::Span { src_dst } => Some(src_dst),
             Instruction::Drop { .. } => None,
             Instruction::Drain { .. } => None,
             Instruction::DrainIfEnd { .. } => None,
             Instruction::LoadVariable { dst, .. } => Some(dst),
+            Instruction::TakeVariable { dst, .. } => Some(dst),
             Instruction::StoreVariable { .. } => None,
             Instruction::DropVariable { .. } => None,
             Instruction::LoadEnv { dst, .. } => Some(dst),
@@ -382,11 +424,13 @@ impl Instruction {
             Instruction::CloneCellPath { dst, .. } => Some(dst),
             Instruction::UpsertCellPath { src_dst, .. } => Some(src_dst),
             Instruction::UpdateVarCellPath { .. } => None,
+            Instruction::UpdateVarBinaryOp { .. } => None,
             Instruction::Jump { .. } => None,
             Instruction::UnwindJump { .. } => None,
             Instruction::BranchIf { .. } => None,
             Instruction::BranchIfEmpty { .. } => None,
             Instruction::Match { .. } => None,
+            Instruction::Destructure { .. } => None,
             Instruction::CheckMatchGuard { .. } => None,
             Instruction::Iterate { dst, .. } => Some(dst),
             Instruction::OnError { .. } => None,
@@ -453,7 +497,12 @@ impl Instruction {
         Ok(())
     }
 
-    /// Check for an interrupt before certain instructions
+    /// Check for an interrupt before certain instructions.
+    ///
+    /// `begin-finally` and `return-early` check before control enters a `finally` block, so an
+    /// interrupt that arrived while the `try` body ran (for example, an external command that
+    /// handles SIGINT itself and exits 0) unwinds into that `finally` handler as an error: the
+    /// `finally` block runs, and the interrupt is raised after it.
     pub fn check_interrupt(
         &self,
         engine_state: &EngineState,
@@ -462,7 +511,16 @@ impl Instruction {
         match self {
             Instruction::Jump { .. }
             | Instruction::UnwindJump { .. }
-            | Instruction::Return { .. } => engine_state.signals().check(span),
+            | Instruction::BeginFinally
+            | Instruction::ReturnEarly { .. }
+            | Instruction::Return { .. } => {
+                engine_state.signals().check(span)?;
+                // Another thread can have reset the interrupt.
+                if crate::termination_requested() {
+                    return Err(ShellError::Interrupted { span: *span });
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -472,6 +530,17 @@ impl Instruction {
 // We should try to avoid increasing the size of `Instruction`,
 // and PRs that do so will have to change the number below so that it's noted in review.
 const _: () = assert!(std::mem::size_of::<Instruction>() <= 24);
+
+/// The variable and operator of [`Instruction::UpdateVarBinaryOp`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VarBinaryOp {
+    pub var_id: VarId,
+    pub var_span: Span,
+    /// The path to update in the variable, for `$x.field ++= …`. Empty for `$x ++= …`.
+    pub path: Vec<PathMember>,
+    /// The operator to apply, not the assignment: `++` for `++=`
+    pub op: Spanned<Operator>,
+}
 
 /// A literal value that can be embedded in an instruction.
 #[derive(Debug, Clone, Serialize, Deserialize)]

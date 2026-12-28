@@ -9,18 +9,30 @@ const IMPORT_SINGLE_HISTORY_RECORD: &str = "[[command start_timestamp duration e
 const IMPORT_THREE_HISTORY_RECORDS: &str = "[[command start_timestamp duration exit_status cwd]; ['echo one' (date now) 10ms 0 /tmp] ['echo two' (date now) 20ms 0 /tmp] ['echo three' (date now) 30ms 0 /tmp]] | history import";
 
 trait NuTesterHistoryExt {
-    fn with_sqlite_history(self, config_home: impl AsRef<Path>) -> Self;
+    /// Keeps history in `history_dir`, in `file_format`.
+    fn with_history(self, history_dir: impl AsRef<Path>, file_format: HistoryFileFormat) -> Self;
+
+    fn with_sqlite_history(self, history_dir: impl AsRef<Path>) -> Self
+    where
+        Self: Sized,
+    {
+        self.with_history(history_dir, HistoryFileFormat::Sqlite)
+    }
 }
 
 impl NuTesterHistoryExt for NuTester {
-    fn with_sqlite_history(mut self, config_home: impl AsRef<Path>) -> Self {
-        let config_home = config_home.as_ref().to_path_buf();
-        std::fs::create_dir_all(&config_home).unwrap();
+    fn with_history(
+        mut self,
+        history_dir: impl AsRef<Path>,
+        file_format: HistoryFileFormat,
+    ) -> Self {
+        let history_dir = history_dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&history_dir).unwrap();
 
-        self.engine_state.config_dirs.config_home = config_home;
+        self.engine_state.config_dirs.history_dir = history_dir;
         self.engine_state.set_config(Config {
             history: HistoryConfig {
-                file_format: HistoryFileFormat::Sqlite,
+                file_format,
                 ..Default::default()
             },
             ..Default::default()
@@ -30,10 +42,25 @@ impl NuTesterHistoryExt for NuTester {
     }
 }
 
+/// `history` numbers a plaintext history the way `!n` recalls it: by line,
+/// from 1.
+#[test]
+fn plaintext_history_index_is_the_number_bang_n_recalls(playground: Playground) -> Result {
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_history(&history_dir, HistoryFileFormat::Plaintext);
+    std::fs::write(
+        history_dir.join("history.txt"),
+        "echo one\necho two\necho three\n",
+    )
+    .unwrap();
+
+    tester.run("history | get index").expect_value_eq([1, 2, 3])
+}
+
 #[test]
 fn sqlite_history_last_returns_date_for_start_timestamp(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
-    let mut tester = test().with_sqlite_history(config_home);
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(history_dir);
     let () = tester.run(IMPORT_SINGLE_HISTORY_RECORD)?;
 
     tester
@@ -43,8 +70,8 @@ fn sqlite_history_last_returns_date_for_start_timestamp(playground: Playground) 
 
 #[test]
 fn sqlite_history_last_returns_duration_for_duration_column(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
-    let mut tester = test().with_sqlite_history(config_home);
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(history_dir);
     let () = tester.run(IMPORT_SINGLE_HISTORY_RECORD)?;
 
     tester
@@ -54,8 +81,8 @@ fn sqlite_history_last_returns_duration_for_duration_column(playground: Playgrou
 
 #[test]
 fn sqlite_history_select_command_works(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
-    let mut tester = test().with_sqlite_history(config_home);
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(history_dir);
     let () = tester.run(IMPORT_SINGLE_HISTORY_RECORD)?;
 
     tester
@@ -64,9 +91,20 @@ fn sqlite_history_select_command_works(playground: Playground) -> Result {
 }
 
 #[test]
+fn sqlite_history_select_preserves_pipeline_metadata(playground: Playground) -> Result {
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(history_dir);
+    let () = tester.run(IMPORT_SINGLE_HISTORY_RECORD)?;
+
+    tester
+        .run("history | select command cwd | metadata | get path_columns.0")
+        .expect_value_eq("cwd")
+}
+
+#[test]
 fn sqlite_history_select_projection_preserves_order(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
-    let mut tester = test().with_sqlite_history(config_home);
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(history_dir);
     let () = tester.run(IMPORT_THREE_HISTORY_RECORDS)?;
 
     let command_only: Vec<String> = tester
@@ -80,14 +118,14 @@ fn sqlite_history_select_projection_preserves_order(playground: Playground) -> R
     Ok(())
 }
 
-fn sqlite_history_path(config_home: &Path) -> std::path::PathBuf {
-    config_home.join("history.sqlite3")
+fn sqlite_history_path(history_dir: &Path) -> std::path::PathBuf {
+    history_dir.join("history.sqlite3")
 }
 
 #[test]
 fn sqlite_history_clear_removes_all_entries(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
-    let mut tester = test().with_sqlite_history(&config_home);
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(&history_dir);
     let () = tester.run(IMPORT_THREE_HISTORY_RECORDS)?;
 
     let () = tester.run("history --clear")?;
@@ -97,9 +135,9 @@ fn sqlite_history_clear_removes_all_entries(playground: Playground) -> Result {
 
 #[test]
 fn sqlite_history_clear_keeps_database_usable(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
-    let history_path = sqlite_history_path(&config_home);
-    let mut tester = test().with_sqlite_history(&config_home);
+    let history_dir = playground.path().join("nushell");
+    let history_path = sqlite_history_path(&history_dir);
+    let mut tester = test().with_sqlite_history(&history_dir);
     let () = tester.run(IMPORT_THREE_HISTORY_RECORDS)?;
 
     // Stands in for the REPL, which keeps its own connection to the history

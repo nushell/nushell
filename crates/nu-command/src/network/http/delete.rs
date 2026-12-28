@@ -26,13 +26,13 @@ impl Command for HttpDelete {
             )
             .named(
                 "user",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The username when authenticating.",
                 Some('u'),
             )
             .named(
                 "password",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The password when authenticating.",
                 Some('p'),
             )
@@ -40,7 +40,7 @@ impl Command for HttpDelete {
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of the request body.")
                     .completion(Completion::new_list(&[
                         "application/json",
@@ -183,16 +183,8 @@ fn run_delete(
     call: &Call,
     input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
-    let (data, maybe_metadata) = call
-        .get_flag::<Value>(engine_state, stack, "data")?
-        .map(|v| (Some(HttpBody::Value(v)), None))
-        .unwrap_or_else(|| match input {
-            PipelineData::Value(v, metadata) => (Some(HttpBody::Value(v)), metadata),
-            PipelineData::ByteStream(byte_stream, metadata) => {
-                (Some(HttpBody::ByteStream(byte_stream)), metadata)
-            }
-            _ => (None, None),
-        });
+    let (data, maybe_metadata) =
+        HttpBody::from_input(call.get_flag(engine_state, stack, "data")?, input)?;
     let content_type = call
         .get_flag(engine_state, stack, "content-type")?
         .or_else(|| maybe_metadata.and_then(|m| m.content_type));

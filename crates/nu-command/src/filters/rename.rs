@@ -23,6 +23,11 @@ impl Command for Rename {
                 "Column name to be changed.",
                 Some('c'),
             )
+            .switch(
+                "optional",
+                "With --column, skip missing columns in each record.",
+                Some('o'),
+            )
             .named(
                 "block",
                 SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
@@ -80,6 +85,16 @@ impl Command for Rename {
                 })])),
             },
             Example {
+                description: "Rename a column only in rows where it exists.",
+                example: "[{a: 1} {a: 2 b: 3}] | rename --column {b: c} --optional",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "a" => Value::test_int(1) }),
+                    Value::test_record(
+                        record! { "a" => Value::test_int(2), "c" => Value::test_int(3) },
+                    ),
+                ])),
+            },
+            Example {
                 description: "Rename the fields of a record.",
                 example: "{a: 1 b: 2} | rename x y",
                 result: Some(Value::test_record(record! {
@@ -107,6 +122,7 @@ fn rename(
 ) -> Result<PipelineData, ShellError> {
     let head = call.head;
     let columns: Vec<String> = call.rest(engine_state, stack, 0)?;
+    let optional = call.has_flag(engine_state, stack, "optional")?;
     let specified_column: Option<Record> = call.get_flag(engine_state, stack, "column")?;
     // convert from Record to HashMap for easily query.
     let specified_column: Option<IndexMap<String, String>> = match specified_column {
@@ -143,7 +159,8 @@ fn rename(
         .transpose()?;
 
     // Use the table's zero-based row indices even when all rows share a source span.
-    let mut next_row = (specified_column.is_some()
+    let mut next_row = (!optional
+        && specified_column.is_some()
         && closure.is_none()
         && matches!(
             input,
@@ -176,33 +193,18 @@ fn rename(
                         } else {
                             match &specified_column {
                                 Some(columns) => {
-                                    // record columns are unique so we can track the number
-                                    // of renamed columns to check if any were missed
-                                    let mut renamed = 0;
-                                    let record = record
-                                        .into_owned()
-                                        .into_iter()
-                                        .map(|(col, val)| {
-                                            let col = if let Some(col) = columns.get(&col) {
-                                                renamed += 1;
-                                                col.clone()
-                                            } else {
-                                                col
-                                            };
-
-                                            (col, val)
-                                        })
-                                        .collect::<Record>();
-
-                                    let missing_column = if renamed < columns.len() {
-                                        columns.iter().find_map(|(col, new_col)| {
-                                            (!record.contains(new_col)).then_some(col)
-                                        })
+                                    let missing = if !optional
+                                        && record
+                                            .columns()
+                                            .filter(|col| columns.contains_key(*col))
+                                            .count()
+                                            < columns.len()
+                                    {
+                                        columns.keys().find(|col| !record.contains(*col))
                                     } else {
                                         None
                                     };
-
-                                    if let Some(missing) = missing_column {
+                                    if let Some(missing) = missing {
                                         Err(ShellError::UnsupportedInput {
                                             msg: format!("cannot rename column '{missing}'"),
                                             input: match row {
@@ -221,7 +223,14 @@ fn rename(
                                             input_span: span,
                                         })
                                     } else {
-                                        Ok(record)
+                                        Ok(record
+                                            .into_owned()
+                                            .into_iter()
+                                            .map(|(col, val)| {
+                                                let col = columns.get(&col).cloned().unwrap_or(col);
+                                                (col, val)
+                                            })
+                                            .collect::<Record>())
                                     }
                                 }
                                 None => Ok(record
@@ -263,7 +272,7 @@ fn rename(
 
 /// Reject a rename whose result would use the same column name twice
 fn ensure_unique_columns(record: &Record, span: Span) -> Result<(), ShellError> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(record.len());
     for column in record.columns() {
         if !seen.insert(column) {
             return Err(ShellError::ColumnDefinedTwice {

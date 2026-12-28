@@ -177,11 +177,11 @@ def make-breadth-first-fn [descend: closure]: nothing -> closure {
     [ ($.),           r#'{foo: {egg: X, spam: Y}, bar: {quox: [A, B]}}'# ],
     [ ($.foo),        r#'{egg: X, spam: Y}'# ],
     [ ($.bar),        r#'{quox: [A, B]}'# ],
-    [ ($.foo.egg),    r#'X'# ],
-    [ ($.foo.spam),   r#'Y'# ],
+    [ ($.foo.egg),    r#'"X"'# ],
+    [ ($.foo.spam),   r#'"Y"'# ],
     [ ($.bar.quox),   r#'[A, B]'# ],
-    [ ($.bar.quox.0), r#'A'# ],
-    [ ($.bar.quox.1), r#'B'# ]
+    [ ($.bar.quox.0), r#'"A"'# ],
+    [ ($.bar.quox.1), r#'"B"'# ]
 ]
 @example "Recurse example from `jq`'s manpage" {
     {"name": "/", "children": [
@@ -273,7 +273,7 @@ def only-error [msg: string, meta: record, label: string]: nothing -> error {
     [5] | only
 }
 @example "Get the item (if present) from a list that has no more than one item" --result null {
-    [] | only
+    [] | only --optional
 }
 @example "Get the `name` column of the only row in a table" --result "foo" {
     [{name: foo, id: 5}] | only name

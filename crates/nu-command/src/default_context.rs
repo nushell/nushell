@@ -132,6 +132,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             Exec,
             GenerateCompletions,
             NuCheck,
+            NuCheckExamples,
             RunInternal,
             Sys,
             SysCpu,
@@ -165,6 +166,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             DebugExperimentalOptions,
             DebugInfo,
             DebugProfile,
+            DebugTrace,
             Explain,
             Inspect,
             Metadata,
@@ -270,6 +272,8 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             IdxFind,
             IdxSearch,
             IdxWatch,
+            IdxSave,
+            IdxLoad,
             IdxDrop,
             IdxDirs,
             IdxFiles,
@@ -299,6 +303,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             Term,
             TermSize,
             TermQuery,
+            WatchTime,
             Whoami,
         };
 
@@ -311,6 +316,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
         // Date
         bind_command! {
             Date,
+            DateDiff,
             DateFromHuman,
             DateHumanize,
             DateListTimezones,
@@ -336,6 +342,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             FromOds,
             FromSsv,
             FromToml,
+            FromRon,
             FromTsv,
             FromXlsx,
             FromXml,
@@ -350,10 +357,12 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             ToMsgpack,
             ToMsgpackz,
             ToNuon,
+            ToOds,
             TO_TEXT,
             TO_TXT,
             ToToml,
             ToTsv,
+            ToRon,
             ToKdl,
             Upsert,
             Where,
@@ -552,6 +561,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             JobSend,
             JobRecv,
             JobFlush,
+            JobWait,
         }
 
         #[cfg(all(unix, feature = "os"))]

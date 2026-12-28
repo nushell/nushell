@@ -200,14 +200,14 @@ pub(crate) fn compile_match(
     let mut next_labels = Vec::with_capacity(match_block.len());
     let end_label = builder.label(None);
 
-    for (pattern, _) in match_block {
+    for arm in match_block {
         let match_label = builder.label(None);
         match_labels.push(match_label);
         builder.r#match(
-            pattern.pattern.clone(),
+            arm.pattern.pattern.clone(),
             match_reg,
             match_label,
-            pattern.span,
+            arm.pattern.span,
         )?;
         // Also add a label for the next match instruction or failure case
         next_labels.push(builder.label(Some(builder.here())));
@@ -219,7 +219,7 @@ pub(crate) fn compile_match(
     builder.jump(end_label, call.head)?;
 
     // Generate each of the match expressions. Handle guards here, if present.
-    for (index, (pattern, expr)) in match_block.iter().enumerate() {
+    for (index, arm) in match_block.iter().enumerate() {
         let match_label = match_labels[index];
         let next_label = next_labels[index];
 
@@ -231,7 +231,7 @@ pub(crate) fn compile_match(
         builder.set_label(match_label, builder.here())?;
 
         // Handle guard, if present
-        if let Some(guard) = &pattern.guard {
+        if let Some(guard) = &arm.guard {
             let guard_reg = builder.next_register()?;
             compile_expression(
                 working_set,
@@ -251,7 +251,7 @@ pub(crate) fn compile_match(
                 // Span the branch with the next pattern, or the head if this is the end
                 match_block
                     .get(index + 1)
-                    .map(|b| b.0.span)
+                    .map(|next| next.pattern.span)
                     .unwrap_or(call.head),
             )?;
             builder.add_comment("if match guard false");
@@ -261,7 +261,7 @@ pub(crate) fn compile_match(
         builder.drop_reg(match_reg)?;
 
         // Execute match right hand side expression
-        if let Expr::Block(block_id) = expr.expr {
+        if let Expr::Block(block_id) = arm.body.expr {
             let block = working_set.get_block(block_id);
             compile_block(
                 working_set,
@@ -276,7 +276,7 @@ pub(crate) fn compile_match(
             compile_expression(
                 working_set,
                 builder,
-                expr,
+                &arm.body,
                 redirect_modes.clone(),
                 Some(io_reg),
                 io_reg,
@@ -331,6 +331,12 @@ pub(crate) fn compile_let(
     //   move %io_reg, %input_reg (if different)
     //   store-variable $var, %io_reg
     //   load-variable %io_reg, $var
+    //
+    // With a pattern, as in `let {$a, $b} = expr` or `input | let [$a, $b]`, the value is
+    // collected and the pattern binds its variables from it in place:
+    //   collect %io_reg
+    //   destructure (pattern), %io_reg
+    //   load-empty %io_reg (only for `let pattern = expr`; the pass-through form keeps the value)
     let invalid = || CompileError::InvalidKeywordCall {
         keyword: "let".into(),
         span: call.head,
@@ -339,8 +345,6 @@ pub(crate) fn compile_let(
     let (var_decl_arg, block_arg) = Some(call.positional_iter())
         .and_then(|mut iter| Some((iter.next()?, iter.next())))
         .ok_or_else(invalid)?;
-
-    let var_id = var_decl_arg.as_var().ok_or_else(invalid)?;
 
     // Handle the two syntax forms:
     // 1. `let var = expr`: compile expr and store result
@@ -379,6 +383,27 @@ pub(crate) fn compile_let(
             // If no initial_value and no input_reg, io_reg should already be empty (this shouldn't normally occur)
         }
     }
+
+    if let Expr::Pattern(pattern) = &var_decl_arg.expr {
+        // The pass-through form collected its input above.
+        if block_arg.is_some() {
+            builder.push(Instruction::Collect { src_dst: io_reg }.into_spanned(call.head))?;
+        }
+        builder.push(
+            Instruction::Destructure {
+                pattern: Box::new(pattern.pattern.clone()),
+                src: io_reg,
+            }
+            .into_spanned(pattern.span),
+        )?;
+        builder.add_comment("let");
+        if block_arg.is_some() {
+            builder.load_empty(io_reg)?;
+        }
+        return Ok(());
+    }
+
+    let var_id = var_decl_arg.as_var().ok_or_else(invalid)?;
 
     // If the variable is annotated with type `glob`, convert the value to
     // a `Glob` (expandable) *before* storing.  We use `GlobFrom { no_expand: false }`
@@ -453,6 +478,7 @@ pub(crate) fn compile_try(
     //       clone %io_reg, %result_reg
     //       store-variable $finally_var, %io_reg    // `finally` with a parameter (via a clone)
     //       %io_reg <- <...finally block...> <- %io_reg
+    //       drain %io_reg
     //       move %io_reg, %result_reg
     //       end-finally
     // END:
@@ -615,22 +641,22 @@ pub(crate) fn compile_try(
     )?;
 
     // Successful case:
-    // - write to the current output destinations
     // - pop the error handler
-    if let Some(mode) = redirect_modes.out {
-        builder.push(mode.map(|mode| Instruction::RedirectOut { mode }))?;
-    }
-
-    if let Some(mode) = redirect_modes.err {
-        builder.push(mode.map(|mode| Instruction::RedirectErr { mode }))?;
-    }
-
     if has_finally || catch_type.is_some() {
         // For `catch` clause and `finally` clause, we need to know if the `try` block
         // runs successfully first, so we need to collect the output first to check if there
         // is an error.
         builder.push(Instruction::TryCollect { src_dst: io_reg }.into_spanned(call.head))?;
     } else {
+        // `DrainIfEnd` needs the output destination to decide whether to drain the stream.
+        if let Some(mode) = redirect_modes.out {
+            builder.push(mode.map(|mode| Instruction::RedirectOut { mode }))?;
+        }
+
+        if let Some(mode) = redirect_modes.err {
+            builder.push(mode.map(|mode| Instruction::RedirectErr { mode }))?;
+        }
+
         builder.push(Instruction::DrainIfEnd { src: io_reg }.into_spanned(call.head))?;
     }
 
@@ -688,7 +714,7 @@ pub(crate) fn compile_try(
                     builder,
                     block,
                     true,
-                    redirect_modes.clone(),
+                    redirect_modes,
                     Some(io_reg),
                     io_reg,
                 )?;
@@ -751,10 +777,13 @@ pub(crate) fn compile_try(
             builder,
             finally_part.block,
             true,
-            redirect_modes,
+            // The next command gets the preserved result, not the output of this block.
+            RedirectModes::default(),
             Some(io_reg),
             io_reg,
         )?;
+        // Finish the last pipeline and raise its errors, as `;` does for the ones before.
+        builder.drain_statement(io_reg, call.head)?;
         builder.push(
             Instruction::Move {
                 dst: io_reg,
@@ -970,7 +999,7 @@ pub(crate) fn compile_for(
     //
     //       %stream_reg <- <in_expr>
     // LOOP: iterate %io_reg, %stream_reg, END
-    //       store-variable $var, %io_reg
+    //       store-variable $var, %io_reg    (`destructure (pattern), %io_reg` for a pattern)
     //       %io_reg <- <...block...>
     //       drain %io_reg          (skipped when the block ends by loading nothing)
     //       jump LOOP
@@ -984,7 +1013,18 @@ pub(crate) fn compile_for(
         .and_then(|mut iter| Some((iter.next()?, iter.next()?, iter.next()?)))
         .ok_or_else(invalid)?;
 
-    let var_id = var_decl_arg.as_var().ok_or_else(invalid)?;
+    // Each value goes into the loop variable, or a pattern, as in `for {$name, $size} in (ls)`,
+    // binds its variables from it.
+    let bind = match &var_decl_arg.expr {
+        Expr::Pattern(pattern) => Instruction::Destructure {
+            pattern: Box::new(pattern.pattern.clone()),
+            src: io_reg,
+        },
+        _ => Instruction::StoreVariable {
+            var_id: var_decl_arg.as_var().ok_or_else(invalid)?,
+            src: io_reg,
+        },
+    };
     let in_expr = in_arg.as_keyword().ok_or_else(invalid)?;
     let block_id = block_arg.as_block().ok_or_else(invalid)?;
     let block = working_set.get_block(block_id);
@@ -1019,14 +1059,7 @@ pub(crate) fn compile_for(
     )?;
     builder.add_comment("for");
 
-    // Put the received value in the variable
-    builder.push(
-        Instruction::StoreVariable {
-            var_id,
-            src: io_reg,
-        }
-        .into_spanned(var_decl_arg.span),
-    )?;
+    builder.push(bind.into_spanned(var_decl_arg.span))?;
 
     builder.load_empty(io_reg)?;
 
@@ -1142,7 +1175,7 @@ pub(crate) fn compile_return(
     Ok(())
 }
 
-/// Compile a call to `collect` as a `Collect` instruction.
+/// Compile a call to `collect` as a `CheckedCollect` instruction.
 ///
 /// This makes it possible to check pipefail exit status when calling the
 /// `collect` command.
@@ -1155,18 +1188,18 @@ pub(crate) fn compile_collect(
 ) -> Result<(), CompileError> {
     // Pseudocode (no closure argument):
     //
-    // collect %io_reg
+    // checked-collect %io_reg
     //
     // With closure argument:
     //
-    // collect %io_reg
+    // checked-collect %io_reg
     // %closure_reg <- <arg expr>
     // clone %arg_reg, %io_reg
     // push-positional %closure_reg
     // push-positional %arg_reg
     // call "do", %io_reg
 
-    builder.push(Instruction::Collect { src_dst: io_reg }.into_spanned(call.head))?;
+    builder.push(Instruction::CheckedCollect { src_dst: io_reg }.into_spanned(call.head))?;
 
     if let Some(arg_expr) = call.positional_iter().next() {
         // We have to compile the expression into a closure,

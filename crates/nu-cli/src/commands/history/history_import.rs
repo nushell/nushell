@@ -4,6 +4,7 @@ use nu_engine::command_prelude::*;
 use nu_protocol::{
     HistoryFileFormat,
     shell_error::{self, generic::GenericError, io::IoError},
+    write_all_and_flush,
 };
 
 use reedline::{
@@ -77,12 +78,18 @@ Note that history item IDs are ignored when importing from file."
         let Some(history) = engine_state.history_config() else {
             return ok;
         };
-        let Some(current_history_path) = history.file_path(&engine_state.config_dirs.config_home)
+        let Some(current_history_path) = history.file_path(&engine_state.config_dirs.history_dir)
         else {
             return Err(ShellError::ConfigDirNotFound { span });
         };
         if let Some(bak_path) = backup(&current_history_path, span)? {
-            println!("Backed history to {}", bak_path.display());
+            write_all_and_flush(
+                format!("Backed history to {}\n", bak_path.display()),
+                &mut engine_state.job_output_writer(std::io::stdout()),
+                "stdout",
+                Some(span),
+                engine_state.signals(),
+            )?;
         }
         match input {
             PipelineData::Empty => {
@@ -93,13 +100,13 @@ Note that history item IDs are ignored when importing from file."
                 let src = new_backend(
                     other_format,
                     None,
-                    &engine_state.config_dirs.config_home,
+                    &engine_state.config_dirs.history_dir,
                     call.head,
                 )?;
                 let mut dst = new_backend(
                     history.file_format,
                     Some(current_history_path),
-                    &engine_state.config_dirs.config_home,
+                    &engine_state.config_dirs.history_dir,
                     call.head,
                 )?;
                 let items = src
@@ -118,7 +125,7 @@ Note that history item IDs are ignored when importing from file."
                     new_backend(
                         history.file_format,
                         Some(current_history_path),
-                        &engine_state.config_dirs.config_home,
+                        &engine_state.config_dirs.history_dir,
                         call.head,
                     )?
                     .as_mut(),
@@ -134,16 +141,16 @@ Note that history item IDs are ignored when importing from file."
 fn new_backend(
     format: HistoryFileFormat,
     path: Option<PathBuf>,
-    config_home: &std::path::Path,
+    history_dir: &std::path::Path,
     span: Span,
 ) -> Result<Box<dyn History>, ShellError> {
     let path = match path {
         Some(path) => path,
         None => {
-            if config_home.as_os_str().is_empty() {
+            if history_dir.as_os_str().is_empty() {
                 return Err(ShellError::ConfigDirNotFound { span });
             }
-            let mut path = config_home.to_path_buf();
+            let mut path = history_dir.to_path_buf();
             path.push(format.default_file_name());
             path
         }
@@ -177,7 +184,7 @@ fn import(
 
 fn error_from_reedline(e: ReedlineError) -> ShellError {
     // TODO: Should we add a new ShellError variant?
-    ShellError::Generic(GenericError::new_internal("Reedline error", format!("{e}")))
+    ShellError::Generic(GenericError::new_internal("Reedline error", e.to_string()))
 }
 
 fn item_from_value(v: Value) -> Result<HistoryItem, ShellError> {

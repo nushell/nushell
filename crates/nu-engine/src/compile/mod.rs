@@ -14,7 +14,7 @@ mod redirect;
 
 use builder::BlockBuilder;
 use call::*;
-use expression::compile_expression;
+use expression::{compile_expression, is_read_at_most_once};
 use operator::*;
 use redirect::*;
 
@@ -41,7 +41,59 @@ pub fn compile(working_set: &StateWorkingSet, block: &Block) -> Result<IrBlock, 
     // A complete block has to end with a `return`
     builder.push(Instruction::Return { src: BLOCK_INPUT }.into_spanned(span))?;
 
-    builder.finish()
+    let mut ir = builder.finish()?;
+    take_parameters(working_set, block, &mut ir);
+    Ok(ir)
+}
+
+/// Move a parameter out of its variable where it's loaded, if that's the only time it's read, so
+/// that a command can change the value without copying it. An example is the accumulator in
+/// `reduce {|it, acc| $acc | append $it }`.
+///
+/// A loop could load the parameter again, and a sourced file could read it, so blocks with one of
+/// those are left alone.
+fn take_parameters(working_set: &StateWorkingSet, block: &Block, ir: &mut IrBlock) {
+    let signature = &block.signature;
+    let positional = signature
+        .required_positional
+        .iter()
+        .chain(&signature.optional_positional)
+        .chain(&signature.rest_positional)
+        .filter_map(|arg| arg.var_id);
+    let named = signature.named.iter().filter_map(|flag| flag.var_id);
+    let mut parameters = positional.chain(named).peekable();
+    if parameters.peek().is_none() {
+        return;
+    }
+
+    let has_loop = ir
+        .instructions
+        .iter()
+        .enumerate()
+        .any(|(index, instr)| instr.branch_target().is_some_and(|target| target <= index));
+    if has_loop || sources_file(working_set, block) {
+        return;
+    }
+
+    for parameter in parameters {
+        let mut loads = ir.instructions.iter_mut().filter_map(|instr| match *instr {
+            Instruction::LoadVariable {
+                dst,
+                var_id,
+                preserve_origin,
+            } if var_id == parameter => Some((instr, dst, preserve_origin)),
+            _ => None,
+        });
+        // The other reads are in blocks that a command runs later, such as `where $it in $list`.
+        if let (Some((instr, dst, false)), None) = (loads.next(), loads.next())
+            && is_read_at_most_once(working_set, parameter, block)
+        {
+            *instr = Instruction::TakeVariable {
+                dst,
+                var_id: parameter,
+            };
+        }
+    }
 }
 
 /// Compiles a [`Block`] in-place into an IR block. This can be used in a nested manner, for example
@@ -61,13 +113,94 @@ fn compile_block(
     in_reg: Option<RegId>,
     out_reg: RegId,
 ) -> Result<(), CompileError> {
+    compile_block_with_input_at(
+        working_set,
+        builder,
+        block,
+        record_scope_region,
+        redirect_modes,
+        in_reg,
+        out_reg,
+        0,
+    )
+}
+
+/// Like [`compile_block`], but the input goes to the pipeline at `input_pipeline` instead of the
+/// first one, and the pipelines before it get no input. A block that uses `$in` gives its input
+/// to the first statement that uses `$in`, so the statements before it can set things up.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compile_block's arguments plus the input pipeline"
+)]
+fn compile_block_with_input_at(
+    working_set: &StateWorkingSet,
+    builder: &mut BlockBuilder,
+    block: &Block,
+    record_scope_region: bool,
+    redirect_modes: RedirectModes,
+    in_reg: Option<RegId>,
+    out_reg: RegId,
+    input_pipeline: usize,
+) -> Result<(), CompileError> {
     let span = block.span.unwrap_or(Span::unknown());
     let region_start = builder.instructions.len();
+
+    // The pipelines before the input's write their output to `out_reg`, so an input in that
+    // register waits in one of its own until its pipeline comes up.
+    let held_input = match in_reg {
+        Some(reg) if input_pipeline > 0 && reg == out_reg => {
+            let held = builder.next_register()?;
+            builder.push(
+                Instruction::Move {
+                    dst: held,
+                    src: reg,
+                }
+                .into_spanned(span),
+            )?;
+            Some(held)
+        }
+        _ => None,
+    };
+
+    // A closure parameter written as a pattern, as in `{|{$name}| ...}`, arrives in a hidden
+    // variable. Bind the pattern's variables from it before the body runs.
+    for (var_id, pattern) in &block.parameter_patterns {
+        let reg = builder.next_register()?;
+        builder.push(
+            Instruction::LoadVariable {
+                dst: reg,
+                var_id: *var_id,
+                preserve_origin: false,
+            }
+            .into_spanned(pattern.span),
+        )?;
+        builder.push(
+            Instruction::Destructure {
+                pattern: Box::new(pattern.pattern.clone()),
+                src: reg,
+            }
+            .into_spanned(pattern.span),
+        )?;
+        builder.drop_reg(reg)?;
+    }
 
     let mut redirect_modes = Some(redirect_modes);
     if !block.pipelines.is_empty() {
         let last_index = block.pipelines.len() - 1;
         for (index, pipeline) in block.pipelines.iter().enumerate() {
+            // Put a held input back in `out_reg`, where a pipeline's input has to be: a call
+            // moves `in_reg` to `out_reg` in `compile_expression` and again in `compile_call`.
+            if index == input_pipeline
+                && let Some(held) = held_input
+            {
+                builder.push(
+                    Instruction::Move {
+                        dst: out_reg,
+                        src: held,
+                    }
+                    .into_spanned(span),
+                )?;
+            }
             compile_pipeline(
                 working_set,
                 builder,
@@ -81,8 +214,12 @@ fn compile_block(
                 } else {
                     RedirectModes::default()
                 },
-                // input is only passed to the first pipeline.
-                if index == 0 { in_reg } else { None },
+                // input is only passed to one pipeline, the first one unless told otherwise.
+                if index == input_pipeline {
+                    in_reg
+                } else {
+                    None
+                },
                 out_reg,
             )?;
 

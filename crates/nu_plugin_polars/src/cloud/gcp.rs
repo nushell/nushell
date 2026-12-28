@@ -20,7 +20,7 @@ fn gcp_configs_from_env() -> Vec<(GoogleConfigKey, String)> {
         configs.push((GoogleConfigKey::ServiceAccount, service_account_path));
     }
 
-    for (key, value) in std::env::vars() {
+    for (key, value) in super::unicode_env_vars() {
         if key.starts_with("GOOGLE_")
             && let Ok(config_key) = GoogleConfigKey::from_str(&key.to_ascii_lowercase())
         {

@@ -1,11 +1,16 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, command_prelude::*};
-use nu_protocol::{Signals, engine::Closure, shell_error::generic::GenericError};
+use nu_protocol::{
+    PipelineExecutionData, Signals,
+    engine::{Closure, RunningJob},
+    shell_error::generic::GenericError,
+};
 use rayon::prelude::*;
 use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     time::Duration,
@@ -199,6 +204,17 @@ impl Command for ParEach {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         let head = call.head;
         let closure: Closure = call.req(engine_state, stack, 0)?;
         let threads: Option<usize> = call.get_flag(engine_state, stack, "threads")?;
@@ -222,12 +238,16 @@ impl Command for ParEach {
         // never constructs an evaluator, so it stays a no-op like in `each`.
         // Every worker clones this evaluator instead of building its own.
         if matches!(input, PipelineData::Empty) {
-            return Ok(PipelineData::empty());
+            return Ok(PipelineExecutionData::empty());
         }
         let mut closure_eval = ClosureEval::try_new(engine_state, stack, closure, head)?;
 
         let mut input = input.into_stream_or_original(engine_state);
-        let metadata = input.take_metadata();
+        let mut metadata = input.take_metadata();
+        // The closure makes new values, which nobody searched.
+        if let Some(metadata) = &mut metadata {
+            metadata.clear_search_highlight();
+        }
 
         // A helper function sorts the output if needed
         let apply_order = |mut vec: Vec<(usize, Value)>| {
@@ -256,9 +276,11 @@ impl Command for ParEach {
                             }))
                         } else {
                             let par_iter = vals.into_owned().into_par_iter();
+                            let running = engine_state.routed_running_job();
                             Ok(stream_parallel_values(
                                 closure_eval,
                                 pool,
+                                running,
                                 span,
                                 signals.clone(),
                                 par_iter,
@@ -279,9 +301,11 @@ impl Command for ParEach {
                             }))
                         } else {
                             let par_iter = val.into_range_iter(span, signals.clone()).par_bridge();
+                            let running = engine_state.routed_running_job();
                             Ok(stream_parallel_values(
                                 closure_eval,
                                 pool,
+                                running,
                                 span,
                                 signals.clone(),
                                 par_iter,
@@ -290,7 +314,14 @@ impl Command for ParEach {
                     }
                     // This match allows non-iterables to be accepted,
                     // which is currently considered undesirable (Nov 2022).
-                    value => closure_eval.run_with_value(value),
+                    value => {
+                        let mut output = closure_eval.run_with_value_and_exit_status(value)?;
+                        output.body = output
+                            .body
+                            .filter(|v| !v.is_nothing(), engine_state.signals())?
+                            .set_metadata(metadata);
+                        return Ok(output);
+                    }
                 }
             }
             PipelineData::ListStream(stream, ..) => {
@@ -303,9 +334,11 @@ impl Command for ParEach {
                     }))
                 } else {
                     let par_iter = stream.into_iter().par_bridge();
+                    let running = engine_state.routed_running_job();
                     Ok(stream_parallel_values(
                         closure_eval,
                         pool,
+                        running,
                         head,
                         signals.clone(),
                         par_iter,
@@ -330,9 +363,11 @@ impl Command for ParEach {
                         let par_iter = chunks
                             .map(move |val| val.unwrap_or_else(|err| Value::error(err, head)))
                             .par_bridge();
+                        let running = engine_state.routed_running_job();
                         Ok(stream_parallel_values(
                             closure_eval,
                             pool,
+                            running,
                             head,
                             signals.clone(),
                             par_iter,
@@ -344,13 +379,14 @@ impl Command for ParEach {
             }
         }
         .and_then(|x| x.filter(|v| !v.is_nothing(), engine_state.signals()))
-        .map(|data| data.set_metadata(metadata))
+        .map(|data| data.set_metadata(metadata).into())
     }
 }
 
 fn stream_parallel_values(
     closure_eval: ClosureEval,
     pool: Arc<rayon::ThreadPool>,
+    running: Option<RunningJob>,
     span: Span,
     signals: Signals,
     input: impl ParallelIterator<Item = Value> + 'static,
@@ -368,16 +404,17 @@ fn stream_parallel_values(
     pool.spawn(move || {
         let map_signals = worker_signals.clone();
         let send_signals = worker_signals.clone();
+        let stop = AtomicBool::new(false);
 
         let _ = input
             .map_init(
                 move || closure_eval.clone(),
                 move |closure_eval, value| {
-                    if map_signals.interrupted() {
+                    if map_signals.interrupted() || stop.load(Ordering::Relaxed) {
                         return Err(());
                     }
 
-                    let value = run_closure_on_value(closure_eval, value);
+                    let value = run_closure_on_value(closure_eval, value, &stop);
 
                     if map_signals.interrupted() {
                         Err(())
@@ -398,6 +435,7 @@ fn stream_parallel_values(
             });
 
         drop(pool_keepalive);
+        drop(running);
     });
 
     ReceiverIter::new(rx, signals).into_pipeline_data(span, Signals::empty())
@@ -433,13 +471,20 @@ impl Iterator for ReceiverIter {
     }
 }
 
-fn run_closure_on_value(closure_eval: &mut ClosureEval, value: Value) -> Value {
+/// Run the closure on one item. Sets `stop` if Ctrl+C ended an external in it: at the prompt only
+/// the externals get that signal, so without this the workers would go on to the next items.
+fn run_closure_on_value(closure_eval: &mut ClosureEval, value: Value, stop: &AtomicBool) -> Value {
     let span = value.span();
     let is_error = value.is_error();
 
     closure_eval
         .run_with_value(value)
         .and_then(|data| data.into_value(span))
+        .inspect_err(|err| {
+            if err.is_ctrl_c() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        })
         .unwrap_or_else(|err| Value::error(wrap_error_with_input(err, is_error, span), span))
 }
 
@@ -447,10 +492,16 @@ fn parallel_closure_map(
     closure_eval: ClosureEval,
     input: impl ParallelIterator<Item = (usize, Value)>,
 ) -> impl ParallelIterator<Item = (usize, Value)> {
-    input.map_init(
-        move || closure_eval.clone(),
-        |closure_eval, (index, value)| (index, run_closure_on_value(closure_eval, value)),
-    )
+    let stop = AtomicBool::new(false);
+    input
+        .map_init(
+            move || closure_eval.clone(),
+            move |closure_eval, (index, value)| {
+                (!stop.load(Ordering::Relaxed))
+                    .then(|| (index, run_closure_on_value(closure_eval, value, &stop)))
+            },
+        )
+        .while_some()
 }
 
 #[cfg(test)]

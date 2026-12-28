@@ -30,7 +30,7 @@ export def find [
 } --result 2
 @example "Try to find the index of an even element" {
     [3 5 13 91] | iter find-index {|x| $x mod 2 == 0}
-} --result -1
+} --result null
 export def find-index [
     fn: closure # the closure used to perform the search
 ]: [
@@ -158,11 +158,10 @@ export def  zip-with [ # -> list<any>
 # Zips two lists and returns a record with the first list as headers
 @example "Create record from two lists" {
     [1 2 3] | iter zip-into-record [2 3 4]
-} --result [{1: 2, 2: 3, 3: 4}]
-export def zip-into-record [ # -> table<any>
+} --result {1: 2, 2: 3, 3: 4}
+export def zip-into-record [
     other: list                     # the values to zip with
-] {
+]: list -> record {
     zip $other
     | into record
-    | [$in]
 }

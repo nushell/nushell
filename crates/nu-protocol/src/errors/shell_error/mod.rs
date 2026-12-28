@@ -1,7 +1,8 @@
 #![allow(unused_assignments)]
 use super::chained_error::ChainedError;
 use crate::{
-    ConfigError, FromValue, LabeledError, ParseError, Span, Spanned, Type, Value,
+    ConfigError, ErrorSource as ErrorSourceMetadata, FromValue, LabeledError, ParseError, Span,
+    Spanned, Type, Value,
     ast::Operator,
     engine::{Stack, StateWorkingSet},
     format_cli_error, record,
@@ -109,6 +110,29 @@ pub enum ShellError {
         src_span: Span,
     },
 
+    /// A `null` was piped into a command that expects a list or a table.
+    ///
+    /// Same as [`ShellError::OnlySupportsThisInputType`], but with a hint on how to replace the
+    /// `null`, which usually comes from an optional access such as `$x.a?`.
+    ///
+    /// ## Resolution
+    ///
+    /// Replace the `null` first with a value the command takes, for example with `default []`.
+    #[error("Input type not supported.")]
+    #[diagnostic(
+        code(nu::shell::only_supports_this_input_type),
+        help(
+            "The input is null, for example from an optional access like `$x.a?`. Replace it first with a value this command takes, for example `... | default [] | ...`"
+        )
+    )]
+    NothingInputNotSupported {
+        exp_input_type: String,
+        #[label("only {exp_input_type} input data is supported")]
+        dst_span: Span,
+        #[label("input type: nothing")]
+        src_span: Span,
+    },
+
     /// No input value was piped into the command.
     ///
     /// ## Resolution
@@ -183,6 +207,14 @@ pub enum ShellError {
     /// ## Resolution
     ///
     /// Assignment requires that you assign to a variable or variable cell path.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::AssignmentRequiresVar`. Kept for compatibility, and will be removed in a
+    /// future release.
+    #[deprecated(
+        since = "0.118.0",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresVar`"
+    )]
     #[error("Assignment operations require a variable.")]
     #[diagnostic(code(nu::shell::assignment_requires_variable))]
     AssignmentRequiresVar {
@@ -195,6 +227,14 @@ pub enum ShellError {
     /// ## Resolution
     ///
     /// Assignment requires that you assign to a mutable variable or cell path.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::AssignmentRequiresMutableVar`. Kept for compatibility, and will be removed in
+    /// a future release.
+    #[deprecated(
+        since = "0.118.0",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresMutableVar`"
+    )]
     #[error("Assignment to an immutable variable.")]
     #[diagnostic(code(nu::shell::assignment_requires_mutable_variable))]
     AssignmentRequiresMutableVar {
@@ -519,6 +559,14 @@ pub enum ShellError {
     ///
     /// Setting the entire environment is not allowed. Change environment variables individually
     /// instead.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::CannotReplaceEnv`. Kept for compatibility, and will be removed in a future
+    /// release.
+    #[deprecated(
+        since = "0.118.0",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::CannotReplaceEnv`"
+    )]
     #[error("Cannot replace environment.")]
     #[diagnostic(
         code(nu::shell::cannot_replace_env),
@@ -553,6 +601,22 @@ pub enum ShellError {
     CannotCreateRange {
         #[label = "can't convert to countable values"]
         span: Span,
+    },
+
+    /// A range's step counts down, as in `5..4..1`. Ranges count up, so a step must be positive.
+    /// A range whose end is below its start, like `5..1`, is fine: it counts nothing.
+    ///
+    /// ## Resolution
+    ///
+    /// Count up and reverse the result, as in `1..5 | reverse`.
+    #[error("Ranges count up")]
+    #[diagnostic(code(nu::shell::range_counts_up))]
+    RangeCountsUp {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
     },
 
     /// You attempted to access an index beyond the available length of a value.
@@ -632,7 +696,7 @@ pub enum ShellError {
     CantFindColumn {
         col_name: String,
         #[label = "column '{col_name}' is missing in one or more values"]
-        span: Option<Span>,
+        span: Span,
         #[label = "value originates here"]
         src_span: Span,
     },
@@ -1108,6 +1172,8 @@ pub enum ShellError {
     OutsideSource {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         url: String,
         #[help]
@@ -1126,6 +1192,8 @@ pub enum ShellError {
     OutsideSourceNoUrl {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         #[help]
         help: Option<String>,
@@ -1234,6 +1302,23 @@ pub enum ShellError {
     MatchGuardNotBool {
         #[label("not a boolean expression")]
         span: Span,
+    },
+
+    /// A destructuring pattern, as in `let {$name} = $record`, doesn't fit its value.
+    ///
+    /// ## Resolution
+    ///
+    /// Check the shape of the value against the pattern. Add `?` after a part that may be missing,
+    /// add `..` to a list pattern to ignore extra items, or use `match` for a value that can have
+    /// more than one shape.
+    #[error("Pattern doesn't fit the value")]
+    #[diagnostic(code(nu::shell::pattern_mismatch))]
+    PatternMismatch {
+        msg: String,
+        #[label = "{msg}"]
+        span: Span,
+        #[help]
+        help: Option<String>,
     },
 
     /// An attempt to run a command marked for constant evaluation lacking the const. eval.
@@ -1495,6 +1580,8 @@ impl ShellError {
             | Self::CoreDumped { signal, span, .. } => (-signal, span),
             // Reports as the closure's error, so it carries that error's exit code too.
             Self::EvalBlockWithInput(ref err) => return err.error.external_exit_code(),
+            // The first source is the error that was chained, any others are related to it.
+            Self::ChainedError(ref err) => return err.sources.first()?.external_exit_code(),
             _ => return None,
         };
         Some(Spanned { item, span })
@@ -1510,9 +1597,30 @@ impl ShellError {
         matches!(self, Self::Interrupted { .. })
     }
 
+    /// Whether this error comes from ctrl-c: nushell's own interrupt, or an external process ended
+    /// by SIGINT. Unlike [`Self::is_interrupt`], other signals, such as a crash, don't count.
+    pub fn is_ctrl_c(&self) -> bool {
+        #[cfg(unix)]
+        if let Self::TerminatedBySignal { signal, .. } = self {
+            return *signal == nix::libc::SIGINT;
+        }
+        matches!(self, Self::Interrupted { .. })
+    }
+
     /// Whether this is `exit` asking to end the script, rather than something that went wrong.
     pub fn is_exit(&self) -> bool {
         matches!(self, Self::Exit { .. })
+    }
+
+    /// Whether a `try` that hands its output on as a stream swallows this error when it comes up
+    /// later, while the stream is read.
+    ///
+    /// `exit`, `break` and `continue` always go through a `try`. Ctrl-C has to stop the commands
+    /// that read the stream too, so it isn't swallowed either.
+    pub(crate) fn ends_try_stream(&self) -> bool {
+        !(self.is_exit()
+            || self.is_interrupt()
+            || matches!(self, Self::Break { .. } | Self::Continue { .. }))
     }
 
     pub fn exit_code(&self) -> Option<i32> {
@@ -1537,7 +1645,7 @@ impl ShellError {
             "debug" => Value::string(format!("{self:?}"), span),
             "raw" => Value::error(self.clone(), span),
             "rendered" => Value::string(format_cli_error(Some(stack), working_set, &self, Some("nu::shell::error")), span),
-            "details" => LabeledError::from(self).into_value(span, working_set),
+            "details" => LabeledError::from_shell_error(&self).into_value(span, working_set),
         };
 
         if let Some(code) = exit_code {
@@ -1560,7 +1668,15 @@ impl ShellError {
     }
 
     /// Convert self error to a [`ShellError::ChainedError`] variant.
+    ///
+    /// `exit` and interrupts are returned as they are, like
+    /// [`EvalBlockWithInputError::wrap`](eval_block_with_input::EvalBlockWithInputError::wrap)
+    /// does. The code that handles them (`catch`, `finally`, the REPL, `nu -c`) matches the bare
+    /// variant.
     pub fn into_chained(self, span: Span) -> Self {
+        if self.is_exit() || self.is_interrupt() {
+            return self;
+        }
         Self::ChainedError(match self {
             Self::ChainedError(inner) => ChainedError::new_chained(inner, span),
             other => {
@@ -1653,7 +1769,7 @@ impl Serialize for ShellError {
     where
         S: serde::Serializer,
     {
-        LabeledError::from_diagnostic(self).serialize(serializer)
+        LabeledError::from_shell_error(self).serialize(serializer)
     }
 }
 
@@ -1782,5 +1898,15 @@ mod test {
                 "This implementation is defined in the test module to ensure no other implementation exists."
             )
         }
+    }
+
+    #[test]
+    fn into_chained_preserves_interrupt() {
+        let span = Span::test_data();
+        let interrupt = ShellError::Interrupted { span };
+        assert!(matches!(
+            interrupt.into_chained(span),
+            ShellError::Interrupted { .. }
+        ));
     }
 }

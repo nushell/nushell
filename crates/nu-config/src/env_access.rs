@@ -31,17 +31,16 @@ pub trait EnvAccess {
     /// Platform cache directory (e.g. `~/.cache`).
     fn cache_dir(&self) -> Option<PathBuf>;
 
+    /// Platform state directory (e.g. `~/.local/state`). `None` on macOS and Windows,
+    /// which have no such directory.
+    fn state_dir(&self) -> Option<PathBuf>;
+
     /// User home directory.
     fn home_dir(&self) -> Option<PathBuf>;
 
     /// Windows ProgramData folder. Unused on other OSes.
     #[cfg(windows)]
     fn program_data_dir(&self) -> Option<PathBuf>;
-
-    /// UTF-8 convenience wrapper around [`Self::var_os`].
-    fn var(&self, name: &str) -> Option<String> {
-        self.var_os(name).and_then(|value| value.into_string().ok())
-    }
 }
 
 /// Reads from the real process environment and `dirs` crate fallbacks.
@@ -62,6 +61,10 @@ impl EnvAccess for SystemEnv {
 
     fn cache_dir(&self) -> Option<PathBuf> {
         dirs::cache_dir()
+    }
+
+    fn state_dir(&self) -> Option<PathBuf> {
+        dirs::state_dir()
     }
 
     fn home_dir(&self) -> Option<PathBuf> {
@@ -119,14 +122,12 @@ fn known_folder_program_data() -> Option<PathBuf> {
 ///
 /// Build with [`TestEnv::new`] or [`TestEnv::with_os_vars`], then chain
 /// `with_*_dir` helpers for platform fallbacks.
-#[derive(derive_setters::Setters)]
-#[setters(prefix = "with_", strip_option, into)]
 pub struct TestEnv {
-    #[setters(skip)]
     vars: HashMap<String, OsString>,
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     #[cfg(windows)]
     program_data_dir: Option<PathBuf>,
@@ -143,6 +144,7 @@ impl TestEnv {
             config_dir: None,
             data_dir: None,
             cache_dir: None,
+            state_dir: None,
             home_dir: None,
             #[cfg(windows)]
             program_data_dir: None,
@@ -156,10 +158,54 @@ impl TestEnv {
             config_dir: None,
             data_dir: None,
             cache_dir: None,
+            state_dir: None,
             home_dir: None,
             #[cfg(windows)]
             program_data_dir: None,
         }
+    }
+
+    /// Overrides the platform config directory.
+    #[must_use]
+    pub fn with_config_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config_dir = Some(dir.into());
+        self
+    }
+
+    /// Overrides the platform data directory.
+    #[must_use]
+    pub fn with_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Some(dir.into());
+        self
+    }
+
+    /// Overrides the platform cache directory.
+    #[must_use]
+    pub fn with_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.cache_dir = Some(dir.into());
+        self
+    }
+
+    /// Overrides the platform state directory.
+    #[must_use]
+    pub fn with_state_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.state_dir = Some(dir.into());
+        self
+    }
+
+    /// Overrides the platform home directory.
+    #[must_use]
+    pub fn with_home_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.home_dir = Some(dir.into());
+        self
+    }
+
+    /// Overrides the platform ProgramData directory.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn with_program_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.program_data_dir = Some(dir.into());
+        self
     }
 
     /// Insert or replace an env var as an [`OsStr`].
@@ -183,6 +229,10 @@ impl EnvAccess for TestEnv {
 
     fn cache_dir(&self) -> Option<PathBuf> {
         self.cache_dir.clone()
+    }
+
+    fn state_dir(&self) -> Option<PathBuf> {
+        self.state_dir.clone()
     }
 
     fn home_dir(&self) -> Option<PathBuf> {

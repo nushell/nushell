@@ -31,7 +31,7 @@ fn find_id(
     let flattened = flatten_block(working_set, &block);
 
     if let Ok(location) = location.as_int() {
-        let location = location as usize + offset;
+        let location = usize::try_from(location.max(0)).ok()?.checked_add(offset)?;
         for item in flattened {
             if location >= item.0.start && location < item.0.end {
                 match &item.1 {
@@ -58,11 +58,10 @@ fn read_in_file<'a>(
     // No source span — this is the IDE entry point reading the file from disk
     let file = std::fs::read(file_path)
         .map_err(|err| {
-            ShellError::Io(IoError::new_with_additional_context(
+            ShellError::Io(IoError::new_internal_with_path(
                 err.not_found_as(NotFound::File),
-                Span::unknown(),
-                PathBuf::from(file_path),
                 "Could not read file",
+                PathBuf::from(file_path),
             ))
         })
         .unwrap_or_else(|err| {
@@ -72,7 +71,7 @@ fn read_in_file<'a>(
 
     engine_state.file = Some(PathBuf::from(file_path));
 
-    let working_set = StateWorkingSet::new(engine_state);
+    let working_set = StateWorkingSet::for_editing(engine_state);
 
     (file, working_set)
 }
@@ -86,7 +85,7 @@ pub fn check(
     engine_state.add_env_var("PWD".into(), Value::test_string(cwd.to_string_lossy()));
     engine_state.generate_nu_constant();
 
-    let mut working_set = StateWorkingSet::new(engine_state);
+    let mut working_set = StateWorkingSet::for_editing(engine_state);
     let contents = std::fs::read(file_path).map_err(|err| {
         ShellError::Io(IoError::new_internal_with_path(
             err.not_found_as(NotFound::File),
@@ -654,7 +653,7 @@ pub fn ast(engine_state: &mut EngineState, file_path: &str) {
     let cwd = std::env::current_dir().expect("Could not get current working directory.");
     engine_state.add_env_var("PWD".into(), Value::test_string(cwd.to_string_lossy()));
 
-    let mut working_set = StateWorkingSet::new(engine_state);
+    let mut working_set = StateWorkingSet::for_editing(engine_state);
     let file = std::fs::read(file_path);
 
     if let Ok(contents) = file {

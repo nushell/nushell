@@ -47,12 +47,8 @@ fn follow_cell_path_recursive<'a>(
     match (current.as_ref(), first) {
         (Type::Record(_), PathMember::String { val, .. }) => {
             let next = match current {
-                Cow::Borrowed(Type::Record(f)) => {
-                    Cow::Borrowed(&f.iter().find(|(name, _)| name == val)?.1)
-                }
-                Cow::Owned(Type::Record(f)) => {
-                    Cow::Owned(f.into_iter().find(|(name, _)| name == val)?.1)
-                }
+                Cow::Borrowed(Type::Record(f)) => f.field_type(val)?,
+                Cow::Owned(Type::Record(f)) => Cow::Owned(f.field_type(val)?.into_owned()),
                 _ => unreachable!(),
             };
             follow_cell_path_recursive(next, path_members)
@@ -65,8 +61,7 @@ fn follow_cell_path_recursive<'a>(
 
         // Table to List (String)
         (Type::Table(columns), PathMember::String { val, .. }) => {
-            let (_, sub_type) = columns.iter().find(|(name, _)| name == val)?;
-            let list_type = Type::List(Box::new(sub_type.clone()));
+            let list_type = Type::list(columns.field_type(val)?.into_owned());
             follow_cell_path_recursive(Cow::Owned(list_type), path_members)
         }
 
@@ -106,6 +101,23 @@ fn follow_cell_path_recursive<'a>(
             }
         }
 
+        // The path in each member, such as the record in an optional field. If one member's
+        // type doesn't say what the path gives, such as `list<any>`, the result is unknown.
+        (Type::OneOf(types), _) => {
+            let rest: Vec<_> = std::iter::once(first).chain(path_members).collect();
+            let found = types
+                .iter()
+                // `null.foo` fails at runtime and `null.foo?` is `null`
+                .filter(|ty| first.is_optional() || **ty != Type::Nothing)
+                .map(|ty| match ty {
+                    Type::Nothing => Some(Type::Nothing),
+                    ty => follow_cell_path_recursive(Cow::Borrowed(ty), &mut rest.iter().copied())
+                        .map(Cow::into_owned),
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Type::supertype_of(found).map(Cow::Owned)
+        }
+
         _ => None,
     }
 }
@@ -131,6 +143,32 @@ impl Type {
 
     pub fn custom(name: impl Into<Box<str>>) -> Self {
         Self::Custom(name.into())
+    }
+
+    /// Whether a range given where this type is expected stands for the list of numbers it counts
+    /// through: `list<any>`, `list<int>`, `list<number>` or `list<float>`, alone or in a `oneof`.
+    /// A list of anything else, such as `list<string>`, doesn't, and neither does a type that
+    /// takes a range itself, like `oneof<range, list<int>>`.
+    pub fn takes_range_as_list(&self) -> bool {
+        match self {
+            Type::List(item) => {
+                matches!(**item, Type::Any | Type::Int | Type::Number | Type::Float)
+            }
+            Type::OneOf(types) => {
+                !self.holds_range() && types.iter().any(Type::takes_range_as_list)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a range is a value of this type as it is: `range`, `any`, or a `oneof` with one of
+    /// those.
+    pub(crate) fn holds_range(&self) -> bool {
+        match self {
+            Type::Range | Type::Any => true,
+            Type::OneOf(types) => types.iter().any(Type::holds_range),
+            _ => false,
+        }
     }
 
     /// Returns supertype of arguments without creating a `oneof`, or falling back to `any` (unless one or both of the arguments are `any`)

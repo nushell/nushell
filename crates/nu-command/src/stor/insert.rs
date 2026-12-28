@@ -1,4 +1,6 @@
-use crate::database::{MEMORY_DB, SQLiteDatabase, get_shared_mem_conn, values_to_sql};
+use crate::database::{
+    MEMORY_DB, SQLiteDatabase, get_shared_mem_conn, quote_sqlite_identifier, values_to_sql,
+};
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
 use rusqlite::{Connection, params_from_iter};
@@ -162,12 +164,12 @@ fn process(
     }
     let new_table_name = table_name.unwrap_or("table".into());
 
-    let mut create_stmt = format!("INSERT INTO {new_table_name} (");
+    let mut create_stmt = format!("INSERT INTO {} (", quote_sqlite_identifier(&new_table_name));
     let mut column_placeholders: Vec<String> = Vec::new();
 
     let cols = record.columns();
     cols.for_each(|col| {
-        column_placeholders.push(col.to_string());
+        column_placeholders.push(quote_sqlite_identifier(col));
     });
 
     create_stmt.push_str(&column_placeholders.join(", "));

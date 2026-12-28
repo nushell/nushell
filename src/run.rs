@@ -5,7 +5,9 @@ use crate::{
 use log::trace;
 #[cfg(feature = "plugin")]
 use nu_cli::read_plugin_file;
-use nu_cli::{EvaluateCommandsOpts, evaluate_commands, evaluate_file, evaluate_repl};
+use nu_cli::{
+    EvaluateCommandsOpts, evaluate_commands, evaluate_file, evaluate_repl, evaluate_stdin_script,
+};
 use nu_config::ConfigFileKind;
 use nu_engine::exit::kill_jobs_and_exit;
 use nu_protocol::{
@@ -16,22 +18,14 @@ use nu_protocol::{
 use nu_utils::perf;
 use nu_utils::time::Instant;
 
-pub(crate) fn run_commands(
+/// Load the config for commands and for a script from stdin. As a login shell, that's the same as
+/// for the REPL.
+fn load_config(
     engine_state: &mut EngineState,
-    mut stack: Stack,
-    parsed_cli: command::ParsedCli,
+    stack: &mut Stack,
+    parsed_nu_cli_args: &command::NushellCliArgs,
     use_color: bool,
-    commands: &nu_protocol::Spanned<String>,
-    input: PipelineData,
 ) {
-    trace!("run_commands");
-
-    let command::ParsedCli {
-        nu: parsed_nu_cli_args,
-        args_to_script,
-        ..
-    } = parsed_cli;
-
     let start_time = nu_utils::time::Instant::now();
     let create_scaffold = !engine_state.config_dirs.config_home.exists();
 
@@ -50,21 +44,21 @@ pub(crate) fn run_commands(
         perf!("read plugins", start_time, use_color);
 
         let start_time = Instant::now();
-        nu_cli::eval_default_prompts(engine_state, &mut stack);
+        nu_cli::eval_default_prompts(engine_state, stack);
         // If we have an env file override *OR* we have a login shell parameter, read the env file
         if engine_state.config_dirs.env_file.is_override()
             || parsed_nu_cli_args.login_shell.is_some()
         {
             config_files::read_config_file(
                 engine_state,
-                &mut stack,
+                stack,
                 ConfigFileKind::Env,
                 create_scaffold,
                 true,
                 parsed_nu_cli_args.env_file.as_ref(),
             );
         } else {
-            config_files::read_default_env_file(engine_state, &mut stack)
+            config_files::read_default_env_file(engine_state, stack)
         }
 
         perf!("read env.nu", start_time, use_color);
@@ -77,7 +71,7 @@ pub(crate) fn run_commands(
         {
             config_files::read_config_file(
                 engine_state,
-                &mut stack,
+                stack,
                 ConfigFileKind::Config,
                 create_scaffold,
                 true,
@@ -90,11 +84,39 @@ pub(crate) fn run_commands(
         // If we have a login shell parameter, read the login file
         let start_time = Instant::now();
         if parsed_nu_cli_args.login_shell.is_some() {
-            config_files::read_loginshell_file(engine_state, &mut stack, false);
+            config_files::read_loginshell_file(engine_state, stack, false);
         }
 
         perf!("read login.nu", start_time, use_color);
+
+        // Autoload scripts are part of the login shell environment just like
+        // they are in `nu --login --execute` and the interactive REPL.
+        let start_time = Instant::now();
+        if parsed_nu_cli_args.login_shell.is_some() {
+            config_files::read_vendor_autoload_files(engine_state, stack);
+        }
+
+        perf!("read autoload dirs", start_time, use_color);
     }
+}
+
+pub(crate) fn run_commands(
+    engine_state: &mut EngineState,
+    mut stack: Stack,
+    parsed_cli: command::ParsedCli,
+    use_color: bool,
+    commands: &nu_protocol::Spanned<String>,
+    input: PipelineData,
+) {
+    trace!("run_commands");
+
+    let command::ParsedCli {
+        nu: parsed_nu_cli_args,
+        args_to_script,
+        ..
+    } = parsed_cli;
+
+    load_config(engine_state, &mut stack, &parsed_nu_cli_args, use_color);
 
     // Startup ends when the commands start running.
     engine_state.finish_startup();
@@ -114,13 +136,35 @@ pub(crate) fn run_commands(
     );
     perf!("evaluate_commands", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
+}
+
+/// Run a script that was read from stdin.
+pub(crate) fn run_stdin_script(
+    engine_state: &mut EngineState,
+    mut stack: Stack,
+    parsed_nu_cli_args: command::NushellCliArgs,
+    use_color: bool,
+    script: &[u8],
+) {
+    trace!("run_stdin_script");
+
+    load_config(engine_state, &mut stack, &parsed_nu_cli_args, use_color);
+    run_script(
+        engine_state,
+        stack,
+        parsed_nu_cli_args,
+        use_color,
+        |engine_state, stack| evaluate_stdin_script(script, engine_state, stack),
+    );
 }
 
 pub(crate) fn run_file(
@@ -184,6 +228,25 @@ pub(crate) fn run_file(
         perf!("read config.nu", start_time, use_color);
     }
 
+    run_script(
+        engine_state,
+        stack,
+        parsed_nu_cli_args,
+        use_color,
+        |engine_state, stack| {
+            evaluate_file(script_name, &args_to_script, engine_state, stack, input)
+        },
+    );
+}
+
+/// Evaluate a script with `evaluate`, and exit if it fails.
+fn run_script(
+    engine_state: &mut EngineState,
+    mut stack: Stack,
+    parsed_nu_cli_args: command::NushellCliArgs,
+    use_color: bool,
+    evaluate: impl FnOnce(&mut EngineState, &mut Stack) -> Result<(), ShellError>,
+) {
     // Startup ends when the script starts running.
     engine_state.finish_startup();
 
@@ -198,21 +261,17 @@ pub(crate) fn run_file(
     }
 
     let start_time = Instant::now();
-    let result = evaluate_file(
-        script_name,
-        &args_to_script,
-        engine_state,
-        &mut stack,
-        input,
-    );
+    let result = evaluate(engine_state, &mut stack);
     perf!("evaluate_file", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
 }
 
@@ -275,7 +334,7 @@ pub(crate) fn run_lsp(
     start_time: nu_utils::time::Instant,
 ) -> Result<(), miette::ErrReport> {
     if parsed_nu_cli_args.no_config_file.is_none() {
-        let mut stack = nu_protocol::engine::Stack::new();
+        let mut stack = config_files::server_startup_stack();
         config_files::setup_config(&mut engine_state, &mut stack, false);
         // The server discards this stack and evaluates on new ones.
         engine_state.clear_runtime_overlays();

@@ -44,6 +44,26 @@ fn record_shorthand() -> Result {
         .expect_value_eq(12)
 }
 
+#[rstest]
+#[case::double_quotes(r#"match {"a b": 1} { {"a b": $x} => $x }"#)]
+#[case::single_quotes("match {'a b': 1} { {'a b': $x} => $x }")]
+#[case::backticks("match {`a b`: 1} { {`a b`: $x} => $x }")]
+#[case::escape(r#"match {"a\tb": 1} { {"a\tb": $x} => $x }"#)]
+#[case::quoted_bare_word(r#"match {a: 1} { {"a": $x} => $x }"#)]
+fn record_quoted_key(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(1)
+}
+
+#[test]
+fn or_pattern_binds_null_for_unmatched_side() -> Result {
+    let code = "
+        match [1] {
+            [$a, $b] | [$a] => { [$a, $b] }
+        }
+    ";
+    test().run(code).expect_value_eq(test_value!([1, ()]))
+}
+
 #[test]
 fn list() -> Result {
     test()
@@ -282,6 +302,53 @@ fn match_with_guard_no_expr_after_if() -> Result {
     Ok(())
 }
 
+// A variable read only in a guard is captured, so the closure still has it after `make` returns.
+#[test]
+fn match_guard_reads_a_captured_variable() -> Result {
+    let code = r#"
+        def make [limit: int] { {|| match 5 { $x if $x > $limit => "big", _ => "small" } } }
+        do (make 1)
+    "#;
+    test().run(code).expect_value_eq("big")
+}
+
+// `$in` in a guard or in a bare-expression body is the match's pipeline input, in a closure too.
+// A closure whose guard names `$in` must not fail when it's created, even if that arm never runs.
+#[rstest]
+#[case::guard(
+    "[1 2] | match ($in | length) { 2 if $in == [1 2] => 'y', _ => 'n' }",
+    "y"
+)]
+#[case::guard_in_closure(
+    "[5] | each {|v| match $v { 5 if $in == 5 => 'y', _ => 'n' } } | first",
+    "y"
+)]
+#[case::guard_not_run(
+    "[1] | each {|v| match $v { 5 if $in == 5 => 'y', _ => 'n' } } | first",
+    "n"
+)]
+#[case::body_in_closure("do { [1 2] | match 1 { 1 => $in } } | to nuon", "[1, 2]")]
+#[case::guard_with_a_capture(
+    "def make [limit: int] { {|| match 5 { $x if $x > $limit and $in == null => 'big', _ => 'small' } } }; do (make 1)",
+    "big"
+)]
+fn match_in_variable_is_the_pipeline_input(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+// A guard reads the variables it uses from the closure's captures, like `if` and the arm body do,
+// so a `mut` variable there is an error in a closure and fine outside one.
+#[test]
+fn match_guard_in_a_closure_rejects_a_mutable_variable() -> Result {
+    let code = "mut lim = 1; [5] | each {|v| match $v { $x if $x > $lim => 'big', _ => 'small' } }";
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(err, ParseError::CaptureOfMutableVar(_));
+
+    test()
+        .run("mut lim = 1; match 5 { $x if $x > $lim => 'big', _ => 'small' }")
+        .expect_value_eq("big")
+}
+
 #[test]
 fn match_with_guard_multiarm() -> Result {
     test()
@@ -361,5 +428,77 @@ fn match_paren_expression_non_const_errors() -> Result {
         .expect_parse_error()?;
 
     assert_contains("not a parse-time constant", err.to_string());
+    Ok(())
+}
+
+#[rstest]
+#[case::missing_field("match {a: 1} { {$a, $b?} => [$a $b] }", test_value!([1, ()]))]
+#[case::variable_with_question_mark("match {a: 1} { {a: $x?} => $x }", test_value!(1))]
+#[case::missing_item("match [1] { [$x, $y?] => [$x $y] }", test_value!([1, ()]))]
+#[case::top_level_null("match null { {a: $x}? => [$x], _ => 'no' }", test_value!([()]))]
+#[case::bare_word_is_string("match 'foo?' { foo? => 'yes', _ => 'no' }", test_value!("yes"))]
+#[case::record_rest("match {a: 1, b: 2} { {$a, ..$r} => $r }", test_value!({b: 2}))]
+#[case::optional_wrong_shape_falls_through(
+    "match {a: 5} { {a: {$b}?} => 'first', _ => 'second' }",
+    test_value!("second")
+)]
+fn match_optional_and_record_rest(#[case] code: &str, #[case] expected: Value) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn match_record_default() -> Result {
+    test()
+        .run("match {a: 1} { {$a, $b = 9} => [$a $b] }")
+        .expect_value_eq(test_value!([1, 9]))
+}
+
+#[rstest]
+#[case::bare_equals("match [a '=' b] { [$k, =, $v] => [$k $v] }", test_value!(["a", "b"]))]
+#[case::quoted_equals("match [a '=' b] { [$k, '=', $v] => [$k $v] }", test_value!(["a", "b"]))]
+fn match_list_equals_is_a_string(#[case] code: &str, #[case] expected: Value) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+/// A range pattern matches a number between the range's ends, as `in` does, not only the numbers
+/// the range counts through.
+#[rstest]
+#[case::int("match 3 { 1..5 => true, _ => false }", true)]
+#[case::float_equal_to_an_item("match 3.0 { 1..5 => true, _ => false }", true)]
+#[case::float_between_items("match 3.5 { 1..5 => true, _ => false }", true)]
+#[case::float_range_item("match 2.0 { 1.0..2.0 => true, _ => false }", true)]
+#[case::float_range_between_items("match 1.5 { 1.0..2.0 => true, _ => false }", true)]
+#[case::fractional_step("match 0.3 { 0.1..0.5 => true, _ => false }", true)]
+#[case::open_start_is_zero("match 0 { ..0 => true, _ => false }", true)]
+#[case::open_start_below("match (-3) { ..0 => true, _ => false }", false)]
+#[case::open_start_above("match 1 { ..0 => true, _ => false }", false)]
+#[case::open_end("match 100 { 1.. => true, _ => false }", true)]
+#[case::exclusive_end("match 5 { 1..<5 => true, _ => false }", false)]
+#[case::exclusive_end_float("match 4.9 { 1..<5 => true, _ => false }", true)]
+#[case::not_a_number("match '3' { 1..5 => true, _ => false }", false)]
+#[case::large_ints(
+    "match 9007199254740993 { 9007199254740992..9007199254740992 => true, _ => false }",
+    false
+)]
+#[case::parenthesized("match 3 { (1..5) => true, _ => false }", true)]
+#[case::nested("match [3] { [1..5] => true, _ => false }", true)]
+#[case::list_is_not_its_range("match [1 2 3] { 1..3 => true, _ => false }", false)]
+// A range whose end is below its start holds no numbers.
+#[case::descending("match 3 { 5..1 => true, _ => false }", false)]
+#[case::descending_exclusive("match 1 { 5..<1 => true, _ => false }", false)]
+#[case::negative_end("match 0 { 1..-1 => true, _ => false }", false)]
+#[case::open_start_negative_end("match (-2) { ..-3 => true, _ => false }", false)]
+fn range_pattern_matches_like_in(#[case] code: &str, #[case] expected: bool) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+/// "On a step" and "between the ends" disagree, so a range pattern with a step is a parse error,
+/// as `in` with one is an error. A step that counts down can't make a range at all.
+#[rstest]
+#[case::stepped("match 7 { 1..3..9 => true, _ => false }")]
+#[case::stepped_float("match 2.5 { 1.0..1.5..3.0 => true, _ => false }")]
+#[case::stepped_down("match 3 { 5..4..1 => true, _ => false }")]
+fn range_pattern_with_a_step_is_an_error(#[case] code: &str) -> Result {
+    test().run(code).expect_parse_error()?;
     Ok(())
 }

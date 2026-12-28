@@ -242,6 +242,11 @@ fn glob_follow_symlinks(playground: Playground) -> Result {
 }
 
 #[test]
+fn glob_relative_paths(playground: Playground) -> Result {
+    check_glob_relative_paths(&playground)
+}
+
+#[test]
 #[exp(nu_experimental::DC_GLOB)]
 fn glob_dc_glob_explicit_relative_paths(playground: Playground) -> Result {
     playground.empty_file("root.txt")?;
@@ -463,6 +468,12 @@ fn glob_dc_glob_supports_follow_symlinks(playground: Playground) -> Result {
         .expect("glob should follow symlinked dirs when --follow-symlinks is set");
 
     Ok(())
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_dc_glob_relative_paths(playground: Playground) -> Result {
+    check_glob_relative_paths(&playground)
 }
 
 #[test]
@@ -797,4 +808,236 @@ fn check_glob_matches_hidden_names(playground: &Playground) -> Result {
     assert_eq!(names("*")?, [".e", ".top", "x"]);
     assert_eq!(names("**/y")?, ["y"]);
     Ok(())
+}
+
+/// Test cases for `glob --relative-paths`, shared by both glob backends.
+fn check_glob_relative_paths(playground: &Playground) -> Result {
+    playground.empty_file("file0")?;
+    playground.empty_file("file1")?;
+    playground.empty_file("file2")?;
+    playground.dir("dir0")?;
+    playground.empty_file("dir0/file0")?;
+    playground.empty_file("dir0/file1")?;
+    playground.empty_file("dir0/file2")?;
+    playground.dir("dir0/dir1")?;
+    playground.empty_file("dir0/dir1/file0")?;
+    playground.empty_file("dir0/dir1/file1")?;
+    playground.empty_file("dir0/dir1/file2")?;
+
+    test()
+        .cwd(playground.path())
+        .run("(glob 'dir0/*' | path relative-to $env.PWD) == (glob --relative-paths 'dir0/*')")
+        .expect_value_eq(true)
+        .expect(
+            "glob --relative-paths with a relative pattern should return paths relative to cwd",
+        );
+
+    let abs_pattern = format!(
+        "{}/dir0/*",
+        playground.path().to_string_lossy().replace('\\', "/")
+    );
+    test()
+        .cwd(playground.path())
+        .run(format!(
+            "(glob '{abs_pattern}') == (glob --relative-paths '{abs_pattern}')",
+        ))
+        .expect_value_eq(true)
+        .expect("glob --relative-paths with an absolute pattern should keep paths absolute");
+
+    test()
+        .cwd(playground.path())
+        .run("glob --relative-paths '.' | first")
+        .expect_value_eq(".")
+        .expect("glob --relative-paths '.' should yield '.' first");
+
+    if !nu_experimental::DC_GLOB.get() {
+        test()
+            .cwd(playground.path())
+            .run("glob --relative-paths '**' | first")
+            .expect_value_eq(".")
+            .expect("glob --relative-paths '**' should yield '.' first without DC_GLOB");
+    }
+
+    test()
+        .cwd(playground.path().join("dir0"))
+        .run("glob --relative-paths '..' | first")
+        .expect_value_eq("..")
+        .expect("glob --relative-paths '..' should yield '..' first");
+
+    test()
+        .cwd(playground.path().join("dir0"))
+        .run(r"glob --relative-paths '../*' | str replace -a '\' '/' | sort")
+        .expect_value_eq(["../dir0", "../file0", "../file1", "../file2"])
+        .expect("glob --relative-paths '../*' should yield '../'-prefixed paths");
+
+    let expected = [
+        "../..",
+        "../../dir0",
+        "../../dir0/dir1",
+        "../../dir0/dir1/file0",
+        "../../dir0/dir1/file1",
+        "../../dir0/dir1/file2",
+        "../../dir0/file0",
+        "../../dir0/file1",
+        "../../dir0/file2",
+        "../../file0",
+        "../../file1",
+        "../../file2",
+    ][nu_experimental::DC_GLOB.get().into()..]
+        .to_vec();
+    test()
+        .cwd(playground.path().join("dir0/dir1"))
+        .run(r"glob --relative-paths '../../**/*' | str replace -a '\' '/' | sort")
+        .expect_value_eq(expected)
+        .expect("glob --relative-paths '../../**/*' should yield '../../'-prefixed paths");
+
+    test()
+        .cwd(playground.path())
+        .run("glob --relative-paths -DF * | is-empty")
+        .expect_value_eq(true)
+        .expect("glob --relative-paths -DF * should match nothing");
+
+    Ok(())
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_absolute_excludes_legacy(playground: Playground) -> Result {
+    check_absolute_excludes(&playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_absolute_excludes_dc_glob(playground: Playground) -> Result {
+    check_absolute_excludes(&playground)?;
+    test()
+        .cwd(playground.path())
+        .run(
+            r#"let pair = '{' + ($env.PWD | str replace -a '\' '/') + '/other/skip,src/skip}/**'
+            glob '**/*.txt' -e [$pair] | path basename | sort"#,
+        )
+        .expect_value_eq(["b.txt", "c.txt"])
+}
+
+// Absolute excludes refer to the same files regardless of the search prefix or output mode.
+fn check_absolute_excludes(playground: &Playground) -> Result {
+    playground.empty_file("src/skip/a.txt")?;
+    playground.empty_file("src/keep/b.txt")?;
+    playground.empty_file("src/keep/c.txt")?;
+    playground.empty_file("other/skip/d.txt")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run(r#"let skip = ($env.PWD | str replace -a '\' '/') + '/src/skip/**'"#)?;
+    tester
+        .run("glob '**/*.txt' -e [$skip '**/c.txt'] | path basename | sort")
+        .expect_value_eq(["b.txt", "d.txt"])?;
+    tester
+        .run(r#"glob -r 'src/**/*.txt' -e [$skip] | str replace -a '\' '/' | sort"#)
+        .expect_value_eq(["src/keep/b.txt", "src/keep/c.txt"])?;
+    tester
+        .run(r#"glob 'src/skip/a.txt' -e [($env.PWD | path join src skip a.txt | str replace -a '\' '/')] | length"#)
+        .expect_value_eq(0)?;
+
+    let () = tester.run("cd src/keep")?;
+    tester
+        .run("glob '../**/*.txt' -e [$skip] | path basename | sort")
+        .expect_value_eq(["b.txt", "c.txt"])?;
+    tester
+        .run("glob '.../**/*.txt' -e [$skip] | path basename | sort")
+        .expect_value_eq(["b.txt", "c.txt", "d.txt"])
+}
+
+#[test]
+#[cfg(unix)]
+#[deps(NU)]
+fn glob_tilde_excludes(playground: Playground) -> Result {
+    // Give the subprocess a literal home directory that contains glob metacharacters.
+    let home = playground.dir("home[1]")?;
+    playground.empty_file("home[1]/skip/a.txt")?;
+    playground.empty_file("home[1]/keep/b.txt")?;
+    for dc_glob in [false, true] {
+        test()
+            .cwd(&home)
+            .env("HOME", home.as_path())
+            .run(format!(
+                "nu -n --experimental-options '[dc-glob={dc_glob}]' -c 'glob **/*.txt -e [~/skip/**] | path basename | to json -r' | from json"
+            ))
+            .expect_value_eq(["b.txt"])?;
+    }
+    Ok(())
+}
+
+/// Test cases for `glob --no-dir` and `glob --no-file` with symlinks, shared by both glob backends.
+fn assert_glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
+    playground.empty_file("file.txt")?;
+    playground.dir("real_dir")?;
+    playground.symlink("real_dir", "dir_link")?;
+    playground.symlink("file.txt", "file_link")?;
+    // `Playground::symlink` stats the target on Windows, which fails for a broken link.
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(
+        playground.path().join("does_not_exist"),
+        playground.path().join("broken_link"),
+    )?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(
+        playground.path().join("does_not_exist"),
+        playground.path().join("broken_link"),
+    )?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-dir * | path basename | sort")
+        .expect_value_eq(["broken_link", "file.txt", "file_link"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-file * | path basename | sort")
+        .expect_value_eq(["broken_link", "dir_link", "real_dir"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-dir --no-file * | path basename | sort")
+        .expect_value_eq(["broken_link"])
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
+    assert_glob_no_dir_skips_dir_symlinks(playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_no_dir_skips_dir_symlinks_dc_glob(playground: Playground) -> Result {
+    assert_glob_no_dir_skips_dir_symlinks(playground)
+}
+
+fn assert_glob_collapses_repeated_separators(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.dir("sub/deep")?;
+    playground.empty_file("sub/b.txt")?;
+    playground.empty_file("sub/deep/c.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob **//*.txt | path basename | sort")
+        .expect_value_eq(["a.txt", "b.txt", "c.txt"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob **/*.txt --exclude [**//b.txt] | path basename | sort")
+        .expect_value_eq(["a.txt", "c.txt"])
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_collapses_repeated_separators(playground: Playground) -> Result {
+    assert_glob_collapses_repeated_separators(playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_collapses_repeated_separators_dc_glob(playground: Playground) -> Result {
+    assert_glob_collapses_repeated_separators(playground)
 }

@@ -44,15 +44,10 @@ impl Command for For {
         &self,
         _engine_state: &EngineState,
         _stack: &mut Stack,
-        _call: &Call,
+        call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        // This is compiled specially by the IR compiler. The code here is never used when
-        // running in IR mode.
-        eprintln!(
-            "Tried to execute 'run' for the 'for' command: this code path should never be reached in IR mode"
-        );
-        unreachable!()
+        Err(super::indirect_keyword_call(self.name(), call.head))
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -70,6 +65,11 @@ impl Command for For {
             Example {
                 description: "Number each item and print a message.",
                 example: r#"for $it in (['bob' 'fred'] | enumerate) { print $"($it.index) is ($it.item)" }"#,
+                result: None,
+            },
+            Example {
+                description: "Take the fields of each row apart with a record pattern.",
+                example: r#"for {$index, $item} in (['bob' 'fred'] | enumerate) { print $"($index) is ($item)" }"#,
                 result: None,
             },
         ]

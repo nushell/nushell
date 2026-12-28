@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn table_to_xml_text_and_from_xml_text_back_into_table() -> Result {
@@ -91,6 +92,14 @@ fn to_xml_partial_escape() -> Result {
         .cwd("tests/fixtures/formats")
         .run(code)
         .expect_value_eq(r#"<a a="'a'\">"'"qwe\</a>"#)
+}
+
+#[test]
+fn to_xml_pi_without_content_has_no_space() -> Result {
+    test()
+        .cwd("tests/fixtures/formats")
+        .run("{tag: root content: [{tag: '?qwe'}]} | to xml")
+        .expect_value_eq("<root><?qwe?></root>")
 }
 
 #[test]
@@ -280,4 +289,68 @@ fn from_xml_namespaces_round_trips_prefix_bound_on_ancestor() -> Result {
     test()
         .run(code)
         .expect_value_eq(r#"<a xmlns:dc="X"><b xmlns:x="X"><dc:t></dc:t></b></a>"#)
+}
+
+#[rstest]
+#[case::comment_with_dashes("!", "a--b", "Comments can not contain")]
+#[case::comment_ending_in_dash("!", "a-", "Comments can not contain")]
+#[case::pi_with_end_marker("?pi", "a?>b", "PIs can not contain")]
+#[case::pi_target_with_end_marker("?pi?>x", "", "PIs can not contain")]
+fn to_xml_error_content_that_ends_the_entry(
+    #[case] tag: &str,
+    #[case] content: &str,
+    #[case] expected: &str,
+) -> Result {
+    let code = format!("{{tag: a, content: [{{tag: '{tag}', content: '{content}'}}]}} | to xml");
+
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::CantConvert {
+        help: Some(help), ..
+    } = err
+    else {
+        return Err(err.into());
+    };
+    assert_contains(expected, help);
+    Ok(())
+}
+
+#[test]
+fn to_xml_single_dashes_in_comment_round_trip() -> Result {
+    let code = "
+        {tag: a, content: [{tag: '!', content: '-a - b'}]}
+        | to xml
+        | from xml --keep-comments
+        | get content.0.content
+    ";
+
+    test().run(code).expect_value_eq("-a - b")
+}
+
+#[test]
+fn from_xml_keeps_comment_and_pi_nodes() -> Result {
+    let code = "'<r><?pi some val?><!-- c --></r>' | from xml --keep-comments --keep-pi | to nuon";
+
+    test().run(code).expect_value_eq(
+        r#"{tag: r, attributes: {}, content: [[tag, attributes, content]; ["?pi", null, "some val"], ["!", null, " c "]]}"#,
+    )
+}
+
+#[test]
+fn const_to_and_from_xml() -> Result {
+    test()
+        .run("const text = {tag: note, content: [{tag: item}]} | to xml --self-closed; const data = $text | from xml; $data.content.0.tag")
+        .expect_value_eq("item")?;
+
+    test()
+        .run("const data = '<r xmlns:dc=\"http://example.com\"><dc:t>hi</dc:t></r>' | from xml --namespaces; $data.content.0.tag")
+        .expect_value_eq("dc:t")
+}
+
+#[rstest]
+#[case::invalid_xml("const x = '<note>' | from xml; 'unused'")]
+#[case::negative_indent("const x = {tag: a} | to xml --indent (-1); 'unused'")]
+fn const_xml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
 }

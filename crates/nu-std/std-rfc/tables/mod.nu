@@ -3,12 +3,13 @@
     ls | group-by type { get name | path parse | get extension } --to-table | aggregate size
 }
 @example "group data by multiple columns, and run custom aggregate operations" {
-    open movies.csv
+    open --raw movies.csv
+    | from csv --infer
     | group-by Lead_Studio Genre --to-table
     | aggregate Worldwide_Gross Profitability --ops {avg: {math avg}, std: {math stddev}}
 }
 @example "run aggregate operations without grouping the input" {
-    open movies.csv | aggregate Year
+    open --raw movies.csv | from csv --infer | aggregate Year
 }
 export def aggregate [
     --ops: record, # default = {min: {math min}, avg: {math avg}, max: {math max}, sum: {math sum}}  
@@ -138,12 +139,7 @@ export def "reject slices" [...slices: oneof<int, range>]: [
 # Select one or more columns by their indices
 @example "Select column [0, 10, 11, 12]" {
     ls -l | select column-slices 0 10..12 | first 3
-} --result [
-    [name, created, accessed, modified];
-    ["CITATION.cff", 2024-11-09T21:58:12+03:00, 2025-02-09T17:58:12+03:00, 2024-11-09T21:58:12+03:00],
-    ["CODE_OF_CONDUCT.md", 2024-07-09T21:58:12+03:00, 2025-02-09T17:58:12+03:00, 2024-07-09T21:58:12+03:00],
-    ["CONTRIBUTING.md", 2024-11-09T21:58:12+03:00, 2025-02-09T17:58:12+03:00, 2024-11-09T21:58:12+03:00]
-]
+}
 export def "select column-slices" [...slices: oneof<int, range>]: [
     record -> record
     table -> table

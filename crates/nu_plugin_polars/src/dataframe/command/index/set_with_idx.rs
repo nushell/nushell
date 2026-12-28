@@ -54,9 +54,9 @@ impl PluginCommand for SetWithIndex {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Set value in selected rows from series",
-            example: r#"let series = ([4 1 5 2 4 3] | polars into-df);
+            example: "let series = ([4 1 5 2 4 3] | polars into-df);
     let indices = ([0 2] | polars into-df);
-    $series | polars set-with-idx 6 --indices $indices"#,
+    $series | polars set-with-idx 6 --indices $indices",
             result: Some(
                 NuDataFrame::try_from_columns(
                     vec![Column::new(

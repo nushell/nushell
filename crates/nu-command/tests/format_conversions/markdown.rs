@@ -78,6 +78,14 @@ fn md_table_pretty_keeps_row_order_with_missing_columns() -> Result {
 }
 
 #[test]
+fn md_table_with_only_an_empty_column_name() -> Result {
+    let code = r#"[{"": 1} {"": 2}] | to md"#;
+    test()
+        .run(code)
+        .expect_value_eq("|  |\n| --- |\n| 1 |\n| 2 |")
+}
+
+#[test]
 fn md_table_with_empty_column_name_after_other_rows() -> Result {
     let code = r#"[{a: 1} {a: 2} {"": 5}] | to md"#;
     test()
@@ -182,4 +190,30 @@ fn from_md_reduced_merges_parent_and_child_attributes() -> Result {
     let code = "\"```rust\nhello\n```\" | from md | get 0.attributes.lang";
 
     test().run(code).expect_value_eq("rust")
+}
+
+#[test]
+fn md_table_with_repeated_column_shows_last_value() -> Result {
+    let code = r#""1 2" | parse "{a} {a}" | to md"#;
+    test().run(code).expect_value_eq("| a |\n| --- |\n| 2 |")
+}
+
+#[test]
+fn const_to_and_from_md() -> Result {
+    test()
+        .run("const text = [[a b]; [1 2]] | to md --pretty; const ast = $text | from md --verbose; $ast.0.type")
+        .expect_value_eq("table_cell")?;
+
+    test()
+        .run("const list = [one two] | to md --list ordered; $list")
+        .expect_value_eq("1. one\n2. two")
+}
+
+#[test]
+fn const_md_errors_fail_at_parse_time() -> Result {
+    let err = test()
+        .run("const x = [a] | to md --list bogus; 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
 }

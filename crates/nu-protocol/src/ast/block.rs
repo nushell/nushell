@@ -1,4 +1,4 @@
-use super::Pipeline;
+use super::{MatchPattern, Pipeline};
 use crate::{
     OutDest, Signature, Span, Type, VarId,
     engine::{BoundNames, ScopeBindings, StateWorkingSet},
@@ -16,6 +16,10 @@ pub struct Block {
     /// The block compiled to IR instructions. Not available for subexpressions.
     pub ir_block: Option<IrBlock>,
     pub span: Option<Span>, // None option encodes no span to avoid using test_span()
+    /// The closure parameters written as destructuring patterns, as in `{|{$name}| ...}`. Each
+    /// argument arrives in the hidden variable of its signature parameter, and the body binds the
+    /// pattern's variables from it before anything else runs.
+    pub parameter_patterns: Vec<(VarId, MatchPattern)>,
     /// Local command/module name bindings introduced while parsing this block.
     ///
     /// Nested parse scopes discard their name maps on exit; this snapshot lets `scope`
@@ -30,6 +34,9 @@ pub struct Block {
     /// snapshots as `None`. Needed so `source` does not reuse a `source-env` parse.
     #[serde(skip)]
     pub parsed_scoped: bool,
+    /// Innermost file module whose scope was used to parse this cached block.
+    #[serde(skip)]
+    pub module_file: Option<Span>,
     /// For a file parsed without a scope of its own (`scoped = false`), the names the parse bound
     /// in the caller's scope frame, or `None` if it changed that frame in other ways too.
     ///
@@ -75,8 +82,10 @@ impl Block {
             redirect_env: false,
             ir_block: None,
             span: None,
+            parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }
@@ -89,8 +98,10 @@ impl Block {
             redirect_env: false,
             ir_block: None,
             span: None,
+            parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }
@@ -104,14 +115,15 @@ impl Block {
     }
 
     /// Replace any `$in` variables in the initial element of pipelines within the block
-    pub fn replace_in_variable(
+    pub fn replace_variable(
         &mut self,
         working_set: &mut StateWorkingSet<'_>,
+        old_var_id: VarId,
         new_var_id: VarId,
     ) {
         for pipeline in self.pipelines.iter_mut() {
             if let Some(element) = pipeline.elements.first_mut() {
-                element.replace_in_variable(working_set, new_var_id);
+                element.replace_variable(working_set, old_var_id, new_var_id);
             }
         }
     }
@@ -129,8 +141,10 @@ where
             redirect_env: false,
             ir_block: None,
             span: None,
+            parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }

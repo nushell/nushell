@@ -1,6 +1,30 @@
-use nu_engine::{command_prelude::*, get_eval_block_with_early_return};
+use nu_engine::{FileVarsGuard, command_prelude::*, get_eval_block_with_early_return};
 use nu_path::{absolute_with, is_windows_device_path};
-use nu_protocol::{BlockId, engine::CommandType, shell_error::io::IoError};
+use nu_protocol::{
+    PipelineExecutionData, engine::CommandType, ir::ParserInfo, shell_error::io::IoError,
+};
+use std::path::{Path, PathBuf};
+
+/// Returns the absolute path of the file the parser read for `source` or `source-env`, or a
+/// `FileNotFound` error at `span` if the file is gone by the time the command runs.
+pub(crate) fn sourced_file_path(
+    engine_state: &EngineState,
+    stack: &Stack,
+    path: &Path,
+    span: Span,
+) -> Result<PathBuf, ShellError> {
+    let cwd = engine_state.cwd_as_string(Some(stack))?;
+    if is_windows_device_path(path) {
+        return Ok(path.to_path_buf());
+    }
+    let file_path =
+        absolute_with(path, cwd).map_err(|err| IoError::new(err, span, path.to_path_buf()))?;
+    match file_path.try_exists() {
+        Ok(true) => Ok(file_path),
+        Ok(false) => Err(IoError::new(ErrorKind::FileNotFound, span, path.to_path_buf()).into()),
+        Err(err) => Err(IoError::new(err, span, path.to_path_buf()).into()),
+    }
+}
 
 /// Include a script file in the current scope at parse time and run statements outside of custom commands.
 #[derive(Clone)]
@@ -42,41 +66,35 @@ impl Command for Source {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         if call.get_parser_info(stack, "noop").is_some() {
-            return Ok(PipelineData::empty());
+            return Ok(PipelineExecutionData::empty());
         }
         // Note: two hidden positionals are used here that are injected by the parser:
         // 1. The block_id that corresponded to the 0th position
         // 2. The block_id_name that corresponded to the file name at the 0th position
-        let block_id: i64 = call.req_parser_info(engine_state, stack, "block_id")?;
-        let block_id_name: String = call.req_parser_info(engine_state, stack, "block_id_name")?;
-        let block_id = BlockId::new(block_id as usize);
+        let block_id = call.req_parser_info(stack, "block_id", ParserInfo::block_id)?;
+        let pb = PathBuf::from(call.req_parser_info(stack, "block_id_name", ParserInfo::path)?);
         let block = engine_state.get_block(block_id).clone();
-        let cwd = engine_state.cwd_as_string(Some(stack))?;
-        let pb = std::path::PathBuf::from(block_id_name);
-        let parent = pb.parent().unwrap_or(std::path::Path::new(""));
-        let file_path = if is_windows_device_path(pb.as_path()) {
-            pb.clone()
-        } else {
-            let path = absolute_with(pb.as_path(), cwd)
-                .map_err(|err| IoError::new(err, call.head, pb.clone()))?;
-            match path.try_exists() {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(IoError::new(ErrorKind::FileNotFound, call.head, pb.clone()).into());
-                }
-                Err(e) => return Err(IoError::new(e, call.head, pb.clone()).into()),
-            };
-            path
-        };
+        let parent = pb.parent().unwrap_or(Path::new(""));
+        let file_path = sourced_file_path(engine_state, stack, &pb, call.head)?;
 
         // Note: We intentionally left out PROCESS_PATH since it's supposed to
         // to work like argv[0] in C, which is the name of the program being executed.
         // Since we're not executing a program, we don't need to set it.
 
-        // Save the old env vars so we can restore them after the script has ran
-        let old_file_pwd = stack.get_env_var(engine_state, "FILE_PWD").cloned();
-        let old_current_file = stack.get_env_var(engine_state, "CURRENT_FILE").cloned();
+        // Puts back the caller's file variables when the command returns
+        let mut stack = FileVarsGuard::new(engine_state, stack);
 
         // Add env vars so they are available to the script
         stack.add_env_var(
@@ -89,23 +107,7 @@ impl Command for Source {
         );
 
         let eval_block_with_early_return = get_eval_block_with_early_return(engine_state);
-        let return_result =
-            eval_block_with_early_return(engine_state, stack, &block, input).map(|p| p.body);
-
-        // After the script has ran, restore the old values unless they didn't exist.
-        // If they didn't exist prior, remove the env vars
-        if let Some(old_file_pwd) = old_file_pwd {
-            stack.add_env_var("FILE_PWD".to_string(), old_file_pwd.clone());
-        } else {
-            stack.remove_env_var(engine_state, "FILE_PWD");
-        }
-        if let Some(old_current_file) = old_current_file {
-            stack.add_env_var("CURRENT_FILE".to_string(), old_current_file.clone());
-        } else {
-            stack.remove_env_var(engine_state, "CURRENT_FILE");
-        }
-
-        return_result
+        eval_block_with_early_return(engine_state, &mut stack, &block, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

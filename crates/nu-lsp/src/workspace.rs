@@ -1,7 +1,7 @@
 use crate::{
     Id, LanguageServer,
-    ast::{self, find_id, find_reference_by_id},
-    path_to_uri, span_to_range, uri_to_path,
+    ast::{self, find_id, find_reference_by_id, find_shorthand_bindings},
+    path_to_uri, span_to_range, uri_to_file_path_or_virtual, uri_to_path,
 };
 use lsp_textdocument::FullTextDocument;
 use lsp_types::{
@@ -22,11 +22,20 @@ use std::{
     sync::Arc,
 };
 
+/// A place where the name at the cursor occurs.
+#[derive(Debug, Clone)]
+pub(crate) struct Occurrence {
+    pub range: Range,
+    /// For a variable bound by the record shorthand `{$name}`, the field it reads. Renaming keeps
+    /// it, so `{$name}` becomes `{name: $new}`.
+    pub shorthand_key: Option<String>,
+}
+
 /// Message type indicating ranges of interest in each doc
 #[derive(Debug)]
 pub(crate) struct RangePerDoc {
     pub uri: Uri,
-    pub ranges: Vec<Range>,
+    pub occurrences: Vec<Occurrence>,
 }
 
 /// Message sent from background thread to main
@@ -39,7 +48,9 @@ pub(crate) enum InternalMessage {
 }
 
 fn find_nu_scripts_in_folder(folder_uri: &Uri) -> Result<Vec<std::path::PathBuf>> {
-    let path = uri_to_path(folder_uri);
+    let Some(path) = uri_to_path(folder_uri) else {
+        return Err(miette!("\nworkspace folder does not exist."));
+    };
     if !path.is_dir() {
         return Err(miette!("\nworkspace folder does not exist."));
     }
@@ -135,7 +146,7 @@ impl LanguageServer {
         let definition_span = Self::find_definition_span_by_id(&working_set, &id);
         if let Some(extra_span) =
             Self::reference_not_in_ast(&id, &working_set, definition_span, file_span, cursor_span)
-            && !refs.contains(&extra_span)
+            && !refs.iter().any(|span| span.contains_span(extra_span))
         {
             refs.push(extra_span);
         }
@@ -157,14 +168,26 @@ impl LanguageServer {
         let changes: HashMap<Uri, Vec<TextEdit>> = self
             .occurrences
             .iter()
-            .map(|(uri, ranges)| {
+            .map(|(uri, occurrences)| {
                 (
                     uri.clone(),
-                    ranges
+                    occurrences
                         .iter()
-                        .map(|range| TextEdit {
-                            range: *range,
-                            new_text: params.new_name.to_owned(),
+                        .map(|occurrence| match &occurrence.shorthand_key {
+                            None => TextEdit {
+                                range: occurrence.range,
+                                new_text: params.new_name.to_owned(),
+                            },
+                            // Replace the `$` before the name too: `$name` becomes
+                            // `name: $new`, so the pattern still reads the field `name`.
+                            Some(key) => {
+                                let mut range = occurrence.range;
+                                range.start.character = range.start.character.saturating_sub(1);
+                                TextEdit {
+                                    range,
+                                    new_text: format!("{key}: ${}", params.new_name),
+                                }
+                            }
                         })
                         .collect(),
                 )
@@ -210,14 +233,14 @@ impl LanguageServer {
                 Self::find_reference_in_file(
                     &mut working_set,
                     self.docs.lock().ok()?.get_document(path_uri)?,
-                    uri_to_path(path_uri).as_path(),
+                    uri_to_file_path_or_virtual(path_uri).as_path(),
                     &mut id_tracker,
                     definition_span,
                 )
                 .into_iter()
-                .map(|range| Location {
+                .map(|occurrence| Location {
                     uri: path_uri.clone(),
-                    range,
+                    range: occurrence.range,
                 })
                 .collect(),
             );
@@ -258,10 +281,10 @@ impl LanguageServer {
         Some(
             self.occurrences
                 .iter()
-                .flat_map(|(uri, ranges)| {
-                    ranges.iter().map(|range| Location {
+                .flat_map(|(uri, occurrences)| {
+                    occurrences.iter().map(|occurrence| Location {
                         uri: uri.clone(),
-                        range: *range,
+                        range: occurrence.range,
                     })
                 })
                 .collect(),
@@ -282,7 +305,7 @@ impl LanguageServer {
         let mut engine_state = self.new_engine_state(Some(path_uri));
 
         let (mut working_set, id, span, file_span) =
-            self.parse_and_find(&mut engine_state, path_uri, params.position)?;
+            self.parse_and_find_at(&mut engine_state, path_uri, params.position, true)?;
 
         if let Id::Value(_) = id {
             return Err(miette!("\nRename only works for variable/command."));
@@ -327,7 +350,7 @@ impl LanguageServer {
                 Self::find_reference_in_file(
                     &mut working_set,
                     file,
-                    uri_to_path(path_uri).as_path(),
+                    uri_to_file_path_or_virtual(path_uri).as_path(),
                     &mut id_tracker,
                     definition_span,
                 ),
@@ -355,7 +378,7 @@ impl LanguageServer {
         fp: &Path,
         id_tracker: &mut IDTracker,
         definition_span: Option<Span>,
-    ) -> Vec<Range> {
+    ) -> Vec<Occurrence> {
         let block = nu_parser::parse(
             working_set,
             fp.to_str(),
@@ -380,6 +403,7 @@ impl LanguageServer {
             id_tracker.renewed = true;
         }
         let mut refs: Vec<Span> = find_reference_by_id(&block, working_set, &id_tracker.id);
+        let shorthands = find_shorthand_bindings(&block, working_set, &id_tracker.id);
 
         let file_span = working_set
             .get_span_for_filename(fp.to_string_lossy().as_ref())
@@ -390,7 +414,7 @@ impl LanguageServer {
             definition_span,
             file_span,
             id_tracker.span,
-        ) && !refs.contains(&extra_span)
+        ) && !refs.iter().any(|span| span.contains_span(extra_span))
         {
             refs.push(extra_span)
         }
@@ -398,7 +422,13 @@ impl LanguageServer {
         // add_block to avoid repeated parsing
         working_set.add_block(block);
         refs.iter()
-            .map(|span| span_to_range(span, file, file_span.start))
+            .map(|span| Occurrence {
+                range: span_to_range(span, file, file_span.start),
+                shorthand_key: shorthands
+                    .iter()
+                    .find(|(shorthand, _)| shorthand == span)
+                    .map(|(_, key)| key.clone()),
+            })
             .collect()
     }
 
@@ -416,13 +446,14 @@ impl LanguageServer {
             && decl_span.end > decl_span.start
         {
             let content = working_set.get_span_contents(decl_span);
-            let leading_dashes = content
+            let leading = content
                 .iter()
-                // remove leading dashes for flags
-                .take_while(|c| *c == &b'-')
+                // remove the `--` of a flag, the `...` of a rest parameter or the `$`
+                // of a dollar-prefixed parameter name
+                .take_while(|c| matches!(**c, b'-' | b'.' | b'$'))
                 .count();
-            let start = decl_span.start + leading_dashes;
-            return content.get(leading_dashes..).and_then(|name| {
+            let start = decl_span.start + leading;
+            return content.get(leading..).and_then(|name| {
                 name.starts_with(name_ref).then_some(Span {
                     start,
                     end: start + sample_span.end - sample_span.start,
@@ -451,8 +482,8 @@ impl LanguageServer {
         let text_documents = self.docs.clone();
         self.send_progress_begin(token.clone(), message)?;
 
-        std::thread::spawn(move || -> Result<()> {
-            let mut working_set = StateWorkingSet::new(&engine_state);
+        let worker = move || -> Result<()> {
+            let mut working_set = StateWorkingSet::for_editing(&engine_state);
             let mut scripts: HashSet<_> = match find_nu_scripts_in_folder(&workspace_uri) {
                 Ok(it) => it,
                 Err(_) => {
@@ -472,9 +503,10 @@ impl LanguageServer {
                 Err(err) => return Err(miette!(err.to_string())),
             };
             for uri in docs.documents().keys() {
-                let fp = uri_to_path(uri);
-                opened_scripts.insert(fp.clone());
-                scripts.insert(fp);
+                if let Some(fp) = uri_to_path(uri) {
+                    opened_scripts.insert(fp.clone());
+                    scripts.insert(fp);
+                }
             }
             drop(docs);
 
@@ -529,7 +561,7 @@ impl LanguageServer {
                         String::from_utf8_lossy(&file_bytes).into(),
                     )
                 };
-                let ranges = Self::find_reference_in_file(
+                let occurrences = Self::find_reference_in_file(
                     &mut working_set,
                     &file,
                     fp,
@@ -537,7 +569,10 @@ impl LanguageServer {
                     definition_span,
                 );
                 data_sender
-                    .send(InternalMessage::RangeMessage(RangePerDoc { uri, ranges }))
+                    .send(InternalMessage::RangeMessage(RangePerDoc {
+                        uri,
+                        occurrences,
+                    }))
                     .ok();
                 data_sender
                     .send(InternalMessage::OnGoing(token.clone(), percentage))
@@ -546,24 +581,36 @@ impl LanguageServer {
             data_sender
                 .send(InternalMessage::Finished(token))
                 .into_diagnostic()
-        });
+        };
+        std::thread::Builder::new()
+            .name("lsp workspace scanner".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(worker)
+            .into_diagnostic()?;
         Ok((cancel_sender, Arc::new(data_receiver)))
     }
 
+    /// Finds the outermost file-backed workspace folder for workspace-wide searches.
     fn get_workspace_folder_by_uri(&self, uri: &Uri) -> Option<&WorkspaceFolder> {
         let uri_string = uri.to_string();
-        self.workspace_folders.iter().find_map(|(_, folder)| {
-            uri_string
-                .starts_with(&folder.uri.to_string())
-                .then_some(folder)
-        })
+        self.workspace_folders
+            .values()
+            .filter(|folder| {
+                let folder_uri = folder.uri.to_string();
+                let folder_uri = folder_uri.trim_end_matches('/');
+                let Some(rest) = uri_string.strip_prefix(folder_uri) else {
+                    return false;
+                };
+                (rest.is_empty() || rest.starts_with('/')) && uri_to_path(&folder.uri).is_some()
+            })
+            .min_by_key(|folder| folder.uri.to_string().len())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::path_to_uri;
     use crate::tests::{initialize_language_server, open, open_unchecked, send_hover_request};
+    use crate::{LanguageServer, path_to_uri};
     use assert_json_diff::assert_json_eq;
     use lsp_server::{Connection, Message};
     use lsp_types::notification::{LogMessage, Notification, Progress};
@@ -572,8 +619,10 @@ mod tests {
         ReferenceParams, RenameParams, TextDocumentIdentifier, TextDocumentPositionParams, Uri,
         WorkDoneProgressParams, WorkspaceFolder, request, request::Request,
     };
+    use nu_protocol::engine::EngineState;
     use nu_test_support::prelude::*;
     use rstest::rstest;
+    use std::str::FromStr;
 
     // Helper functions to reduce JSON duplication
     fn make_range(
@@ -756,6 +805,115 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn workspace_folder_uri_prefix_is_not_a_parent() {
+        let (_client_connection, server_connection) = Connection::memory();
+        let mut server =
+            LanguageServer::initialize_connection(server_connection, None, EngineState::new())
+                .unwrap();
+
+        let mut folder_path = FIXTURES.clone();
+        folder_path.push("lsp/work");
+        server.workspace_folders.insert(
+            "a".to_string(),
+            WorkspaceFolder {
+                name: "a".to_string(),
+                uri: path_to_uri(&folder_path),
+            },
+        );
+
+        let mut document_path = FIXTURES.clone();
+        document_path.push("lsp/workspace/foo.nu");
+        let document_uri = path_to_uri(&document_path);
+        assert!(server.get_workspace_folder_by_uri(&document_uri).is_none());
+
+        let mut inner_path = FIXTURES.clone();
+        inner_path.push("lsp/workspace");
+        server.workspace_folders.insert(
+            "a_inner".to_string(),
+            WorkspaceFolder {
+                name: "a_inner".to_string(),
+                uri: path_to_uri(&inner_path),
+            },
+        );
+
+        let mut outer_path = FIXTURES.clone();
+        outer_path.push("lsp");
+        let outer_folder = WorkspaceFolder {
+            name: "z_outer".to_string(),
+            uri: path_to_uri(&outer_path),
+        };
+        server
+            .workspace_folders
+            .insert("z_outer".to_string(), outer_folder.clone());
+
+        assert_eq!(
+            server.get_workspace_folder_by_uri(&document_uri),
+            Some(&outer_folder)
+        );
+    }
+
+    #[test]
+    fn references_and_rename_in_virtual_workspace() {
+        let folder = Uri::from_str("vscode-vfs://github/org/repo").unwrap();
+        let uri = Uri::from_str("vscode-vfs://github/org/repo/script.nu").unwrap();
+        let (client_connection, _recv) = initialize_language_server(
+            None,
+            Some(serde_json::json!({
+                "workspaceFolders": [{ "uri": folder, "name": "repo" }]
+            })),
+        );
+        open(
+            &client_connection,
+            uri.clone(),
+            Some("def foo [] {}\nfoo\nfoo".into()),
+        )
+        .unwrap();
+
+        let refs = send_reference_request(&client_connection, uri.clone(), 1, 1, 1);
+        let Message::Response(response) = &refs[0] else {
+            panic!("expected a single-document references response");
+        };
+        let locations = response
+            .response_result
+            .as_ref()
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(locations.len(), 3);
+        for expected in [
+            make_location_ref(uri.as_str(), 0, 4, 0, 7),
+            make_location_ref(uri.as_str(), 1, 0, 1, 3),
+            make_location_ref(uri.as_str(), 2, 0, 2, 3),
+        ] {
+            assert!(locations.contains(&expected));
+        }
+
+        let prepare = send_rename_prepare_request(&client_connection, uri.clone(), 1, 1, 1, false);
+        let Message::Response(response) = &prepare[0] else {
+            panic!("expected a prepareRename response");
+        };
+        assert_json_eq!(
+            response.response_result.as_ref().unwrap(),
+            &make_range(1, 0, 1, 3)
+        );
+        let Message::Response(response) =
+            send_rename_request(&client_connection, uri.clone(), 1, 1)
+        else {
+            panic!("expected a single-document rename response");
+        };
+        let result = response.response_result.unwrap();
+        let edits = result["changes"][uri.as_str()].as_array().unwrap();
+        assert_eq!(edits.len(), 3);
+        for expected in [
+            make_text_edit(0, 4, 0, 7),
+            make_text_edit(1, 0, 1, 3),
+            make_text_edit(2, 0, 2, 3),
+        ] {
+            assert!(edits.contains(&expected));
+        }
+    }
+
     /// Should not exit on malformed init_params
     #[test]
     fn malformed_init_params() {
@@ -881,6 +1039,100 @@ mod tests {
             }
         }
         assert!(has_response);
+    }
+
+    #[rstest]
+    // https://github.com/nushell/nushell/issues/19733
+    #[case::required(
+        "def get_distance [waypoints: list<string>] { $waypoints }",
+        20,
+        make_range(0, 18, 0, 27),
+        vec![make_text_edit(0, 18, 0, 27), make_text_edit(0, 46, 0, 55)]
+    )]
+    #[case::optional(
+        "def get_distance [waypoints?: list<string>] { $waypoints }",
+        20,
+        make_range(0, 18, 0, 27),
+        vec![make_text_edit(0, 18, 0, 27), make_text_edit(0, 47, 0, 56)]
+    )]
+    #[case::rest(
+        "def get_distance [...waypoints: list<string>] { $waypoints }",
+        25,
+        make_range(0, 21, 0, 30),
+        vec![make_text_edit(0, 21, 0, 30), make_text_edit(0, 49, 0, 58)]
+    )]
+    #[case::dollar(
+        "def get_distance [$waypoints: list<string>] { $waypoints }",
+        20,
+        make_range(0, 19, 0, 28),
+        vec![make_text_edit(0, 19, 0, 28), make_text_edit(0, 47, 0, 56)]
+    )]
+    #[case::optional_dollar(
+        "def get_distance [$waypoints?: list<string>] { $waypoints }",
+        20,
+        make_range(0, 19, 0, 28),
+        vec![make_text_edit(0, 19, 0, 28), make_text_edit(0, 48, 0, 57)]
+    )]
+    #[case::rest_dollar(
+        "def get_distance [...$waypoints: list<string>] { $waypoints }",
+        23,
+        make_range(0, 22, 0, 31),
+        vec![make_text_edit(0, 22, 0, 31), make_text_edit(0, 50, 0, 59)]
+    )]
+    #[case::after_var_decl("let foo = 1; $foo", 7, make_range(0, 4, 0, 7), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_var_ref_at_eof("let foo = 1; $foo", 17, make_range(0, 14, 0, 17), vec![make_text_edit(0, 4, 0, 7), make_text_edit(0, 14, 0, 17)])]
+    #[case::after_utf8_var("let café = 1; $café", 8, make_range(0, 4, 0, 8), vec![make_text_edit(0, 4, 0, 8), make_text_edit(0, 15, 0, 19)])]
+    #[case::after_param("def f [x] { $x }", 8, make_range(0, 7, 0, 8), vec![make_text_edit(0, 7, 0, 8), make_text_edit(0, 13, 0, 14)])]
+    fn rename_at_cursor(
+        #[case] file_content: &str,
+        #[case] character: u32,
+        #[case] expected_prepare: serde_json::Value,
+        #[case] expected_changes: Vec<serde_json::Value>,
+    ) {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        let mut script = FIXTURES.clone();
+        script.push("lsp/rename_param.nu");
+        let script = path_to_uri(&script);
+
+        let _ = open(
+            &client_connection,
+            script.clone(),
+            Some(file_content.into()),
+        );
+
+        let messages =
+            send_rename_prepare_request(&client_connection, script.clone(), 0, character, 1, false);
+        let response = messages
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Response(response) => Some(response),
+                _ => None,
+            })
+            .expect("no response to prepareRename");
+
+        let value = match response.response_result {
+            Ok(value) => value,
+            Err(error) => panic!("prepareRename refused the cursor position: {error:?}"),
+        };
+        assert_json_eq!(value, expected_prepare);
+
+        let Message::Response(r) =
+            send_rename_request(&client_connection, script.clone(), 0, character)
+        else {
+            panic!("unexpected message type");
+        };
+        // The edits are reported in the order the references were collected, which says nothing
+        // about the script, so compare them by position.
+        let mut changes = r.response_result.unwrap()["changes"][script.to_string()]
+            .as_array()
+            .expect("no edits for the rename")
+            .clone();
+        changes.sort_by_key(|edit| {
+            let start = &edit["range"]["start"];
+            (start["line"].as_u64(), start["character"].as_u64())
+        });
+        assert_json_eq!(changes, serde_json::Value::Array(expected_changes));
     }
 
     #[rstest]
@@ -1119,6 +1371,34 @@ mod tests {
         "workspace/foo.nu", (30, 3),
         serde_json::json!([make_highlight(30, 2, 30, 15), make_highlight(37, 0, 37, 13)])
     )]
+    #[case::let_shorthand_use(
+        "patterns/destructure.nu", (1, 8),
+        serde_json::json!([make_highlight(0, 6, 0, 10), make_highlight(1, 7, 1, 11)])
+    )]
+    #[case::let_shorthand_declaration(
+        "patterns/destructure.nu", (0, 7),
+        serde_json::json!([make_highlight(0, 6, 0, 10), make_highlight(1, 7, 1, 11)])
+    )]
+    #[case::let_renamed_field(
+        "patterns/destructure.nu", (0, 20),
+        serde_json::json!([make_highlight(0, 19, 0, 24), make_highlight(1, 13, 1, 18)])
+    )]
+    #[case::match_arm(
+        "patterns/destructure.nu", (2, 16),
+        serde_json::json!([make_highlight(2, 16, 2, 17), make_highlight(2, 33, 2, 34)])
+    )]
+    #[case::match_rest(
+        "patterns/destructure.nu", (2, 23),
+        serde_json::json!([make_highlight(2, 22, 2, 26), make_highlight(2, 36, 2, 40)])
+    )]
+    #[case::closure_parameter(
+        "patterns/destructure.nu", (3, 25),
+        serde_json::json!([make_highlight(3, 20, 3, 21), make_highlight(3, 25, 3, 26)])
+    )]
+    #[case::default_value(
+        "patterns/destructure.nu", (5, 8),
+        serde_json::json!([make_highlight(4, 6, 4, 10), make_highlight(5, 7, 5, 11)])
+    )]
     fn document_highlight_request(
         #[case] filename: &str,
         #[case] cursor_position: (u32, u32),
@@ -1138,5 +1418,97 @@ mod tests {
             panic!("unexpected message type");
         };
         assert_json_eq!(r.response_result.unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case::shorthand(
+        (1, 8),
+        vec![
+            serde_json::json!({"range": make_range(0, 5, 0, 10), "newText": "name: $new"}),
+            make_text_edit(1, 7, 1, 11),
+        ]
+    )]
+    #[case::renamed_field((1, 14), vec![make_text_edit(0, 19, 0, 24), make_text_edit(1, 13, 1, 18)])]
+    #[case::shorthand_with_default(
+        (5, 8),
+        vec![
+            serde_json::json!({"range": make_range(4, 5, 4, 10), "newText": "port: $new"}),
+            make_text_edit(5, 7, 5, 11),
+        ]
+    )]
+    #[case::match_arm((2, 33), vec![make_text_edit(2, 16, 2, 17), make_text_edit(2, 33, 2, 34)])]
+    #[case::assignment(
+        (8, 2),
+        vec![
+            make_text_edit(6, 4, 6, 5),
+            serde_json::json!({"range": make_range(7, 1, 7, 3), "newText": "m: $new"}),
+            make_text_edit(8, 2, 8, 3),
+        ]
+    )]
+    fn rename_pattern_variable(
+        #[case] position: (u32, u32),
+        #[case] expected_changes: Vec<serde_json::Value>,
+    ) {
+        let mut script = FIXTURES.clone();
+        script.push("lsp/patterns/destructure.nu");
+        let script = path_to_uri(&script);
+
+        // Without a workspace folder, only the current file is searched.
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        open_unchecked(&client_connection, script.clone());
+
+        let (line, character) = position;
+        let messages = send_rename_prepare_request(
+            &client_connection,
+            script.clone(),
+            line,
+            character,
+            1,
+            false,
+        );
+        assert!(matches!(messages.as_slice(), [Message::Response(_)]));
+
+        let Message::Response(r) =
+            send_rename_request(&client_connection, script.clone(), line, character)
+        else {
+            panic!("unexpected message type");
+        };
+        let changes = r.response_result.unwrap()["changes"][script.to_string()].clone();
+        assert_json_eq!(changes, serde_json::Value::Array(expected_changes));
+    }
+
+    #[test]
+    fn prepare_rename_rejects_whitespace_past_identifier_with_clear_error() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let mut script = FIXTURES.clone();
+        script.push("lsp/rename_ws.nu");
+        let script = path_to_uri(&script);
+
+        let _ = open(
+            &client_connection,
+            script.clone(),
+            Some("let foo = 1".into()),
+        );
+
+        // Position 8 is on the space after `foo` (one char past `foo`'s end at 7).
+        let messages =
+            send_rename_prepare_request(&client_connection, script.clone(), 0, 8, 1, false);
+        let response = messages
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Response(response) => Some(response),
+                _ => None,
+            })
+            .expect("no response to prepareRename");
+
+        let err = response
+            .response_result
+            .expect_err("expected error on whitespace past identifier");
+        assert!(
+            err.message
+                .contains("No variable or command found at cursor position."),
+            "unexpected error message: {}",
+            err.message
+        );
     }
 }

@@ -155,8 +155,8 @@ impl Command for SplitRow {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let separator: Spanned<String> = call.req_const(working_set, stack, 0)?;
-        let max_split: Option<usize> = call.get_flag_const(working_set, stack, "number")?;
+        let separator: Spanned<String> = call.req_const(stack, 0)?;
+        let max_split: Option<usize> = call.get_flag_const(stack, "number")?;
         let split_from_right = call.has_flag_const(working_set, stack, "right")?;
         let has_regex = call.has_flag_const(working_set, stack, "regex")?;
 
