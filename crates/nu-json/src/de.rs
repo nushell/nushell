@@ -9,9 +9,8 @@ use serde::de::{self, IntoDeserializer};
 use std::{
     char, io,
     io::{BufReader, Read},
-    iter,
     marker::PhantomData,
-    slice, str,
+    str,
 };
 
 enum State {
@@ -31,7 +30,9 @@ pub struct Deserializer<Iter: Iterator<Item = u8>> {
     state: State,
     /// How many more lists and objects may open inside the current one.
     remaining_depth: usize,
-    /// See [`Deserializer::with_large_integers_as_text`].
+    /// Pass the text of an integer that doesn't fit in an `i64` to
+    /// [`de::Visitor::visit_newtype_struct`], so that the visitor can keep all digits.
+    /// Otherwise the visitor gets a `u64` if the integer fits, and an `f64` if it doesn't.
     large_integers_as_text: bool,
 }
 
@@ -49,15 +50,6 @@ where
             remaining_depth: MAX_DEPTH,
             large_integers_as_text: false,
         }
-    }
-
-    /// Passes the text of an integer that doesn't fit in an `i64` to
-    /// [`de::Visitor::visit_newtype_struct`], so that the visitor can keep all digits.
-    ///
-    /// Otherwise the visitor gets a `u64` if the integer fits, and an `f64` if it doesn't.
-    pub fn with_large_integers_as_text(mut self) -> Self {
-        self.large_integers_as_text = true;
-        self
     }
 
     /// Creates the Hjson parser from an `std::iter::Iterator`.
@@ -853,26 +845,26 @@ pub fn from_slice_seed<S, T>(v: &[u8], seed: S) -> Result<T>
 where
     S: for<'de> de::DeserializeSeed<'de, Value = T> + Clone,
 {
-    from_slice_seed_with(v, seed, |de| de)
+    from_slice_seed_with(v, seed, false)
 }
 
-/// Like [`from_slice_seed`], where `configure` can change the settings of the [`Deserializer`].
-pub(crate) fn from_slice_seed_with<'a, S, T>(
-    v: &'a [u8],
+/// Like [`from_slice_seed`], with [`Deserializer::large_integers_as_text`] set.
+pub(crate) fn from_slice_seed_with<S, T>(
+    v: &[u8],
     seed: S,
-    configure: impl Fn(
-        Deserializer<iter::Copied<slice::Iter<'a, u8>>>,
-    ) -> Deserializer<iter::Copied<slice::Iter<'a, u8>>>,
+    large_integers_as_text: bool,
 ) -> Result<T>
 where
     S: for<'de> de::DeserializeSeed<'de, Value = T> + Clone,
 {
-    let mut de = configure(Deserializer::new_for_root(v.iter().copied()));
+    let mut de = Deserializer::new_for_root(v.iter().copied());
+    de.large_integers_as_text = large_integers_as_text;
     seed.clone()
         .deserialize(&mut de)
         .and_then(|x| de.end().map(|()| x))
         .or_else(|_| {
-            let mut de2 = configure(Deserializer::new(v.iter().copied()));
+            let mut de2 = Deserializer::new(v.iter().copied());
+            de2.large_integers_as_text = large_integers_as_text;
             seed.deserialize(&mut de2)
                 .and_then(|x| de2.end().map(|()| x))
         })

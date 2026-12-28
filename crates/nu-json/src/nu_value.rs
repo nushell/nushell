@@ -64,9 +64,7 @@ pub struct NuValueSeed {
 impl NuValueSeed {
     /// Reads the JSON or Hjson in `text`.
     pub fn read(self, text: &str) -> crate::Result<NuValue> {
-        crate::de::from_slice_seed_with(text.as_bytes(), self, |de| {
-            de.with_large_integers_as_text()
-        })
+        crate::de::from_slice_seed_with(text.as_bytes(), self, true)
     }
 
     /// The value of an integer that doesn't fit in an `i64`.
@@ -82,8 +80,8 @@ impl NuValueSeed {
                     from_type: digits,
                     span: self.span,
                     help: Some(
-                        "it is too large. `from json --large-ints-as-strings` reads it as a string, \
-                        use it with `open --raw` or `http get --raw`"
+                        "it is too large for `int`, and a float would change its digits. \
+                        `from json --large-ints-as-strings` on the JSON text reads it as a string"
                             .into(),
                     ),
                 },
@@ -140,8 +138,7 @@ impl<'de> Visitor<'de> for NuValueSeed {
         Ok(NuValue::string(value, self.span))
     }
 
-    /// An integer that doesn't fit in an `i64`, from
-    /// [`with_large_integers_as_text`](crate::Deserializer::with_large_integers_as_text).
+    /// An integer that doesn't fit in an `i64`, from [`Self::read`].
     fn visit_newtype_struct<D: Deserializer<'de>>(self, digits: D) -> Result<NuValue, D::Error> {
         String::deserialize(digits).map(|digits| self.large_integer(digits))
     }

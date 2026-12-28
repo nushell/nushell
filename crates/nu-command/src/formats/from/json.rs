@@ -41,8 +41,8 @@ impl Command for FromJson {
     }
 
     fn extra_description(&self) -> &str {
-        "An integer outside the 64-bit range of `int` becomes a float if that doesn't change it.
-Otherwise the value is an error, or a string with `--large-ints-as-strings`."
+        "An integer outside the 64-bit range of `int` becomes a float if that doesn't change it, and an
+error otherwise. With `--large-ints-as-strings`, every such integer becomes a string with all digits."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
