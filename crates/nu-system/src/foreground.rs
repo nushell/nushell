@@ -216,6 +216,12 @@ impl ForegroundChild {
         background: bool,
         pipeline_state: &Arc<ForegroundState>,
     ) -> io::Result<Self> {
+        // On macOS, Rust std creates pipes without `O_CLOEXEC` before forking when a `pre_exec`
+        // hook is set. Serialize spawning so another child cannot inherit a pipe write-end
+        // between `pipe()` and `fcntl(FD_CLOEXEC)`, which can deadlock both spawns and waits.
+        #[cfg(target_os = "macos")]
+        let _spawn_guard = macos_spawn_lock();
+
         let interactive = interactive && io::stdin().is_terminal();
         settle_before_fork();
 
@@ -467,6 +473,17 @@ impl Drop for ForegroundGuard {
     }
 }
 
+/// Serialize spawning processes on macOS.
+///
+/// Rust std creates pipes without `O_CLOEXEC` on macOS, so a concurrent `fork()` can give a
+/// child another spawn's pipe write-end. The child then keeps that pipe alive and can deadlock
+/// the spawn waiting for EOF, or another process waiting for the child's stdin to close.
+#[cfg(target_os = "macos")]
+fn macos_spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+    SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Have the system libraries ready for a fork that follows. On macOS, the system spawns most
 /// commands without forking, but std forks one that [`child_pgroup`] prepares, and one whose
 /// program is looked up in a `PATH` of its own, such as a script plugin's interpreter. Elsewhere
@@ -687,6 +704,8 @@ mod tests {
             .collect();
         for child in &mut children {
             drop(child.as_mut().stdin.take());
+        }
+        for child in &mut children {
             let _ = child.wait();
         }
 
