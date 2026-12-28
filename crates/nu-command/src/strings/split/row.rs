@@ -192,21 +192,13 @@ fn split_row(
         {
             let src = stream.span();
             let fields = stream_fields(stream, &args.separator.item, args.max_split, false, None)?;
-            return Ok(match fields {
-                Some(fields) => fields
-                    .map(move |field| Value::string(field, src))
-                    .into_pipeline_data_with_metadata(
-                        src,
-                        engine_state.signals().clone(),
-                        metadata,
-                    ),
-                None => std::iter::once(binary_type_error(name_span, src))
-                    .into_pipeline_data_with_metadata(
-                        src,
-                        engine_state.signals().clone(),
-                        metadata,
-                    ),
-            });
+            let error = fields.is_none().then(|| binary_type_error(name_span, src));
+            return Ok(fields
+                .into_iter()
+                .flatten()
+                .map(move |field| Value::string(field, src))
+                .chain(error)
+                .into_pipeline_data_with_metadata(src, engine_state.signals().clone(), metadata));
         }
         input => input,
     };
