@@ -56,10 +56,11 @@ export def intersperse [
 }
 
 def scan-with-init [init: any, closure: closure] {
+    # Wrap state in a record so `null` initial values are not treated as missing by `generate`.
     generate {|e, acc|
-        let out = $acc | do $closure $e $acc
-        {next: $out, out: $out}
-    } $init
+        let out = $acc.val | do $closure $e $acc.val
+        {next: {val: $out}, out: $out}
+    } {val: $init}
     | prepend [$init]
 }
 
@@ -92,17 +93,27 @@ export def scan [
         $fold == null and not (if true {
             let span = (metadata $fold).span
             let src = view span $span.start $span.end
-            ($src starts-with "--foo" or $src starts-with "-f")
+            ($src starts-with "--fold" or $src starts-with "-f")
         })
     ) {
         # --fold
         false => { scan-with-init $fold $closure }
         # no --fold
         true => {
-            peek 1 | metadata access {|md| match $md.peek.value {
-                [] => []
-                [$init] => { skip 1 | scan-with-init $init $closure }
-            }}
+            peek 1 | metadata access {|md|
+                if "value" in $md.peek {
+                    match $md.peek.value {
+                        [] => []
+                        [$init] => { skip 1 | scan-with-init $init $closure }
+                    }
+                } else {
+                    let input = $in
+                    match ($input | take 1) {
+                        [] => []
+                        [$init] => { $input | skip 1 | scan-with-init $init $closure }
+                    }
+                }
+            }
         }
     }
 }

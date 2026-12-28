@@ -50,6 +50,21 @@ def iter_scan [] {
     let scanned = ([1 2 3] | iter scan --fold 0 {|x, y| $x + $y})
     assert equal $scanned [0, 1, 3, 6]
 
+    let scanned = ([1 2 3] | iter scan --fold null {|x, acc| $x})
+    assert equal $scanned [null, 1, 2, 3]
+
+    let scanned = ([1 2 3] | iter scan -f null {|x, acc| $x})
+    assert equal $scanned [null, 1, 2, 3]
+
+    let scanned = (1..3 | iter scan {|x, y| $x + $y})
+    assert equal $scanned [1, 3, 6]
+
+    let scanned = (1..3 | iter scan --fold 0 {|x, y| $x + $y})
+    assert equal $scanned [0, 1, 3, 6]
+
+    let scanned = (0..<0 | iter scan {|x, y| $x + $y})
+    assert equal $scanned []
+
     let scanned = ([a b c d] | iter scan {|it, acc| [$acc, $it] | str join})
     assert equal $scanned ["a" "ab" "abc" "abcd"]
 
