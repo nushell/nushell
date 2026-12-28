@@ -5,7 +5,8 @@ const WARNING: &str = "nu::parser::other_shell_syntax";
 
 /// The warnings for code that is parsed but doesn't run
 fn warnings(code: &str) -> Result<String> {
-    let code = format!("extern known [...args]; alias e = ^echo; if false {{ {code} }}");
+    let code =
+        format!("extern known [--prefix: string, ...args]; alias e = ^echo; if false {{ {code} }}");
     let result: CompleteResult =
         test().run_with_data("let code; nu -n --no-std-lib -c $code | complete", code)?;
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
@@ -25,6 +26,8 @@ fn warnings(code: &str) -> Result<String> {
 #[case::variable("^make prefix=$HOME/x", "prefix=($env.HOME)/x")]
 #[case::variable_in_braces("^make -a${HOME}/x", "-a($env.HOME)/x")]
 #[case::nu_variable("let a = 1; ^echo --a=$a", "--a=($a)")]
+#[case::two_variables("^echo a$HOME/b$USER", "a($env.HOME)/b($env.USER)")]
+#[case::undeclared_flag("let a = 1; known --other=$a", "--other=($a)")]
 #[case::env_variable("^echo --a=$env.HOME/x", "--a=($env.HOME)/x")]
 #[case::known_external("known x > file", "o> file")]
 #[case::alias("e x > file", "o> file")]
@@ -47,6 +50,7 @@ fn warns_about_syntax_of_other_shells(#[case] code: &str, #[case] hint: &str) ->
 #[case::comparison("1 > 2")]
 #[case::quoted_variable("^echo 'a$HOME' \"a$HOME\" a'$HOME'")]
 #[case::interpolated_variable("^echo $\"a($env.HOME)\" a($env.HOME)")]
+#[case::flag_of_known_external("let a = 'x'; known --prefix=$a")]
 #[case::spread("let a = [1]; ^echo ...$a")]
 #[case::dollar_sign("^echo a$ a$1 a$|b")]
 #[nu_test_support::test]

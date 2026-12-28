@@ -405,7 +405,13 @@ pub(crate) fn parse_regular_external_arg(
 
 /// Warn about redirections and `&` as in other shells. Nushell passes them to the command as text,
 /// so the output would silently go to the wrong place.
-fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span]) {
+///
+/// `signature` is the one of a known external.
+fn warn_about_other_shell_syntax(
+    working_set: &mut StateWorkingSet,
+    args: &[Span],
+    signature: Option<&Signature>,
+) {
     const REDIRECTIONS: [(&str, &str); 8] = [
         ("&>>", "o+e>>"),
         ("&>", "o+e>"),
@@ -452,7 +458,16 @@ fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span
             })
         };
 
-        if found.is_none() {
+        // A known external parses the value of a declared `--flag=value` as code.
+        let flag_value_is_code = signature.is_some_and(|signature| {
+            arg.strip_prefix("--")
+                .and_then(|arg| arg.split_once('='))
+                .is_some_and(|(name, value)| {
+                    signature.get_long_flag(name).is_some()
+                        && value.starts_with(['$', '(', '[', '{'])
+                })
+        });
+        if found.is_none() && !flag_value_is_code {
             warn_about_variable_in_bare_word(working_set, span);
         }
         if let Some((operator, help)) = found {
@@ -477,33 +492,29 @@ fn warn_about_variable_in_bare_word(working_set: &mut StateWorkingSet, span: Spa
     {
         return;
     }
-    let Some((range, name)) = find_bare_variable(arg) else {
+    let mut first = None;
+    let mut replaced = String::new();
+    let mut end = 0;
+    while let Some((range, name)) = find_bare_variable(&arg[end..]) {
+        let name = String::from_utf8_lossy(name);
+        let is_env = name.bytes().all(|b| !b.is_ascii_lowercase())
+            && working_set
+                .find_variable(format!("${name}").as_bytes())
+                .is_none();
+        let env = if is_env { "env." } else { "" };
+        let before = String::from_utf8_lossy(&arg[end..end + range.start]);
+        replaced.extend([&*before, "($", env, &*name, ")"]);
+        first.get_or_insert(end + range.start..end + range.end);
+        end += range.end;
+    }
+    let Some(first) = first else {
         return;
     };
-
-    let name = String::from_utf8_lossy(name).into_owned();
-    let is_variable = |name: &str| {
-        matches!(name, "env" | "nu" | "in")
-            || working_set
-                .find_variable(format!("${name}").as_bytes())
-                .is_some()
-    };
-    let root = name.split('.').next().unwrap_or_default();
-    let is_env = !is_variable(root) && name.bytes().all(|b| !b.is_ascii_lowercase());
-    let value = match is_env {
-        true => format!("($env.{name})"),
-        false => format!("(${name})"),
-    };
-    let variable = String::from_utf8_lossy(&arg[range.clone()]).into_owned();
-    let replaced = [
-        String::from_utf8_lossy(&arg[..range.start]),
-        value.as_str().into(),
-        String::from_utf8_lossy(&arg[range.end..]),
-    ]
-    .concat();
+    replaced.push_str(&String::from_utf8_lossy(&arg[end..]));
+    let variable = String::from_utf8_lossy(&arg[first.clone()]).into_owned();
 
     working_set.warning(ParseWarning::OtherShellSyntax {
-        span: Span::new(span.start + range.start, span.start + range.end),
+        span: Span::new(span.start + first.start, span.start + first.end),
         label: format!("`{variable}` is passed to the command as text"),
         help: format!(
             "To insert the value, use `{replaced}`. If the command needs it as text, put it in \
@@ -589,7 +600,7 @@ pub fn parse_external_call(
         Box::new(parse_external_string(working_set, head_span))
     };
 
-    warn_about_other_shell_syntax(working_set, &spans[1..]);
+    warn_about_other_shell_syntax(working_set, &spans[1..], None);
     let args = spans[1..]
         .iter()
         .map(|&span| parse_external_arg(working_set, span))
@@ -1687,7 +1698,7 @@ pub fn parse_internal_call(
     let is_known_external = working_set.get_decl(call.decl_id).is_known_external();
     let allow_null_flag_value = !is_known_external;
     if is_known_external && matches!(arg_parsing_level, ArgumentParsingLevel::Full) {
-        warn_about_other_shell_syntax(working_set, spans);
+        warn_about_other_shell_syntax(working_set, spans, Some(&signature));
     }
     let mut end_of_options = false;
 
@@ -2526,7 +2537,7 @@ pub fn parse_call(
                 let mut head = head.clone();
                 head.span = Span::concat(&resolution_spans[cmd_start..pos]); // replacing the spans preserves syntax highlighting
 
-                warn_about_other_shell_syntax(working_set, &resolution_spans[pos..]);
+                warn_about_other_shell_syntax(working_set, &resolution_spans[pos..], None);
                 let mut final_args = args.clone().into_vec();
                 for arg_span in &resolution_spans[pos..] {
                     let arg = parse_external_arg(working_set, *arg_span);
