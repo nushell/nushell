@@ -234,7 +234,8 @@ mod test_expand_ndots {
         // `...` only counts as n-dots when it is a whole path component (#16858)
         assert_path_eq!(expand_ndots_safe("origin/main..."), "origin/main...");
         assert_path_eq!(expand_ndots_safe("a.../b"), "a.../b");
-        assert_path_eq!(expand_ndots_safe("/a/..."), "/a/../..");
+        let expected = if cfg!(windows) { r"\a\..\.." } else { "/a/../.." };
+        assert_path_eq!(expand_ndots_safe("/a/..."), expected);
     }
 
     // The strings are compared, since `//` and `/` are the same in a path.
