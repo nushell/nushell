@@ -56,11 +56,11 @@ export def intersperse [
 }
 
 def scan-with-init [init: any, closure: closure] {
-    # Wrap state in a record so `null` initial values are not treated as missing by `generate`.
-    generate {|e, acc|
-        let out = $acc.val | do $closure $e $acc.val
-        {next: {val: $out}, out: $out}
-    } {val: $init}
+    # The default lets `generate` start from a `null` initial value.
+    generate {|e, acc: any = null|
+        let out = $acc | do $closure $e $acc
+        {next: $out, out: $out}
+    } $init
     | prepend [$init]
 }
 
@@ -100,20 +100,12 @@ export def scan [
         false => { scan-with-init $fold $closure }
         # no --fold
         true => {
-            peek 1 | metadata access {|md|
-                if "value" in $md.peek {
-                    match $md.peek.value {
-                        [] => []
-                        [$init] => { skip 1 | scan-with-init $init $closure }
-                    }
-                } else {
-                    let input = $in
-                    match ($input | take 1) {
-                        [] => []
-                        [$init] => { $input | skip 1 | scan-with-init $init $closure }
-                    }
-                }
-            }
+            # `peek` doesn't buffer items of a range, so `each` streams it first
+            peek 1 | metadata access {|md| match $md.peek {
+                {type: "range"} => { each --keep-empty {} | scan $closure }
+                {value: []} => []
+                {value: [$init]} => { skip 1 | scan-with-init $init $closure }
+            }}
         }
     }
 }
