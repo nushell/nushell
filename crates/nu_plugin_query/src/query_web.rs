@@ -548,8 +548,9 @@ fn element_to_record(element: ElementRef, depth: usize, span: Span) -> Result<Va
         .map(|(name, value)| {
             // SVG elements can have both `href` and `xlink:href`.
             let name = match &name.prefix {
-                Some(prefix) => format!("{prefix}:{}", name.local),
-                None => name.local.to_string(),
+                // The prefix of `xmlns` is empty.
+                Some(prefix) if !prefix.is_empty() => format!("{prefix}:{}", name.local),
+                _ => name.local.to_string(),
             };
             (name, Value::string(&**value, span))
         })
@@ -1112,10 +1113,11 @@ mod tests {
         let attributes = record! {
             "href" => Value::test_string("#a"),
             "xlink:href" => Value::test_string("#b"),
+            "xmlns" => Value::test_string("http://www.w3.org/2000/svg"),
         };
         assert_eq!(
             as_records(
-                r##"<svg><use href="#a" xlink:href="#b"></use></svg>"##,
+                r##"<svg><use href="#a" xlink:href="#b" xmlns="http://www.w3.org/2000/svg"></use></svg>"##,
                 "use"
             ),
             Ok(Value::test_list(vec![element("use", attributes, vec![])]))
