@@ -67,7 +67,7 @@ impl SimplePluginCommand for QueryWeb {
         "With `--as-record`, elements have the same form as in the output of `from xml`: an element is
 `{tag: <name>, attributes: {<name>: <value> ...}, content: [<elements and text>]}` and a text is
 `{tag: null, attributes: null, content: <text>}`. Comments are left out, and so is whitespace with a
-line break between two tags."
+line break between two tags, except in preformatted text such as `<pre>`."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -171,9 +171,14 @@ pub fn parse_selector_params(call: &EvaluatedCall, input: &Value) -> Result<Valu
         .get_flag("as-table")?
         .unwrap_or_else(|| Value::nothing(head));
 
-    if let Some(other) = ["as-html", "attribute", "as-table"]
+    if as_record
+        && let Some(other) = [
+            ("as-html", as_html),
+            ("attribute", !attribute.is_nothing()),
+            ("as-table", !as_table.is_nothing()),
+        ]
         .into_iter()
-        .find(|flag| as_record && call.get_flag_span(flag).is_some())
+        .find_map(|(flag, set)| set.then_some(flag))
     {
         return Err(LabeledError::new("Incompatible flags")
             .with_label(format!("can't be used with `--{other}`"), call.head)
@@ -511,14 +516,22 @@ fn element_to_record(element: ElementRef, depth: usize, span: Span) -> Result<Va
     };
 
     let mut content = vec![];
-    for child in element.children() {
+    // The contents of a `<template>` are in a fragment inside it.
+    let children = element.children().flat_map(|child| {
+        let fragment = child.value().is_fragment();
+        let inside = fragment.then(|| child.children()).into_iter().flatten();
+        (!fragment).then_some(child).into_iter().chain(inside)
+    });
+    for child in children {
         match child.value() {
-            Node::Text(text) if !(text.trim().is_empty() && text.contains('\n')) => {
-                content.push(node(
-                    Value::nothing(span),
-                    Value::nothing(span),
-                    Value::string(&**text, span),
-                ));
+            Node::Text(text) => {
+                if !is_line_break_between_tags(text) || is_preformatted(element) {
+                    content.push(node(
+                        Value::nothing(span),
+                        Value::nothing(span),
+                        Value::string(&**text, span),
+                    ));
+                }
             }
             _ => {
                 if let Some(child) = ElementRef::wrap(child) {
@@ -530,14 +543,36 @@ fn element_to_record(element: ElementRef, depth: usize, span: Span) -> Result<Va
 
     let attributes = element
         .value()
-        .attrs()
-        .map(|(name, value)| (name.to_owned(), Value::string(value, span)))
+        .attrs
+        .iter()
+        .map(|(name, value)| {
+            // SVG elements can have both `href` and `xlink:href`.
+            let name = match &name.prefix {
+                Some(prefix) => format!("{prefix}:{}", name.local),
+                None => name.local.to_string(),
+            };
+            (name, Value::string(&**value, span))
+        })
         .collect();
     Ok(node(
         Value::string(element.value().name(), span),
         Value::record(attributes, span),
         Value::list(content, span),
     ))
+}
+
+/// Whether `text` is only there to format the source. HTML treats just ASCII whitespace as
+/// whitespace, so `&nbsp;` is content.
+fn is_line_break_between_tags(text: &str) -> bool {
+    text.trim_ascii().is_empty() && text.contains('\n')
+}
+
+/// Whether whitespace in `element` is shown as it is.
+fn is_preformatted(element: ElementRef) -> bool {
+    std::iter::once(*element)
+        .chain(element.ancestors())
+        .filter_map(|node| node.value().as_element())
+        .any(|element| matches!(element.name(), "pre" | "textarea" | "listing"))
 }
 
 /// Parse input HTML either as a fragment or as a full document depending on
@@ -1070,6 +1105,54 @@ mod tests {
             ],
         );
         assert_eq!(as_records(html, "dl"), Ok(Value::test_list(vec![expected])));
+    }
+
+    #[test]
+    fn test_as_record_attributes_with_a_prefix() {
+        let attributes = record! {
+            "href" => Value::test_string("#a"),
+            "xlink:href" => Value::test_string("#b"),
+        };
+        assert_eq!(
+            as_records(
+                r##"<svg><use href="#a" xlink:href="#b"></use></svg>"##,
+                "use"
+            ),
+            Ok(Value::test_list(vec![element("use", attributes, vec![])]))
+        );
+    }
+
+    #[test]
+    fn test_as_record_keeps_preformatted_whitespace() {
+        let line = |code| element("i", Record::new(), vec![text(code)]);
+        assert_eq!(
+            as_records("<pre><code><i>ls</i>\n<i>pwd</i></code></pre>", "code"),
+            Ok(Value::test_list(vec![element(
+                "code",
+                Record::new(),
+                vec![line("ls"), text("\n"), line("pwd")]
+            )]))
+        );
+        assert_eq!(
+            as_records("<p>&nbsp;\n</p>", "p"),
+            Ok(Value::test_list(vec![element(
+                "p",
+                Record::new(),
+                vec![text("\u{a0}\n")]
+            )]))
+        );
+    }
+
+    #[test]
+    fn test_as_record_template() {
+        assert_eq!(
+            as_records("<template><p>x</p></template>", "template"),
+            Ok(Value::test_list(vec![element(
+                "template",
+                Record::new(),
+                vec![element("p", Record::new(), vec![text("x")])]
+            )]))
+        );
     }
 
     #[test]
