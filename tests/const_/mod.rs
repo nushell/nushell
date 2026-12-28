@@ -275,11 +275,16 @@ fn const_filters_and_which(#[case] code: &str, #[case] expect: impl IntoValue) -
 }
 
 // A command can be from the file that is being parsed.
-#[test]
-fn const_which_finds_earlier_definition() -> Result {
+#[rstest]
+#[case::name("alias foo = echo hi; const x = (which foo)", 1)]
+#[case::all_commands("alias foo = echo hi; const x = (which)", 1)]
+#[case::hidden("alias foo = echo hi; hide foo; const x = (which)", 0)]
+fn const_which_finds_earlier_definition(#[case] code: &str, #[case] count: i64) -> Result {
     test()
-        .run("alias foo = echo hi; const x = (which foo | get definition.0); $x")
-        .expect_value_eq("echo hi")
+        .run(format!(
+            "{code}; $x | where command == foo and definition? == 'echo hi' | length"
+        ))
+        .expect_value_eq(count)
 }
 
 #[test]

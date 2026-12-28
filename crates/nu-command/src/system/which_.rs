@@ -1,7 +1,7 @@
 use nu_engine::{command_prelude::*, env, scope::ScopeData};
 use nu_protocol::engine::{CommandType, named_flags::call_has_flag};
 use nu_protocol::{DeclId, PipelineMetadata};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -343,7 +343,15 @@ fn list_all_executables(
     all: bool,
     span: Span,
 ) -> Vec<Value> {
-    let decls = working_set.permanent().get_decls_sorted(false);
+    let mut names = BTreeSet::new();
+    working_set.traverse_commands(|name, _| {
+        names.insert(name.to_vec());
+    });
+    // Look the names up, since a definition further up in the file can shadow or hide a command.
+    let decls: Vec<_> = names
+        .into_iter()
+        .filter_map(|name| working_set.find_decl(&name).map(|id| (name, id)))
+        .collect();
 
     let mut results = Vec::with_capacity(decls.len());
     let mut seen_commands = HashSet::with_capacity(decls.len());
