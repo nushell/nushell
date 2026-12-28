@@ -1305,3 +1305,65 @@ fn job_wait_on_itself_errors() -> Result {
         .run("job wait 0")
         .expect_error_code_eq("nu::shell::job::wait_for_self")
 }
+
+#[cfg(unix)]
+mod dispatch {
+    use super::*;
+    use std::{
+        fs,
+        process::{Command, Stdio},
+    };
+
+    fn fifo(playground: &Playground) -> Result<std::path::PathBuf> {
+        let path = playground.path().join("fifo");
+        assert!(Command::new("mkfifo").arg(&path).status()?.success());
+        Ok(path)
+    }
+
+    #[test]
+    #[deps(NU)]
+    fn keeps_running_after_the_shell_exits(playground: Playground) -> Result {
+        let fifo = fifo(&playground)?;
+        // The command waits for a reader of the FIFO, and there is none before the shell has ended.
+        let shell = Command::new(NU.path())
+            .current_dir(playground.path())
+            .args(["-n", "-c", "job dispatch sh -c 'echo alive > fifo'"])
+            .stdout(Stdio::null())
+            .status()?;
+        assert!(shell.success());
+        assert_eq!(fs::read_to_string(fifo)?, "alive\n");
+        Ok(())
+    }
+
+    #[test]
+    #[deps(NU)]
+    fn writes_output_to_a_file(playground: Playground) -> Result {
+        let fifo = fifo(&playground)?;
+        let reader = std::thread::spawn(|| fs::read_to_string(fifo));
+        // The flags are for the command, and the process ID doesn't end up in the file.
+        let shell = Command::new(NU.path())
+            .current_dir(playground.path())
+            .args(["-n", "-c", "job dispatch printf '%s|' --foo -x o> fifo"])
+            .output()?;
+        assert!(shell.status.success());
+        assert_eq!(String::from_utf8_lossy(&shell.stdout), "");
+        assert_eq!(reader.join().expect("reader panicked")?, "--foo|-x|");
+        Ok(())
+    }
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn dispatch_returns_a_process_id_without_a_job() -> Result {
+    let mut tester = test();
+    let pid: i64 = tester.run("job dispatch cococo")?;
+    assert!(pid > 0, "{pid}");
+    tester.run("job list | is-empty").expect_value_eq(true)
+}
+
+#[test]
+fn dispatch_unknown_command() -> Result {
+    test()
+        .run("job dispatch nonexistent_command_xyz")
+        .expect_error_code_eq("nu::shell::external_command")
+}

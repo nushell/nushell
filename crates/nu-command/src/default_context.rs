@@ -564,6 +564,11 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             JobWait,
         }
 
+        #[cfg(feature = "os")]
+        bind_command! {
+            JobDispatch,
+        }
+
         #[cfg(all(unix, feature = "os"))]
         bind_command! {
             JobUnfreeze,

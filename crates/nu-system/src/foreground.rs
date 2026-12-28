@@ -148,6 +148,26 @@ pub fn prepare_background_command(command: &mut Command) {
     }
 }
 
+/// Spawn `command` so that it keeps running after this process and its terminal are gone.
+///
+/// Caller must keep all of its stdio off the terminal.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    settle_before_fork();
+
+    #[cfg(unix)]
+    child_pgroup::prepare_detached_command(command);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        // With a console of its own that has no window, closing the terminal doesn't end it.
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | CREATE_NO_WINDOW.0);
+    }
+
+    command.spawn()
+}
+
 #[cfg(unix)]
 use nix::{sys::signal, sys::wait, unistd::Pid};
 
@@ -565,6 +585,27 @@ mod child_pgroup {
         }
     }
 
+    /// Like [`prepare_isolated_command`], with the signals that the shell ignores set back.
+    pub fn prepare_detached_command(command: &mut Command) {
+        prepare_isolated_command(command);
+        // SAFETY: `sigaction` is async-signal-safe, see `prepare_command`.
+        unsafe {
+            command.pre_exec(|| {
+                reset_signals();
+                Ok(())
+            });
+        }
+    }
+
+    /// `terminal.rs` makes the shell process ignore some signals, so we set them to their default
+    /// behavior for our child. Async-signal-safe.
+    fn reset_signals() {
+        let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
+            let _ = unsafe { sigaction(signal, &default) };
+        }
+    }
+
     /// Returned from `pre_exec` if the group to join has no processes left. `exec` never fails with
     /// this error.
     const GROUP_GONE: Errno = Errno::ESRCH;
@@ -595,13 +636,7 @@ mod child_pgroup {
                 // group as well.
                 join_group(group.load(Ordering::Relaxed), background)?;
 
-                // `terminal.rs` makes the shell process ignore some signals,
-                //  so we set them to their default behavior for our child
-                let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-
-                let _ = sigaction(Signal::SIGQUIT, &default);
-                let _ = sigaction(Signal::SIGTSTP, &default);
-                let _ = sigaction(Signal::SIGTERM, &default);
+                reset_signals();
 
                 Ok(())
             });
