@@ -35,9 +35,22 @@ fn warns_if_a_later_in_takes_the_input(#[case] body: &str) -> Result {
 #[case::takes_no_input("ls; $in")]
 #[case::own_input("'x' | str length; $in")]
 #[case::custom_command("g; $in")]
+#[case::no_input("def h []: nothing -> any { let x = each {|| 1 }; $in }")]
+#[case::loop_body("for x in [a] { let y = str uppercase; print $in }")]
+#[case::later_if("let z = 1; if true { let y = str uppercase; $in }")]
 #[nu_test_support::test]
 #[deps(NU)]
 fn does_not_warn_otherwise(#[case] body: &str) -> Result {
     assert_eq!(warnings(body)?, "");
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn names_the_alias() -> Result {
+    let code = "alias j = to json -r; def f [] { let x = j; $in }";
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n --no-std-lib -c $code | complete", code)?;
+    assert_contains("Write `$in | j`", result.stderr);
     Ok(())
 }

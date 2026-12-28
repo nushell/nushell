@@ -328,7 +328,8 @@ fn warn_if_in_takes_the_input(working_set: &mut StateWorkingSet, block: &Block) 
                 _ => true,
             });
     if needs_input {
-        let name = decl.name().to_string();
+        // As written, since it can be an alias.
+        let name = String::from_utf8_lossy(working_set.get_span_contents(call.head)).into_owned();
         let help = format!("Write `$in | {name}` to give it the input as well.");
         working_set.warning(ParseWarning::InputTakenByIn {
             span: call.head,
@@ -336,6 +337,19 @@ fn warn_if_in_takes_the_input(working_set: &mut StateWorkingSet, block: &Block) 
             help,
         });
     }
+}
+
+/// Take back the warning of [`warn_if_in_takes_the_input`] for a block that turns out to get no input,
+/// like the body of a loop. Its first command gets none with or without `$in`.
+pub(crate) fn withdraw_input_warning(working_set: &mut StateWorkingSet, block: &Block) {
+    let first = block.pipelines.first().and_then(|p| p.elements.first());
+    let Some(call) = first.and_then(|element| first_command(working_set, &element.expr)) else {
+        return;
+    };
+    let head = call.head;
+    working_set.parse_warnings.retain(
+        |warning| !matches!(warning, ParseWarning::InputTakenByIn { span, .. } if *span == head),
+    );
 }
 
 /// The command in `expr` that would get its input.

@@ -1,6 +1,7 @@
 use crate::{
-    lex_once::lex_file, parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
-    parse_pipelines::parse_block,
+    lex_once::lex_file,
+    parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
+    parse_pipelines::{parse_block, withdraw_input_warning},
 };
 use log::trace;
 use nu_protocol::{
@@ -736,6 +737,7 @@ pub(crate) fn unbind_in_variable_of_nested_blocks(
 
     for block in blocks {
         let mut contents = Block::clone(working_set.get_block(block.contents));
+        withdraw_input_warning(working_set, &contents);
         contents.replace_variable(working_set, block.var_id, IN_VARIABLE_ID);
         working_set.get_block_mut(block.block_id).pipelines = contents.pipelines;
     }
