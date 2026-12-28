@@ -1,6 +1,8 @@
 mod is_admin;
 mod job;
 mod job_describe;
+#[cfg(feature = "os")]
+mod job_dispatch;
 mod job_id;
 mod job_kill;
 mod job_list;
@@ -21,6 +23,8 @@ mod job_wait;
 pub use is_admin::IsAdmin;
 pub use job::Job;
 pub use job_describe::JobDescribe;
+#[cfg(feature = "os")]
+pub use job_dispatch::JobDispatch;
 pub use job_id::JobId;
 pub use job_kill::JobKill;
 pub use job_list::JobList;
