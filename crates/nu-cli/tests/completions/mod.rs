@@ -3454,6 +3454,7 @@ fn subcommand_vs_external_completer() {
 
 /// Regression test for #16982.
 #[test]
+#[serial]
 fn external_commands_in_tilde_path_entry() -> std::io::Result<()> {
     let dir = tempfile::tempdir_in(expand_tilde("~"))?;
     let (source, command) = if cfg!(windows) {
