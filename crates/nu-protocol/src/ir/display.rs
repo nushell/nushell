@@ -426,12 +426,13 @@ struct FmtData<'a>(&'a [u8], DataSlice);
 
 impl fmt::Display for FmtData<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Ok(s) = std::str::from_utf8(&self.0[self.1]) {
+        let bytes = &self.0[self.1];
+        if let Ok(s) = std::str::from_utf8(bytes) {
             // Write as string
             write!(f, "{s:?}")
         } else {
             // Write as byte array
-            write!(f, "0x{:x?}", self.0)
+            write!(f, "0x{bytes:x?}")
         }
     }
 }
@@ -507,6 +508,9 @@ impl fmt::Display for FmtPattern<'_> {
                     // A `..$rest` entry has no field name.
                     if matches!(pattern.pattern, Pattern::Rest(_)) {
                         write!(f, "{pattern}")?;
+                    } else if nu_utils::needs_quoting(name) {
+                        // Escape line breaks as well so a key cannot split an instruction.
+                        write!(f, "{name:?}: {pattern}")?;
                     } else {
                         write!(f, "{name}: {pattern}")?;
                     }
@@ -576,5 +580,79 @@ impl fmt::Display for FmtPattern<'_> {
             Pattern::IgnoreValue => f.write_str("_"),
             Pattern::Garbage => f.write_str("<garbage>"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Span, ast::MatchPattern};
+
+    #[test]
+    fn binary_literal_only_shows_its_own_bytes() {
+        let data = b"before\xff\x80after";
+        let literal = Literal::Binary(DataSlice { start: 6, len: 2 });
+        let display = FmtLiteral {
+            literal: &literal,
+            data,
+        };
+        assert_eq!(display.to_string(), "binary(0x[ff, 80])");
+    }
+
+    #[test]
+    fn data_format_depends_on_the_slice_not_the_pool() {
+        let data = b"\xfftext\x80";
+        for (start, len, expected) in [
+            (0, 1, "0x[ff]"),
+            (1, 4, r#""text""#),
+            (5, 1, "0x[80]"),
+            (6, 0, r#""""#),
+        ] {
+            assert_eq!(
+                FmtData(data, DataSlice { start, len }).to_string(),
+                expected
+            );
+        }
+    }
+
+    fn field(name: &str, pattern: Pattern) -> (String, MatchPattern) {
+        (
+            name.into(),
+            MatchPattern {
+                pattern,
+                span: Span::unknown(),
+            },
+        )
+    }
+
+    #[test]
+    fn record_pattern_distinguishes_field_names_from_syntax() {
+        let engine_state = EngineState::new();
+        let pattern = Pattern::Record(vec![
+            field("plain", Pattern::IgnoreValue),
+            field("first name", Pattern::IgnoreValue),
+            field("a: _, b", Pattern::IgnoreValue),
+            field("", Pattern::IgnoreValue),
+        ]);
+        let display = FmtPattern {
+            engine_state: &engine_state,
+            pattern: &pattern,
+        };
+        assert_eq!(
+            display.to_string(),
+            r#"{plain: _, "first name": _, "a: _, b": _, "": _}"#
+        );
+    }
+
+    #[test]
+    fn nested_pattern_keeps_quotes_and_line_breaks_inside_one_instruction() {
+        let engine_state = EngineState::new();
+        let inner = Pattern::Record(vec![field("a\n\"b", Pattern::IgnoreValue)]);
+        let pattern = Pattern::Record(vec![field("nested", inner)]);
+        let display = FmtPattern {
+            engine_state: &engine_state,
+            pattern: &pattern,
+        };
+        assert_eq!(display.to_string(), r#"{nested: {"a\n\"b": _}}"#);
     }
 }
