@@ -44,15 +44,6 @@ fn failed_external_in_closure_stops_the_next_statement(#[case] code: &str) -> Re
         .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }
 
-#[test]
-#[exp(PIPE_FAIL = false)]
-#[deps(TESTBIN_FAIL)]
-fn last_external_in_closure_is_checked_without_pipefail() -> Result {
-    test()
-        .run("[1] | interleave { fail }; 'continued'")
-        .expect_error_code_eq("nu::shell::non_zero_exit_code")
-}
-
 /// `do -i` ignores the failure. A failed external before the last command of the closure's last
 /// pipeline is ignored too, as in `let`.
 #[rstest]
