@@ -102,7 +102,11 @@ impl Command for Rm {
                 Some('p'),
             )
             .switch("recursive", "Delete subdirectories recursively.", Some('r'))
-            .switch("force", "Suppress error when no file.", Some('f'))
+            .switch(
+                "force",
+                "Suppress error when no file. Overrides `--interactive` and `--interactive-once`.",
+                Some('f'),
+            )
             .switch("verbose", "Return a table for each processed path.", Some('v'))
             .switch("interactive", "Ask user to confirm action.", Some('i'))
             .switch(
@@ -159,6 +163,14 @@ impl Command for Rm {
     }
 }
 
+/// `--force` removes without asking, even when an alias or wrapper also passes an
+/// interactive flag (`rm -i -f`, `rm -I -f`).
+fn interaction_flags(interactive: bool, interactive_once: bool, force: bool) -> (bool, bool) {
+    let interactive = interactive && !force;
+    let interactive_once = interactive_once && !interactive && !force;
+    (interactive, interactive_once)
+}
+
 fn rm(
     engine_state: &EngineState,
     stack: &mut Stack,
@@ -169,8 +181,11 @@ fn rm(
     let recursive = call.has_flag(engine_state, stack, "recursive")?;
     let force = call.has_flag(engine_state, stack, "force")?;
     let verbose = call.has_flag(engine_state, stack, "verbose")?;
-    let interactive = call.has_flag(engine_state, stack, "interactive")?;
-    let interactive_once = call.has_flag(engine_state, stack, "interactive-once")? && !interactive;
+    let (interactive, interactive_once) = interaction_flags(
+        call.has_flag(engine_state, stack, "interactive")?,
+        call.has_flag(engine_state, stack, "interactive-once")?,
+        force,
+    );
     if interactive || interactive_once {
         stack.require_stdin(call.head)?;
     }
@@ -724,5 +739,21 @@ mod tests {
     #[test]
     fn not_found_on_first_call_is_an_error() {
         assert_eq!(run(&[Err(NotFound)]), (Err(NotFound), 1));
+    }
+
+    #[test]
+    fn force_disables_interactive_prompts() {
+        assert_eq!(interaction_flags(false, false, false), (false, false));
+        assert_eq!(interaction_flags(true, false, false), (true, false));
+        assert_eq!(interaction_flags(false, true, false), (false, true));
+        // `-i` takes precedence over `-I` when both are present without `-f`.
+        assert_eq!(interaction_flags(true, true, false), (true, false));
+        // `--force` wins over both interactive flags, e.g. `alias rm = rm -i` + `rm -f`.
+        for (interactive, interactive_once) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                interaction_flags(interactive, interactive_once, true),
+                (false, false)
+            );
+        }
     }
 }
