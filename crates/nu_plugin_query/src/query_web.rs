@@ -2,8 +2,9 @@ use crate::{Query, web_tables::WebTable};
 use nu_plugin::{EngineInterface, EvaluatedCall, SimplePluginCommand};
 use nu_protocol::{
     Category, Example, LabeledError, Record, Signature, Span, Spanned, SyntaxShape, Value,
+    test_record,
 };
-use scraper::{Html, Selector as ScraperSelector};
+use scraper::{ElementRef, Html, Selector as ScraperSelector, node::Node};
 
 pub struct QueryWeb;
 
@@ -22,6 +23,11 @@ impl SimplePluginCommand for QueryWeb {
         Signature::build(self.name())
             .named("query", SyntaxShape::String, "Selector query.", Some('q'))
             .switch("as-html", "Return the query output as html.", Some('m'))
+            .switch(
+                "as-record",
+                "Return each element as a record with its tag, attributes and content.",
+                Some('r'),
+            )
             .named(
                 "attribute",
                 SyntaxShape::Any,
@@ -55,6 +61,13 @@ impl SimplePluginCommand for QueryWeb {
                 Some('d'),
             )
             .category(Category::Network)
+    }
+
+    fn extra_description(&self) -> &str {
+        "With `--as-record`, elements have the same form as in the output of `from xml`: an element is
+`{tag: <name>, attributes: {<name>: <value> ...}, content: [<elements and text>]}` and a text is
+`{tag: null, attributes: null, content: <text>}`. Comments are left out, and so is whitespace with a
+line break between two tags."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -95,6 +108,35 @@ pub fn web_examples() -> Vec<Example<'static>> {
             result: None,
         },
         Example {
+            example: "'<p>Hi <b id=x>you</b><br></p>' | query web --query p --as-record",
+            description: "Turn elements and everything in them into records",
+            result: Some(Value::test_list(vec![test_record! {
+                "tag" => Value::test_string("p"),
+                "attributes" => Value::test_record(Record::new()),
+                "content" => Value::test_list(vec![
+                    test_record! {
+                        "tag" => Value::test_nothing(),
+                        "attributes" => Value::test_nothing(),
+                        "content" => Value::test_string("Hi "),
+                    },
+                    test_record! {
+                        "tag" => Value::test_string("b"),
+                        "attributes" => test_record! { "id" => Value::test_string("x") },
+                        "content" => Value::test_list(vec![test_record! {
+                            "tag" => Value::test_nothing(),
+                            "attributes" => Value::test_nothing(),
+                            "content" => Value::test_string("you"),
+                        }]),
+                    },
+                    test_record! {
+                        "tag" => Value::test_string("br"),
+                        "attributes" => Value::test_record(Record::new()),
+                        "content" => Value::test_list(vec![]),
+                    },
+                ]),
+            }])),
+        },
+        Example {
             example: "http get https://example.org | query web --query a --attribute href",
             description: "Retrieve a specific html attribute instead of the default text",
             result: None,
@@ -110,6 +152,7 @@ pub fn web_examples() -> Vec<Example<'static>> {
 pub struct Selector {
     pub query: Spanned<String>,
     pub as_html: bool,
+    pub as_record: bool,
     pub attribute: Value,
     pub as_table: Value,
     pub inspect: Spanned<bool>,
@@ -120,12 +163,22 @@ pub fn parse_selector_params(call: &EvaluatedCall, input: &Value) -> Result<Valu
     let head = call.head;
     let query: Option<Spanned<String>> = call.get_flag("query")?;
     let as_html = call.has_flag("as-html")?;
+    let as_record = call.has_flag("as-record")?;
     let attribute = call
         .get_flag("attribute")?
         .unwrap_or_else(|| Value::nothing(head));
     let as_table: Value = call
         .get_flag("as-table")?
         .unwrap_or_else(|| Value::nothing(head));
+
+    if let Some(other) = ["as-html", "attribute", "as-table"]
+        .into_iter()
+        .find(|flag| as_record && call.get_flag_span(flag).is_some())
+    {
+        return Err(LabeledError::new("Incompatible flags")
+            .with_label(format!("can't be used with `--{other}`"), call.head)
+            .with_help("`--as-record` returns whole elements"));
+    }
 
     let inspect = call.has_flag("inspect")?;
     let inspect_span = call.get_flag_span("inspect").unwrap_or(call.head);
@@ -137,6 +190,7 @@ pub fn parse_selector_params(call: &EvaluatedCall, input: &Value) -> Result<Valu
             item: "".to_owned(),
         }),
         as_html,
+        as_record,
         attribute,
         as_table,
         inspect: Spanned {
@@ -164,6 +218,14 @@ fn begin_selector_query(
             input_html.as_str(),
             &selector.as_table,
             selector.inspect.item,
+            span,
+        )
+    } else if selector.as_record {
+        execute_selector_query_as_records(
+            input_html.as_str(),
+            selector.query,
+            selector.inspect,
+            selector.document,
             span,
         )
     } else if selector.attribute.is_empty() {
@@ -413,6 +475,71 @@ fn execute_selector_query(
     Ok(Value::list(vals, span))
 }
 
+fn execute_selector_query_as_records(
+    input_string: &str,
+    query_string: Spanned<String>,
+    inspect: Spanned<bool>,
+    document: bool,
+    span: Span,
+) -> Result<Value, LabeledError> {
+    let doc = parse_html(input_string, document);
+
+    let vals = doc
+        .select(&fallible_css(query_string, inspect)?)
+        .map(|element| element_to_record(element, 0, span))
+        .collect::<Result<_, _>>()?;
+    Ok(Value::list(vals, span))
+}
+
+/// How deep elements may be nested. Sending deeper records to nushell can overflow the stack.
+const MAX_DEPTH: usize = 100;
+
+/// Builds the record of an element, in the form that `from xml` uses.
+fn element_to_record(element: ElementRef, depth: usize, span: Span) -> Result<Value, LabeledError> {
+    if depth > MAX_DEPTH {
+        return Err(LabeledError::new("Elements are nested too deeply")
+            .with_label(format!("more than {MAX_DEPTH} levels"), span)
+            .with_help("select elements further inside the page with `--query`"));
+    }
+
+    let node = |tag, attributes, content| {
+        let mut record = Record::with_capacity(3);
+        record.push("tag", tag);
+        record.push("attributes", attributes);
+        record.push("content", content);
+        Value::record(record, span)
+    };
+
+    let mut content = vec![];
+    for child in element.children() {
+        match child.value() {
+            Node::Text(text) if !(text.trim().is_empty() && text.contains('\n')) => {
+                content.push(node(
+                    Value::nothing(span),
+                    Value::nothing(span),
+                    Value::string(&**text, span),
+                ));
+            }
+            _ => {
+                if let Some(child) = ElementRef::wrap(child) {
+                    content.push(element_to_record(child, depth + 1, span)?);
+                }
+            }
+        }
+    }
+
+    let attributes = element
+        .value()
+        .attrs()
+        .map(|(name, value)| (name.to_owned(), Value::string(value, span)))
+        .collect();
+    Ok(node(
+        Value::string(element.value().name(), span),
+        Value::record(attributes, span),
+        Value::list(content, span),
+    ))
+}
+
 /// Parse input HTML either as a fragment or as a full document depending on
 /// the `document` flag.  `scraper` drops `<html>`, `<head>` and `<body>` when
 /// parsing a fragment, which is why we need the option.
@@ -456,6 +583,7 @@ pub fn css(selector: &str, inspect: bool) -> ScraperSelector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_protocol::record;
 
     const SIMPLE_LIST: &str = "
          <ul>
@@ -877,5 +1005,93 @@ mod tests {
                 ]
             ]
         )
+    }
+
+    fn as_records(html: &str, query: &str) -> Result<Value, LabeledError> {
+        execute_selector_query_as_records(
+            html,
+            null_spanned(query),
+            null_spanned(&false),
+            /* document = */ false,
+            Span::test_data(),
+        )
+    }
+
+    fn element(tag: &str, attributes: Record, content: Vec<Value>) -> Value {
+        test_record! {
+            "tag" => Value::test_string(tag),
+            "attributes" => Value::test_record(attributes),
+            "content" => Value::test_list(content),
+        }
+    }
+
+    fn text(text: &str) -> Value {
+        test_record! {
+            "tag" => Value::test_nothing(),
+            "attributes" => Value::test_nothing(),
+            "content" => Value::test_string(text),
+        }
+    }
+
+    #[test]
+    fn test_as_record() {
+        // Unclosed tags, an entity, a comment and indentation, as in a bookmarks export.
+        let html = r#"
+            <DL>
+                <DT><A HREF="https://example.org" TAGS="">One &amp; two</A>
+                <!-- comment -->
+                <DD>Some <b>bold</b> <i>text</i><br>
+            </DL>
+        "#;
+        let attributes = record! {
+            "href" => Value::test_string("https://example.org"),
+            "tags" => Value::test_string(""),
+        };
+        let expected = element(
+            "dl",
+            Record::new(),
+            vec![
+                element(
+                    "dt",
+                    Record::new(),
+                    vec![element("a", attributes, vec![text("One & two")])],
+                ),
+                element(
+                    "dd",
+                    Record::new(),
+                    vec![
+                        text("Some "),
+                        element("b", Record::new(), vec![text("bold")]),
+                        text(" "),
+                        element("i", Record::new(), vec![text("text")]),
+                        element("br", Record::new(), vec![]),
+                    ],
+                ),
+            ],
+        );
+        assert_eq!(as_records(html, "dl"), Ok(Value::test_list(vec![expected])));
+    }
+
+    #[test]
+    fn test_as_record_without_match() {
+        assert_eq!(as_records("<p>x</p>", "b"), Ok(Value::test_list(vec![])));
+    }
+
+    #[test]
+    fn test_as_record_nested_too_deeply() {
+        let nested = |levels| format!("<p></p><section>{}", "<div>".repeat(levels));
+        assert!(as_records(&nested(MAX_DEPTH), "section").is_ok());
+        let err = as_records(&nested(MAX_DEPTH + 1), "section").unwrap_err();
+        assert_eq!(err.msg, "Elements are nested too deeply");
+    }
+
+    #[test]
+    fn test_as_record_example() {
+        let example = web_examples()
+            .into_iter()
+            .find(|example| example.example.contains("--as-record"))
+            .unwrap();
+        let html = example.example.split('\'').nth(1).unwrap();
+        assert_eq!(as_records(html, "p").ok(), example.result);
     }
 }
