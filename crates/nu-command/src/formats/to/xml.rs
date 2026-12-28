@@ -489,6 +489,10 @@ impl Job {
                     });
                 }
 
+                if self.in_noscript() {
+                    Self::check_raw_text(&val, "noscript", entry_span)?;
+                }
+
                 // Text in comments must NOT be escaped
                 // https://www.w3.org/TR/xml/#sec-comments
                 let comment_content = BytesText::from_escaped(val.as_str());
@@ -631,7 +635,7 @@ impl Job {
             self.write_raw_text("\n", entry_span)?;
         }
 
-        if html_element && let Some(text) = Self::raw_text(&lowercase, &children, entry_span)? {
+        if html_element && let Some(text) = self.raw_text(&lowercase, &children, entry_span)? {
             self.write_raw_text(&text, entry_span)?;
         } else {
             self.parents.push(lowercase);
@@ -657,6 +661,7 @@ impl Job {
 
     /// The text to write into the HTML element `tag` as it is, or `None` if it has the usual content.
     fn raw_text(
+        &self,
         tag: &str,
         children: &[Value],
         entry_span: Span,
@@ -684,12 +689,31 @@ impl Job {
 
         // Nothing can be escaped here, and the end tag would end the element early.
         let text: String = children.iter().filter_map(text_of).collect();
-        let end = format!("</{tag}");
-        if text.to_ascii_lowercase().contains(&end) {
-            let help = format!("The text of `{tag}` can't contain `{end}`");
-            return Err(error(entry_span, help));
+        Self::check_raw_text(&text, tag, entry_span)?;
+        if self.in_noscript() {
+            Self::check_raw_text(&text, "noscript", entry_span)?;
         }
         Ok(Some(text))
+    }
+
+    /// Whether the current element is in a `noscript`, which ends at the first `</noscript` for a
+    /// browser with scripts, even in a comment.
+    fn in_noscript(&self) -> bool {
+        self.html && self.parents.iter().any(|tag| tag == "noscript")
+    }
+
+    /// Fails if `text`, which can't be escaped, has the end tag of the element `tag` it is in.
+    fn check_raw_text(text: &str, tag: &str, span: Span) -> Result<(), ShellError> {
+        let end = format!("</{tag}");
+        if !text.to_ascii_lowercase().contains(&end) {
+            return Ok(());
+        }
+        Err(ShellError::CantConvert {
+            to_type: "HTML".into(),
+            from_type: Type::record().to_string(),
+            span,
+            help: Some(format!("The text of `{tag}` can't contain `{end}`")),
+        })
     }
 
     fn parse_attributes(attrs: Record) -> Result<IndexMap<String, String>, ShellError> {

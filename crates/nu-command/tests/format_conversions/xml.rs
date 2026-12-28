@@ -382,6 +382,12 @@ fn to_xml_html(#[case] input: &str, #[case] expected: &str) -> Result {
 #[case::element_in_raw_text("{tag: style, content: [{tag: b}]} | to xml --html")]
 #[case::element_in_text("{tag: textarea, content: [{tag: b}]} | to xml --html")]
 #[case::comment_that_ends_early("{tag: p, content: [{tag: '!', content: '>a'}]} | to xml --html")]
+#[case::end_tag_in_noscript_comment(
+    "{tag: noscript, content: [{tag: '!', content: '</noscript>'}]} | to xml --html"
+)]
+#[case::end_tag_in_noscript_style(
+    "{tag: noscript, content: [{tag: p, content: [{tag: style, content: ['</NOSCRIPT>']}]}]} | to xml --html"
+)]
 #[case::processing_instruction("{tag: p, content: [{tag: '?a', content: b}]} | to xml --html")]
 fn to_xml_html_impossible(#[case] code: &str) -> Result {
     test()
