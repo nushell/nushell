@@ -1,7 +1,5 @@
-use super::utils::wrap_error_with_input;
+use super::utils::{into_iter_with_exit_status_error, wrap_error_with_input};
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
-#[cfg(feature = "os")]
-use nu_protocol::process::check_exit_status_future;
 use nu_protocol::{PipelineExecutionData, engine::Closure};
 
 #[derive(Clone)]
@@ -300,8 +298,6 @@ fn each_map(value: Value, closure: &mut ClosureEval, head: Span) -> Result<Value
         .map_err(|error| wrap_error_with_input(error, is_error, span))
 }
 
-/// Run the closure and iterate over its output. If an external produces that output and fails, its
-/// error is the last item.
 fn each_flat_map(
     value: Result<Value, ShellError>,
     closure: &mut ClosureEval,
@@ -310,18 +306,7 @@ fn each_flat_map(
     let output = value
         .and_then(|value| closure.run_with_value(value))
         .unwrap_or_else(|error| Value::error(error, head).into_pipeline_data());
-
-    #[cfg(feature = "os")]
-    {
-        let PipelineExecutionData { body, exit, .. } = output.into();
-        // Read the output before waiting for the exit status. An external that fills a pipe
-        // nobody reads never exits.
-        let error = std::iter::once_with(|| check_exit_status_future(exit).err()).flatten();
-        body.into_iter()
-            .chain(error.map(move |error| Value::error(error, head)))
-    }
-    #[cfg(not(feature = "os"))]
-    output.into_iter()
+    into_iter_with_exit_status_error(output, head)
 }
 
 #[cfg(test)]
