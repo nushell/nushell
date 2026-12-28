@@ -5,12 +5,13 @@
 use super::error::{Error, ErrorCode, Result};
 use super::util::StringReader;
 use super::util::{Number, ParseNumber};
-use serde::de;
+use serde::de::{self, IntoDeserializer};
 use std::{
     char, io,
     io::{BufReader, Read},
+    iter,
     marker::PhantomData,
-    str,
+    slice, str,
 };
 
 enum State {
@@ -30,6 +31,8 @@ pub struct Deserializer<Iter: Iterator<Item = u8>> {
     state: State,
     /// How many more lists and objects may open inside the current one.
     remaining_depth: usize,
+    /// See [`Deserializer::with_large_integers_as_text`].
+    large_integers_as_text: bool,
 }
 
 impl<Iter> Deserializer<Iter>
@@ -44,7 +47,17 @@ where
             str_buf: Vec::with_capacity(128),
             state: State::Normal,
             remaining_depth: MAX_DEPTH,
+            large_integers_as_text: false,
         }
+    }
+
+    /// Passes the text of an integer that doesn't fit in an `i64` to
+    /// [`de::Visitor::visit_newtype_struct`], so that the visitor can keep all digits.
+    ///
+    /// Otherwise the visitor gets a `u64` if the integer fits, and an `f64` if it doesn't.
+    pub fn with_large_integers_as_text(mut self) -> Self {
+        self.large_integers_as_text = true;
+        self
     }
 
     /// Creates the Hjson parser from an `std::iter::Iterator`.
@@ -281,7 +294,15 @@ where
                     _ => {
                         if chf == b'-' || chf.is_ascii_digit() {
                             let mut parser = ParseNumber::new(self.str_buf.iter().copied());
-                            match parser.parse(false) {
+                            let number = parser.parse(false);
+                            if self.large_integers_as_text
+                                && number.is_ok()
+                                && let Some(digits) = large_integer(&self.str_buf)
+                            {
+                                self.rdr.uneat_char(ch);
+                                return visitor.visit_newtype_struct(digits.into_deserializer());
+                            }
+                            match number {
                                 Ok(Number::F64(v)) => {
                                     self.rdr.uneat_char(ch);
                                     return visitor.visit_f64(v);
@@ -812,6 +833,17 @@ where
     from_slice_seed(v, PhantomData::<T>)
 }
 
+/// Returns the text of the number in `number` if it is an integer that doesn't fit in an `i64`.
+fn large_integer(number: &[u8]) -> Option<&str> {
+    // `i64::MAX` has 19 digits
+    if number.len() < 19 {
+        return None;
+    }
+    let number = str::from_utf8(number).ok()?.trim();
+    let is_integer = !number.contains(['.', 'e', 'E']);
+    (is_integer && number.parse::<i64>().is_err()).then_some(number)
+}
+
 /// Decodes a Hjson value from a byte slice with `seed`, which decides what the value is built
 /// into (see [`de::DeserializeSeed`]).
 ///
@@ -821,12 +853,26 @@ pub fn from_slice_seed<S, T>(v: &[u8], seed: S) -> Result<T>
 where
     S: for<'de> de::DeserializeSeed<'de, Value = T> + Clone,
 {
-    let mut de = Deserializer::new_for_root(v.iter().copied());
+    from_slice_seed_with(v, seed, |de| de)
+}
+
+/// Like [`from_slice_seed`], where `configure` can change the settings of the [`Deserializer`].
+pub(crate) fn from_slice_seed_with<'a, S, T>(
+    v: &'a [u8],
+    seed: S,
+    configure: impl Fn(
+        Deserializer<iter::Copied<slice::Iter<'a, u8>>>,
+    ) -> Deserializer<iter::Copied<slice::Iter<'a, u8>>>,
+) -> Result<T>
+where
+    S: for<'de> de::DeserializeSeed<'de, Value = T> + Clone,
+{
+    let mut de = configure(Deserializer::new_for_root(v.iter().copied()));
     seed.clone()
         .deserialize(&mut de)
         .and_then(|x| de.end().map(|()| x))
         .or_else(|_| {
-            let mut de2 = Deserializer::new(v.iter().copied());
+            let mut de2 = configure(Deserializer::new(v.iter().copied()));
             seed.deserialize(&mut de2)
                 .and_then(|x| de2.end().map(|()| x))
         })

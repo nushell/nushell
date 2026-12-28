@@ -471,3 +471,51 @@ fn const_json_errors_fail_at_parse_time(#[case] code: &str) -> Result {
     assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }
+
+#[rstest]
+#[case::u64_max("18446744073709551615")]
+#[case::below_i64_min("-9223372036854775809")]
+#[case::more_than_64_bits("12345678901234567890123")]
+fn from_json_large_integer(#[case] number: &str, #[values(false, true)] strict: bool) -> Result {
+    let json = format!(r#"'{{"a": [1, {number}]}}'"#);
+    test()
+        .run(format!(
+            "{json} | from json --large-ints-as-strings --strict={strict} | get a.1"
+        ))
+        .expect_value_eq(number)?;
+
+    // The rest of the file can still be used.
+    let mut tester = test();
+    let () = tester.run(format!("let data = {json} | from json --strict={strict}"))?;
+    tester.run("$data.a.0").expect_value_eq(1)?;
+    match tester.run("$data.a.1").expect_shell_error()? {
+        ShellError::CantConvert {
+            to_type, from_type, ..
+        } => assert_eq!((to_type.as_str(), from_type.as_str()), ("int", number)),
+        err => return Err(err.into()),
+    }
+    Ok(())
+}
+
+// Nothing is lost here: the float is the same number.
+#[rstest]
+#[case::power_of_two("9223372036854775808", 9223372036854775808.0)]
+#[case::power_of_ten("100000000000000000000", 1e20)]
+#[case::float_written_by_javascript("123456789012345680000", 1.2345678901234568e20)]
+#[case::with_an_exponent("1e20", 1e20)]
+fn from_json_large_integer_as_float(
+    #[case] number: &str,
+    #[case] expected: f64,
+    #[values(false, true)] strict: bool,
+) -> Result {
+    test()
+        .run(format!("'{number}' | from json --strict={strict}"))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn from_json_largest_and_smallest_int() -> Result {
+    test()
+        .run("'[9223372036854775807, -9223372036854775808]' | from json -l")
+        .expect_value_eq([i64::MAX, i64::MIN])
+}
