@@ -63,14 +63,10 @@ or `config.nu`, `PATH` is then the one from before the file runs."
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let working_set = StateWorkingSet::new(engine_state);
-        let lookup = {
-            let stack = stack.clone();
-            // Why: local declarations depend on the call site, not where the argument originated.
-            move |name: &str| {
-                ScopeData::new(engine_state, &stack).find_decl(name.as_bytes(), call.head)
-            }
-        };
-        which(&working_set, stack, call, lookup)
+        // Why: local declarations depend on the call site, not where the argument originated.
+        which(&working_set, stack, call, |stack, name| {
+            ScopeData::new(engine_state, stack).find_decl(name.as_bytes(), call.head)
+        })
     }
 
     fn run_const(
@@ -81,7 +77,7 @@ or `config.nu`, `PATH` is then the one from before the file runs."
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         // Also finds the commands and aliases defined further up in the file that is being parsed.
-        which(working_set, stack, call, |name| {
+        which(working_set, stack, call, |_, name| {
             working_set.find_decl(name.as_bytes())
         })
     }
@@ -446,7 +442,7 @@ fn which(
     working_set: &StateWorkingSet,
     stack: &mut Stack,
     call: &Call,
-    find_decl: impl Fn(&str) -> Option<DeclId>,
+    find_decl: impl Fn(&Stack, &str) -> Option<DeclId>,
 ) -> Result<PipelineData, ShellError> {
     let engine_state = working_set.permanent();
     let head = call.head;
@@ -484,7 +480,7 @@ fn which(
             app,
             which_args.all,
             |name, span| {
-                find_decl(name).map(|id| decl_entry(working_set, id, name.to_string(), span))
+                find_decl(stack, name).map(|id| decl_entry(working_set, id, name.to_string(), span))
             },
             &cwd,
             &paths,
