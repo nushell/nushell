@@ -559,3 +559,85 @@ fn closure_body_input_type_not_inherited_from_surrounding_command() -> Result {
     let () = tester.run(code)?;
     tester.run("cmd foo").expect_value_eq("foobar")
 }
+
+#[rstest]
+#[case::left_out("f {a: 1}", "nothing")]
+#[case::null("f {a: 1, b: null}", "nothing")]
+#[case::given("f {a: 1, b: x}", "string")]
+#[case::left_out_with_an_extra_field("f {a: 1, c: 2}", "nothing")]
+#[case::left_out_at_runtime("let r: any = {a: 1}; f $r", "nothing")]
+#[case::left_out_at_runtime_with_extra_fields("let r: any = {a: 1, c: 2, d: 3}; f $r", "nothing")]
+fn optional_record_field(#[case] call: &str, #[case] expected: &str) -> Result {
+    let def = "def f [r: record<a: int, b?: string>] { $r.b? | describe }";
+    test()
+        .run(format!("{def}; {call}"))
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::wrong_type("f {a: 1, b: 2}")]
+#[case::required_field_missing("f {b: x}")]
+fn optional_record_field_mismatch(#[case] call: &str) -> Result {
+    let code = format!("def f [r: record<a: int, b?: string>] {{}}; {call}");
+    let err = test().run(code).expect_parse_error()?;
+    assert!(
+        matches!(&err, ParseError::TypeMismatch(ty, ..) if ty.to_string() == "record<a: int, b?: string>"),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_record_field_mismatch_at_runtime() -> Result {
+    let code = "def f [r: record<a: int, b?: string>] {}; let r: any = {b: 2}; f $r";
+    match test().run(code).expect_shell_error()? {
+        ShellError::CantConvert { help, .. } => assert_eq!(
+            help.as_deref(),
+            Some("missing field `a: int`\nfield `b`: expected string, got int")
+        ),
+        err => return Err(err.into()),
+    }
+    Ok(())
+}
+
+#[rstest]
+#[case::without_a_type("record<b?>", "{}")]
+#[case::any("record<a: int, b?: any>", "{a: 1}")]
+#[case::quoted_name(r#"record<"b c"?: int>"#, "{a: 1}")]
+#[case::nested("record<a: record<b?: int>>", "{a: {}}")]
+#[case::in_a_list("list<record<a: int, b?: int>>", "[{a: 1} {a: 2, b: 3}]")]
+#[case::table("table<a: int, b?: int>", "[{a: 1} {a: 2, b: 3}]")]
+fn optional_field_in_other_types(#[case] ty: &str, #[case] value: &str) -> Result {
+    let code = format!("let v: any = {value}; def f [x: {ty}] {{ 'ok' }}; f $v");
+    test().run(code).expect_value_eq("ok")
+}
+
+#[test]
+fn question_mark_in_a_quoted_field_name() -> Result {
+    let def = r#"def f [r: record<"b?": int>] { 'ok' }"#;
+    test()
+        .run(format!(r#"{def}; f {{"b?": 1}}"#))
+        .expect_value_eq("ok")?;
+
+    let err = test()
+        .run(format!("{def}; f {{a: 1}}"))
+        .expect_parse_error()?;
+    assert!(
+        matches!(&err, ParseError::TypeMismatch(ty, ..) if ty.to_string() == r#"record<"b?": int>"#),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn spread_record_with_an_optional_field() -> Result {
+    let code = "
+        let opts: record<a: int, b?: int> = {a: 1}
+        let copy = {...$opts}
+        let full = {...$opts, b: '2'}
+        def f [r: record<a: int, b?: int>] { $r.b? | describe }
+        def g [r: record<b: string>] { $r.b }
+        [(f $copy) (g $full)]
+    ";
+    test().run(code).expect_value_eq(["nothing", "2"])
+}

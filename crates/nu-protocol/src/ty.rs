@@ -47,12 +47,8 @@ fn follow_cell_path_recursive<'a>(
     match (current.as_ref(), first) {
         (Type::Record(_), PathMember::String { val, .. }) => {
             let next = match current {
-                Cow::Borrowed(Type::Record(f)) => {
-                    Cow::Borrowed(&f.iter().find(|(name, _)| name == val)?.1)
-                }
-                Cow::Owned(Type::Record(f)) => {
-                    Cow::Owned(f.into_iter().find(|(name, _)| name == val)?.1)
-                }
+                Cow::Borrowed(Type::Record(f)) => f.field_type(val)?,
+                Cow::Owned(Type::Record(f)) => Cow::Owned(f.field_type(val)?.into_owned()),
                 _ => unreachable!(),
             };
             follow_cell_path_recursive(next, path_members)
@@ -65,8 +61,7 @@ fn follow_cell_path_recursive<'a>(
 
         // Table to List (String)
         (Type::Table(columns), PathMember::String { val, .. }) => {
-            let (_, sub_type) = columns.iter().find(|(name, _)| name == val)?;
-            let list_type = Type::List(Box::new(sub_type.clone()));
+            let list_type = Type::list(columns.field_type(val)?.into_owned());
             follow_cell_path_recursive(Cow::Owned(list_type), path_members)
         }
 
