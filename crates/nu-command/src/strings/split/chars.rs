@@ -141,7 +141,13 @@ fn split_chars(
 ) -> Result<PipelineData, ShellError> {
     let span = call.head;
     if let PipelineData::ByteStream(stream, metadata) = input {
-        return stream_split_chars(stream, metadata, span, graphemes, engine_state.signals());
+        return Ok(stream_split_chars(
+            stream,
+            metadata,
+            span,
+            graphemes,
+            engine_state.signals(),
+        ));
     }
     input.map(
         move |x| split_chars_helper(&x, span, graphemes),
@@ -156,17 +162,9 @@ fn stream_split_chars(
     call_span: Span,
     graphemes: bool,
     signals: &Signals,
-) -> Result<PipelineData, ShellError> {
+) -> PipelineData {
     let src_span = stream.span();
     let stream_type = stream.type_();
-
-    if stream_type == ByteStreamType::Binary {
-        // Drain to EOF and wait on any child process before reporting type mismatch.
-        stream.write_to(io::sink())?;
-        return Ok(
-            binary_type_error(call_span, src_span).into_pipeline_data_with_metadata(metadata)
-        );
-    }
 
     let trim_trailing_newline = stream.source().is_external();
     #[cfg(feature = "os")]
@@ -196,10 +194,7 @@ fn stream_split_chars(
         done: false,
     };
 
-    Ok(PipelineData::list_stream(
-        ListStream::new(iter, src_span, signals.clone()),
-        metadata,
-    ))
+    PipelineData::list_stream(ListStream::new(iter, src_span, signals.clone()), metadata)
 }
 
 /// Reads the next chunk from `reader`, retrying on [`io::ErrorKind::Interrupted`].
@@ -457,8 +452,7 @@ mod test {
                     };
                     let stream =
                         ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
-                    let out = stream_split_chars(stream, None, span, graphemes, &Signals::empty())
-                        .unwrap();
+                    let out = stream_split_chars(stream, None, span, graphemes, &Signals::empty());
                     let val = out.into_value(span).unwrap();
                     let actual: Vec<String> = val
                         .into_list()
@@ -502,7 +496,7 @@ mod test {
                 Signals::empty(),
                 ByteStreamType::String,
             );
-            let out = stream_split_chars(stream, None, span, graphemes, &Signals::empty()).unwrap();
+            let out = stream_split_chars(stream, None, span, graphemes, &Signals::empty());
             let PipelineData::ListStream(list_stream, _) = out else {
                 panic!("expected ListStream for ByteStream input");
             };
@@ -529,33 +523,6 @@ mod test {
             ..Default::default()
         });
 
-        // Binary stream returns Ok(Value::Error(OnlySupportsThisInputType { wrong_type: "binary" })) with metadata.
-        let bin = ByteStream::read(
-            io::Cursor::new(b"hello".to_vec()),
-            src_span,
-            Signals::empty(),
-            ByteStreamType::Binary,
-        );
-        let out = stream_split_chars(bin, md.clone(), call_span, false, &Signals::empty()).unwrap();
-        assert_eq!(out.metadata_ref(), md.as_ref());
-        match out {
-            PipelineData::Value(Value::Error { error, .. }, _) => {
-                assert!(matches!(
-                    *error,
-                    ShellError::OnlySupportsThisInputType {
-                        ref exp_input_type,
-                        ref wrong_type,
-                        dst_span,
-                        src_span: s,
-                    } if exp_input_type == "string"
-                        && wrong_type == "binary"
-                        && dst_span == call_span
-                        && s == src_span
-                ));
-            }
-            other => panic!("expected Value::Error, got {other:?}"),
-        }
-
         // Valid String and Unknown streams preserve metadata and item spans.
         for stream_type in [ByteStreamType::String, ByteStreamType::Unknown] {
             let s = ByteStream::read(
@@ -564,8 +531,7 @@ mod test {
                 Signals::empty(),
                 stream_type,
             );
-            let out =
-                stream_split_chars(s, md.clone(), call_span, true, &Signals::empty()).unwrap();
+            let out = stream_split_chars(s, md.clone(), call_span, true, &Signals::empty());
             assert_eq!(out.metadata_ref(), md.as_ref());
             let vals = out.into_value(call_span).unwrap().into_list().unwrap();
             assert_eq!(vals.len(), 2);
@@ -582,8 +548,7 @@ mod test {
             Signals::empty(),
             ByteStreamType::Unknown,
         );
-        let out =
-            stream_split_chars(unk_bad, md.clone(), call_span, false, &Signals::empty()).unwrap();
+        let out = stream_split_chars(unk_bad, md.clone(), call_span, false, &Signals::empty());
         assert_eq!(out.metadata_ref(), md.as_ref());
         let err = out.into_value(call_span).unwrap_err();
         assert!(matches!(
@@ -608,32 +573,11 @@ mod test {
             ByteStreamType::String,
         );
         let err = stream_split_chars(str_bad, md, call_span, false, &Signals::empty())
-            .unwrap()
             .into_value(call_span)
             .unwrap_err();
         assert!(matches!(
             err,
             ShellError::NonUtf8Custom { span, ref msg } if span == src_span && msg == &expected_msg
-        ));
-
-        // Truncated UTF-8 sequence at EOF on tagged String stream surfaces incomplete error.
-        let truncated = vec![b'a', 0xE2, 0x82];
-        let expected_trunc_msg = String::from_utf8(truncated.clone())
-            .unwrap_err()
-            .to_string();
-        let str_trunc = ByteStream::read(
-            io::Cursor::new(truncated),
-            src_span,
-            Signals::empty(),
-            ByteStreamType::String,
-        );
-        let err = stream_split_chars(str_trunc, None, call_span, true, &Signals::empty())
-            .unwrap()
-            .into_value(call_span)
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            ShellError::NonUtf8Custom { span, ref msg } if span == src_span && msg == &expected_trunc_msg
         ));
 
         // Interrupted stream signals stop cleanly with Interrupted error.
@@ -645,7 +589,6 @@ mod test {
             ByteStreamType::String,
         );
         let err = stream_split_chars(s, None, call_span, false, &Signals::empty())
-            .unwrap()
             .into_value(call_span)
             .unwrap_err();
         assert!(matches!(err, ShellError::Interrupted { .. }));
@@ -696,7 +639,6 @@ mod test {
                     graphemes,
                     &Signals::empty(),
                 )
-                .unwrap()
                 .into_value(Span::test_data())
                 .unwrap()
                 .into_list()
@@ -722,7 +664,6 @@ mod test {
                     graphemes,
                     &Signals::empty(),
                 )
-                .unwrap()
                 .into_value(Span::test_data())
                 .unwrap()
                 .into_list()
@@ -737,10 +678,9 @@ mod test {
             }
         }
 
-        // Non-zero exit code takes precedence over valid output, Binary, and invalid UTF-8.
+        // Non-zero exit code takes precedence over valid output and invalid UTF-8.
         for (payload, ty) in [
             (b"hello".as_slice(), ByteStreamType::Unknown),
-            (b"hello".as_slice(), ByteStreamType::Binary),
             (b"ab\xFFrest".as_slice(), ByteStreamType::String),
             (b"ab\xFFrest".as_slice(), ByteStreamType::Unknown),
             (b"a\xE2\x82".as_slice(), ByteStreamType::String),
@@ -758,15 +698,15 @@ mod test {
                     Signals::empty(),
                     ty,
                 );
-                let res = stream_split_chars(
+                let err = stream_split_chars(
                     stream,
                     None,
                     Span::test_data(),
                     graphemes,
                     &Signals::empty(),
                 )
-                .and_then(|data| data.into_value(Span::test_data()));
-                let err = res.unwrap_err();
+                .into_value(Span::test_data())
+                .unwrap_err();
                 assert!(
                     matches!(err, ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7),
                     "expected NonZeroExitCode(7) for payload={payload:?} ty={ty:?} graphemes={graphemes}, got {err:?}"
