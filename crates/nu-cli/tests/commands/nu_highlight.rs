@@ -35,11 +35,11 @@ fn nu_highlight_color_detection(#[case] cmd: &str, #[case] shape: &str) -> Resul
 #[test]
 fn nu_highlight_rejects_missing_redirection_target() -> Result {
     let error = test()
-        .run("'1 o>' | nu-highlight --reject-garbage")
+        .run("'ls || foo; 1 o>' | nu-highlight --reject-garbage")
         .expect_shell_error()?;
     assert!(matches!(
         error,
-        ShellError::OutsideSpannedLabeledError { span, .. } if span == Span::new(2, 4)
+        ShellError::OutsideSpannedLabeledError { span, .. } if span == Span::new(13, 15)
     ));
     Ok(())
 }
