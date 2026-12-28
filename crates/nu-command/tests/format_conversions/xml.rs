@@ -334,3 +334,23 @@ fn from_xml_keeps_comment_and_pi_nodes() -> Result {
         r#"{tag: r, attributes: {}, content: [[tag, attributes, content]; ["?pi", null, "some val"], ["!", null, " c "]]}"#,
     )
 }
+
+#[test]
+fn const_to_and_from_xml() -> Result {
+    test()
+        .run("const text = {tag: note, content: [{tag: item}]} | to xml --self-closed; const data = $text | from xml; $data.content.0.tag")
+        .expect_value_eq("item")?;
+
+    test()
+        .run("const data = '<r xmlns:dc=\"http://example.com\"><dc:t>hi</dc:t></r>' | from xml --namespaces; $data.content.0.tag")
+        .expect_value_eq("dc:t")
+}
+
+#[rstest]
+#[case::invalid_xml("const x = '<note>' | from xml; 'unused'")]
+#[case::negative_indent("const x = {tag: a} | to xml --indent (-1); 'unused'")]
+fn const_xml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

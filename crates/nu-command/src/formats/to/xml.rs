@@ -1,6 +1,7 @@
 use crate::formats::nu_xml_format::{COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLUMN_TAG_NAME};
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 use quick_xml::{
     escape,
@@ -90,6 +91,20 @@ Additionally any field which is: empty record, empty list or null, can be omitte
         "Convert special record structure into .xml text."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -104,8 +119,8 @@ Additionally any field which is: empty record, empty list or null, can be omitte
         {
             return Err(ShellError::NeedsPositiveValue { span: indent.span });
         }
-        let partial_escape = call.has_flag(engine_state, stack, "partial-escape")?;
-        let self_closed = call.has_flag(engine_state, stack, "self-closed")?;
+        let partial_escape = call_has_flag(call, stack, self, "partial-escape")?;
+        let self_closed = call_has_flag(call, stack, self, "self-closed")?;
 
         let job = Job::new(indent, partial_escape, self_closed);
         let input = input.try_expand_range()?;
