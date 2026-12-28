@@ -152,6 +152,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(false)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("columnar"),
@@ -168,6 +169,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(false)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: rec(record! {
                 "text" => str("green"),
                 "selected_text" => rec(record! { "attr" => str("r") }),
@@ -198,6 +200,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("list"),
@@ -211,6 +214,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("description"),

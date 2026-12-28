@@ -1,6 +1,7 @@
 use super::delimited::dedupe_headers;
 use itertools::Either;
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -71,6 +72,20 @@ Repeated column names get a `_N` suffix (`name`, `name_1`, ...)."
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -78,7 +93,7 @@ Repeated column names get a `_N` suffix (`name`, `name_1`, ...)."
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        from_ssv(engine_state, stack, call, input)
+        from_ssv(self, engine_state, stack, call, input)
     }
 }
 
@@ -206,6 +221,7 @@ fn parse_ssv(
 }
 
 fn from_ssv(
+    cmd: &dyn Command,
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
@@ -213,8 +229,8 @@ fn from_ssv(
 ) -> Result<PipelineData, ShellError> {
     let name = call.head;
 
-    let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
-    let aligned_columns = call.has_flag(engine_state, stack, "aligned-columns")?;
+    let noheaders = call_has_flag(call, stack, cmd, "noheaders")?;
+    let aligned_columns = call_has_flag(call, stack, cmd, "aligned-columns")?;
     let minimum_spaces: Option<Spanned<usize>> =
         call.get_flag(engine_state, stack, "minimum-spaces")?;
 

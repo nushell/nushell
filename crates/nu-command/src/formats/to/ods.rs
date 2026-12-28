@@ -6,7 +6,9 @@ use std::{
 
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
-use nu_protocol::{DateTime, Record, shell_error::generic::GenericError};
+use nu_protocol::{
+    DateTime, Record, engine::named_flags::call_has_flag, shell_error::generic::GenericError,
+};
 use quick_xml::{
     Writer,
     events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event},
@@ -121,6 +123,20 @@ Using `save file.ods` automatically converts structured data with `to ods`."
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -134,7 +150,7 @@ Using `save file.ods` automatically converts structured data with `to ods`."
             .unwrap_or_default()
             .with_content_type(Some(ODS_MIME_TYPE.into()));
 
-        let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
+        let noheaders = call_has_flag(call, stack, self, "noheaders")?;
         let columns: Option<Vec<Spanned<String>>> =
             call.get_flag(engine_state, stack, "columns")?;
         if let Some(cols) = &columns {

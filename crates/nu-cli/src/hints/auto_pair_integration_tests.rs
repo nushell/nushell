@@ -16,8 +16,8 @@ use nu_protocol::{
 };
 use nu_utils::time::Instant;
 use reedline::{
-    AutoPairs, CwdAwareHinter, DefaultPrompt, EditCommand, Emacs, FileBackedHistory, Hinter,
-    History, HistoryItem, Reedline, Signal,
+    AutoPairs, CwdAwareHinter, DefaultPrompt, DefaultPromptSegment, EditCommand, Emacs,
+    FileBackedHistory, Hinter, History, HistoryItem, Reedline, Signal,
 };
 
 use super::ExternalHinter;
@@ -42,6 +42,8 @@ fn reedline_hint_closers_pty() {
         return;
     }
 
+    // With the whole hint accepted there is none left to see, and the painter writes only the cells
+    // that changed, not the line again. The query and the result carry the accepted text.
     let mut cwd = spawn_pty_child("cwd");
     send_and_expect(&mut cwd, b"", "(gs", 3, "tat).branch");
     send_and_expect(&mut cwd, b"\x1b[1;5C", "(gstat", 6, ").branch");
@@ -51,7 +53,7 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         "(gstat).branch",
         "(gstat).branch".len(),
-        "(gstat).branch",
+        "",
     );
     send_and_wait(&mut cwd, b"\r", "__REEDLINE_RESULT__(gstat).branch");
     cwd.wait_success();
@@ -63,7 +65,7 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         "(gstat).branch",
         "(gstat).branch".len(),
-        "(gstat).branch",
+        "",
     );
     send_and_wait(&mut cwd_whole, b"\r", "__REEDLINE_RESULT__(gstat).branch");
     cwd_whole.wait_success();
@@ -93,7 +95,7 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         r#"echo $"([1 2] | length)""#,
         r#"echo $"([1 2] | length)""#.len(),
-        r#"echo $"([1 2] | length)""#,
+        "",
     );
     send_and_wait(
         &mut interpolation_array,
@@ -115,7 +117,7 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         r#"echo $"([{x: 1, y: 2}] | length)""#,
         r#"echo $"([{x: 1, y: 2}] | length)""#.len(),
-        r#"echo $"([{x: 1, y: 2}] | length)""#,
+        "",
     );
     send_and_wait(
         &mut interpolation_record,
@@ -133,7 +135,7 @@ fn reedline_hint_closers_pty() {
         send_and_expect(&mut child, &[], &prefix, prefix.len(), &hint);
         match index {
             0 => {
-                send_and_expect(&mut child, b"\x06", &result, result.len(), &result);
+                send_and_expect(&mut child, b"\x06", &result, result.len(), "");
             }
             1 => {
                 let with_text = format!("echo {quote}hello");
@@ -144,7 +146,7 @@ fn reedline_hint_closers_pty() {
                     with_text.len(),
                     &quote.to_string(),
                 );
-                send_and_expect(&mut child, b"\x1b[1;5C", &result, result.len(), &result);
+                send_and_expect(&mut child, b"\x1b[1;5C", &result, result.len(), "");
             }
             _ => {
                 let with_text = format!("echo {quote}hello");
@@ -155,7 +157,7 @@ fn reedline_hint_closers_pty() {
                     with_text.len(),
                     &quote.to_string(),
                 );
-                send_and_expect(&mut child, b"\x06", &result, result.len(), &result);
+                send_and_expect(&mut child, b"\x06", &result, result.len(), "");
             }
         }
         send_and_wait(&mut child, b"\r", &format!("__REEDLINE_RESULT__{result}"));
@@ -218,8 +220,13 @@ fn run_read_line_child(scenario: &str) {
         },
     ]);
 
+    // No path in the prompt: in a deep checkout it would wrap the hint, and the painter moves the
+    // cursor where a line wraps, in the middle of the text this looks for.
     let signal = editor
-        .read_line(&DefaultPrompt::default())
+        .read_line(&DefaultPrompt::new(
+            DefaultPromptSegment::Empty,
+            DefaultPromptSegment::Empty,
+        ))
         .expect("read line through the PTY");
     let Signal::Success(buffer) = signal else {
         panic!("expected successful submission, got {signal:?}");

@@ -356,9 +356,18 @@ fn from_xml_keeps_comment_and_pi_nodes() -> Result {
     "{tag: svg, content: [{tag: style, content: ['a < b']}]}",
     "<svg><style>a &lt; b</style></svg>"
 )]
+// `link` has no end tag in HTML, but in SVG it does.
 #[case::html_in_svg(
-    "{tag: svg, content: [{tag: foreignObject, content: [{tag: br}]} {tag: br}]}",
-    "<svg><foreignObject><br></foreignObject><br></br></svg>"
+    "{tag: svg, content: [{tag: foreignObject, content: [{tag: br}]} {tag: link}]}",
+    "<svg><foreignObject><br></foreignObject><link></link></svg>"
+)]
+#[case::uppercase_names(
+    "{tag: P, content: [{tag: BR} {tag: STYLE, content: ['a > b']}]}",
+    "<P><BR><STYLE>a > b</STYLE></P>"
+)]
+#[case::noscript(
+    "{tag: noscript, content: [{tag: br} 'a < b']}",
+    "<noscript><br>a &lt; b</noscript>"
 )]
 fn to_xml_html(#[case] input: &str, #[case] expected: &str) -> Result {
     test()
@@ -369,6 +378,11 @@ fn to_xml_html(#[case] input: &str, #[case] expected: &str) -> Result {
 #[rstest]
 #[case::void_element_with_content("{tag: br, content: [x]} | to xml --html")]
 #[case::end_tag_in_raw_text("{tag: script, content: ['</SCRIPT>']} | to xml --html")]
+#[case::split_end_tag("{tag: script, content: ['</scr' 'ipt>']} | to xml --html")]
+#[case::element_in_raw_text("{tag: style, content: [{tag: b}]} | to xml --html")]
+#[case::element_in_text("{tag: textarea, content: [{tag: b}]} | to xml --html")]
+#[case::comment_that_ends_early("{tag: p, content: [{tag: '!', content: '>a'}]} | to xml --html")]
+#[case::processing_instruction("{tag: p, content: [{tag: '?a', content: b}]} | to xml --html")]
 fn to_xml_html_impossible(#[case] code: &str) -> Result {
     test()
         .run(code)
@@ -389,4 +403,24 @@ fn to_xml_html_content_type() -> Result {
     test()
         .run("{tag: p} | to xml --html | metadata | get content_type")
         .expect_value_eq("text/html")
+}
+
+#[test]
+fn const_to_and_from_xml() -> Result {
+    test()
+        .run("const text = {tag: note, content: [{tag: item}]} | to xml --self-closed; const data = $text | from xml; $data.content.0.tag")
+        .expect_value_eq("item")?;
+
+    test()
+        .run("const data = '<r xmlns:dc=\"http://example.com\"><dc:t>hi</dc:t></r>' | from xml --namespaces; $data.content.0.tag")
+        .expect_value_eq("dc:t")
+}
+
+#[rstest]
+#[case::invalid_xml("const x = '<note>' | from xml; 'unused'")]
+#[case::negative_indent("const x = {tag: a} | to xml --indent (-1); 'unused'")]
+fn const_xml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
 }

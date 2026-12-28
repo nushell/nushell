@@ -1,6 +1,7 @@
 use crate::formats::nu_xml_format::{COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLUMN_TAG_NAME};
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 use quick_xml::{
     escape,
@@ -106,6 +107,20 @@ can change parts of an HTML page."#
         "Convert special record structure into .xml text."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -120,8 +135,8 @@ can change parts of an HTML page."#
         {
             return Err(ShellError::NeedsPositiveValue { span: indent.span });
         }
-        let partial_escape = call.has_flag(engine_state, stack, "partial-escape")?;
-        let self_closed = call.has_flag(engine_state, stack, "self-closed")?;
+        let partial_escape = call_has_flag(call, stack, self, "partial-escape")?;
+        let self_closed = call_has_flag(call, stack, self, "self-closed")?;
 
         let html = call.has_flag(engine_state, stack, "html")?;
         // Added whitespace shows on the page, and HTML ignores the slash of `<p/>`.
@@ -148,7 +163,7 @@ struct Job {
     partial_escape: bool,
     self_closed: bool,
     html: bool,
-    /// The elements around the current one, for `html`.
+    /// The elements around the current one in lowercase, for `html`.
     parents: Vec<String>,
 }
 
@@ -158,10 +173,11 @@ const VOID_ELEMENTS: [&str; 13] = [
     "wbr",
 ];
 
-/// HTML elements in which text is read as it is, without character references such as `&lt;`.
-const RAW_TEXT_ELEMENTS: [&str; 7] = [
-    "script", "style", "xmp", "iframe", "noembed", "noframes", "noscript",
-];
+/// HTML elements in which everything is text, without character references such as `&lt;`.
+const RAW_TEXT_ELEMENTS: [&str; 6] = ["script", "style", "xmp", "iframe", "noembed", "noframes"];
+
+/// HTML elements in which everything is text, with character references.
+const TEXT_ELEMENTS: [&str; 2] = ["textarea", "title"];
 
 impl Job {
     fn new(
@@ -199,7 +215,7 @@ impl Job {
                 (Html, "svg") => Svg,
                 (Html, "math") => MathMl,
                 // These elements contain HTML again.
-                (Svg, "foreignObject" | "desc" | "title") => Html,
+                (Svg, "foreignobject" | "desc" | "title") => Html,
                 (MathMl, "mi" | "mo" | "mn" | "ms" | "mtext") => Html,
                 (language, _) => language,
             }
@@ -332,7 +348,7 @@ impl Job {
                     self.write_xml_text(val.as_str(), content_span)
                 }
                 (Value::String { val: tag_name, .. }, attrs, children) => {
-                    if self.html && top_level && tag_name == "html" {
+                    if self.html && top_level && tag_name.eq_ignore_ascii_case("html") {
                         // Browsers fall back to the rules of old pages without it.
                         self.writer
                             .write_event(Event::DocType(BytesText::from_escaped("html")))
@@ -454,6 +470,16 @@ impl Job {
         match (attrs, content) {
             (Value::Nothing { .. }, Value::String { val, .. }) => {
                 // Nothing in a comment can be escaped, so this text can't be written at all
+                // An HTML comment that starts like this ends right away
+                if self.html && (val.starts_with('>') || val.starts_with("->")) {
+                    return Err(ShellError::CantConvert {
+                        to_type: "HTML".into(),
+                        from_type: "string".into(),
+                        span: entry_span,
+                        help: Some("Comments can not start with `>` or `->` in HTML".into()),
+                    });
+                }
+
                 if val.contains("--") || val.ends_with('-') {
                     return Err(ShellError::CantConvert {
                         to_type: "XML".into(),
@@ -491,6 +517,15 @@ impl Job {
         attrs: Value,
         content: String,
     ) -> Result<(), ShellError> {
+        if self.html {
+            return Err(ShellError::CantConvert {
+                to_type: "HTML".into(),
+                from_type: Type::record().to_string(),
+                span: entry_span,
+                help: Some("HTML has no PIs".into()),
+            });
+        }
+
         if !matches!(attrs, Value::Nothing { .. }) {
             return Err(ShellError::CantConvert {
                 to_type: "XML".into(),
@@ -549,8 +584,11 @@ impl Job {
         }
 
         let html_element = self.html && !self.in_foreign_content();
-        let void = html_element && VOID_ELEMENTS.contains(&&*tag);
-        let skips_line_break = html_element && matches!(&*tag, "pre" | "textarea" | "listing");
+        // HTML ignores the case of names.
+        let lowercase = tag.to_ascii_lowercase();
+        let void = html_element && VOID_ELEMENTS.contains(&&*lowercase);
+        let skips_line_break =
+            html_element && matches!(&*lowercase, "pre" | "textarea" | "listing");
         if void && !children.is_empty() {
             return Err(ShellError::CantConvert {
                 to_type: "HTML".to_string(),
@@ -583,15 +621,25 @@ impl Job {
             return Ok(());
         }
 
-        self.parents.push(tag);
-        if skips_line_break && children.first().is_some_and(starts_with_line_break) {
+        if skips_line_break
+            && children
+                .first()
+                .and_then(text_of)
+                .is_some_and(|text| text.starts_with('\n'))
+        {
             // HTML ignores a line break right after these start tags.
             self.write_raw_text("\n", entry_span)?;
         }
-        children
-            .into_iter()
-            .try_for_each(|child| self.write_xml_entry(child, false))?;
-        let tag = self.parents.pop().unwrap_or_default();
+
+        if html_element && let Some(text) = Self::raw_text(&lowercase, &children, entry_span)? {
+            self.write_raw_text(&text, entry_span)?;
+        } else {
+            self.parents.push(lowercase);
+            children
+                .into_iter()
+                .try_for_each(|child| self.write_xml_entry(child, false))?;
+            self.parents.pop();
+        }
 
         if !self_closed {
             let close_tag_event = Event::End(BytesEnd::new(tag));
@@ -605,6 +653,43 @@ impl Job {
                 })?;
         }
         Ok(())
+    }
+
+    /// The text to write into the HTML element `tag` as it is, or `None` if it has the usual content.
+    fn raw_text(
+        tag: &str,
+        children: &[Value],
+        entry_span: Span,
+    ) -> Result<Option<String>, ShellError> {
+        let error = |span, help| ShellError::CantConvert {
+            to_type: "HTML".into(),
+            from_type: Type::record().to_string(),
+            span,
+            help: Some(help),
+        };
+        let raw = RAW_TEXT_ELEMENTS.contains(&tag);
+        if let Some(child) = children.iter().find(|child| text_of(child).is_none()) {
+            return if raw || TEXT_ELEMENTS.contains(&tag) {
+                let help = format!("`{tag}` can only contain text in HTML");
+                Err(error(child.span(), help))
+            } else {
+                Ok(None)
+            };
+        }
+        // Browsers read `noscript` as raw text. If it contains elements, they have to be written as
+        // usual, for browsers without scripts.
+        if !raw && (tag != "noscript" || children.is_empty()) {
+            return Ok(None);
+        }
+
+        // Nothing can be escaped here, and the end tag would end the element early.
+        let text: String = children.iter().filter_map(text_of).collect();
+        let end = format!("</{tag}");
+        if text.to_ascii_lowercase().contains(&end) {
+            let help = format!("The text of `{tag}` can't contain `{end}`");
+            return Err(error(entry_span, help));
+        }
+        Ok(Some(text))
     }
 
     fn parse_attributes(attrs: Record) -> Result<IndexMap<String, String>, ShellError> {
@@ -625,24 +710,6 @@ impl Job {
     }
 
     fn write_xml_text(&mut self, val: &str, span: Span) -> Result<(), ShellError> {
-        if self.html
-            && !self.in_foreign_content()
-            && let Some(tag) = self.parents.last()
-            && RAW_TEXT_ELEMENTS.contains(&&**tag)
-        {
-            // Nothing can be escaped here, and the end tag would end the element early.
-            let end = format!("</{tag}");
-            if val.to_ascii_lowercase().contains(&end) {
-                return Err(ShellError::CantConvert {
-                    to_type: "HTML".into(),
-                    from_type: "string".into(),
-                    span,
-                    help: Some(format!("The text of `{tag}` can't contain `{end}`")),
-                });
-            }
-            return self.write_raw_text(val, span);
-        }
-
         if self.partial_escape {
             self.write_raw_text(&escape::partial_escape(val), span)
         } else {
@@ -667,15 +734,18 @@ impl Job {
     }
 }
 
-/// Whether an entry is a text that starts with a line break.
-fn starts_with_line_break(entry: &Value) -> bool {
+/// The text of an entry, or `None` if it is something else, such as an element.
+fn text_of(entry: &Value) -> Option<&str> {
     let text = match entry {
         Value::Record { val, .. } if val.get(COLUMN_TAG_NAME).is_none_or(Value::is_nothing) => {
-            val.get(COLUMN_CONTENT_NAME)
+            val.get(COLUMN_CONTENT_NAME)?
         }
-        entry => Some(entry),
+        entry => entry,
     };
-    matches!(text, Some(Value::String { val, .. }) if val.starts_with('\n'))
+    match text {
+        Value::String { val, .. } => Some(val.as_str()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
