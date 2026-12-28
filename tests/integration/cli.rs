@@ -359,6 +359,45 @@ fn interactive_and_login_flags_run() -> TestResult {
 }
 
 #[test]
+fn interactive_commands_and_scripts_load_config_files() -> TestResult {
+    let config_home = tempfile::tempdir()?;
+    std::fs::write(config_home.path().join("env.nu"), "$env.FROM_ENV = 'env'\n")?;
+    std::fs::write(
+        config_home.path().join("config.nu"),
+        "def from-config [] { 'config' }\n",
+    )?;
+
+    let output = Command::new(cargo_bin!())
+        .args(["--no-std-lib", "--config-home"])
+        .arg(config_home.path())
+        .args(["-i", "-c", "print $\"($env.FROM_ENV)-(from-config)\""])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "env-config");
+
+    let script = config_home.path().join("script.nu");
+    std::fs::write(&script, "print $\"($env.FROM_ENV)-(from-config)\"\n")?;
+    let output = Command::new(cargo_bin!())
+        .args(["--no-std-lib", "--config-home"])
+        .arg(config_home.path())
+        .arg("-i")
+        .arg(&script)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "env-config");
+
+    Ok(())
+}
+
+#[test]
 fn no_newline_flag_suppresses_newline() -> TestResult {
     let mut cmd = Command::new(cargo_bin!());
     let output = cmd

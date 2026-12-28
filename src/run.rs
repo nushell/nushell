@@ -18,8 +18,8 @@ use nu_protocol::{
 use nu_utils::perf;
 use nu_utils::time::Instant;
 
-/// Load the config for commands and for a script from stdin. As a login shell, that's the same as
-/// for the REPL.
+/// Load the config for commands and scripts from stdin. Login and interactive shells also load the
+/// user's config files.
 fn load_config(
     engine_state: &mut EngineState,
     stack: &mut Stack,
@@ -28,6 +28,7 @@ fn load_config(
 ) {
     let start_time = nu_utils::time::Instant::now();
     let create_scaffold = !engine_state.config_dirs.config_home.exists();
+    let interactive = parsed_nu_cli_args.interactive_shell.is_some();
 
     // if the --no-config-file(-n) option is NOT passed, load the plugin file,
     // load the default env file or custom (depending on whether env was overridden),
@@ -45,9 +46,10 @@ fn load_config(
 
         let start_time = Instant::now();
         nu_cli::eval_default_prompts(engine_state, stack);
-        // If we have an env file override *OR* we have a login shell parameter, read the env file
+        // If the env file is overridden or this is a login or interactive shell, read the env file
         if engine_state.config_dirs.env_file.is_override()
             || parsed_nu_cli_args.login_shell.is_some()
+            || interactive
         {
             config_files::read_config_file(
                 engine_state,
@@ -65,9 +67,10 @@ fn load_config(
 
         let start_time = Instant::now();
 
-        // If we have a config file override *OR* we have a login shell parameter, read the config file
+        // If the config file is overridden or this is a login or interactive shell, read the config file
         if engine_state.config_dirs.config_file.is_override()
             || parsed_nu_cli_args.login_shell.is_some()
+            || interactive
         {
             config_files::read_config_file(
                 engine_state,
@@ -190,6 +193,7 @@ pub(crate) fn run_file(
     if parsed_nu_cli_args.no_config_file.is_none() {
         let start_time = Instant::now();
         let create_scaffold = !engine_state.config_dirs.config_home.exists();
+        let interactive = parsed_nu_cli_args.interactive_shell.is_some();
         #[cfg(feature = "plugin")]
         read_plugin_file(
             engine_state,
@@ -199,8 +203,8 @@ pub(crate) fn run_file(
 
         let start_time = Instant::now();
         nu_cli::eval_default_prompts(engine_state, &mut stack);
-        // only want to load config and env if relative argument is provided.
-        if engine_state.config_dirs.env_file.is_override() {
+        // Load user env/config when explicitly provided or when running an interactive script.
+        if engine_state.config_dirs.env_file.is_override() || interactive {
             config_files::read_config_file(
                 engine_state,
                 &mut stack,
@@ -215,7 +219,7 @@ pub(crate) fn run_file(
         perf!("read env.nu", start_time, use_color);
 
         let start_time = Instant::now();
-        if engine_state.config_dirs.config_file.is_override() {
+        if engine_state.config_dirs.config_file.is_override() || interactive {
             config_files::read_config_file(
                 engine_state,
                 &mut stack,
