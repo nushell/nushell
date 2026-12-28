@@ -5358,3 +5358,17 @@ fn variables_complete_in_unfinished_module_example() {
     let suggestions = completer.complete_blocking(input, input.len());
     match_suggestions(&vec!["$foo_bar"], &suggestions);
 }
+
+#[rstest]
+#[case::encode_utf(r#""abc" | encode utf-"#, vec!["utf-16be", "utf-16le", "utf-8"])]
+#[case::decode_utf("0x[61] | decode utf-", vec!["utf-16", "utf-16be", "utf-16le", "utf-8"])]
+#[case::decode_oem_code_pages("0x[61] | decode 85", vec!["850", "852", "855", "858"])]
+#[case::encode_no_oem_code_pages(r#""abc" | encode 85"#, vec![])]
+#[case::encode_koi8(r#""abc" | encode koi"#, vec!["koi8-r", "koi8-u"])]
+fn encode_and_decode_encoding_completions(#[case] input: &str, #[case] expected: Vec<&str>) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    let suggestions = completer.complete_blocking(input, input.len());
+    match_suggestions(&expected, &suggestions);
+}
