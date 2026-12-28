@@ -12,7 +12,7 @@ use self::{
 };
 use super::{
     config::ExploreConfig,
-    nu_common::{NuColor, NuConfig, NuStyle},
+    nu_common::{NuColor, NuConfig, NuStyle, byte_index},
     registry::{Command, CommandRegistry},
     views::{Layout, View, ViewConfig, util::nu_style_to_tui},
 };
@@ -973,12 +973,6 @@ fn search_pattern(data: impl Iterator<Item = String>, pat: &str, rev: bool) -> V
     }
 
     matches
-}
-
-// Convert a char index into `buf_cmd2` (as held by `cursor_pos`) into the byte
-// index required by `String::insert`/`String::remove`.
-fn byte_index(s: &str, char_index: usize) -> usize {
-    s.char_indices().nth(char_index).map_or(s.len(), |(i, _)| i)
 }
 
 fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {

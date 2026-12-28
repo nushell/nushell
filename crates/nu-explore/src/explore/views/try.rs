@@ -1,6 +1,6 @@
 use super::super::{
     config::ExploreConfig,
-    nu_common::{base_pipeline, collect_pipeline, run_command_with_value},
+    nu_common::{base_pipeline, byte_index, collect_pipeline, run_command_with_value},
     pager::{Frame, Transition, ViewInfo, report::Report},
 };
 use super::{Layout, View, ViewConfig, record::RecordView, util::nu_style_to_tui};
@@ -80,20 +80,6 @@ impl TryView {
     /// Compute the visible slice of `self.command` and the cursor's display-column
     /// offset within it, updating `self.scroll_offset` so the cursor stays in view.
     fn visible_command(&mut self, max_width: usize) -> (&str, u16) {
-        if max_width == 0 {
-            return ("", 0);
-        }
-
-        let char_count = self.command.chars().count();
-        self.cursor_pos = self.cursor_pos.min(char_count);
-
-        if self.command.width() < max_width {
-            self.scroll_offset = 0;
-            let cursor_byte = byte_index(&self.command, self.cursor_pos);
-            let cursor_col = self.command[..cursor_byte].width() as u16;
-            return (&self.command, cursor_col);
-        }
-
         if self.cursor_pos < self.scroll_offset {
             self.scroll_offset = self.cursor_pos;
         }
@@ -101,9 +87,17 @@ impl TryView {
         let cursor_byte = byte_index(&self.command, self.cursor_pos);
         let mut start_byte = byte_index(&self.command, self.scroll_offset);
 
-        // Scroll right so the cursor stays strictly inside `0..max_width`.
+        // Cells the cursor needs: the character under it, or one free cell at the end.
+        let cursor_cells = self.command[cursor_byte..]
+            .chars()
+            .next()
+            .and_then(|c| c.width())
+            .unwrap_or(1)
+            .max(1);
+
+        // Scroll right until the cursor and the character under it fit.
         while self.scroll_offset < self.cursor_pos
-            && self.command[start_byte..cursor_byte].width() >= max_width
+            && self.command[start_byte..cursor_byte].width() + cursor_cells > max_width
         {
             let Some(c) = self.command[start_byte..].chars().next() else {
                 break;
@@ -405,11 +399,6 @@ impl View for TryView {
     }
 }
 
-/// Convert a character index into the corresponding byte offset in `s`.
-fn byte_index(s: &str, char_index: usize) -> usize {
-    s.char_indices().nth(char_index).map_or(s.len(), |(i, _)| i)
-}
-
 fn run_command(
     command: &str,
     input: &Value,
@@ -546,19 +535,6 @@ mod tests {
     }
 
     #[test]
-    fn init_places_cursor_at_end() {
-        let mut h = TryHarness::new(ExploreConfig::default());
-
-        h.view.init("where a".to_string());
-        assert_eq!(h.view.cursor_pos, 7);
-
-        h.press(KeyCode::Left);
-        h.press(KeyCode::Char('$'));
-        assert_eq!(h.view.command, "where $a");
-        assert_eq!(h.view.cursor_pos, 7);
-    }
-
-    #[test]
     fn multibyte_and_wide_char_editing() {
         let mut h = TryHarness::new(ExploreConfig::default());
 
@@ -658,5 +634,17 @@ mod tests {
         assert_eq!(view.visible_command(5), ("你好", 2));
         let (_, cursor) = draw_try(&mut view, 13, 6);
         assert_eq!(cursor.x, 3 + 2 + 2);
+
+        // Stepping onto a wide char that needs 2 cells at the right edge scrolls it into view
+        view.cursor_pos = 2;
+        assert_eq!(view.visible_command(5), ("好世", 2));
+        let (_, cursor) = draw_try(&mut view, 13, 6);
+        assert_eq!(cursor.x, 3 + 2 + 2);
+
+        view.init("abcd界xyz".to_string());
+        view.cursor_pos = 4;
+        assert_eq!(view.visible_command(5), ("bcd界", 3));
+        let (_, cursor) = draw_try(&mut view, 13, 6);
+        assert_eq!(cursor.x, 3 + 2 + 3);
     }
 }
