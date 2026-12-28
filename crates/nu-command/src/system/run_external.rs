@@ -101,6 +101,19 @@ If you create a custom command with this name, that will be used instead."
 
         let paths = nu_engine::env::path_str(engine_state, stack, call.head).unwrap_or_default();
 
+        // Resolve the executable path once and reuse it below. `which` is
+        // expensive, especially on Windows where it probes every PATHEXT
+        // extension in every PATH directory, so repeating it for each check
+        // below tripled that cost per external command.
+        let executable_path = which(&expanded_name, &paths, cwd.as_ref());
+
+        // Upper-cased extension of the resolved path, shared by both Windows
+        // checks below.
+        let ext = executable_path
+            .as_ref()
+            .and_then(|path| path.extension())
+            .map(|ext| ext.to_string_lossy().to_uppercase());
+
         // On Windows, the user could have run the cmd.exe built-in commands "assoc"
         // and "ftype" to create a file association for an arbitrary file extension.
         // They then could have added that extension to the PATHEXT environment variable.
@@ -114,38 +127,18 @@ If you create a custom command with this name, that will be used instead."
         // File extensions of .COM, .EXE, .BAT, and .CMD are ignored because Windows
         // can run those files directly. PS1 files are also ignored and that
         // extension is handled in a separate block below.
-        let pathext_script_in_windows = if cfg!(windows) {
-            if let Some(executable) = which(&expanded_name, &paths, cwd.as_ref()) {
-                let ext = executable
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_uppercase();
-
-                !["COM", "EXE", "BAT", "CMD", "PS1"]
-                    .iter()
-                    .any(|c| *c == ext)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let pathext_script_in_windows = cfg!(windows)
+            && executable_path.is_some()
+            && ext
+                .as_deref()
+                .is_none_or(|ext| !matches!(ext, "COM" | "EXE" | "BAT" | "CMD" | "PS1"));
 
         // let's make sure it's a .ps1 script, but only on Windows
-        let (potential_powershell_script, path_to_ps1_executable) = if cfg!(windows) {
-            if let Some(executable) = which(&expanded_name, &paths, cwd.as_ref()) {
-                let ext = executable
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_uppercase();
-                (ext == "PS1", Some(executable))
-            } else {
-                (false, None)
-            }
+        let potential_powershell_script = cfg!(windows) && ext.as_deref() == Some("PS1");
+        let path_to_ps1_executable = if potential_powershell_script {
+            executable_path.clone()
         } else {
-            (false, None)
+            None
         };
 
         // Find the absolute path to the executable. On Windows, set the
@@ -161,9 +154,9 @@ If you create a custom command with this name, that will be used instead."
             // it's automatically installed on all modern windows systems.
             PathBuf::from("powershell.exe")
         } else {
-            // Determine the PATH to be used and then use `which` to find it - though this has no
-            // effect if it's an absolute path already
-            let Some(executable) = which(&expanded_name, &paths, cwd.as_ref()) else {
+            // Use the path resolved above - though this has no effect if it's
+            // an absolute path already
+            let Some(executable) = executable_path else {
                 return Err(command_not_found(
                     &name_str,
                     call.head,
@@ -402,6 +395,7 @@ If you create a custom command with this name, that will be used instead."
                     .map(|it| it.to_string()),
             )),
         )?
+        .with_signals(engine_state.signals())
         .with_stdin_failure(stdin_failure);
 
         Ok(PipelineData::byte_stream(
@@ -656,8 +650,11 @@ pub fn command_not_found(
     stack: &mut Stack,
     cwd: &AbsolutePath,
 ) -> ShellError {
-    // Run the `command_not_found` hook if there is one.
-    if let Some(hook) = &stack.get_config(engine_state).hooks.command_not_found {
+    // Run the `command_not_found` hook if there is one. The hook defaults to an empty list,
+    // which means no hook is configured.
+    if let Some(hook) = &stack.get_config(engine_state).hooks.command_not_found
+        && !matches!(hook, Value::List { vals, .. } if vals.is_empty())
+    {
         // Set a special environment variable to avoid infinite loops when the
         // `command_not_found` hook triggers itself.
         const CANARY: &str = "ENTERED_COMMAND_NOT_FOUND";
@@ -718,6 +715,17 @@ pub fn command_not_found(
 
     // Making this a closure allows using return inside instead of nesting if-else's
     let help = (|| {
+        // Whitespace like a non-breaking space looks like a normal space, but the parser
+        // doesn't split on it, so it ends up in the command name. Point it out, since the
+        // name in the error otherwise looks the same as what the user meant to type (#19122).
+        // Skip it when a file with that exact name exists, so the not-executable hint below
+        // still applies to it.
+        if !cwd.join(name).is_file()
+            && let Some(hint) = unusual_whitespace_hint(name)
+        {
+            return hint;
+        }
+
         // The command might be from another module. Try to find it.
         // Note that built-in command categories are not modules,
         // hence this won't find `math sqrt` if the user types `sqrt`.
@@ -792,6 +800,32 @@ pub fn command_not_found(
         help,
         span,
     }
+}
+
+/// Returns a hint if `name` contains whitespace other than ASCII whitespace, such as a
+/// non-breaking space (U+00A0) pasted from a web page.
+///
+/// The hint names the character and suggests the name with that whitespace replaced by
+/// normal spaces, with leading and trailing whitespace removed.
+fn unusual_whitespace_hint(name: &str) -> Option<String> {
+    let c = name
+        .chars()
+        .find(|c| c.is_whitespace() && !c.is_ascii_whitespace())?;
+    let what = if c == '\u{a0}' {
+        "a non-breaking space"
+    } else {
+        "an unusual space character"
+    };
+    let fixed = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fix = if fixed.is_empty() {
+        "Remove it".to_string()
+    } else {
+        format!("Replace it with a normal space: `{fixed}`")
+    };
+    Some(format!(
+        "The command name contains {what} (U+{:04X}). {fix}",
+        c as u32
+    ))
 }
 
 fn suggestion_signatures(engine_state: &EngineState, command_span: Span) -> Vec<Signature> {
@@ -1007,6 +1041,30 @@ mod test {
     #[case("hello.nu", "hello.nu")]
     fn cmd_script_path_uses_backslashes(#[case] typed: &str, #[case] expected: &str) {
         assert_eq!(cmd_script_path(Path::new(typed)), PathBuf::from(expected));
+    }
+
+    #[test]
+    fn unusual_whitespace_hint_names_the_character() {
+        assert_eq!(
+            unusual_whitespace_hint("\u{a0}select").as_deref(),
+            Some(
+                "The command name contains a non-breaking space (U+00A0). \
+                 Replace it with a normal space: `select`"
+            )
+        );
+        assert_eq!(
+            unusual_whitespace_hint("git\u{2003}status").as_deref(),
+            Some(
+                "The command name contains an unusual space character (U+2003). \
+                 Replace it with a normal space: `git status`"
+            )
+        );
+        assert_eq!(
+            unusual_whitespace_hint("\u{a0}").as_deref(),
+            Some("The command name contains a non-breaking space (U+00A0). Remove it")
+        );
+        assert_eq!(unusual_whitespace_hint("select"), None);
+        assert_eq!(unusual_whitespace_hint("my command"), None);
     }
 }
 

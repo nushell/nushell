@@ -10,15 +10,15 @@ use reedline::{
 use rstest::rstest;
 
 trait NuTesterHistoryExt {
-    fn with_history(self, config_home: impl AsRef<Path>, format: HistoryFileFormat) -> Self;
+    fn with_history(self, history_dir: impl AsRef<Path>, format: HistoryFileFormat) -> Self;
 }
 
 impl NuTesterHistoryExt for NuTester {
-    fn with_history(mut self, config_home: impl AsRef<Path>, format: HistoryFileFormat) -> Self {
-        let config_home = config_home.as_ref().to_path_buf();
-        std::fs::create_dir_all(&config_home).unwrap();
+    fn with_history(mut self, history_dir: impl AsRef<Path>, format: HistoryFileFormat) -> Self {
+        let history_dir = history_dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&history_dir).unwrap();
 
-        self.engine_state.config_dirs.config_home = config_home;
+        self.engine_state.config_dirs.history_dir = history_dir;
         self.engine_state.set_config(Config {
             history: HistoryConfig {
                 file_format: format,
@@ -32,7 +32,7 @@ impl NuTesterHistoryExt for NuTester {
 }
 
 fn open_backend(
-    config_home: &Path,
+    history_dir: &Path,
     format: HistoryFileFormat,
 ) -> Result<Box<dyn History>, ReedlineError> {
     fn boxed(be: impl History + 'static) -> Box<dyn History> {
@@ -42,11 +42,11 @@ fn open_backend(
     match format {
         HistoryFileFormat::Plaintext => FileBackedHistory::with_file(
             100,
-            config_home.join(HistoryFileFormat::Plaintext.default_file_name()),
+            history_dir.join(HistoryFileFormat::Plaintext.default_file_name()),
         )
         .map(boxed),
         HistoryFileFormat::Sqlite => SqliteBackedHistory::with_file(
-            config_home.join(HistoryFileFormat::Sqlite.default_file_name()),
+            history_dir.join(HistoryFileFormat::Sqlite.default_file_name()),
             None,
             None,
         )
@@ -89,14 +89,14 @@ const EMPTY_ITEM: HistoryItem = HistoryItem {
 
 #[test]
 fn history_import_pipe_string(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
+    let history_dir = playground.path().join("nushell");
 
     let () = test()
-        .with_history(&config_home, HistoryFileFormat::Plaintext)
+        .with_history(&history_dir, HistoryFileFormat::Plaintext)
         .run("echo bar | history import")?;
 
     let got =
-        query_all(&*open_backend(&config_home, HistoryFileFormat::Plaintext).unwrap()).unwrap();
+        query_all(&*open_backend(&history_dir, HistoryFileFormat::Plaintext).unwrap()).unwrap();
     let want_history = vec![HistoryItem {
         id: Some(HistoryItemId::new(1)),
         command_line: "bar".to_string(),
@@ -110,13 +110,13 @@ fn history_import_pipe_string(playground: Playground) -> Result {
 
 #[test]
 fn history_import_pipe_record(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
+    let history_dir = playground.path().join("nushell");
 
     let () = test()
-        .with_history(&config_home, HistoryFileFormat::Sqlite)
+        .with_history(&history_dir, HistoryFileFormat::Sqlite)
         .run("[[cwd command]; [/tmp some_command]] | history import")?;
 
-    let got = query_all(&*open_backend(&config_home, HistoryFileFormat::Sqlite).unwrap()).unwrap();
+    let got = query_all(&*open_backend(&history_dir, HistoryFileFormat::Sqlite).unwrap()).unwrap();
     let want_history = vec![HistoryItem {
         id: Some(HistoryItemId::new(1)),
         command_line: "some_command".to_string(),
@@ -131,9 +131,9 @@ fn history_import_pipe_record(playground: Playground) -> Result {
 
 #[test]
 fn to_empty_plaintext(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
+    let history_dir = playground.path().join("nushell");
     save_all(
-        &mut *open_backend(&config_home, HistoryFileFormat::Sqlite).unwrap(),
+        &mut *open_backend(&history_dir, HistoryFileFormat::Sqlite).unwrap(),
         vec![
             HistoryItem {
                 command_line: "foo".to_string(),
@@ -148,11 +148,11 @@ fn to_empty_plaintext(playground: Playground) -> Result {
     .unwrap();
 
     let () = test()
-        .with_history(&config_home, HistoryFileFormat::Plaintext)
+        .with_history(&history_dir, HistoryFileFormat::Plaintext)
         .run("history import")?;
 
     let got =
-        query_all(&*open_backend(&config_home, HistoryFileFormat::Plaintext).unwrap()).unwrap();
+        query_all(&*open_backend(&history_dir, HistoryFileFormat::Plaintext).unwrap()).unwrap();
     let want_history = vec![
         HistoryItem {
             id: Some(HistoryItemId::new(1)),
@@ -173,9 +173,9 @@ fn to_empty_plaintext(playground: Playground) -> Result {
 
 #[test]
 fn to_empty_sqlite(playground: Playground) -> Result {
-    let config_home = playground.path().join("nushell");
+    let history_dir = playground.path().join("nushell");
     save_all(
-        &mut *open_backend(&config_home, HistoryFileFormat::Plaintext).unwrap(),
+        &mut *open_backend(&history_dir, HistoryFileFormat::Plaintext).unwrap(),
         vec![
             HistoryItem {
                 command_line: "foo".to_string(),
@@ -190,10 +190,10 @@ fn to_empty_sqlite(playground: Playground) -> Result {
     .unwrap();
 
     let () = test()
-        .with_history(&config_home, HistoryFileFormat::Sqlite)
+        .with_history(&history_dir, HistoryFileFormat::Sqlite)
         .run("history import")?;
 
-    let got = query_all(&*open_backend(&config_home, HistoryFileFormat::Sqlite).unwrap()).unwrap();
+    let got = query_all(&*open_backend(&history_dir, HistoryFileFormat::Sqlite).unwrap()).unwrap();
     let want_history = vec![
         HistoryItem {
             id: Some(HistoryItemId::new(1)),
@@ -216,10 +216,10 @@ fn to_empty_sqlite(playground: Playground) -> Result {
 #[case::plaintext(HistoryFileFormat::Plaintext)]
 #[case::sqlite(HistoryFileFormat::Sqlite)]
 fn to_existing(#[ignore] playground: Playground, #[case] dst_format: HistoryFileFormat) -> Result {
-    let config_home = playground.path().join("nushell");
+    let history_dir = playground.path().join("nushell");
 
     save_all(
-        &mut *open_backend(&config_home, dst_format).unwrap(),
+        &mut *open_backend(&history_dir, dst_format).unwrap(),
         vec![
             HistoryItem {
                 id: Some(HistoryItemId::new(1)),
@@ -240,7 +240,7 @@ fn to_existing(#[ignore] playground: Playground, #[case] dst_format: HistoryFile
         HistoryFileFormat::Sqlite => HistoryFileFormat::Plaintext,
     };
     save_all(
-        &mut *open_backend(&config_home, src_format).unwrap(),
+        &mut *open_backend(&history_dir, src_format).unwrap(),
         vec![HistoryItem {
             id: Some(HistoryItemId::new(1)),
             command_line: "new".to_string(),
@@ -250,10 +250,10 @@ fn to_existing(#[ignore] playground: Playground, #[case] dst_format: HistoryFile
     .unwrap();
 
     let () = test()
-        .with_history(&config_home, dst_format)
+        .with_history(&history_dir, dst_format)
         .run("history import")?;
 
-    let got = query_all(&*open_backend(&config_home, dst_format).unwrap()).unwrap();
+    let got = query_all(&*open_backend(&history_dir, dst_format).unwrap()).unwrap();
     // Both formats number from 1: plaintext by line, SQLite as the ids
     // above were saved.
     let want_history = vec![

@@ -133,7 +133,8 @@ pub(super) fn start_editor(
         false,
         call.head,
         Some(post_wait_callback),
-    )?;
+    )?
+    .with_signals(engine_state.signals());
 
     Ok(PipelineData::byte_stream(
         ByteStream::child(child, call.head),

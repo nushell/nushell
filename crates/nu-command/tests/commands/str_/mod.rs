@@ -452,6 +452,16 @@ fn str_reverse() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::combining_accent("a\u{301}b", "ba\u{301}")]
+#[case::joined_emoji("👨‍👩‍👧x", "x👨‍👩‍👧")]
+#[case::flags("🇩🇪🇯🇵", "🇯🇵🇩🇪")]
+fn str_reverse_grapheme_clusters(#[case] input: &str, #[case] expected: &str) -> Result {
+    test()
+        .run_with_data("str reverse --grapheme-clusters", input)
+        .expect_value_eq(expected)
+}
+
 #[test]
 #[deps(TESTBIN_COCOCO)]
 fn test_redirection_trim() -> Result {
@@ -494,6 +504,18 @@ fn substring_range_stepping_down_is_an_error() -> Result {
     test()
         .run("'abcdef' | str substring 5..3..0")
         .expect_error_code_eq("nu::shell::range_counts_up")
+}
+
+#[rstest]
+#[case::regex_from_end(r"'a1 b23 c456' | str index-of --regex --end --range 0..<7 '\d+'", 4)]
+#[case::word_boundary(r"'foobar' | str index-of --regex --range 3.. '\bbar'", -1)]
+#[case::lookbehind_at_range_end(r"'a123' | str index-of --regex --range ..1 '(?<=a)\d+'", 1)]
+#[case::non_overlapping(r"'aaa' | str index-of --regex --end '(?<=\Ka)'", 2)]
+#[case::grapheme_restart(r"'🇯🇵x' | str index-of --regex -g '🇵x|\Gx'", -1)]
+#[case::regex_graphemes("'🇯🇵🇵🇵' | str index-of --regex -g '🇵🇵'", 1)]
+#[case::const_regex(r"const idx = 'abc' | str index-of --regex '\d+'; $idx", -1)]
+fn index_of_regex(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
 }
 
 #[rstest]
@@ -690,6 +712,15 @@ fn str_length_and_stats_child_exit_precedes_errors_pipefail() -> Result {
 }
 
 #[test]
+fn const_grapheme_flags_reject_chars_conflict() -> Result {
+    let err = test()
+        .run("const x = 'hello' | str length -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--chars (-c)", err.to_string());
+    Ok(())
+}
+
+#[test]
 fn str_predicates_stream_byte_streams(playground: Playground) -> Result {
     let content = "Straße 🇯🇵\r\n今天天气真好\n";
     playground.file("unicode.txt", content)?;
@@ -825,6 +856,15 @@ fn str_predicates_stream_byte_streams(playground: Playground) -> Result {
         let err = val.unwrap_error().unwrap_err();
         assert!(matches!(err, ShellError::IncompatiblePathAccess { .. }));
     }
+    Ok(())
+}
+
+#[test]
+fn const_grapheme_flags_name_code_points_in_error() -> Result {
+    let err = test()
+        .run("const x = 'abc' | split chars -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--code-points (-c)", err.to_string());
     Ok(())
 }
 

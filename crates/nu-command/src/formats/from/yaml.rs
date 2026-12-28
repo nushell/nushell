@@ -1,6 +1,6 @@
 use nu_engine::command_prelude::*;
-use nu_heavy_utils::yaml::ParseOptions;
-use nu_protocol::{ast::PathMember, casing::Casing};
+use nu_heavy_utils::yaml::{ParseOptions, Spec};
+use nu_protocol::{ast::PathMember, casing::Casing, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct FromYamlLike(&'static str);
@@ -19,7 +19,7 @@ impl Command for FromYamlLike {
             .param(
                 Flag::new("spec")
                     .arg(SyntaxShape::String)
-                    .desc("YAML spec version ('1.1' or '1.2' (default)).")
+                    .desc("YAML spec version ('1.1' or '1.2'). Defaults to each document's %YAML directive, else 1.2.")
                     .completion(Completion::new_list(&["1.1", "1.2"])),
             )
             .param(
@@ -84,6 +84,20 @@ impl Command for FromYamlLike {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -96,12 +110,12 @@ impl Command for FromYamlLike {
             .map(|meta| meta.with_content_type(None));
         let (yaml, yaml_span, ..) = input.collect_string_strict(call.head)?;
         let yaml = yaml.as_str().into_spanned(yaml_span);
-        let spec = call.get_flag(engine_state, stack, "spec")?;
+        let spec: Option<Spec> = call.get_flag(engine_state, stack, "spec")?;
         let multiple = call.get_flag(engine_state, stack, "multiple")?;
-        let ignore_tags = call.has_flag(engine_state, stack, "ignore-tags")?;
+        let ignore_tags = call_has_flag(call, stack, self, "ignore-tags")?;
         let plain_scalar_key_mode = call.get_flag(engine_state, stack, "key-resolution")?;
         let options = ParseOptions::default()
-            .with_spec(spec.unwrap_or_default())
+            .with_spec(spec)
             .with_multiple(multiple.unwrap_or_default())
             .with_ignore_tags(ignore_tags)
             .with_key_resolution(plain_scalar_key_mode.unwrap_or_default())

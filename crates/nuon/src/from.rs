@@ -31,6 +31,7 @@ fn with_nuon_source(src: &str, err_span: Span, err: &ShellError) -> ShellError {
         .unwrap_or_default();
     ShellError::OutsideSourceNoUrl {
         src: ErrorSource::new(Some("nuon".into()), src).into(),
+        orig_src: None,
         msg,
         help,
         labels: vec![ErrorLabel { text, span }.into()],
@@ -213,6 +214,18 @@ fn make_generic_error(
 }
 
 fn convert_to_value(
+    expr: Expression,
+    span: Span,
+    original_text: &str,
+) -> Result<Value, ShellError> {
+    // Deeply nested nuon data that parses within the stack guard can still
+    // overflow recursive conversion on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        convert_to_value_inner(expr, span, original_text)
+    })
+}
+
+fn convert_to_value_inner(
     expr: Expression,
     span: Span,
     original_text: &str,

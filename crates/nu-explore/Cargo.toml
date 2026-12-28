@@ -43,5 +43,10 @@ edtui = { version = "0.11.2", default-features = false, features = [
 tui-tree-widget = "0.24"
 unicode-width = { workspace = true }
 
+[dev-dependencies]
+# `CustomValue` stub, whose trait carries `#[typetag::serde]`.
+serde = { workspace = true, features = ["derive"] }
+typetag = { workspace = true }
+
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 edtui = { version = "0.11.2", default-features = false, features = ["system-editor", "arboard"] }

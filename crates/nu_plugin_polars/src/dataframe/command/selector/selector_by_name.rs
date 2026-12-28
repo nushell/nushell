@@ -49,10 +49,10 @@ impl PluginCommand for SelectorByName {
             },
             Example {
                 description: "Add 10 to specific columns using with-column",
-                example: r#"[[a b c]; [1 2 3] [4 5 6]]
+                example: "[[a b c]; [1 2 3] [4 5 6]]
                     | polars into-df
                     | polars with-column ((polars selector by-name a c) + 10)
-                    | polars collect"#,
+                    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

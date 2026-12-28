@@ -8,6 +8,17 @@ fn doesnt_accept_mixed_type_list_as_input() -> Result {
     Ok(())
 }
 
+/// A repeated key keeps its first position and gets the last value.
+#[rstest::rstest]
+#[case::records("[{a: 1, b: 2} {c: 3, a: 4}] | into record")]
+#[case::pairs("[[a 1] [b 2] [c 3] [a 4]] | into record")]
+#[nu_test_support::test]
+fn repeated_keys_are_replaced(#[case] code: &str) -> Result {
+    test()
+        .run(format!("{code} | to nuon"))
+        .expect_value_eq("{a: 4, b: 2, c: 3}")
+}
+
 #[test]
 fn date_without_a_zone_has_its_offset() -> Result {
     test()

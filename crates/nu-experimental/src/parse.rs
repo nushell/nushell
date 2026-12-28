@@ -53,7 +53,7 @@ pub fn parse_iter<'i, Ctx: Clone>(
 ) -> Vec<(ParseWarning, Ctx)> {
     let mut warnings = Vec::new();
     for (key, val, ctx) in iter {
-        if key == "all" {
+        if key.trim() == "all" {
             let val = match parse_val(val.as_deref()) {
                 Ok(val) => val,
                 Err(s) => {

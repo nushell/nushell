@@ -6,7 +6,7 @@ use nu_protocol::engine::Closure;
 use nu_protocol::{Record, Span, Value};
 use nu_utils::strip_ansi_unlikely;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Position, Rect};
+use ratatui::layout::{Constraint, Margin, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span as TSpan, Text};
 use ratatui::widgets::{Clear, Paragraph};
@@ -247,8 +247,11 @@ impl MenuWidget {
         y: u16,
         session: &Session,
     ) -> Vec<Effect> {
-        if rect.contains(Position::new(x, y)) {
-            let row = y.saturating_sub(rect.y).saturating_sub(1) as usize;
+        // Entries are drawn in `block.inner(rect)`, so the frame's border
+        // cells are not entries and must not select one.
+        let inner = rect.inner(Margin::new(1, 1));
+        if inner.contains(Position::new(x, y)) {
+            let row = (y - inner.y) as usize;
             return self.activate(state, Some(row), session);
         }
         state.open = false;

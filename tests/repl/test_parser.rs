@@ -275,6 +275,16 @@ fn comment_skipping_in_pipeline_3() -> Result {
     test().run(code).expect_value_eq(12)
 }
 
+#[rstest]
+#[case::same_line("{ # comment\n |x| $x + 1 }")]
+#[case::own_line("{\n  # comment\n  # another\n\n  |x|\n  $x + 1\n}")]
+#[case::with_a_pipe("{ # |y| $y\n |x| $x + 1 }")]
+#[case::no_params("{ # comment\n || $in + 1 }")]
+#[nu_test_support::test]
+fn comment_before_the_parameters(#[case] closure: &str) -> Result {
+    test().run(format!("5 | do {closure} 5")).expect_value_eq(6)
+}
+
 #[test]
 fn still_string_if_hashtag_is_middle_of_string() -> Result {
     test()
@@ -539,6 +549,31 @@ fn list_extra_closing_bracket(#[case] code: &str) -> Result {
 #[case::string_argument("def f [x: string] { $x }; f [a]]", "[a]]")]
 fn bracket_word_extra_closing_bracket(#[case] code: &str, #[case] expected: &str) -> Result {
     test().run(code).expect_value_eq(expected)
+}
+
+/// Keyword-looking bare words are still strings when the parameter is typed `string`.
+#[rstest]
+#[case::true_word("true")]
+#[case::false_word("false")]
+fn string_parameter_accepts_keyword_words(#[case] word: &str) -> Result {
+    test()
+        .run(format!("def f [x: string] {{ $x }}; f {word}"))
+        .expect_value_eq(word)
+}
+
+#[test]
+fn string_parameter_keeps_null_reserved() -> Result {
+    test()
+        .run("def f [x: string] { $x }; f null")
+        .expect_parse_error()
+        .map(|_| ())
+}
+
+#[test]
+fn bool_parameter_still_accepts_true_keyword() -> Result {
+    test()
+        .run("def f [x: bool] { $x }; f true")
+        .expect_value_eq(true)
 }
 
 #[test]
@@ -1351,6 +1386,28 @@ fn older_than_delegates_to_custom_values() -> Result {
 }
 
 #[test]
+fn semver_not_in_and_range_equality_delegate_to_custom_values() -> Result {
+    test()
+        .run("('1.2.3' | into semver) not-in ('>=2.0.0' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('1.2.3' | into semver) not-in ('>=1.0.0' | into semver-range)")
+        .expect_value_eq(false)?;
+    test()
+        .run("('^1.2' | into semver-range) == ('^1.2' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) != ('~1.2' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) == '^1.2'")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) != '~1.2'")
+        .expect_value_eq(true)
+}
+
+#[test]
 fn proper_missing_param() -> Result {
     let err = test()
         .run("def foo [x y z w] { }; foo a b c")
@@ -1593,6 +1650,42 @@ fn unary_minus_type_error() -> Result {
         }
     );
     Ok(())
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[test]
+fn leading_hyphen_custom_command_and_alias_are_callable() -> Result {
+    test()
+        .run(r#"def "-test" [x: int, --double] { if $double { $x * 2 } else { $x } }; -test 21 --double"#)
+        .expect_value_eq(42)?;
+    test()
+        .run(r#"def "-test" [] { "ok" }; alias t = -test; t"#)
+        .expect_value_eq("ok")
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[test]
+fn unknown_leading_hyphen_command_fails_as_external() -> Result {
+    let err = test().run("-what?").expect_shell_error()?;
+    assert_matches!(err, ShellError::ExternalCommand { .. });
+    Ok(())
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[rstest]
+#[case::int("-42", "int")]
+#[case::float("-3.5", "float")]
+#[case::leading_dot_float("-.5", "float")]
+#[case::hex("-0x10", "int")]
+#[case::inf("-inf", "float")]
+#[case::nan("-NaN", "float")]
+#[case::duration("-5sec", "duration")]
+#[case::filesize("-10kb", "filesize")]
+#[case::range("-3..1", "range")]
+fn negative_literals_remain_values(#[case] code: &str, #[case] expected_type: &str) -> Result {
+    test()
+        .run(format!("{code} | describe"))
+        .expect_value_eq(expected_type)
 }
 
 #[test]

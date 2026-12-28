@@ -79,10 +79,7 @@ impl Command for FormatDuration {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let iso8601 = call.has_flag(engine_state, stack, "iso8601")?;
-        let float_precision = stack
-            .get_config(engine_state)
-            .float_precision
-            .clamp(0, i64::from(u16::MAX)) as usize;
+        let float_precision = stack.get_config(engine_state).float_format_precision();
         let arg = make_arguments(call, stack, iso8601, float_precision)?;
         operate(
             format_value_impl,
@@ -104,8 +101,7 @@ impl Command for FormatDuration {
         let float_precision = working_set
             .permanent()
             .get_config()
-            .float_precision
-            .clamp(0, i64::from(u16::MAX)) as usize;
+            .float_format_precision();
         let arg = make_arguments(call, stack, iso8601, float_precision)?;
         operate(
             format_value_impl,

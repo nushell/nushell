@@ -1,4 +1,4 @@
-use nu_protocol::{FloatRange, Range, Signals};
+use nu_protocol::{FloatRange, Range, Signals, Span};
 use nu_test_support::prelude::*;
 use rstest::rstest;
 use std::ops::Bound;
@@ -375,4 +375,33 @@ fn float_range_subtracted_and_loop_summed_starts() {
         collect(sum, 10.1, 10.5),
         [10.0, 10.1, 10.2, 10.3, 10.4, 10.5]
     );
+}
+
+/// Jumping ahead gives the same item, and leaves the iterator in the same place, as counting.
+#[rstest]
+#[case("1..5")]
+#[case("1..<5")]
+#[case("0..2..9")]
+#[case("-3..2..4")]
+#[case("5..1")]
+#[case("9223372036854775805..")]
+#[case("0..4611686018427387904..")]
+#[case("1.0..5.0")]
+#[case("0.0..0.1..0.5")]
+#[case("0.0..0.5..<2.0")]
+fn nth_matches_counting(#[case] range: &str) -> Result {
+    let range: Range = range.parse().expect("valid range");
+    for n in 0..8 {
+        let mut jumped = range.into_range_iter(Span::test_data(), Signals::empty());
+        let mut counted = range.into_range_iter(Span::test_data(), Signals::empty());
+        for _ in 0..n {
+            counted.next();
+        }
+        assert_eq!(jumped.nth(n), counted.next(), "item {n} of {range}");
+        assert_eq!(jumped.next(), counted.next(), "item after {n} of {range}");
+    }
+    let mut iter = range.into_range_iter(Span::test_data(), Signals::empty());
+    assert_eq!(iter.nth(usize::MAX), None);
+    assert_eq!(iter.next(), None);
+    Ok(())
 }

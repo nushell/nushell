@@ -217,7 +217,7 @@ impl Command for IntoInt {
 }
 
 /// Truncate a float to an `i64`, or `None` if it is NaN, infinite or out of range.
-fn float_to_i64(val: f64) -> Option<i64> {
+pub(super) fn float_to_i64(val: f64) -> Option<i64> {
     // -2^63 is exactly representable as f64, while 2^63 is the first value above i64::MAX.
     (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
         .contains(&val)

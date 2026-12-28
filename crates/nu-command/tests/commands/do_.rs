@@ -1,3 +1,4 @@
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
 use rstest::rstest;
@@ -68,6 +69,46 @@ fn ignore_error_works_with_list_stream() -> Result {
     Ok(())
 }
 
+// Regression test for #18732: `do -i` must suppress a non-zero exit code even
+// when the external command's output is piped downstream (the exit code is only
+// checked once the byte stream is drained, which happens inside `collect` here).
+#[test]
+#[deps(TESTBIN_FAIL)]
+fn ignore_error_works_for_external_piped_downstream() -> Result {
+    test().run("do -i { fail 1 } | collect").expect_value_eq("")
+}
+
+// Regression test for #18732: the same must hold when the external command's
+// output is collected into a value (`let` puts the pipeline in value position).
+#[test]
+#[deps(TESTBIN_FAIL)]
+fn ignore_error_works_for_external_collected_into_value() -> Result {
+    test()
+        .run("let x = do -i { fail 1 }; $x")
+        .expect_value_eq("")
+}
+
+// `do -i` also ignores an external command terminated by a signal (other than a
+// core dump), the same way it does when its output isn't piped or collected.
+#[cfg(unix)]
+#[rstest]
+#[case::piped_downstream("do -i { ^sh -c 'kill -TERM $$' } | collect")]
+#[case::collected_into_value("let x = do -i { ^sh -c 'kill -TERM $$' }; $x")]
+fn ignore_error_works_for_external_terminated_by_signal(#[case] code: &str) -> Result {
+    test().inherit_path().run(code).expect_value_eq("")
+}
+
+// Control for the test above: without `-i` the same external reports the signal, so the
+// test above can't pass just because `sh` failed to start.
+#[cfg(unix)]
+#[test]
+fn external_terminated_by_signal_errors_without_ignore() -> Result {
+    test()
+        .inherit_path()
+        .run("^sh -c 'kill -TERM $$' | collect")
+        .expect_error_code_eq("nu::shell::terminated_by_signal")
+}
+
 #[test]
 fn run_closure_with_do_using() -> Result {
     test()
@@ -121,4 +162,50 @@ fn closure_pattern_parameter_annotation_mismatch() -> Result {
     test()
         .run("do {|{$a}: int| $a } 5")
         .expect_error_code_eq("nu::parser::type_mismatch")
+}
+
+#[rstest]
+#[case::into_external("do { fail | relay }; 'continued'")]
+#[case::into_internal("do { fail | lines }; 'continued'")]
+#[case::stored_closure("let c = {|| fail | relay }; do $c; 'continued'")]
+#[case::output_piped_on("do { fail | relay } | relay; 'continued'")]
+#[case::capture_errors("do -c { fail | relay }; 'continued'")]
+#[case::keep_env("do --env { fail | relay }; 'continued'")]
+#[case::collect_closure("1 | collect {|x| fail | relay }; 'continued'")]
+#[case::stored_catch_closure(
+    "let c = {|| fail | relay }; try { error make {msg: x} } catch $c; 'continued'"
+)]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn checks_pipefail_on_earlier_externals(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[rstest]
+#[case::into_external("do { fail | relay } o> out.txt; 'continued'")]
+#[case::into_internal("do { fail | lines } o> out.txt; 'continued'")]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn checks_pipefail_on_earlier_externals_redirected_to_file(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+) -> Result {
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[rstest]
+#[case::ignore_errors("do -i { fail | relay }; 'continued'")]
+#[case::inside_let("let x = do { fail | relay }; 'continued'")]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn ignores_pipefail_on_earlier_externals(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq("continued")
 }

@@ -1,5 +1,7 @@
 use log::trace;
-use nu_protocol::{ParseError, Span, SyntaxShape, Type, ast::*, engine::StateWorkingSet};
+use nu_protocol::{
+    ParseError, ParseWarning, Span, SyntaxShape, Type, ast::*, engine::StateWorkingSet,
+};
 use std::sync::Arc;
 
 use crate::{
@@ -9,8 +11,8 @@ use crate::{
     parse_helpers::{PERCENT_FORCED_BUILTIN_PARSER_INFO, garbage},
     parse_keywords::parse_def_predecl,
     parser::{
-        parse_builtin_commands, parse_expression, parse_value, wrap_element_with_collect,
-        wrap_expr_with_collect,
+        parse_builtin_commands, parse_expression, parse_value, unbind_in_variable_of_nested_blocks,
+        wrap_element_with_collect, wrap_expr_with_collect,
     },
     type_check,
 };
@@ -33,6 +35,9 @@ fn parse_redirection_target(
             span: *connector,
         },
         LiteRedirectionTarget::Pipe { connector } => RedirectionTarget::Pipe { span: *connector },
+        LiteRedirectionTarget::Incomplete { connector } => {
+            RedirectionTarget::Incomplete { span: *connector }
+        }
     }
 }
 
@@ -156,11 +161,13 @@ pub fn parse_pipeline(
                 let element = parse_pipeline_element(working_set, element, &current_pipeline_type);
                 // the output becomes the input for the next pipeline element
                 current_pipeline_type = element.expr.ty.clone();
+                unbind_in_variable_of_nested_blocks(working_set, &element.expr, true);
 
                 // Handle $in for pipeline elements beyond the first one
                 if element.has_in_variable(working_set) {
                     wrap_element_with_collect(working_set, element, Some(&input_clone))
                 } else {
+                    warn_if_input_is_ignored(working_set, &element.expr, &input_clone);
                     element
                 }
             });
@@ -172,6 +179,116 @@ pub fn parse_pipeline(
     }
 }
 
+/// Warn if `expr`, which comes after a pipe and doesn't use `$in`, drops its input.
+fn warn_if_input_is_ignored(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+    input_type: &Type,
+) {
+    // Nothing is lost.
+    if *input_type == Type::Nothing {
+        return;
+    }
+
+    let (label, help) = match &expr.expr {
+        // The command's signature says that it takes no input. If the type of the input is known,
+        // that's already an error (see `check_pipeline_type`).
+        Expr::Call(call) => {
+            // A dynamic percent dispatch (`%$cmd`) has only a placeholder declaration until the
+            // IR compiler turns it into a `run-internal` call, which gets the input.
+            if call
+                .parser_info
+                .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
+            {
+                return;
+            }
+            let decl = working_set.get_decl(call.decl_id);
+            let types = decl.signature().input_output_types;
+            if types.is_empty()
+                || types.iter().any(|(input, _)| *input != Type::Nothing)
+                || working_set
+                    .decl_output_type(call.decl_id, Some(input_type))
+                    .is_none()
+            {
+                return;
+            }
+            (
+                format!("`{}` doesn't take input from a pipe", decl.name()),
+                "Pass the values as arguments, or run the commands one after the other with `;`."
+                    .to_string(),
+            )
+        }
+        Expr::UnaryNot(_) => (
+            "`not` doesn't use the input from the pipe".to_string(),
+            "To negate the result of a command, use `not $in` after it, for example \
+             `... | str contains foo | not $in`."
+                .to_string(),
+        ),
+        expr if ignores_input(expr) => (
+            "this doesn't use the input from the pipe".to_string(),
+            "Use `$in` for the input, or `ignore` to discard it.".to_string(),
+        ),
+        _ => return,
+    };
+
+    working_set.warning(ParseWarning::IgnoredPipelineInput {
+        span: expr.span,
+        label,
+        help,
+    });
+}
+
+/// Whether this kind of expression never gets the input of its pipeline element. `null` is left
+/// out, because `... | null` is a known way to discard the input.
+fn ignores_input(expr: &Expr) -> bool {
+    match expr {
+        // The first command in a subexpression gets the input.
+        Expr::FullCellPath(path) => ignores_input(&path.head.expr),
+        Expr::Bool(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Binary(_)
+        | Expr::Range(_)
+        | Expr::Var(_)
+        | Expr::BinaryOp(..)
+        | Expr::UnaryNot(_)
+        | Expr::UnaryMinus(_)
+        | Expr::Closure(_)
+        | Expr::List(_)
+        | Expr::Table(_)
+        | Expr::Record(_)
+        | Expr::ValueWithUnit(_)
+        | Expr::DateTime(_)
+        | Expr::Filepath(..)
+        | Expr::Directory(..)
+        | Expr::GlobPattern(..)
+        | Expr::String(_)
+        | Expr::RawString(_)
+        | Expr::CellPath(_)
+        | Expr::StringInterpolation(_)
+        | Expr::GlobInterpolation(..) => true,
+        _ => false,
+    }
+}
+
+/// Whether the block has to bind `$in`, because the first element of a pipeline uses it.
+///
+/// This also counts the blocks of `if`, `for` and so on that don't get the input of this block. See
+/// [`unbind_in_variable_of_nested_blocks`].
+fn bind_in_variable_here(working_set: &mut StateWorkingSet, block: &Block) -> bool {
+    let first_elements = || block.pipelines.iter().flat_map(|p| p.elements.first());
+
+    for element in first_elements().skip(1) {
+        unbind_in_variable_of_nested_blocks(working_set, &element.expr, false);
+    }
+    // Only the first pipeline gets the input, and only as long as `$in` doesn't take it.
+    let uses_in = first_elements().any(|element| element.has_in_variable(working_set));
+    if let Some(element) = first_elements().next() {
+        unbind_in_variable_of_nested_blocks(working_set, &element.expr, !uses_in);
+    }
+    uses_in || first_elements().any(|element| element.has_in_variable(working_set))
+}
+
 pub fn parse_block(
     working_set: &mut StateWorkingSet,
     tokens: &[Token],
@@ -180,6 +297,11 @@ pub fn parse_block(
     is_subexpression: bool,
     input_type: Option<&Type>,
 ) -> Block {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        let mut block = Block::new();
+        block.span = Some(span);
+        return block;
+    };
     let (lite_block, err) = lite_parse(tokens, working_set);
     if let Some(err) = err {
         working_set.error(err);
@@ -218,13 +340,7 @@ pub fn parse_block(
 
     // If this is not a subexpression and there are any pipelines where the first element has $in,
     // we can wrap the whole block in collect so that they all reference the same $in
-    if !is_subexpression
-        && block
-            .pipelines
-            .iter()
-            .flat_map(|pipeline| pipeline.elements.first())
-            .any(|element| element.has_in_variable(working_set))
-    {
+    if !is_subexpression && bind_in_variable_here(working_set, &block) {
         // Move the block out to prepare it to become a subexpression
         let inner_block = std::mem::take(&mut block);
         block.span = inner_block.span;

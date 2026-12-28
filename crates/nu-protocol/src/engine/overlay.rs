@@ -153,10 +153,10 @@ pub struct BoundNames {
 ///
 /// # Lifecycle
 ///
-/// 1. **Parse**: [`StateWorkingSet::snapshot_scope_bindings`] copies decls/modules from the
+/// 1. **Parse**: [`StateWorkingSet::snapshot_scope_bindings`](crate::engine::StateWorkingSet::snapshot_scope_bindings) copies decls/modules from the
 ///    innermost scope frame into a `ScopeBindings` attached to the block, immediately before
 ///    the matching `exit_scope`.
-/// 2. **Eval**: whole blocks push bindings on [`Stack::active_scope_bindings`] in
+/// 2. **Eval**: whole blocks push bindings on [`Stack::active_scope_bindings`](crate::engine::Stack::active_scope_bindings) in
 ///    `eval_ir_block`. Keyword bodies that are IR-inlined record
 ///    [`ScopeRegion`](crate::ir::ScopeRegion)s on the parent [`IrBlock`](crate::ir::IrBlock);
 ///    `scope` matches the current instruction index against those regions.
@@ -240,9 +240,7 @@ impl Visibility {
     /// Take new values from the other but keep own values
     pub fn append(&mut self, other: &Visibility) {
         for (decl_id, visible) in other.decl_ids.iter() {
-            if !self.decl_ids.contains_key(decl_id) {
-                self.decl_ids.insert(*decl_id, *visible);
-            }
+            self.decl_ids.entry(*decl_id).or_insert(*visible);
         }
         for (type_alias_id, visible) in other.type_alias_ids.iter() {
             self.type_alias_ids

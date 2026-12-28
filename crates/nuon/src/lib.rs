@@ -969,4 +969,48 @@ version = "1.0.0"
         assert_eq!(result, "{\n  a: {},\n  b: [\n    []\n  ]\n}");
         assert_eq!(val, from_nuon(&result, None).unwrap());
     }
+
+    #[test]
+    fn raw_and_zero_indent_reject_no_commas() {
+        let engine_state = EngineState::new();
+        let list = Value::test_list(vec![
+            Value::test_int(1),
+            Value::test_int(2),
+            Value::test_int(3),
+        ]);
+        let table = Value::test_list(vec![Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "b" => Value::test_int(2),
+        })]);
+
+        for style in [ToStyle::Raw, ToStyle::Spaces(0), ToStyle::Tabs(0)] {
+            let err = to_nuon(
+                &engine_state,
+                &list,
+                ToNuonConfig::default()
+                    .style(style.clone())
+                    .use_commas(false),
+            )
+            .expect_err("raw or zero-width indent without commas must be rejected");
+            assert!(matches!(
+                err,
+                nu_protocol::ShellError::IncompatibleParameters { .. }
+            ));
+
+            // With commas enabled, zero-width indent remains equivalent to raw per the NUON spec.
+            assert_eq!(
+                to_nuon(
+                    &engine_state,
+                    &list,
+                    ToNuonConfig::default().style(style.clone())
+                )
+                .unwrap(),
+                "[1,2,3]"
+            );
+            assert_eq!(
+                to_nuon(&engine_state, &table, ToNuonConfig::default().style(style)).unwrap(),
+                "[[a,b];[1,2]]"
+            );
+        }
+    }
 }

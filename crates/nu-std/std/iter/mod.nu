@@ -158,11 +158,10 @@ export def  zip-with [ # -> list<any>
 # Zips two lists and returns a record with the first list as headers
 @example "Create record from two lists" {
     [1 2 3] | iter zip-into-record [2 3 4]
-} --result [{1: 2, 2: 3, 3: 4}]
-export def zip-into-record [ # -> table<any>
+} --result {1: 2, 2: 3, 3: 4}
+export def zip-into-record [
     other: list                     # the values to zip with
-] {
+]: list -> record {
     zip $other
     | into record
-    | [$in]
 }

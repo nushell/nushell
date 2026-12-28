@@ -251,11 +251,28 @@ fn update(
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
-    input: PipelineData,
+    mut input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
     let head = call.head;
     let cell_path: CellPath = call.req(engine_state, stack, 0)?;
     let replacement: Value = call.req(engine_state, stack, 1)?;
+
+    // Change one item of a list where it is instead of going through all of them. The stream below
+    // reports the errors for an index past the end and for an item that holds an error.
+    if let PipelineData::Value(Value::List { vals, .. }, ..) = &mut input
+        && let Some((&PathMember::Int { val: index, .. }, path)) = cell_path.members.split_first()
+        && vals.get(index).is_some_and(|item| !item.is_error())
+    {
+        let item = &mut vals.to_mut()[index];
+        if let Value::Closure { val, .. } = replacement {
+            let closure = ClosureEvalOnce::try_new(engine_state, stack, *val, head)?;
+            update_single_value_by_closure(item, closure, head, path, true)?;
+        } else {
+            item.update_data_at_cell_path(path, replacement)?;
+        }
+        return Ok(input);
+    }
+
     // Keep non-iterable custom values (e.g. matrix) so cell-path updates stay
     // on the custom type. Iterable custom values such as SQLiteQueryBuilder
     // must become a list stream so closure updates run per row.
@@ -356,7 +373,7 @@ fn update_value_by_closure_recursive(
                                 } else if !*optional {
                                     return Err(ShellError::CantFindColumn {
                                         col_name: col_name.clone(),
-                                        span: Some(path_span),
+                                        span: path_span,
                                         src_span: val_span,
                                     });
                                 }
@@ -366,7 +383,7 @@ fn update_value_by_closure_recursive(
                                 if !*optional {
                                     return Err(ShellError::CantFindColumn {
                                         col_name: col_name.clone(),
-                                        span: Some(path_span),
+                                        span: path_span,
                                         src_span: val_span,
                                     });
                                 }
@@ -382,7 +399,7 @@ fn update_value_by_closure_recursive(
                     } else if !*optional {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(path_span),
+                            span: path_span,
                             src_span: v_span,
                         });
                     }
@@ -392,7 +409,7 @@ fn update_value_by_closure_recursive(
                     if !*optional {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(path_span),
+                            span: path_span,
                             src_span: v.span(),
                         });
                     }

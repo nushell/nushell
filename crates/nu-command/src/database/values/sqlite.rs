@@ -2,6 +2,7 @@ use super::definitions::{
     db_column::DbColumn, db_constraint::DbConstraint, db_foreignkey::DbForeignKey,
     db_index::DbIndex, db_table::DbTable,
 };
+use crate::formats::dedupe_headers;
 use nu_protocol::{
     CustomValue, IntoPipelineData, PipelineData, Record, ShellError, Signals, Span, Spanned, Value,
     ast, casing::Casing, engine::EngineState, shell_error::generic::GenericError,
@@ -233,9 +234,16 @@ impl SQLiteDatabase {
         }
     }
 
-    pub fn try_from_pipeline(input: PipelineData, span: Span) -> Result<Self, ShellError> {
+    /// Reads the database value from the pipeline. It gets the `signals` of the running command,
+    /// since the value may have been opened somewhere else, for example outside of a job.
+    pub fn try_from_pipeline(
+        input: PipelineData,
+        span: Span,
+        signals: Signals,
+    ) -> Result<Self, ShellError> {
         let value = input.into_value(span)?;
-        Self::try_from_value(value)
+        let db = Self::try_from_value(value)?;
+        Ok(Self { signals, ..db })
     }
 
     pub fn into_value(self, span: Span) -> Value {
@@ -249,7 +257,7 @@ impl SQLiteDatabase {
         params: NuSqlParams,
         call_span: Span,
     ) -> Result<Value, ShellError> {
-        let conn = open_sqlite_db(&self.path, call_span)?;
+        let conn = open_sqlite_db(&self.path, call_span, &self.signals)?;
         let stream = run_sql_query(&conn, sql, params, &self.signals, None)
             .map_err(|e| e.into_shell_error(sql.span, "Failed to query SQLite database"))?;
         Ok(stream)
@@ -257,7 +265,7 @@ impl SQLiteDatabase {
 
     /// Opens this database for use. Memory DB access holds the process-wide mutex.
     pub fn open_connection(&self, call_span: Span) -> Result<OpenedConnection, ShellError> {
-        open_sqlite_db(&self.path, call_span)
+        open_sqlite_db(&self.path, call_span, &self.signals)
     }
 
     fn sleeper(attempts: i32) -> bool {
@@ -288,7 +296,10 @@ impl SQLiteDatabase {
         let tables = self.get_tables(conn)?;
 
         for table in tables {
-            conn.execute(&format!("DROP TABLE {}", table.name), [])?;
+            conn.execute(
+                &format!("DROP TABLE {}", quote_sqlite_identifier(&table.name)),
+                [],
+            )?;
         }
 
         Ok(())
@@ -300,7 +311,7 @@ impl SQLiteDatabase {
         filename: String,
     ) -> Result<(), SqliteError> {
         //vacuum main into 'c:\\temp\\foo.db'
-        conn.execute(&format!("vacuum main into '{filename}'"), [])?;
+        conn.execute("VACUUM main INTO ?1", [&filename])?;
 
         Ok(())
     }
@@ -353,13 +364,10 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbColumn>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
-            "SELECT * FROM pragma_table_info('{}');",
-            table.name
-        ))?;
+        let mut column_names = conn.prepare("SELECT * FROM pragma_table_info(?1);")?;
 
         let mut columns: Vec<DbColumn> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_column_info(row))?;
+        let rows = column_names.query_and_then([&table.name], |row| self.get_column_info(row))?;
 
         for row in rows {
             columns.push(row?);
@@ -382,7 +390,7 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbConstraint>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
+        let mut column_names = conn.prepare(
             "
             SELECT
                 p.origin,
@@ -394,14 +402,14 @@ impl SQLiteDatabase {
                 pragma_index_info(s.name) i
             WHERE
                 s.type = 'index'
-                AND tbl_name = '{}'
+                AND tbl_name = ?1
                 AND NOT p.origin = 'c'
             ",
-            table.name
-        ))?;
+        )?;
 
         let mut constraints: Vec<DbConstraint> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_constraint_info(row))?;
+        let rows =
+            column_names.query_and_then([&table.name], |row| self.get_constraint_info(row))?;
 
         for row in rows {
             constraints.push(row?);
@@ -424,13 +432,13 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbForeignKey>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
-            "SELECT p.`from`, p.`to`, p.`table` FROM pragma_foreign_key_list('{}') p",
-            table.name
-        ))?;
+        let mut column_names = conn.prepare(
+            "SELECT p.\"from\", p.\"to\", p.\"table\" FROM pragma_foreign_key_list(?1) p",
+        )?;
 
         let mut foreign_keys: Vec<DbForeignKey> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_foreign_keys_info(row))?;
+        let rows =
+            column_names.query_and_then([&table.name], |row| self.get_foreign_keys_info(row))?;
 
         for row in rows {
             foreign_keys.push(row?);
@@ -453,7 +461,7 @@ impl SQLiteDatabase {
         conn: &Connection,
         table: &DbTable,
     ) -> Result<Vec<DbIndex>, SqliteError> {
-        let mut column_names = conn.prepare(&format!(
+        let mut column_names = conn.prepare(
             "
             SELECT
                 m.name AS index_name,
@@ -463,13 +471,12 @@ impl SQLiteDatabase {
                 pragma_index_info(m.name) p
             WHERE
                 m.type = 'index'
-                AND m.tbl_name = '{}'
+                AND m.tbl_name = ?1
             ",
-            table.name,
-        ))?;
+        )?;
 
         let mut indexes: Vec<DbIndex> = Vec::new();
-        let rows = column_names.query_and_then([], |row| self.get_index_info(row))?;
+        let rows = column_names.query_and_then([&table.name], |row| self.get_index_info(row))?;
 
         for row in rows {
             indexes.push(row?);
@@ -489,7 +496,7 @@ impl CustomValue for SQLiteDatabase {
     }
 
     fn to_base_value(&self, span: Span) -> Result<Value, ShellError> {
-        let db = open_sqlite_db(&self.path, span)?;
+        let db = open_sqlite_db(&self.path, span, &self.signals)?;
         read_entire_sqlite_db(&db, span, &self.signals)
             .map_err(|e| e.into_shell_error(span, "Failed to read from SQLite database."))
     }
@@ -552,8 +559,13 @@ impl CustomValue for SQLiteDatabase {
 /// Opens a SQLite database for the given path.
 ///
 /// - [`MEMORY_DB`]: returns the process-wide shared connection under a mutex.
-/// - File paths: opens an owned connection with a busy handler.
-pub fn open_sqlite_db(path: &Path, call_span: Span) -> Result<OpenedConnection, ShellError> {
+/// - File paths: opens an owned connection with a busy handler. While another connection has the
+///   database locked, it keeps waiting until `signals` is interrupted.
+pub fn open_sqlite_db(
+    path: &Path,
+    call_span: Span,
+    signals: &Signals,
+) -> Result<OpenedConnection, ShellError> {
     if is_memory_db(path) {
         return Ok(OpenedConnection::Shared(get_shared_mem_conn()?));
     }
@@ -566,14 +578,15 @@ pub fn open_sqlite_db(path: &Path, call_span: Span) -> Result<OpenedConnection, 
             call_span,
         ))
     })?;
-    conn.busy_handler(Some(SQLiteDatabase::sleeper))
-        .map_err(|err| {
-            ShellError::Generic(GenericError::new(
-                "Failed to set busy handler for SQLite database",
-                err.to_string(),
-                call_span,
-            ))
-        })?;
+    let signals = signals.clone();
+    let wait_for_lock = move |attempts| SQLiteDatabase::sleeper(attempts) && !signals.interrupted();
+    conn.busy_handler(Some(wait_for_lock)).map_err(|err| {
+        ShellError::Generic(GenericError::new(
+            "Failed to set busy handler for SQLite database",
+            err.to_string(),
+            call_span,
+        ))
+    })?;
     Ok(OpenedConnection::Owned(conn))
 }
 
@@ -764,9 +777,16 @@ fn prepared_statement_to_nu_list(
     signals: &Signals,
     column_adapters: Option<&BTreeMap<String, SQLiteColumnAdapter>>,
 ) -> Result<Value, SqliteOrShellError> {
+    // A query can return several columns under one name, for example `SELECT *` over a join.
+    // Rename the repeats, or the record would only give access to the last one.
+    let names = dedupe_headers(stmt.column_names().map(String::from).collect());
     let columns: Vec<TypedColumn> = stmt
         .columns()
-        .map(TypedColumn::from_rusqlite_column)
+        .zip(names)
+        .map(|(column, name)| TypedColumn {
+            name,
+            ..TypedColumn::from_rusqlite_column(column)
+        })
         .collect();
 
     fn collect_row_values(
@@ -1072,7 +1092,7 @@ impl SQLiteQueryBuilder {
         }
 
         // Preparing the query provides its exact output names without reading rows.
-        let conn = open_sqlite_db(&self.db_path, Span::unknown()).ok()?;
+        let conn = open_sqlite_db(&self.db_path, Span::unknown(), &self.signals).ok()?;
         let stmt = conn.prepare(&self.build_sql()).ok()?;
         let output_names: Vec<_> = stmt.column_names().collect();
         let expressions = self.sql_select.as_deref().map(split_select_expressions);
@@ -1162,10 +1182,16 @@ impl SQLiteQueryBuilder {
         sql
     }
 
+    fn bound_params(&self) -> Vec<Box<dyn ToSql>> {
+        self.sql_params
+            .iter()
+            .map(|s| Box::new(s.clone()) as Box<dyn ToSql>)
+            .collect()
+    }
+
     pub fn execute(&self, call_span: Span) -> Result<PipelineData, ShellError> {
-        let conn = open_sqlite_db(&self.db_path, call_span)?;
+        let conn = open_sqlite_db(&self.db_path, call_span, &self.signals)?;
         let sql = self.build_sql();
-        let params = NuSqlParams::List(Vec::new()); // FIXME: handle params properly
         let query = Spanned {
             item: sql,
             span: call_span,
@@ -1173,7 +1199,7 @@ impl SQLiteQueryBuilder {
         run_sql_query(
             &conn,
             &query,
-            params,
+            NuSqlParams::List(self.bound_params()),
             &self.signals,
             (!self.column_adapters.is_empty()).then_some(&self.column_adapters),
         )
@@ -1182,7 +1208,7 @@ impl SQLiteQueryBuilder {
     }
 
     pub fn count(&self, call_span: Span) -> Result<i64, ShellError> {
-        let conn = open_sqlite_db(&self.db_path, call_span)?;
+        let conn = open_sqlite_db(&self.db_path, call_span, &self.signals)?;
         let table = quote_sqlite_identifier(&self.table_name);
         let mut sql = format!("SELECT COUNT(*) FROM {table}");
         if let Some(where_clause) = &self.sql_where {
@@ -1195,13 +1221,10 @@ impl SQLiteQueryBuilder {
                 call_span,
             ))
         })?;
-        let params: Vec<Box<dyn ToSql>> = self
-            .sql_params
-            .iter()
-            .map(|s| Box::new(s.clone()) as Box<dyn ToSql>)
-            .collect();
         let count: i64 = stmt
-            .query_row(rusqlite::params_from_iter(params), |row| row.get(0))
+            .query_row(rusqlite::params_from_iter(self.bound_params()), |row| {
+                row.get(0)
+            })
             .map_err(|e| {
                 ShellError::Generic(GenericError::new(
                     "Failed to execute count query",
@@ -1214,7 +1237,7 @@ impl SQLiteQueryBuilder {
 }
 
 /// Quotes one SQLite identifier, escaping each embedded double quote.
-fn quote_sqlite_identifier(identifier: &str) -> String {
+pub(crate) fn quote_sqlite_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
@@ -1489,6 +1512,22 @@ mod test {
 
         if let Value::List { vals, .. } = value {
             assert_eq!(vals.len(), 2);
+        } else {
+            panic!("Expected list");
+        }
+
+        let table = table.with_where(
+            "id = ? AND name = ?".to_string(),
+            vec!["2".to_string(), "second".to_string()],
+        );
+        assert_eq!(table.count(Span::test_data()).unwrap(), 1);
+
+        let result = table.execute(Span::test_data()).unwrap();
+        let value = result.into_value(Span::test_data()).unwrap();
+        if let Value::List { vals, .. } = value {
+            assert_eq!(vals.len(), 1);
+            let record = vals[0].as_record().unwrap();
+            assert_eq!(record.get("id"), Some(&Value::int(2, Span::test_data())));
         } else {
             panic!("Expected list");
         }
@@ -1828,9 +1867,9 @@ mod test {
     #[test]
     fn open_sqlite_db_memory_uses_shared_connection() {
         let path = Path::new(MEMORY_DB);
-        let a = open_sqlite_db(path, Span::test_data()).expect("open a");
+        let a = open_sqlite_db(path, Span::test_data(), &Signals::empty()).expect("open a");
         drop(a);
-        let b = open_sqlite_db(path, Span::test_data()).expect("open b");
+        let b = open_sqlite_db(path, Span::test_data(), &Signals::empty()).expect("open b");
         // Second open after drop should re-lock the same process-wide connection.
         let one: i64 = b
             .query_row("SELECT 1", [], |row| row.get(0))
@@ -1900,5 +1939,47 @@ mod test {
             file.read_to_end(&mut out).expect("read temp file");
             assert_eq!(out, payload);
         }
+    }
+
+    #[test]
+    fn sqlite_metadata_drop_and_export_handle_special_characters() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let export_path = temp_dir.path().join("o'brien.db");
+
+        let conn = open_connection_in_memory().expect("open in-memory db");
+        let table_name = "user's-\"data\"";
+        let quoted_table = quote_sqlite_identifier(table_name);
+        conn.execute(
+            &format!("CREATE TABLE {quoted_table} (id INTEGER PRIMARY KEY, \"col-1\" TEXT UNIQUE)"),
+            [],
+        )
+        .expect("create table with special chars");
+        conn.execute(
+            &format!("INSERT INTO {quoted_table} (id, \"col-1\") VALUES (1, 'ok')"),
+            [],
+        )
+        .expect("insert row");
+
+        let db = SQLiteDatabase::new(Path::new(MEMORY_DB), Signals::empty());
+        let tables = db.get_tables(&conn).expect("get_tables");
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].name, table_name);
+
+        let cols = db.get_columns(&conn, &tables[0]).expect("get_columns");
+        assert_eq!(cols.len(), 2);
+        let _constraints = db
+            .get_constraints(&conn, &tables[0])
+            .expect("get_constraints");
+        let _fks = db
+            .get_foreign_keys(&conn, &tables[0])
+            .expect("get_foreign_keys");
+        let _idxs = db.get_indexes(&conn, &tables[0]).expect("get_indexes");
+
+        db.export_in_memory_database_to_file(&conn, export_path.to_string_lossy().into_owned())
+            .expect("export to path with apostrophe");
+        assert!(export_path.exists());
+
+        db.drop_all_tables(&conn).expect("drop_all_tables");
+        assert!(db.get_tables(&conn).expect("tables after drop").is_empty());
     }
 }

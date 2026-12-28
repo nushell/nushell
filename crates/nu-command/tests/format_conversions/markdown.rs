@@ -191,3 +191,9 @@ fn from_md_reduced_merges_parent_and_child_attributes() -> Result {
 
     test().run(code).expect_value_eq("rust")
 }
+
+#[test]
+fn md_table_with_repeated_column_shows_last_value() -> Result {
+    let code = r#""1 2" | parse "{a} {a}" | to md"#;
+    test().run(code).expect_value_eq("| a |\n| --- |\n| 2 |")
+}

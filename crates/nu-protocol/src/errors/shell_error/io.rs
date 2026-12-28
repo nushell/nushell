@@ -103,7 +103,7 @@ pub struct IoError {
     /// and is part of [`std::io::Error`].
     /// If a kind cannot be represented by it, consider adding a new variant to [`ErrorKind`].
     ///
-    /// Only in very rare cases should [`std::io::Error::other()`] be used, make sure you provide
+    /// Only in very rare cases should `std::io::Error::other` be used, make sure you provide
     /// `additional_context` to get useful errors in these cases.
     pub kind: ErrorKind,
 
@@ -511,7 +511,7 @@ impl Diagnostic for IoError {
                 std::io::ErrorKind::UnexpectedEof => code.push_str("unexpected_eof"),
                 std::io::ErrorKind::OutOfMemory => code.push_str("out_of_memory"),
                 std::io::ErrorKind::Other => code.push_str("other"),
-                kind => code.push_str(&kind.to_string().to_lowercase().replace(" ", "_")),
+                kind => code.push_str(&kind.to_string().to_lowercase().replace(' ', "_")),
             },
             ErrorKind::KillJobProcess => code.push_str("kill_job_process"),
             ErrorKind::NotAFile => code.push_str("not_a_file"),

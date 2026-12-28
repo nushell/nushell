@@ -40,8 +40,8 @@ export def dedent [
         $string
         | lines
         | skip
-        | # Only drop if there is whitespace. Otherwise, `lines`
-        | # drops a 0-length line anyway
+        # Only drop if there is whitespace. Otherwise, `lines`
+        # drops a 0-length line anyway
         | if ($indent_chars | str length) > 0 { drop } else {}
         | enumerate
         | rename lineNumber text
@@ -55,7 +55,7 @@ export def dedent [
         # Skip lines with whitespace-only
         if $line.text like '^\s*$' { continue }
         # Error if any line doesn't start with enough indentation
-        if ($line.text | parse -r $"^\(($indent_chars)\)" | get capture0?.0?) != $indent_chars {
+        if ($line.text | parse -r $"^\(($indent_chars)\)" | get capture1?.0?) != $indent_chars {
             error make {
                 msg: $"Line ($line.lineNumber + 1) must have an indent of ($indent_chars | str length) or more."
             }
@@ -100,9 +100,9 @@ export def unindent [
 
     let text = (
         $in
-        | # Remove the first line if it is only whitespace (tabs or spaces)
+        # Remove the first line if it is only whitespace (tabs or spaces)
         | str replace -r $'^[ \t]*(char lsep)' ''
-        | # Remove the last line if it is only whitespace (tabs or spaces)
+        # Remove the last line if it is only whitespace (tabs or spaces)
         | str replace -r $'(char lsep)[ \t]*$' ''
     )
 
@@ -114,9 +114,9 @@ export def unindent [
     let minimumIndent = (
         $text
         | lines
-        | # Ignore indentation in any line that is only whitespace
+        # Ignore indentation in any line that is only whitespace
         | where $it not-like '^[ \t]*$'
-        | # Replaces the text with its indentation
+        # Replaces the text with its indentation
         | each {
             str replace -r $"^\(($indent_char)*\).*" '$1'
             | str length

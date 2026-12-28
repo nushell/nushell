@@ -105,7 +105,7 @@ fn run(
     operate(length, arg, input, head, signals)
 }
 
-fn string_type_error(
+pub(super) fn string_type_error(
     head: Span,
     src_span: Span,
     metadata: Option<PipelineMetadata>,

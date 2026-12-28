@@ -3,7 +3,7 @@ mod table_widget;
 use self::table_widget::{TableWidget, TableWidgetState};
 use super::super::{
     config::ExploreConfig,
-    nu_common::{NuSpan, NuText, collect_input, lscolorize},
+    nu_common::{NuSpan, NuText, base_value, collect_input, lscolorize},
     pager::{
         Frame, Transition, ViewInfo,
         report::{Report, Severity},
@@ -11,6 +11,7 @@ use super::super::{
 };
 use super::{
     ElementInfo, Layout, View, ViewConfig,
+    binary::report_row_position,
     cursor::{CursorMoveHandler, Position, WindowCursor2D},
     util::{make_styled_string, nu_style_to_tui},
 };
@@ -21,7 +22,11 @@ use nu_protocol::{
     Config, Record, Value,
     engine::{EngineState, Stack},
 };
-use ratatui::{layout::Rect, widgets::Block};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    widgets::{Block, StatefulWidget},
+};
 
 pub use self::table_widget::Orientation;
 
@@ -80,6 +85,17 @@ impl RecordView {
         let layer = self.get_top_layer_mut();
         layer.orientation = orientation;
         layer.reset_cursor();
+    }
+
+    /// Show the only row of the top layer as a record: vertically, and returned as one.
+    pub fn show_as_record(&mut self) {
+        self.mark_as_record();
+        self.set_top_layer_orientation(Orientation::Left);
+    }
+
+    /// Return the only row of the top layer as a record rather than as a table with one row.
+    pub fn mark_as_record(&mut self) {
+        self.get_top_layer_mut().is_record = true;
     }
 
     /// Get the current position of the cursor in the table as a whole
@@ -152,6 +168,102 @@ impl RecordView {
         )
     }
 
+    /// Move the window to a search result, along each axis only if the result isn't in view yet.
+    fn scroll_to(&mut self, target: SearchTarget, area: Rect, cfg: ViewConfig<'_>) {
+        // Start with the row: the width of the columns depends on the rows in view.
+        if let Some(row) = target.row {
+            let first = self.get_window_origin().row;
+            let count = self.measure(area, cfg).count_rows;
+            if !(first..first + count).contains(&row) {
+                let cursor = &mut self.get_top_layer_mut().cursor;
+                cursor.y.set_window_start_position(row);
+            }
+        }
+
+        if let Some(column) = target.column
+            && !self.is_column_in_view(target.row, column, area, cfg)
+        {
+            // A result right of the view moves it only as far as needed, so that the columns on the
+            // left stay if they fit.
+            let origin = self.get_window_origin().column;
+            let mut start = column;
+            while start > origin + 1 {
+                self.set_window_column(start - 1);
+                if !self.is_column_in_view(target.row, column, area, cfg) {
+                    break;
+                }
+                start -= 1;
+            }
+            self.set_window_column(start);
+        }
+    }
+
+    fn set_window_column(&mut self, column: usize) {
+        let cursor = &mut self.get_top_layer_mut().cursor;
+        cursor.x.set_window_start_position(column);
+    }
+
+    /// Check that a cell is in view with its whole text. Without a row, it is a header.
+    fn is_column_in_view(
+        &mut self,
+        row: Option<usize>,
+        column: usize,
+        area: Rect,
+        cfg: ViewConfig<'_>,
+    ) -> bool {
+        let origin = self.get_window_origin();
+        let mut state = self.measure(area, cfg);
+        if !(origin.column..origin.column + state.count_columns).contains(&column) {
+            return false;
+        }
+
+        let show_header = self.cfg.table.show_header;
+        let layer = self.get_top_layer();
+        let column_in_window = column - origin.column;
+        let (shown, text) = match (row, layer.orientation) {
+            (None, _) if !show_header => return true,
+            (None, _) => (
+                state
+                    .layout
+                    .data
+                    .get(column_in_window * (state.count_rows + 1)),
+                layer.column_names.get(column),
+            ),
+            (Some(row), orientation) => {
+                let (record, field) = match orientation {
+                    Orientation::Top => (row, column),
+                    Orientation::Left => (column, row),
+                };
+                let shown = get_element_info(
+                    &mut state.layout,
+                    row.saturating_sub(origin.row),
+                    column_in_window,
+                    state.count_rows,
+                    orientation,
+                    show_header,
+                );
+                let text = layer
+                    .record_text
+                    .as_ref()
+                    .and_then(|data| data.get(record)?.get(field))
+                    .map(|(text, _)| text);
+                (shown, text)
+            }
+        };
+
+        // A table with the headers on top draws a line break in a cell as a space.
+        let flat = |text: &String| text.replace('\n', " ");
+        shown.map(|info| flat(&info.text)) == text.map(flat)
+    }
+
+    /// Lay out the table without showing it, to find out what fits into the area.
+    fn measure(&mut self, area: Rect, cfg: ViewConfig<'_>) -> TableWidgetState {
+        let mut state = TableWidgetState::default();
+        let table = self.create_table_widget(cfg);
+        table.render(area, &mut Buffer::empty(area), &mut state);
+        state
+    }
+
     fn update_cursors(&mut self, rows: usize, columns: usize) {
         match self.get_top_layer().orientation {
             Orientation::Top => {
@@ -187,6 +299,11 @@ impl RecordView {
 
 impl View for RecordView {
     fn draw(&mut self, f: &mut Frame, area: Rect, cfg: ViewConfig<'_>, layout: &mut Layout) {
+        let search_target = self.get_top_layer_mut().search_target.take();
+        if let Some(target) = search_target {
+            self.scroll_to(target, area, cfg);
+        }
+
         let mut table_layout = TableWidgetState::default();
         let table = self.create_table_widget(cfg);
         f.render_stateful_widget(table, area, &mut table_layout);
@@ -194,6 +311,17 @@ impl View for RecordView {
         *layout = table_layout.layout;
 
         self.update_cursors(table_layout.count_rows, table_layout.count_columns);
+        if let Some(target) = search_target {
+            // Select the result, so that Enter opens it
+            let cursor = &mut self.get_top_layer_mut().cursor;
+            for (cursor, position) in [(&mut cursor.y, target.row), (&mut cursor.x, target.column)]
+            {
+                if let Some(position) = position {
+                    let offset = position.saturating_sub(cursor.window_starts_at());
+                    cursor.window.set_position(offset);
+                }
+            }
+        }
 
         // Update page_size
         self.page_size = estimate_page_size(area, self.cfg.table.show_header) as usize;
@@ -306,33 +434,39 @@ impl View for RecordView {
     }
 
     fn show_data(&mut self, pos: usize) -> bool {
-        let layer = self.get_top_layer();
+        let layer = self.get_top_layer_mut();
         let num_headers = layer.column_names.len();
 
-        if pos < num_headers {
-            // Header
-            let column = pos;
-            let row = 0;
-            self.get_top_layer_mut()
-                .cursor
-                .set_window_start_position(row, column);
-            return true;
+        let (record, field) = if pos < num_headers {
+            (None, pos)
         } else {
-            let data_pos = pos - num_headers;
-            let mut i = 0;
-            for (data_row, cells) in layer.record_values.iter().enumerate() {
-                if data_pos >= i && data_pos < i + cells.len() {
-                    let column = data_pos - i;
-                    self.get_top_layer_mut()
-                        .cursor
-                        .set_window_start_position(data_row, column);
-                    return true;
+            let mut field = pos - num_headers;
+            let record = layer.record_values.iter().position(|cells| {
+                let found = field < cells.len();
+                if !found {
+                    field -= cells.len();
                 }
-                i += cells.len();
+                found
+            });
+            if record.is_none() {
+                return false;
             }
-        }
+            (record, field)
+        };
 
-        false
+        // What is in view is only known when drawing, so the window moves there if it has to.
+        layer.search_target = Some(match layer.orientation {
+            Orientation::Top => SearchTarget {
+                row: record,
+                column: Some(field),
+            },
+            Orientation::Left => SearchTarget {
+                row: Some(field),
+                column: record,
+            },
+        });
+
+        true
     }
 
     fn update(&mut self, _info: &mut ViewInfo) -> bool {
@@ -347,7 +481,7 @@ impl View for RecordView {
 fn build_last_value(v: &RecordView) -> Value {
     if v.mode == UIMode::Cursor {
         v.get_current_value().clone()
-    } else if v.get_top_layer().count_rows() < 2 {
+    } else if v.get_top_layer().holds_record() {
         build_table_as_record(v)
     } else {
         build_table_as_list(v)
@@ -428,7 +562,20 @@ pub struct RecordLayer {
     orientation: Orientation,
     name: Option<String>,
     was_transposed: bool,
+    // Whether the only row is a record. A table can have a single row too.
+    is_record: bool,
     pub cursor: WindowCursor2D,
+    // The search result to bring into view on the next draw.
+    search_target: Option<SearchTarget>,
+}
+
+/// A cell that was found by a search, in the coordinates of the cursor.
+///
+/// A header is always in view along one axis, so that one is `None`.
+#[derive(Debug, Clone, Copy)]
+struct SearchTarget {
+    row: Option<usize>,
+    column: Option<usize>,
 }
 
 impl RecordLayer {
@@ -447,7 +594,14 @@ impl RecordLayer {
             orientation: Orientation::Top,
             name: None,
             was_transposed: false,
+            is_record: false,
+            search_target: None,
         }
+    }
+
+    /// Transposing turns the fields of a record into the rows of a table.
+    fn holds_record(&self) -> bool {
+        self.is_record && !self.was_transposed
     }
 
     fn set_name(&mut self, name: impl Into<String>) {
@@ -474,6 +628,7 @@ impl RecordLayer {
     }
 
     fn reset_cursor(&mut self) {
+        self.search_target = None;
         // TODO: refactor so this is fallible and returns a Result instead of panicking
         self.cursor = WindowCursor2D::new(self.count_rows(), self.count_columns())
             .expect("Failed to create cursor");
@@ -498,12 +653,13 @@ impl CursorMoveHandler for RecordView {
                     return Ok(Transition::None);
                 }
 
+                let value = base_value(value.clone())?;
                 let is_record = matches!(value, Value::Record { .. });
-                let next_layer = create_layer(value.clone())?;
+                let next_layer = create_layer(value)?;
                 push_layer(self, next_layer);
 
                 if is_record {
-                    self.set_top_layer_orientation(Orientation::Left);
+                    self.show_as_record();
                 } else {
                     self.set_top_layer_orientation(self.orientation);
                 }
@@ -623,7 +779,7 @@ fn convert_records_to_string(
                 .map(|value| {
                     let text = value.clone().to_abbreviated_string(cfg);
                     let text = strip_string(&text);
-                    let float_precision = cfg.float_precision as usize;
+                    let float_precision = cfg.float_format_precision();
 
                     make_styled_string(style_computer, text, Some(value), float_precision)
                 })
@@ -647,25 +803,6 @@ fn report_cursor_position(mode: UIMode, cursor: WindowCursor2D) -> String {
         let Position { row, column } = cursor.window_origin();
         format!("{row},{column}")
     }
-}
-
-fn report_row_position(cursor: WindowCursor2D) -> String {
-    if cursor.window_origin().row == 0 {
-        String::from("Top")
-    } else {
-        let percent_rows = get_percentage(cursor.row(), cursor.row_limit());
-
-        match percent_rows {
-            100 => String::from("All"),
-            value => format!("{value}%"),
-        }
-    }
-}
-
-fn get_percentage(value: usize, max: usize) -> usize {
-    debug_assert!(value <= max, "{value:?} {max:?}");
-
-    ((value as f32 / max as f32) * 100.0).floor() as usize
 }
 
 fn transpose_table(layer: &mut RecordLayer) {
@@ -751,7 +888,8 @@ fn strip_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{Value, span::Span};
+    use nu_protocol::{CustomValue, ShellError, Value, record, span::Span};
+    use serde::{Deserialize, Serialize};
 
     // Helper to create a simple test Value::Record
     fn create_test_record() -> Value {
@@ -873,6 +1011,212 @@ mod tests {
         assert!(!layer.was_transposed);
     }
 
+    /// A custom value that holds a record, like an opened SQLite database.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct CustomRecord;
+
+    #[typetag::serde(name = "nu_explore::tests::CustomRecord")]
+    impl CustomValue for CustomRecord {
+        fn clone_value(&self, span: Span) -> Value {
+            Value::custom(Box::new(self.clone()), span)
+        }
+        fn type_name(&self) -> String {
+            "CustomRecord".into()
+        }
+        fn to_base_value(&self, _: Span) -> Result<Value, ShellError> {
+            Ok(create_test_record())
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_mut_any(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn custom_record() -> Value {
+        Value::test_custom_value(Box::new(CustomRecord))
+    }
+
+    /// Opens a value the way the pager does.
+    fn view_of(value: &Value) -> RecordView {
+        let value = base_value(value.clone()).unwrap();
+        let (columns, records) = collect_input(value.clone()).unwrap();
+        let mut view = RecordView::new(columns, records, ExploreConfig::default());
+        if matches!(value, Value::Record { .. }) {
+            view.show_as_record();
+        }
+        view
+    }
+
+    fn table_of(rows: usize) -> Value {
+        Value::test_list(vec![create_test_record(); rows])
+    }
+
+    #[test]
+    fn exit_returns_the_value_that_was_opened() {
+        let one_field = Value::test_record(record! { "a" => Value::test_int(1) });
+
+        for value in [one_field, create_test_record(), table_of(1), table_of(2)] {
+            assert_eq!(view_of(&value).exit(), Some(value));
+        }
+    }
+
+    #[test]
+    fn exit_returns_the_nested_value_that_was_entered() {
+        for nested in [create_test_record(), table_of(1), table_of(2)] {
+            let mut view = view_of(&Value::test_record(record! { "nested" => nested.clone() }));
+            view.set_cursor_mode();
+            view.handle_enter().unwrap();
+            view.set_view_mode();
+
+            assert_eq!(view.exit(), Some(nested));
+        }
+    }
+
+    #[test]
+    fn exit_returns_a_custom_value_as_the_record_it_holds() {
+        assert_eq!(view_of(&custom_record()).exit(), Some(create_test_record()));
+
+        let mut view = view_of(&Value::test_record(record! { "nested" => custom_record() }));
+        view.set_cursor_mode();
+        view.handle_enter().unwrap();
+        view.set_view_mode();
+        assert_eq!(view.exit(), Some(create_test_record()));
+    }
+
+    #[test]
+    fn exit_returns_a_transposed_record_as_a_table() {
+        let record = create_test_record();
+        let mut view = view_of(&record);
+
+        view.transpose();
+        let rows = view.exit().unwrap().into_list().unwrap();
+        assert_eq!(rows.len(), 2);
+
+        view.transpose();
+        assert_eq!(view.exit(), Some(record));
+    }
+
+    /// Draws the view and returns the first row and column in view.
+    fn draw(view: &mut RecordView, width: u16, height: u16) -> (usize, usize) {
+        let engine_state = EngineState::new();
+        let stack = Stack::new();
+        let style_computer = StyleComputer::new(&engine_state, &stack, Default::default());
+        let nu_config = Config::default();
+        let explore_config = ExploreConfig::default();
+        let lscolors = Default::default();
+        let cfg = ViewConfig::new(&nu_config, &explore_config, &style_computer, &lscolors, "");
+
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| view.draw(f, f.area(), cfg, &mut Layout::default()))
+            .unwrap();
+
+        let Position { row, column } = view.get_window_origin();
+        (row, column)
+    }
+
+    /// Shows the first cell with the given text, like a search does.
+    fn search(view: &mut RecordView, text: &str) {
+        let data = view.collect_data();
+        let pos = data.iter().position(|(cell, _)| cell == text).unwrap();
+        assert!(view.show_data(pos));
+    }
+
+    fn cell(row: usize, column: usize) -> String {
+        format!("cell-{row}-{column}")
+    }
+
+    /// 20 rows with 10 columns, of which 4 rows and 3 columns fit into 40x7.
+    fn grid() -> RecordView {
+        let columns = (0..10).map(|column| format!("col{column}")).collect();
+        let records = (0..20)
+            .map(|row| {
+                (0..10)
+                    .map(|column| Value::test_string(cell(row, column)))
+                    .collect()
+            })
+            .collect();
+        let mut cfg = ExploreConfig::default();
+        cfg.table.show_header = true;
+        RecordView::new(columns, records, cfg)
+    }
+
+    #[test]
+    fn search_only_moves_the_window_for_results_out_of_view() {
+        let mut view = grid();
+        assert_eq!(draw(&mut view, 40, 7), (0, 0));
+
+        for (text, origin) in [
+            (cell(2, 1), (0, 0)),
+            ("col1".into(), (0, 0)),
+            // Only down, only right, then both
+            (cell(8, 1), (8, 0)),
+            (cell(9, 6), (8, 3)),
+            (cell(1, 0), (1, 0)),
+            // Headers stay in view when scrolling down
+            ("col7".into(), (1, 4)),
+        ] {
+            search(&mut view, &text);
+            assert_eq!(draw(&mut view, 40, 7), origin, "{text}");
+        }
+    }
+
+    #[test]
+    fn search_selects_the_result() {
+        let mut view = grid();
+        view.set_cursor_mode();
+        draw(&mut view, 40, 7);
+
+        for text in [cell(2, 1), cell(8, 1), cell(9, 6)] {
+            search(&mut view, &text);
+            draw(&mut view, 40, 7);
+            assert_eq!(view.get_current_value(), &Value::test_string(text));
+        }
+    }
+
+    #[test]
+    fn search_moves_the_window_to_a_cut_off_result() {
+        let long = "x".repeat(30);
+        let mut view = view_of(&Value::test_list(vec![Value::test_record(record! {
+            "a" => Value::test_string("y".repeat(20)),
+            "b" => Value::test_string(&long),
+            "c" => Value::test_int(1),
+        })]));
+        draw(&mut view, 40, 7);
+
+        search(&mut view, &long);
+        assert_eq!(draw(&mut view, 40, 7), (0, 1));
+    }
+
+    #[test]
+    fn search_finds_a_cell_with_a_line_break_in_view() {
+        let mut view = view_of(&Value::test_list(vec![Value::test_record(record! {
+            "a" => Value::test_string("aaaa"),
+            "b" => Value::test_string("line1\nline2"),
+        })]));
+        draw(&mut view, 40, 7);
+
+        search(&mut view, "line1\nline2");
+        assert_eq!(draw(&mut view, 40, 7), (0, 0));
+    }
+
+    #[test]
+    fn search_in_a_record_moves_to_the_field() {
+        let record = (0..20)
+            .map(|i| (format!("field{i}"), Value::test_string(format!("value{i}"))))
+            .collect();
+        let mut view = view_of(&Value::test_record(record));
+        draw(&mut view, 40, 7);
+
+        for (text, origin) in [("value3", 0), ("value12", 12), ("field13", 12)] {
+            search(&mut view, text);
+            assert_eq!(draw(&mut view, 40, 7), (origin, 0), "{text}");
+        }
+    }
+
     #[test]
     fn test_estimate_page_size() {
         // Test with header
@@ -881,5 +1225,21 @@ mod tests {
 
         // Test without header
         assert_eq!(estimate_page_size(area, false), 21); // 24 - 3 (status bar) = 21
+    }
+
+    #[test]
+    fn report_row_position_clamps_cursor_past_last_row() {
+        let mut cursor = WindowCursor2D::new(10, 1).unwrap();
+        cursor.set_window_size(3, 1).unwrap();
+
+        // Move the cursor to the last row of the 3-row window, then scroll the
+        // window to the last possible start. The absolute cursor row is now
+        // past the row limit.
+        cursor.next_row();
+        cursor.next_row();
+        cursor.set_window_start_position(cursor.row_limit(), 0);
+        assert!(cursor.row() > cursor.row_limit());
+
+        assert_eq!(report_row_position(cursor), "All");
     }
 }

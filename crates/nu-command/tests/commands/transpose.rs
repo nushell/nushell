@@ -86,6 +86,13 @@ fn header_row_keep_all_with_interleaved_keys() -> Result {
 }
 
 #[test]
+fn header_row_keep_all_preserves_list_values() -> Result {
+    test()
+        .run("[[k v1 v2]; [a [1] 10] [a [2] 20] [a [3] 30]] | transpose -r -a | to nuon")
+        .expect_value_eq("[[a]; [[[1], [2], [3]]], [[10, 20, 30]]]")
+}
+
+#[test]
 fn repeated_column_names_keep_title() -> Result {
     test()
         .run("[[a b]; [1 2] [3 4]] | transpose x x x | to nuon")

@@ -39,10 +39,10 @@ impl PluginCommand for SelectorAll {
             },
             Example {
                 description: "Multiply all columns by 2 using with-column",
-                example: r#"[[a b]; [1 2] [3 4]]
+                example: "[[a b]; [1 2] [3 4]]
                     | polars into-df
                     | polars with-column ((polars selector all) * 2)
-                    | polars collect"#,
+                    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

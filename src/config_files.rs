@@ -117,7 +117,10 @@ pub(crate) fn read_config_file(
             return;
         }
         if let Err(err) = std::fs::create_dir_all(&config_dir) {
-            eprintln!("Failed to create config directory: {err}");
+            eprintln!(
+                "Failed to create config directory ({}): {err}",
+                config_dir.display()
+            );
             return;
         }
     }

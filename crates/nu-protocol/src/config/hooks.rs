@@ -23,7 +23,7 @@ impl Hooks {
             pre_execution: Vec::new(),
             env_change: HashMap::new(),
             display_output: Some(Value::string(Self::DEFAULT_DISPLAY_OUTPUT, Span::unknown())),
-            command_not_found: None,
+            command_not_found: Some(Value::list(vec![], Span::unknown())),
         }
     }
 }
@@ -131,6 +131,15 @@ impl UpdateFromValue for Hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_not_found_hook_defaults_to_empty_list() {
+        let hooks = Hooks::new();
+        assert!(matches!(
+            hooks.command_not_found,
+            Some(Value::List { ref vals, .. }) if vals.is_empty()
+        ));
+    }
 
     #[test]
     fn doc_config_default_display_output_matches_constant() {

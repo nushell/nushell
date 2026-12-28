@@ -33,7 +33,7 @@ impl PluginCommand for AsDateTime {
     }
 
     fn description(&self) -> &str {
-        r#"Converts string to datetime."#
+        "Converts string to datetime."
     }
 
     fn extra_description(&self) -> &str {
@@ -77,12 +77,12 @@ impl PluginCommand for AsDateTime {
             .named(
                 "ambiguous",
                 SyntaxShape::OneOf(vec![SyntaxShape::String, SyntaxShape::Nothing]),
-                r#"Determine how to deal with ambiguous datetimes:
+                "Determine how to deal with ambiguous datetimes:
                     `raise` (default): raise error
                     `earliest`: use the earliest datetime
                     `latest`: use the latest datetime
                     `null`: set to null
-                    Used only when input is a lazyframe or expression and ignored otherwise"#,
+                    Used only when input is a lazyframe or expression and ignored otherwise",
                 Some('a'),
             )            .category(Category::Custom("dataframe".into()))
             .named("time-unit", SyntaxShape::String, "Time unit for the output datetime. One of: ns, us, ms. Default is ns.", None)

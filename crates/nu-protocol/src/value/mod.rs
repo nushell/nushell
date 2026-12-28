@@ -1470,7 +1470,7 @@ impl Value {
                                 if value.is_none() && !optional {
                                     return Err(ShellError::CantFindColumn {
                                         col_name: col_name.clone(),
-                                        span: Some(*span),
+                                        span: *span,
                                         src_span: v_span,
                                     });
                                 }
@@ -1478,7 +1478,7 @@ impl Value {
                             v => {
                                 return Err(ShellError::CantFindColumn {
                                     col_name: col_name.clone(),
-                                    span: Some(*span),
+                                    span: *span,
                                     src_span: v.span(),
                                 });
                             }
@@ -1496,7 +1496,7 @@ impl Value {
                     {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(*span),
+                            span: *span,
                             src_span: v_span,
                         });
                     }
@@ -1504,7 +1504,7 @@ impl Value {
                 }
                 v => Err(ShellError::CantFindColumn {
                     col_name: col_name.clone(),
-                    span: Some(*span),
+                    span: *span,
                     src_span: v.span(),
                 }),
             },
@@ -1570,7 +1570,7 @@ impl Value {
                     if !optional {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.to_owned(),
-                            span: Some(*span),
+                            span: *span,
                             src_span,
                         });
                     }
@@ -1642,7 +1642,7 @@ impl Value {
                                         if !*optional {
                                             return Err(ShellError::CantFindColumn {
                                                 col_name: col_name.clone(),
-                                                span: Some(*span),
+                                                span: *span,
                                                 src_span: v.span(),
                                             });
                                         }
@@ -1650,7 +1650,7 @@ impl Value {
                                     CellPathMutation::Upsert => {
                                         return Err(ShellError::CantFindColumn {
                                             col_name: col_name.clone(),
-                                            span: Some(*span),
+                                            span: *span,
                                             src_span: v.span(),
                                         });
                                     }
@@ -1691,7 +1691,7 @@ impl Value {
                         if !*optional {
                             return Err(ShellError::CantFindColumn {
                                 col_name: col_name.clone(),
-                                span: Some(*span),
+                                span: *span,
                                 src_span: v.span(),
                             });
                         }
@@ -1699,7 +1699,7 @@ impl Value {
                     CellPathMutation::Upsert => {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(*span),
+                            span: *span,
                             src_span: v.span(),
                         });
                     }
@@ -2395,7 +2395,7 @@ fn get_value_member<'a>(
                     } else {
                         Err(ShellError::CantFindColumn {
                             col_name: column_name.clone(),
-                            span: Some(*origin_span),
+                            span: *origin_span,
                             src_span: span,
                         })
                     }
@@ -2425,7 +2425,7 @@ fn get_value_member<'a>(
                                     } else {
                                         Err(ShellError::CantFindColumn {
                                             col_name: column_name.clone(),
-                                            span: Some(*origin_span),
+                                            span: *origin_span,
                                             src_span: val_span,
                                         })
                                     }
@@ -2455,7 +2455,7 @@ fn get_value_member<'a>(
                                 }
                                 _ => Err(ShellError::CantFindColumn {
                                     col_name: column_name.clone(),
-                                    span: Some(*origin_span),
+                                    span: *origin_span,
                                     src_span: val_span,
                                 }),
                             }
@@ -2833,6 +2833,8 @@ impl PartialOrd for Value {
                 Value::Custom { .. } => Some(Ordering::Less),
                 Value::Nothing { .. } => Some(Ordering::Less),
             },
+            // Null sorts last, as for the other types.
+            (Value::Custom { .. }, Value::Nothing { .. }) => Some(Ordering::Less),
             (Value::Custom { val: lhs, .. }, rhs) => lhs.partial_cmp(rhs),
             (Value::Nothing { .. }, rhs) => match rhs {
                 Value::Bool { .. } => Some(Ordering::Greater),

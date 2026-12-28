@@ -87,6 +87,9 @@ impl fmt::Display for FmtInstruction<'_> {
             Instruction::Collect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "collect")
             }
+            Instruction::CheckedCollect { src_dst } => {
+                write!(f, "{:WIDTH$} {src_dst}", "checked-collect")
+            }
             Instruction::TryCollect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "try-collect")
             }
@@ -113,6 +116,10 @@ impl fmt::Display for FmtInstruction<'_> {
                 } else {
                     write!(f, "{:WIDTH$} {dst}, {var}", "load-variable")
                 }
+            }
+            Instruction::TakeVariable { dst, var_id } => {
+                let var = FmtVar::new(self.engine_state, *var_id);
+                write!(f, "{:WIDTH$} {dst}, {var}", "take-variable")
             }
             Instruction::StoreVariable { var_id, src } => {
                 let var = FmtVar::new(self.engine_state, *var_id);
@@ -148,9 +155,14 @@ impl fmt::Display for FmtInstruction<'_> {
                 let short = FmtData(self.data, *short);
                 write!(f, "{:WIDTH$} {short}", "push-short-flag")
             }
-            Instruction::PushNamed { name, src } => {
+            Instruction::PushNamed {
+                name,
+                src,
+                attached,
+            } => {
                 let name = FmtData(self.data, *name);
-                write!(f, "{:WIDTH$} {name}, {src}", "push-named")
+                let attached = if *attached { ", attached" } else { "" };
+                write!(f, "{:WIDTH$} {name}, {src}{attached}", "push-named")
             }
             Instruction::PushShortNamed { short, src } => {
                 let short = FmtData(self.data, *short);
@@ -244,6 +256,15 @@ impl fmt::Display for FmtInstruction<'_> {
                     "{:WIDTH$} {var}, {cell_path}, {new_value}",
                     "update-var-cell-path"
                 )
+            }
+            Instruction::UpdateVarBinaryOp { update, rhs } => {
+                let var = FmtVar::new(self.engine_state, update.var_id);
+                let op = update.op.item;
+                write!(f, "{:WIDTH$} {var}", "update-var-binary-op")?;
+                for member in &update.path {
+                    write!(f, ".{member}")?;
+                }
+                write!(f, ", {op:?}, {rhs}")
             }
             Instruction::Jump { index } => {
                 write!(f, "{:WIDTH$} {index}", "jump")

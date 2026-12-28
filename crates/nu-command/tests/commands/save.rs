@@ -325,6 +325,19 @@ metadata = { repo = "https://example.com", keywords = ["alpha", "beta"] }
 }
 
 #[test]
+fn save_leaves_out_null_fields_of_opened_toml(playground: Playground) -> Result {
+    playground.file("sample.toml", "# kept\na = 1\nb = 2\n")?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("open sample.toml | update b null | insert c null | save -f out.toml")?;
+
+    let actual = fs::read_to_string(playground.path().join("out.toml"))?;
+    assert_eq!(actual, "# kept\na = 1\n");
+    Ok(())
+}
+
+#[test]
 fn save_preserves_toml_array_of_tables_comments(playground: Playground) -> Result {
     playground.file(
         "sample.toml",
@@ -982,4 +995,37 @@ fn save_streaming_list_stream_to_csv(playground: Playground) -> Result {
     assert_contains("1,10", &actual);
     assert_contains("5,50", &actual);
     Ok(())
+}
+
+#[test]
+fn save_and_open_ods_round_trip(playground: Playground) -> Result {
+    test()
+        .cwd(playground.path())
+        .run("[[a b]; [1 'x'] [2 'y']] | save out.ods; open out.ods | get Sheet1.1.b")
+        .expect_value_eq("y")?;
+
+    test()
+        .cwd(playground.path())
+        .run("[[a]; [1]] | to ods | save piped.ods; open piped.ods | get Sheet1.0.a")
+        .expect_value_eq(1.0)?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("0x[01 02] | save raw.ods")?;
+    assert_eq!(fs::read(playground.path().join("raw.ods"))?, [1, 2]);
+
+    test()
+        .cwd(playground.path())
+        .run("[[a]; [1]] | to msgpack | save out.msgpack; open out.msgpack | get 0.a")
+        .expect_value_eq(1)?;
+
+    test()
+        .cwd(playground.path())
+        .run("{First: [[k v]; [a 1]], Second: [[k v]; [b 2]]} | save book.ODS; open book.ODS | get Second.0.k")
+        .expect_value_eq("b")?;
+
+    test()
+        .cwd(playground.path())
+        .run("1..3 | each {|i| {n: $i}} | save stream.ods; open stream.ods | get Sheet1.2.n")
+        .expect_value_eq(3.0)
 }

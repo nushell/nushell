@@ -129,8 +129,5 @@ def iter_zip_into_record [] {
         $headers | iter zip-into-record $values
     )
 
-    assert equal $res [
-        [name    repo    position];
-        [rust    github  1]
-    ]
+    assert equal $res {name: rust, repo: github, position: 1}
 }

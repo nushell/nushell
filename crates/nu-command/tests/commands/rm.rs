@@ -330,7 +330,7 @@ fn removes_files_with_case_sensitive_glob_matches_by_default(playground: Playgro
 }
 
 #[test]
-fn remove_ignores_ansi(playground: Playground) -> Result {
+fn remove_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("test.txt")?;
 
     test()
@@ -520,6 +520,18 @@ fn force_rm_suppress_error(playground: Playground) -> Result {
     let () = test()
         .cwd(playground.path())
         .run("rm test_file.txt; rm -f test_file.txt")?;
+    Ok(())
+}
+
+#[test]
+fn force_rm_ignores_path_removed_with_parent(playground: Playground) -> Result {
+    // `rm -f` should ignore a child that is already gone when it gets to it (#12585).
+    // `rm` visits its targets in hash order, so one call removes `dir` before
+    // `dir/file.txt` only about half the time. Ten calls make a miss unlikely.
+    let () = test()
+        .cwd(playground.path())
+        .run("for _ in 1..10 { mkdir dir; touch dir/file.txt; rm -rf dir dir/file.txt }")?;
+    assert!(!playground.path().join("dir").exists());
     Ok(())
 }
 

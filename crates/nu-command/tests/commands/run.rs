@@ -1,3 +1,4 @@
+use nu_experimental::PIPE_FAIL;
 use nu_protocol::{ParseError, ShellError, parser_path::MAX_RUN_SCRIPT_BYTES};
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
@@ -1337,4 +1338,22 @@ fn script_path_through_parent_dir_is_resolved(
         "{current_file:?}"
     );
     Ok(())
+}
+
+#[rstest]
+#[case::without_main("fail | relay")]
+#[case::with_main("def main [] { fail | relay }")]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn run_checks_pipefail_on_earlier_externals(
+    #[ignore] playground: Playground,
+    #[case] script: &str,
+) -> Result {
+    playground.file("spam.nu", script)?;
+
+    test()
+        .cwd(playground.path())
+        .run("run spam.nu; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }

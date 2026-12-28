@@ -1,9 +1,13 @@
 use crate::platform::input::legacy_input::LegacyInput;
+use crate::platform::input::reedline_completer::ClosureCompleter;
 use crate::platform::input::reedline_prompt::{ModeIndicators, ReedlinePrompt};
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::Closure;
 use nu_protocol::shell_error::{self, io::IoError};
 use reedline::{
-    EditCommand, FileBackedHistory, HISTORY_SIZE, History, HistoryItem, Reedline, Signal,
+    ColumnarMenu, EditCommand, Emacs, FileBackedHistory, HISTORY_SIZE, History, HistoryItem,
+    InputMode, KeyCode, KeyModifiers, MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal,
+    default_emacs_keybindings,
 };
 
 #[derive(Clone)]
@@ -66,6 +70,12 @@ impl Command for Input {
                 "The maximum number of entries to keep in the history, defaults to $env.config.history.max_size. Implies `--reedline`.",
                 None,
             )
+            .named(
+                "completer",
+                SyntaxShape::Closure(Some(vec![SyntaxShape::String, SyntaxShape::Int])),
+                "Closure called with the current buffer and cursor position (in bytes) when the completion menu is triggered (Tab). Returns completions as a list of strings, or of records with a `value` column and optional `description` and `span: {start, end}` columns. Implies `--reedline`.",
+                None,
+            )
             .switch("suppress-output", "Don't print keystroke values.", Some('s'))
             .category(Category::Platform)
     }
@@ -77,6 +87,8 @@ impl Command for Input {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        let completer_closure: Option<Closure> = call.get_flag(engine_state, stack, "completer")?;
+
         // Check if we should use the legacy implementation or the reedline implementation
         let use_reedline = [
             // reedline is not set - use legacy implementation
@@ -86,6 +98,7 @@ impl Command for Input {
                 .is_some(),
             call.get_flag::<i64>(engine_state, stack, "max-history")?
                 .is_some(),
+            completer_closure.is_some(),
         ]
         .iter()
         .any(|x| *x);
@@ -191,6 +204,36 @@ impl Command for Input {
             prefill_reedline_buffer(&mut line_editor, val);
         }
 
+        if let Some(closure) = completer_closure {
+            let completer = ClosureCompleter::try_new(engine_state, stack, closure, call.head)?;
+            // A completer only does something through a menu and a key bound to
+            // open it, which the plain `Reedline::create()` editor lacks; wire
+            // up the same defaults the shell uses: a columnar menu on Tab.
+            let completion_menu = ColumnarMenu::default()
+                .with_name("completion_menu")
+                .with_input_mode(InputMode::FullBuffer);
+            let mut keybindings = default_emacs_keybindings();
+            keybindings.add_binding(
+                KeyModifiers::NONE,
+                KeyCode::Tab,
+                ReedlineEvent::UntilFound(vec![
+                    ReedlineEvent::Menu("completion_menu".to_string()),
+                    ReedlineEvent::MenuNext,
+                ]),
+            );
+            keybindings.add_binding(
+                KeyModifiers::SHIFT,
+                KeyCode::BackTab,
+                ReedlineEvent::MenuPrevious,
+            );
+            line_editor = line_editor
+                .with_completer(Box::new(completer))
+                .with_menu(ReedlineMenu::EngineCompleter(Box::new(completion_menu)))
+                .with_edit_mode(Box::new(Emacs::new(keybindings)))
+                .with_quick_completions(true)
+                .with_partial_completions(true);
+        }
+
         let mut buf = String::new();
 
         match line_editor.read_line(&prompt) {
@@ -252,6 +295,11 @@ impl Command for Input {
             Example {
                 description: "Get input from the user with history backed by a file, and assign to a variable.",
                 example: "let user_input = (input --reedline --history-file ./history.txt)",
+                result: None,
+            },
+            Example {
+                description: "Get input from the user, completing it from a list on Tab.",
+                example: "let user_input = (input --completer {|buffer| [apple apricot banana] | where $it starts-with $buffer })",
                 result: None,
             },
         ]

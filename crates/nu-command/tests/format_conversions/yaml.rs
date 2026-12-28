@@ -225,3 +225,38 @@ fn null_as_non_roundtrip_value(#[case] null: &str) -> Result {
         .run(format!("{{|| version}} | to yaml --non-roundtrip {null}"))
         .expect_value_eq("null\n")
 }
+
+#[test]
+fn const_to_and_from_yaml_and_yml() -> Result {
+    test()
+        .run("const text = {a: 1, b: [2, 3]} | to yaml; const data = $text | from yaml; $data.b.1")
+        .expect_value_eq(3)?;
+    test()
+        .run("const text = {a: 1, b: [2, 3]} | to yml; const data = $text | from yml; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_to_yaml_serializes_closure_source() -> Result {
+    let output: String = test()
+        .run("const text = attr structured [-x] { from json } | to yaml --serialize; $text")?;
+    assert!(
+        output.contains("!closure \"{ from json }\""),
+        "unexpected yaml output: {output}"
+    );
+
+    let lossy: String = test().run(
+        "const text = attr structured [-x] { from json } | to yaml --non-roundtrip lossy; $text",
+    )?;
+    assert_eq!(lossy, output);
+    Ok(())
+}
+
+#[rstest]
+#[case::invalid_yaml("const x = 'a: [1, 2' | from yaml; 'unused'")]
+#[case::unserialized_closure("const x = attr structured [-x] { from json } | to yaml; 'unused'")]
+fn const_yaml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

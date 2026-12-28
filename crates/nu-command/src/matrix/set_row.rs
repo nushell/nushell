@@ -45,7 +45,7 @@ impl Command for MatrixSetRow {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let index: usize = call.req::<i64>(engine_state, stack, 0)? as usize;
+        let index: usize = call.req(engine_state, stack, 0)?;
         let replacement: Value = call.req(engine_state, stack, 1)?;
         let matrix = MatrixValue::from_value(&input.into_value(head)?)?;
 

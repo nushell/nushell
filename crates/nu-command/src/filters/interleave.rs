@@ -1,3 +1,5 @@
+use super::utils::into_iter_with_exit_status_error;
+use itertools::Either;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{engine::Closure, shell_error::io::IoError};
 use std::{sync::mpsc, thread};
@@ -116,11 +118,12 @@ interleave
 
         // Spawn the threads for the input and closure outputs
         (!input.is_nothing())
-            .then(|| Ok(input))
+            .then(|| Ok(Either::Left(input)))
             .into_iter()
             .chain(closures.into_iter().map(|closure| {
                 ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)
                     .and_then(|eval| eval.run_with_input(PipelineData::empty()))
+                    .map(Either::Right)
             }))
             .try_for_each(|stream| {
                 stream.and_then(|stream| {
@@ -131,7 +134,11 @@ interleave
                         .name("interleave consumer".into())
                         .spawn(move || {
                             let _running = running;
-                            for value in stream {
+                            // `into_iter` runs the query of a lazy SQLite value, so call it on this thread.
+                            let values = stream.map_either(IntoIterator::into_iter, |output| {
+                                into_iter_with_exit_status_error(output, head)
+                            });
+                            for value in values {
                                 if tx.send(value).is_err() {
                                     // Stop sending if the channel is dropped
                                     break;

@@ -53,6 +53,9 @@ pub fn parse_shape_name(
     bytes: &[u8],
     span: Span,
 ) -> SyntaxShape {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return SyntaxShape::Any;
+    };
     match bytes {
         b"any" => SyntaxShape::Any,
         b"binary" => SyntaxShape::Binary,
@@ -129,7 +132,11 @@ fn type_name(bytes: &[u8]) -> &[u8] {
 fn expand_type_alias(working_set: &mut StateWorkingSet, bytes: &[u8], span: Span) -> SyntaxShape {
     let name = type_name(bytes);
 
-    if let Some(type_alias_id) = working_set.find_type_alias(name) {
+    let name_span = Span::new(span.start, span.start + name.len());
+    if let Some(type_alias_id) = working_set
+        .find_type_alias(name)
+        .or_else(|| working_set.importer_type_alias(name, name_span))
+    {
         if name.len() < bytes.len() {
             working_set.error(ParseError::TypeAliasWithParams(
                 String::from_utf8_lossy(name).into_owned(),
@@ -212,7 +219,7 @@ pub fn parse_completer(
                         .get("value")
                         .ok_or(ShellError::CantFindColumn {
                             col_name: "value".into(),
-                            span: None,
+                            span,
                             src_span: span,
                         })
                         .and_then(Value::coerce_str)
@@ -226,7 +233,7 @@ pub fn parse_completer(
 
         // Command completions
         Value::String { val, .. } => working_set
-            .find_decl(val.as_bytes())
+            .find_command_decl(val.as_bytes(), span, &[])
             .map(Completion::Command)
             .ok_or(ParseError::UnknownCommand(span)),
 
@@ -376,6 +383,7 @@ fn parse_named_type_params(
     }
 
     let mut sig = Vec::new();
+    let mut optional = Vec::new();
     let mut idx = 0;
 
     let key_error = |span| {
@@ -401,12 +409,22 @@ fn parse_named_type_params(
             continue;
         }
 
-        let Some(key) =
-            parse_value(working_set, tokens[idx].span, &SyntaxShape::String, None).as_string()
+        // `b?: int` and `"b"?: int` are the optional field `b`, `"b?": int` is a field named `b?`.
+        let mut key_span = tokens[idx].span;
+        let is_optional = matches!(working_set.get_span_contents(key_span), [_, .., b'?']);
+        if is_optional {
+            key_span.end -= 1;
+        }
+
+        let Some(key) = parse_value(working_set, key_span, &SyntaxShape::String, None).as_string()
         else {
             working_set.error(key_error(tokens[idx].span));
             return CollectionColumns::default();
         };
+
+        if is_optional {
+            optional.push(key.clone());
+        }
 
         // we want to allow such an annotation
         // `record<name>` where the user leaves out the type
@@ -446,7 +464,7 @@ fn parse_named_type_params(
         idx += 1;
     }
 
-    sig.into()
+    CollectionColumns::from(sig).with_optional(|name| optional.iter().any(|field| field == name))
 }
 
 fn parse_type_params(

@@ -34,7 +34,7 @@ use ureq::tls::{RootCerts, TlsConfig};
 ///   use nu_command::tls::CRYPTO_PROVIDER;
 ///
 ///   // Call once at startup
-///   CRYPTO_PROVIDER.set(|| Ok(rustls::crypto::ring::default_provider()));
+///   CRYPTO_PROVIDER.set(|| Ok(rustls::crypto::aws_lc_rs::default_provider()));
 ///   ```
 ///
 /// Only the first successful call takes effect. Later calls do nothing and return `false`.
@@ -90,13 +90,8 @@ impl NuCryptoProvider {
     /// Should work on most systems, but may not work in every setup.  
     /// If it fails, use [`set`](Self::set) to install a custom one.  
     /// Returns whether the provider was stored successfully.
-    #[allow(
-        deprecated,
-        reason = "rustls 0.23.48 deprecated the ring provider since ring has no post-quantum \
-                  key exchange; moving to aws-lc-rs is a separate change"
-    )]
     pub fn default(&self) -> bool {
-        self.set(|| Ok(rustls::crypto::ring::default_provider()))
+        self.set(|| Ok(rustls::crypto::aws_lc_rs::default_provider()))
     }
 }
 
@@ -124,8 +119,6 @@ pub fn tls_config(allow_insecure: bool) -> Result<TlsConfig, ShellError> {
                 .root_certs(certs)
                 .build()
         }
-        // Pass the provider here too: ureq has no fallback provider of its own (see the
-        // `rustls-tls` feature in Cargo.toml) and would panic without one.
         true => TlsConfig::builder()
             .unversioned_rustls_crypto_provider(crypto_provider)
             .disable_verification(true)
@@ -172,8 +165,7 @@ pub fn native_certs() -> RootCerts {
 mod tests {
     use super::*;
 
-    /// ureq is built without a fallback provider, so a config without nushell's provider
-    /// panics on its first connection. That includes the `--insecure` config.
+    /// Ensure the `--insecure` TLS config also carries the crypto provider
     #[test]
     fn every_tls_config_carries_the_crypto_provider() -> Result<(), ShellError> {
         CRYPTO_PROVIDER.default();
@@ -184,6 +176,17 @@ mod tests {
                 "no crypto provider with allow_insecure = {allow_insecure}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn default_provider_prefers_x25519mlkem768() -> Result<(), ShellError> {
+        CRYPTO_PROVIDER.default();
+        let provider = CRYPTO_PROVIDER.get()?;
+        assert_eq!(
+            provider.kx_groups.first().map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
         Ok(())
     }
 }

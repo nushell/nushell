@@ -76,3 +76,30 @@ fn int_sequence_at_max_does_not_panic() -> Result {
         .run("seq 9223372036854775807 9223372036854775807")
         .expect_value_eq([i64::MAX])
 }
+
+#[rstest]
+#[case::above_2_pow_53("seq 9007199254740993 9007199254740995", [9007199254740993, 9007199254740994, 9007199254740995])]
+#[case::up_to_max("seq 9223372036854775805 9223372036854775807", [i64::MAX - 2, i64::MAX - 1, i64::MAX])]
+#[case::down("seq 9007199254740995 -1 9007199254740993", [9007199254740995, 9007199254740994, 9007199254740993])]
+fn large_ints_are_exact(#[case] code: &str, #[case] expected: [i64; 3]) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::up("seq 0 0.1 0.3", [0.0, 0.1, 0.2, 0.3])]
+#[case::down("seq 0 -0.1 -0.3", [0.0, -0.1, -0.2, -0.3])]
+#[case::far_from_zero("seq 1000.003 0.001 1000.006", [1000.003, 1000.004, 1000.005, 1000.006])]
+#[case::step_below_rounding("seq 1e15 0.25 1000000000000000.75", [1e15, 1e15 + 0.25, 1e15 + 0.5, 1e15 + 0.75])]
+fn float_sequence_includes_its_end(#[case] code: &str, #[case] expected: [f64; 4]) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::between_steps("seq 0 0.5 1.2", [0.0, 0.5, 1.0])]
+#[case::just_below_a_step("seq 0 1 2.99999999999", [0.0, 1.0, 2.0])]
+fn float_sequence_stops_before_an_end_between_steps(
+    #[case] code: &str,
+    #[case] expected: [f64; 3],
+) -> Result {
+    test().run(code).expect_value_eq(expected)
+}

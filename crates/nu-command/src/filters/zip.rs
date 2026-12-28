@@ -1,4 +1,4 @@
-use super::utils::list_or_error;
+use super::utils::{into_iter_with_exit_status_error, list_or_error};
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 
 #[derive(Clone)]
@@ -110,7 +110,7 @@ impl Command for Zip {
             other.into_pipeline_data()
         };
 
-        let mut other = other.into_iter();
+        let mut other = into_iter_with_exit_status_error(other, head);
         Ok(input
             .into_iter()
             .map_while(move |x| match other.next() {

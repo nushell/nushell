@@ -1,6 +1,6 @@
-use super::utils::wrap_error_with_input;
+use super::utils::{into_iter_with_exit_status_error, wrap_error_with_input};
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
-use nu_protocol::engine::Closure;
+use nu_protocol::{PipelineExecutionData, engine::Closure};
 
 #[derive(Clone)]
 pub struct Each;
@@ -156,16 +156,32 @@ they represent."#
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        mut input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         let head = call.head;
         let closure: Closure = call.req(engine_state, stack, 0)?;
         let keep_empty = call.has_flag(engine_state, stack, "keep-empty")?;
         let flatten = call.has_flag(engine_state, stack, "flatten")?;
 
-        let result = match input {
+        // The closure makes new values, which nobody searched.
+        if let Some(metadata) = input.metadata_mut() {
+            metadata.clear_search_highlight();
+        }
+
+        let mut result = match input {
             PipelineData::Empty | PipelineData::Value(Value::Nothing { .. }, ..) => {
-                return Ok(input);
+                return Ok(input.into());
             }
             PipelineData::Value(Value::Custom { ref val, .. }, ..)
                 if val.type_name() == "matrix" =>
@@ -187,11 +203,7 @@ they represent."#
                 let out = if flatten {
                     input
                         .into_iter()
-                        .flat_map(move |value| {
-                            closure.run_with_value(value).unwrap_or_else(|error| {
-                                Value::error(error, head).into_pipeline_data()
-                            })
-                        })
+                        .flat_map(move |value| each_flat_map(Ok(value), &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     input
@@ -202,7 +214,7 @@ they represent."#
                         })
                         .into_pipeline_data(head, engine_state.signals().clone())
                 };
-                Ok(out.set_metadata(metadata))
+                Ok(out.set_metadata(metadata).into())
             }
             // Handle iterable custom values (like SQLiteQueryBuilder)
             PipelineData::Value(Value::Custom { ref val, .. }, ..)
@@ -214,11 +226,7 @@ they represent."#
                 let out = if flatten {
                     input
                         .into_iter()
-                        .flat_map(move |value| {
-                            closure.run_with_value(value).unwrap_or_else(|error| {
-                                Value::error(error, head).into_pipeline_data()
-                            })
-                        })
+                        .flat_map(move |value| each_flat_map(Ok(value), &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     input
@@ -229,23 +237,17 @@ they represent."#
                         })
                         .into_pipeline_data(head, engine_state.signals().clone())
                 };
-                Ok(out.set_metadata(metadata))
+                Ok(out.set_metadata(metadata).into())
             }
             PipelineData::ByteStream(stream, metadata) => {
                 let Some(chunks) = stream.chunks() else {
-                    return Ok(PipelineData::empty());
+                    return Ok(PipelineExecutionData::empty());
                 };
 
                 let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
                 let out = if flatten {
                     chunks
-                        .flat_map(move |result| {
-                            result
-                                .and_then(|value| closure.run_with_value(value))
-                                .unwrap_or_else(|error| {
-                                    Value::error(error, head).into_pipeline_data()
-                                })
-                        })
+                        .flat_map(move |result| each_flat_map(result, &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     chunks
@@ -256,7 +258,7 @@ they represent."#
                         })
                         .into_pipeline_data(head, engine_state.signals().clone())
                 };
-                Ok(out.set_metadata(metadata))
+                Ok(out.set_metadata(metadata).into())
             }
             PipelineData::Value(Value::Custom { ref val, .. }, ..)
                 if val.type_name() == "matrix" =>
@@ -273,15 +275,16 @@ they represent."#
             // which is currently considered undesirable (Nov 2022).
             PipelineData::Value(value, metadata) => {
                 ClosureEvalOnce::try_new(engine_state, stack, closure, head)?
-                    .run_with_value_with_metadata(value, metadata)
+                    .run_with_value_with_metadata_and_exit_status(value, metadata)
             }
-        };
+        }?;
 
-        if keep_empty {
-            result
-        } else {
-            result.and_then(|x| x.filter(|v| !v.is_nothing(), engine_state.signals()))
+        if !keep_empty {
+            result.body = result
+                .body
+                .filter(|v| !v.is_nothing(), engine_state.signals())?;
         }
+        Ok(result)
     }
 }
 
@@ -293,6 +296,17 @@ fn each_map(value: Value, closure: &mut ClosureEval, head: Span) -> Result<Value
         .run_with_value(value)
         .and_then(|pipeline_data| pipeline_data.into_value(head))
         .map_err(|error| wrap_error_with_input(error, is_error, span))
+}
+
+fn each_flat_map(
+    value: Result<Value, ShellError>,
+    closure: &mut ClosureEval,
+    head: Span,
+) -> impl Iterator<Item = Value> + use<> {
+    let output = value
+        .and_then(|value| closure.run_with_value(value))
+        .unwrap_or_else(|error| Value::error(error, head).into_pipeline_data());
+    into_iter_with_exit_status_error(output, head)
 }
 
 #[cfg(test)]

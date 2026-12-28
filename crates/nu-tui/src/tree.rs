@@ -9,6 +9,9 @@ use nu_utils::strip_ansi_string_unlikely;
 #[derive(Debug, Clone)]
 pub struct TreeRow {
     pub path: String,
+    /// Position among the open nodes (those whose parents are all
+    /// expanded), counted before a filter hides any.
+    pub source: usize,
     /// Plain text: ANSI escapes are dropped, so a hyperlink shows its text,
     /// not its URL.
     pub label: String,
@@ -172,6 +175,7 @@ fn flatten_node<'a>(
     let is_open = ctx.expanded.contains(path);
     out.push(TreeRow {
         path: path.to_string(),
+        source: out.len(),
         label: strip_ansi_string_unlikely(label),
         depth,
         expandable,

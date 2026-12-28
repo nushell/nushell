@@ -47,13 +47,15 @@ impl PluginCommand for Sum {
     ) -> Result<PipelineData, LabeledError> {
         let mut acc = IntOrFloat::Int(0);
         for value in input {
+            let span = value.span();
             if let Ok(n) = value.as_int() {
-                acc.add_i64(n);
+                acc.add_i64(n, span)
+                    .map_err(|err| err.with_label("while summing here", call.head))?;
             } else if let Ok(n) = value.as_float() {
                 acc.add_f64(n);
             } else {
                 return Err(LabeledError::new("Sum only accepts ints and floats")
-                    .with_label(format!("found {} in input", value.get_type()), value.span())
+                    .with_label(format!("found {} in input", value.get_type()), span)
                     .with_label("can't be used here", call.head));
             }
         }
@@ -70,15 +72,19 @@ enum IntOrFloat {
 }
 
 impl IntOrFloat {
-    pub(crate) fn add_i64(&mut self, n: i64) {
+    pub(crate) fn add_i64(&mut self, n: i64, span: Span) -> Result<(), LabeledError> {
         match self {
             IntOrFloat::Int(v) => {
-                *v += n;
+                *v = v.checked_add(n).ok_or_else(|| {
+                    LabeledError::new("Sum overflowed")
+                        .with_label("int addition overflowed here", span)
+                })?;
             }
             IntOrFloat::Float(v) => {
                 *v += n as f64;
             }
         }
+        Ok(())
     }
 
     pub(crate) fn add_f64(&mut self, n: f64) {
@@ -104,4 +110,35 @@ impl IntOrFloat {
 fn test_examples() -> Result<(), nu_protocol::ShellError> {
     use nu_plugin_test_support::PluginTest;
     PluginTest::new("example", ExamplePlugin.into())?.test_command_examples(&Sum)
+}
+
+#[test]
+fn sum_overflow_points_to_the_input() {
+    let span = Span::new(11, 12);
+    for (limit, delta) in [(i64::MAX, 1), (i64::MIN, -1)] {
+        let mut acc = IntOrFloat::Int(limit);
+        let err = acc.add_i64(delta, span).unwrap_err();
+        assert_eq!(err.msg, "Sum overflowed");
+        assert_eq!(err.labels[0].span, span);
+    }
+}
+
+#[test]
+fn sum_overflow_error_and_float_promotion() -> Result<(), nu_protocol::ShellError> {
+    use nu_plugin_test_support::PluginTest;
+    let mut test = PluginTest::new("example", ExamplePlugin.into())?;
+    let error = test
+        .eval("try { [9223372036854775807 1] | example sum } catch {|e| $e.msg }")?
+        .into_value(Span::test_data())?;
+    assert_eq!(error, Value::test_string("Sum overflowed"));
+    let mixed = Value::test_list(vec![
+        Value::test_int(1),
+        Value::test_float(0.5),
+        Value::test_int(2),
+    ]);
+    let sum = test
+        .eval_with("example sum", PipelineData::value(mixed, None))?
+        .into_value(Span::test_data())?;
+    assert_eq!(sum, Value::test_float(3.5));
+    Ok(())
 }

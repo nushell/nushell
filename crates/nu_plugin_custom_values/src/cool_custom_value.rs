@@ -100,7 +100,7 @@ impl CustomValue for CoolCustomValue {
             (_, true) => Ok(Value::nothing(path_span)),
             _ => Err(ShellError::CantFindColumn {
                 col_name: column_name,
-                span: Some(path_span),
+                span: path_span,
                 src_span: self_span,
             }),
         }

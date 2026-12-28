@@ -185,3 +185,18 @@ fn closure_key_may_return_different_values_per_call() -> Result {
         .run("1..100 | sort-by {|x| random int 0..1000} | length")
         .expect_value_eq(100)
 }
+
+#[test]
+fn later_column_may_be_missing_without_ties() -> Result {
+    // `b` is only looked up for rows with the same `a`.
+    test()
+        .run("[{a: 2} {a: 1, b: 2} {a: 1, b: 1}] | sort-by a b | to nuon")
+        .expect_value_eq("[{a: 1, b: 1}, {a: 1, b: 2}, {a: 2}]")
+}
+
+#[test]
+fn single_row_may_lack_the_column() -> Result {
+    test()
+        .run("[{b: 1}] | sort-by a | to nuon")
+        .expect_value_eq("[[b]; [1]]")
+}

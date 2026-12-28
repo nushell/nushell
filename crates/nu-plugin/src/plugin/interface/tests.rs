@@ -2054,6 +2054,24 @@ fn interface_get_help() -> Result<(), ShellError> {
 }
 
 #[test]
+fn interface_get_help_and_span_contents_propagate_engine_call_error() {
+    let test = TestCase::new();
+    let manager = test.engine();
+    let interface = manager.interface_for_context(0);
+    let error = ShellError::NushellFailed {
+        msg: "engine failed".into(),
+    };
+
+    let response = error.clone();
+    start_fake_plugin_call_responder(manager, 2, move |_| {
+        EngineCallResponse::Error(response.clone())
+    });
+
+    assert_eq!(interface.get_help(), Err(error.clone()));
+    assert_eq!(interface.get_span_contents(Span::test_data()), Err(error));
+}
+
+#[test]
 fn interface_get_span_contents() -> Result<(), ShellError> {
     let test = TestCase::new();
     let manager = test.engine();

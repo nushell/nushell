@@ -4,7 +4,7 @@ use nu_protocol::{
     ByteStream, ByteStreamType, Config, PipelineData, ShellError, Signals, Span, Spanned, Value,
     shell_error::generic::GenericError, shell_error::io::IoError,
 };
-use std::{borrow::Cow, iter, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, iter, sync::Arc};
 
 fn make_csv_error(error: csv::Error, format_name: &str, head: Span) -> ShellError {
     if let csv::ErrorKind::Io(error) = error.kind() {
@@ -193,13 +193,24 @@ fn write_csv_row(
     head: Span,
     escape: Option<u8>,
 ) -> Result<(), ShellError> {
-    let fields = columns
-        .iter()
-        .map(|column| match record.get(column) {
-            Some(v) => to_string_tagged_value(v, config, format_name),
-            None => Ok(Cow::Borrowed("")),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    // Rows that list the table's columns in the same order are read by position. Other rows are
+    // searched per column, through a map once they are wide enough for hashing to beat a scan.
+    // Both take the last of a repeated key, like `Record::get`.
+    let in_order = record.columns().eq(columns);
+    let by_name: Option<HashMap<&str, &Value>> = (!in_order && record.len() > 32)
+        .then(|| record.iter().map(|(k, v)| (k.as_str(), v)).collect());
+    let mut fields = Vec::with_capacity(columns.len());
+    for (i, column) in columns.iter().enumerate() {
+        let value = match &by_name {
+            _ if in_order => record.get_index(i).map(|(_, v)| v),
+            Some(map) => map.get(column.as_str()).copied(),
+            None => record.get(column),
+        };
+        fields.push(match value {
+            Some(v) => to_string_tagged_value(v, config, format_name)?,
+            None => Cow::Borrowed(""),
+        });
+    }
     for field in &fields {
         wtr.write_field(escape_delimited_field(field, escape).as_bytes())
             .map_err(|err| make_csv_error(err, format_name, head))?;

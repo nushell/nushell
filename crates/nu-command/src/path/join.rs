@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 struct Arguments {
     append: Vec<Spanned<String>>,
+    separator: Option<String>,
 }
 
 impl PathSubcommandArguments for Arguments {}
@@ -25,6 +26,12 @@ impl Command for PathJoin {
                 (Type::record(), Type::String),
                 (Type::table(), Type::List(Box::new(Type::String))),
             ])
+            .named(
+                "separator",
+                SyntaxShape::String,
+                "Replace all platform path separators in the joined path with this string.",
+                Some('s'),
+            )
             .rest(
                 "append",
                 SyntaxShape::String,
@@ -55,6 +62,7 @@ the output of 'path parse' and 'path split' subcommands."
     ) -> Result<PipelineData, ShellError> {
         let args = Arguments {
             append: call.rest(engine_state, stack, 0)?,
+            separator: call.get_flag(engine_state, stack, "separator")?,
         };
 
         run(call, &args, input)
@@ -69,6 +77,7 @@ the output of 'path parse' and 'path split' subcommands."
     ) -> Result<PipelineData, ShellError> {
         let args = Arguments {
             append: call.rest_const(stack, 0)?,
+            separator: call.get_flag_const(stack, "separator")?,
         };
 
         run(call, &args, input)
@@ -101,6 +110,11 @@ the output of 'path parse' and 'path split' subcommands."
                 description: "Join a list of parts into a path.",
                 example: r"[ 'C:' '\' 'Users' 'viking' 'spam.txt' ] | path join",
                 result: Some(Value::test_string(r"C:\Users\viking\spam.txt")),
+            },
+            Example {
+                description: "Join a Windows path using forward slashes.",
+                example: r"'C:\Users\viking' | path split | path join --separator '/'",
+                result: Some(Value::test_string("C:/Users/viking")),
             },
             Example {
                 description: "Join a structured path into a path.",
@@ -147,6 +161,11 @@ the output of 'path parse' and 'path split' subcommands."
                 result: Some(Value::test_string("/home/viking/spam.txt")),
             },
             Example {
+                description: "Join path parts using backslashes.",
+                example: r"[home viking spam.txt] | path join --separator '\'",
+                result: Some(Value::test_string(r"home\viking\spam.txt")),
+            },
+            Example {
                 description: "Join a structured path into a path.",
                 example: "{ parent: '/home/viking', stem: 'spam', extension: 'txt' } | path join",
                 result: Some(Value::test_string("/home/viking/spam.txt")),
@@ -167,27 +186,27 @@ fn run(call: &Call, args: &Arguments, input: PipelineData) -> Result<PipelineDat
     let head = call.head;
 
     match input {
-        PipelineData::Value(val, md) => Ok(PipelineData::value(handle_value(val, args, head), md)),
+        PipelineData::Value(val, md) => Ok(PipelineData::value(handle_value(val, args, head)?, md)),
         PipelineData::ListStream(stream, metadata) => Ok(PipelineData::value(
-            handle_value(stream.into_value()?, args, head),
+            handle_value(stream.into_value()?, args, head)?,
             metadata,
         )),
         PipelineData::ByteStream(stream, metadata) => Ok(PipelineData::value(
-            handle_value(stream.into_value()?, args, head),
+            handle_value(stream.into_value()?, args, head)?,
             metadata,
         )),
         PipelineData::Empty => Err(ShellError::PipelineEmpty { dst_span: head }),
     }
 }
 
-fn handle_value(v: Value, args: &Arguments, head: Span) -> Value {
+fn handle_value(v: Value, args: &Arguments, head: Span) -> Result<Value, ShellError> {
     let span = v.span();
     match v {
-        Value::String { ref val, .. } => join_single(Path::new(val), head, args),
+        Value::String { ref val, .. } => Ok(join_single(Path::new(val), head, args)),
         Value::Record { val, .. } => join_record(&val, head, span, args),
         Value::List { vals, .. } => join_list(&vals, head, span, args),
 
-        _ => super::handle_invalid_values(v, head),
+        _ => Err(super::err_from_value(&v, head)),
     }
 }
 
@@ -197,50 +216,49 @@ fn join_single(path: &Path, head: Span, args: &Arguments) -> Value {
         result.push(&path_to_append.item)
     }
 
-    Value::string(result.to_string_lossy(), head)
+    let path = result.to_string_lossy();
+    match &args.separator {
+        Some(separator) => Value::string(path.replace(std::path::is_separator, separator), head),
+        None => Value::string(path, head),
+    }
 }
 
-fn join_list(parts: &[Value], head: Span, span: Span, args: &Arguments) -> Value {
+fn join_list(
+    parts: &[Value],
+    head: Span,
+    span: Span,
+    args: &Arguments,
+) -> Result<Value, ShellError> {
     let path: Result<PathBuf, ShellError> = parts.iter().map(Value::coerce_string).collect();
 
-    match path {
-        Ok(ref path) => join_single(path, head, args),
-        Err(_) => {
-            let records: Result<Vec<_>, ShellError> = parts.iter().map(Value::as_record).collect();
-            match records {
-                Ok(vals) => {
-                    let vals = vals
-                        .iter()
-                        .map(|r| join_record(r, head, span, args))
-                        .collect();
+    if let Ok(path) = path {
+        Ok(join_single(&path, head, args))
+    } else {
+        let vals = parts
+            .iter()
+            .map(|part| match part {
+                Value::Record { val, .. } => join_record(val, head, span, args),
+                _ => Err(ShellError::OnlySupportsThisInputType {
+                    exp_input_type: "string or record".into(),
+                    wrong_type: part.get_type().to_string(),
+                    dst_span: head,
+                    src_span: span,
+                }),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
-                    Value::list(vals, span)
-                }
-                Err(ShellError::CantConvert { from_type, .. }) => Value::error(
-                    ShellError::OnlySupportsThisInputType {
-                        exp_input_type: "string or record".into(),
-                        wrong_type: from_type,
-                        dst_span: head,
-                        src_span: span,
-                    },
-                    span,
-                ),
-                Err(_) => Value::error(
-                    ShellError::NushellFailed {
-                        msg: "failed to join path".into(),
-                    },
-                    span,
-                ),
-            }
-        }
+        Ok(Value::list(vals, span))
     }
 }
 
-fn join_record(record: &Record, head: Span, span: Span, args: &Arguments) -> Value {
-    match merge_record(record, head, span) {
-        Ok(p) => join_single(p.as_path(), head, args),
-        Err(error) => Value::error(error, span),
-    }
+fn join_record(
+    record: &Record,
+    head: Span,
+    span: Span,
+    args: &Arguments,
+) -> Result<Value, ShellError> {
+    let path = merge_record(record, head, span)?;
+    Ok(join_single(path.as_path(), head, args))
 }
 
 fn merge_record(record: &Record, head: Span, span: Span) -> Result<PathBuf, ShellError> {

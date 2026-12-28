@@ -5,13 +5,15 @@ use nu_protocol::{
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::{
-    io::Read,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
 };
 
 #[cfg(feature = "sqlite")]
 use crate::database::SQLiteDatabase;
 use crate::formats::is_dotenv_file;
+
+use super::follow::FollowReader;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -29,7 +31,7 @@ impl Command for Open {
     }
 
     fn extra_description(&self) -> &str {
-        "Support to automatically parse files with an extension `.xyz` can be provided by a `from xyz` command in scope. Files named like `.env`, `.env.local` or `prod.env` are parsed with `from dotenv` when they hold text."
+        "Define a top-level command like `from filename nix.conf` to match an exact file name, including case, before checking extensions. When SQLite support is enabled, `open` recognizes SQLite databases before checking any converter. A `from xyz` command handles files with the extension `.xyz`. Files named like `.env`, `.env.local` or `prod.env` are parsed with `from dotenv` when they hold text."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -39,6 +41,7 @@ impl Command for Open {
             "load_file",
             "read_file",
             "cat",
+            "tail",
             "get-content",
         ]
     }
@@ -58,6 +61,11 @@ impl Command for Open {
                 "The file(s) to open.",
             )
             .switch("raw", "Open file as raw binary.", Some('r'))
+            .switch(
+                "follow",
+                "Keep waiting for new data at the end of the file, like `tail -F`. Implies `--raw`.",
+                Some('f'),
+            )
             .category(Category::FileSystem)
     }
 
@@ -68,7 +76,8 @@ impl Command for Open {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let raw = call.has_flag(engine_state, stack, "raw")?;
+        let follow = call.has_flag(engine_state, stack, "follow")?;
+        let raw = follow || call.has_flag(engine_state, stack, "raw")?;
         let call_span = call.head;
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
         let mut paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
@@ -96,10 +105,7 @@ impl Command for Open {
 
         let mut output = vec![];
 
-        for mut path in paths {
-            //FIXME: `open` should not have to do this
-            path.item = path.item.strip_ansi_string_unlikely();
-
+        for path in paths {
             let arg_span = path.span;
             // let path_no_whitespace = &path.item.trim_end_matches(|x| matches!(x, '\x09'..='\x0d'));
 
@@ -171,6 +177,18 @@ impl Command for Open {
                     let file = std::fs::File::open(path)
                         .map_err(|err| IoError::new(err, arg_span, PathBuf::from(path)))?;
 
+                    if follow {
+                        if !output.is_empty() {
+                            return Err(ShellError::Generic(GenericError::new(
+                                "Can only follow one file",
+                                "more than one file",
+                                arg_span,
+                            )));
+                        }
+                        output.push(follow_file(file, cwd.join(path), call_span, engine_state)?);
+                        continue;
+                    }
+
                     #[cfg(feature = "sqlite")]
                     if !raw
                         && let Some(db) = SQLiteDatabase::try_from_file(
@@ -184,23 +202,24 @@ impl Command for Open {
                     }
 
                     // No content_type by default - Is added later if no converter is found
-                    let stream = PipelineData::byte_stream(
-                        ByteStream::file(file, call_span, engine_state.signals().clone()),
-                        Some(PipelineMetadata {
-                            data_source: DataSource::FilePath(path.to_path_buf()),
-                            ..Default::default()
-                        }),
-                    );
+                    let metadata = Some(PipelineMetadata {
+                        data_source: DataSource::FilePath(path.to_path_buf()),
+                        ..Default::default()
+                    });
+                    let stream = ByteStream::file(file, call_span, engine_state.signals().clone());
 
                     let exts_opt: Option<Vec<String>> = if raw {
                         None
                     } else {
-                        let path_str = path
-                            .file_name()
-                            .unwrap_or(std::ffi::OsStr::new(path))
-                            .to_string_lossy()
-                            .to_lowercase();
+                        let filename = path.file_name().unwrap_or(std::ffi::OsStr::new(path));
+                        let path_str = filename.to_string_lossy().to_lowercase();
                         let mut exts = extract_extensions(path_str.as_str());
+                        // Reserve `from filename ...` for exact names, even if a compound
+                        // extension happens to start with "filename ".
+                        exts.retain(|ext| !ext.starts_with("filename "));
+                        if let Some(name) = filename.to_str() {
+                            exts.insert(0, format!("filename {name}"));
+                        }
                         // `.env` has no extension, and `.env.local`'s doesn't name a format.
                         if is_dotenv_file(&path_str) {
                             exts.push("dotenv".into());
@@ -218,18 +237,25 @@ impl Command for Open {
 
                     // `from dotenv` is picked by the file's name alone, so a file named like
                     // `.env.gpg` that isn't text opens as raw data.
-                    let mut stream = stream;
-                    if converter.as_ref().is_some_and(|(_, ext)| ext == "dotenv") {
-                        let bytes = std::fs::read(path)
-                            .map_err(|err| IoError::new(err, arg_span, PathBuf::from(path)))?;
-                        match String::from_utf8(bytes) {
-                            Ok(text) => {
-                                stream = Value::string(text, call_span)
-                                    .into_pipeline_data_with_metadata(stream.take_metadata());
+                    // Read the open file, since a pipe can't be read a second time.
+                    let stream = if converter.as_ref().is_some_and(|(_, ext)| ext == "dotenv") {
+                        match String::from_utf8(stream.into_bytes()?) {
+                            Ok(text) => Value::string(text, call_span)
+                                .into_pipeline_data_with_metadata(metadata),
+                            Err(err) => {
+                                converter = None;
+                                let stream = ByteStream::read(
+                                    Cursor::new(err.into_bytes()),
+                                    call_span,
+                                    engine_state.signals().clone(),
+                                    ByteStreamType::Unknown,
+                                );
+                                PipelineData::byte_stream(stream, metadata)
                             }
-                            Err(_) => converter = None,
                         }
-                    }
+                    } else {
+                        PipelineData::byte_stream(stream, metadata)
+                    };
 
                     match converter {
                         Some((converter_id, ext)) => {
@@ -346,6 +372,11 @@ impl Command for Open {
                 result: None,
             },
             Example {
+                description: "Parse a file by its full name, without affecting other files with the same extension.",
+                example: r#"def "from filename app.conf" [] { from toml }; open app.conf"#,
+                result: None,
+            },
+            Example {
                 description: "Open a file, as raw bytes.",
                 example: "open myfile.json --raw",
                 result: None,
@@ -353,6 +384,11 @@ impl Command for Open {
             Example {
                 description: "Open several files as one byte stream, like `cat`.",
                 example: "open --raw first.txt second.txt",
+                result: None,
+            },
+            Example {
+                description: "Watch a log file for errors.",
+                example: "open --follow app.log | lines | where $it has error",
                 result: None,
             },
             Example {
@@ -374,6 +410,7 @@ impl Command for Open {
                 description: "Show the extensions for which the `open` command will automatically parse.",
                 example: r#"scope commands
     | where name starts-with "from "
+    | where name not-starts-with "from filename "
     | insert extension { get name | str replace -r "^from " "" | $"*.($in)" }
     | select extension name
     | rename extension command
@@ -382,6 +419,30 @@ impl Command for Open {
             },
         ]
     }
+}
+
+/// Stream a file and then what is added to it. Pipes and devices already wait for new data, and
+/// they can't be read twice, so they are streamed as usual.
+fn follow_file(
+    file: std::fs::File,
+    path: PathBuf,
+    span: Span,
+    engine_state: &EngineState,
+) -> Result<PipelineData, ShellError> {
+    let signals = engine_state.signals().clone();
+    let io_error = |err| IoError::new(err, span, path.clone());
+    let metadata = PipelineMetadata {
+        data_source: DataSource::FilePath(path.clone()),
+        ..Default::default()
+    };
+    let stream = if file.metadata().map_err(io_error)?.is_file() {
+        let reader =
+            FollowReader::new(file, path.clone(), signals.clone(), span).map_err(io_error)?;
+        ByteStream::read(reader, span, signals, ByteStreamType::Unknown)
+    } else {
+        ByteStream::file(file, span, signals)
+    };
+    Ok(PipelineData::byte_stream(stream, metadata))
 }
 
 /// Reads several byte streams one after another, like nested [`Read::chain`] calls but without
@@ -424,14 +485,9 @@ impl Read for ChainedReaders {
 /// namespace (`\\.\pipe\...`, `\\?\pipe\...`, `\\server\pipe\...`, or
 /// `\\?\UNC\server\pipe\...`).
 fn is_windows_device_or_pipe_path(path: &Path) -> bool {
-    if is_windows_device_path(path) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-
-        matches!(
+    use std::path::{Component, Prefix};
+    is_windows_device_path(path)
+        || matches!(
             path.components().next(),
             Some(Component::Prefix(prefix))
                 if matches!(
@@ -443,11 +499,6 @@ fn is_windows_device_or_pipe_path(path: &Path) -> bool {
                         if ns.eq_ignore_ascii_case("pipe")
                 )
         )
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
 }
 
 fn permission_denied(dir: impl AsRef<Path>) -> bool {
