@@ -60,8 +60,7 @@ fn find_pipeline_element_by_position<'a>(
         | Expr::Block(block_id)
         | Expr::Closure(block_id) => {
             let block = working_set.get_block(*block_id);
-            check_redirection_in_block(block, pos)
-                .map_or(ControlFlow::Continue(()), found)
+            check_redirection_in_block(block, pos).map_or(ControlFlow::Continue(()), found)
         }
         Expr::Call(call) => or_self(
             call.arguments

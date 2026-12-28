@@ -2341,9 +2341,10 @@ fn incomplete_redirection_in_list_pattern_reports_missing_target() {
     let _ = parse(&mut working_set, None, b"match [1] { [$a o>] => 1 }", false);
 
     assert!(
-        working_set
-            .parse_errors
-            .contains(&ParseError::Expected("redirection target", Span::new(16, 18))),
+        working_set.parse_errors.contains(&ParseError::Expected(
+            "redirection target",
+            Span::new(16, 18)
+        )),
         "parse errors: {:?}",
         working_set.parse_errors
     );
