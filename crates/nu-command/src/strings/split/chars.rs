@@ -586,51 +586,28 @@ mod test {
         use std::io::Write;
         use std::sync::mpsc;
 
-        // Trailing newline trimming on ChildProcess (one trailing \n or \r\n).
-        for payload in ["", "\n", "\r\n", "\r", "a\n", "a\r\n", "a\r", "a\r\n\r\n"] {
-            let trimmed = payload
-                .strip_suffix("\r\n")
-                .or_else(|| payload.strip_suffix('\n'))
-                .unwrap_or(payload);
-            for graphemes in [false, true] {
-                let expected_child: Vec<String> = if graphemes {
-                    trimmed.graphemes(true).map(str::to_owned).collect()
-                } else {
-                    trimmed.chars().map(|c| c.to_string()).collect()
-                };
-
-                let (reader, mut writer) = os_pipe::pipe().unwrap();
-                writer.write_all(payload.as_bytes()).unwrap();
-                drop(writer);
-                let (tx, rx) = mpsc::channel();
-                tx.send(Ok(ExitStatus::Exited(0))).unwrap();
-                let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
-                let stream = ByteStream::new(
-                    ByteStreamSource::Child(Box::new(child)),
-                    Span::test_data(),
-                    Signals::empty(),
-                    ByteStreamType::Unknown,
-                );
-                let actual_child: Vec<String> = stream_split_chars(
-                    stream,
-                    None,
-                    Span::test_data(),
-                    graphemes,
-                    &Signals::empty(),
-                )
+        // A ChildProcess stream trims one trailing \n or \r\n.
+        // `streaming_split_chars_trim_newline_across_chunk_sizes` checks the payload shapes.
+        let (reader, mut writer) = os_pipe::pipe().unwrap();
+        writer.write_all(b"a\r\n").unwrap();
+        drop(writer);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(ExitStatus::Exited(0))).unwrap();
+        let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
+        let stream = ByteStream::new(
+            ByteStreamSource::Child(Box::new(child)),
+            Span::test_data(),
+            Signals::empty(),
+            ByteStreamType::Unknown,
+        );
+        let actual_child =
+            stream_split_chars(stream, None, Span::test_data(), false, &Signals::empty())
                 .into_value(Span::test_data())
-                .unwrap()
-                .into_list()
-                .unwrap()
-                .into_iter()
-                .map(|v| v.coerce_into_string().unwrap())
-                .collect();
-                assert_eq!(
-                    actual_child, expected_child,
-                    "child trim mismatch for payload={payload:?} graphemes={graphemes}"
-                );
-            }
-        }
+                .unwrap();
+        assert_eq!(
+            actual_child,
+            Value::test_list(vec![Value::test_string("a")])
+        );
 
         // Non-zero exit code takes precedence over valid output and invalid UTF-8.
         for (payload, ty) in [
