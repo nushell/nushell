@@ -232,11 +232,6 @@ impl Utf8Validator {
         }
     }
 
-    /// Returns whether a UTF-8 decoding failure has already been recorded.
-    pub(super) fn has_failure(&self) -> bool {
-        self.failure.is_some()
-    }
-
     /// Finalize validation at EOF, reporting any recorded failure or truncated trailing sequence.
     pub(crate) fn finish(self) -> Result<(), Utf8Failure> {
         if let Some(failure) = self.failure {
@@ -332,18 +327,17 @@ pub(super) fn finish_utf8_stream(
 ) -> Result<PipelineData, ShellError> {
     match outcome {
         Utf8StreamOutcome::Valid => Ok(on_valid().into_pipeline_data_with_metadata(metadata)),
-        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(head, stream_span, metadata)),
+        Utf8StreamOutcome::TypeMismatchBinary => {
+            Ok(binary_type_error(head, stream_span).into_pipeline_data_with_metadata(metadata))
+        }
         Utf8StreamOutcome::InvalidTaggedString(failure) => {
             Err(failure.into_shell_error(stream_span))
         }
     }
 }
 
-fn binary_type_error(
-    head: Span,
-    src_span: Span,
-    metadata: Option<PipelineMetadata>,
-) -> PipelineData {
+/// The error for a stream that is binary or isn't valid UTF-8.
+pub(super) fn binary_type_error(head: Span, src_span: Span) -> Value {
     Value::error(
         ShellError::OnlySupportsThisInputType {
             exp_input_type: "string".into(),
@@ -353,7 +347,6 @@ fn binary_type_error(
         },
         head,
     )
-    .into_pipeline_data_with_metadata(metadata)
 }
 
 /// Outcome of streaming a [`ByteStream`] as UTF-8 after draining to EOF and waiting on any child.

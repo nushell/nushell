@@ -1,4 +1,6 @@
-use crate::strings::str_::{PendingNewline, Utf8Failure, Utf8Validator, emit_with_trim};
+use crate::strings::str_::{
+    PendingNewline, Utf8Failure, Utf8Validator, binary_type_error, emit_with_trim,
+};
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_engine::command_prelude::*;
 use nu_protocol::{
@@ -147,6 +149,7 @@ fn split_chars(
     )
 }
 
+/// Lazily splits a [`ByteStream`] into characters or grapheme clusters as a [`ListStream`].
 fn stream_split_chars(
     stream: ByteStream,
     metadata: Option<PipelineMetadata>,
@@ -190,7 +193,6 @@ fn stream_split_chars(
         pending_text: String::new(),
         cursor: 0,
         ready_end: 0,
-        eof: false,
         done: false,
     };
 
@@ -200,18 +202,7 @@ fn stream_split_chars(
     ))
 }
 
-fn binary_type_error(call_span: Span, src_span: Span) -> Value {
-    Value::error(
-        ShellError::OnlySupportsThisInputType {
-            exp_input_type: "string".into(),
-            wrong_type: "binary".into(),
-            dst_span: call_span,
-            src_span,
-        },
-        call_span,
-    )
-}
-
+/// Reads the next chunk from `reader`, retrying on [`io::ErrorKind::Interrupted`].
 fn read_chunk(reader: &mut ByteStreamReader, buf: &mut [u8]) -> io::Result<usize> {
     loop {
         match reader.read(buf) {
@@ -238,9 +229,12 @@ struct StreamChars {
     /// grapheme cluster is retained until the next chunk or EOF so clusters
     /// spanning chunk boundaries stay intact.
     pending_text: String,
+    /// Byte offset in `pending_text` of the next text to emit. Text before it
+    /// was already emitted and is dropped on the next read.
     cursor: usize,
+    /// End of the text that is ready to emit. In grapheme mode the last cluster
+    /// starts here and waits for the next chunk or EOF.
     ready_end: usize,
-    eof: bool,
     done: bool,
 }
 
@@ -314,7 +308,7 @@ impl StreamChars {
             }
             Ok(0) => {
                 self.reader = None;
-                self.eof = true;
+                self.done = true;
                 let utf8_res = std::mem::take(&mut self.validator).finish();
                 if let Some(exit_err) = self.check_exit_status() {
                     self.clear_pending();
@@ -343,35 +337,6 @@ impl StreamChars {
                     }
                 });
 
-                if self.validator.has_failure() {
-                    self.clear_pending();
-                    // Drain to EOF and check child exit status before reporting UTF-8 errors.
-                    if let Some(mut reader) = self.reader.take() {
-                        loop {
-                            match read_chunk(&mut reader, &mut buf) {
-                                Ok(0) => break,
-                                Ok(_) => continue,
-                                Err(err) => {
-                                    #[cfg(feature = "os")]
-                                    {
-                                        self.exit_status = None;
-                                    }
-                                    return Some(Value::error(
-                                        ShellErrorBridge::unpack(err, self.src_span),
-                                        self.src_span,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    if let Some(exit_err) = self.check_exit_status() {
-                        return Some(Value::error(exit_err, self.src_span));
-                    }
-                    if let Err(failure) = std::mem::take(&mut self.validator).finish() {
-                        return Some(self.utf8_error_value(failure));
-                    }
-                }
-
                 self.ready_end = if self.graphemes {
                     self.pending_text
                         .grapheme_indices(true)
@@ -395,10 +360,6 @@ impl Iterator for StreamChars {
                 return Some(val);
             }
             if self.done {
-                return None;
-            }
-            if self.eof {
-                self.done = true;
                 return None;
             }
             if let Some(err_val) = self.fill_next() {
@@ -862,7 +823,6 @@ mod test {
                         pending_text: String::new(),
                         cursor: 0,
                         ready_end: 0,
-                        eof: false,
                         done: false,
                     };
                     let actual: Vec<String> =
