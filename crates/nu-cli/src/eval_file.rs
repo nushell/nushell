@@ -5,12 +5,12 @@ use nu_parser::{is_parser_keyword, parse};
 use nu_path::absolute_with;
 use nu_protocol::{
     PipelineData, ShellError, Span, Value,
-    ast::Expr,
+    ast::{Block, Expr, Traverse},
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
     report_error::report_compile_error,
     report_parse_error,
-    shell_error::io::*,
+    shell_error::{generic::GenericError, io::*},
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -156,6 +156,22 @@ fn evaluate_script(
         kill_jobs_and_exit(engine_state, 1);
     }
 
+    // Without `--stdin`, the script entry point receives no pipeline input. `$in` at the
+    // top level (including in `main`) would otherwise silently evaluate to `nothing`.
+    let in_without_stdin_span = if matches!(input, PipelineData::Empty) {
+        let main_in_span = working_set
+            .delta
+            .blocks
+            .iter()
+            .filter(|block| {
+                block.signature.name == "main" || block.signature.name.starts_with("main ")
+            })
+            .find_map(|block| top_level_in_span(&working_set, block));
+        top_level_in_span(&working_set, &block).or(main_in_span)
+    } else {
+        None
+    };
+
     // Look for blocks whose name is `main` or begins with `main `; if any are
     // found we:
     // 1. rewrite the signature to use the script's filename,
@@ -209,6 +225,23 @@ fn evaluate_script(
 
     // Merge the changes into the engine state.
     engine_state.merge_delta(working_set.delta)?;
+
+    // Report after merging so the diagnostic can resolve spans in the script's source file.
+    if let Some(span) = in_without_stdin_span {
+        return Err(ShellError::Generic(
+            GenericError::new(
+                "`$in` requires input",
+                "The script uses `$in`, but no input was provided.",
+                span,
+            )
+            .with_code("nu::shell::in_without_stdin")
+            .with_help(
+                "Pass `--stdin` to read pipeline input into the script, for example \
+                 `... | nu --stdin script.nu`. For shebang scripts, use \
+                 `#!/usr/bin/env -S nu --stdin`.",
+            ),
+        ));
+    }
 
     // Check if the file contains a main command.  We use the script name instead
     // of the literal `main` because the delta (above) may have rewritten the
@@ -297,6 +330,56 @@ fn main_command_line(engine_state: &EngineState, script_name: &str, args: &[Stri
     if calls_script { script_call } else { main_call }
 }
 
+/// Returns the span of `$in` when `block` reads the input it was called with at the top level.
+///
+/// When a block uses `$in` as its own input, the parser wraps the whole block in a single
+/// `Collect` expression around a subexpression. A `$in` fed by an earlier command in the same
+/// pipeline is wrapped per pipeline element instead, so it is not matched here.
+fn top_level_in_span(working_set: &StateWorkingSet, block: &Block) -> Option<Span> {
+    let [pipeline] = block.pipelines.as_slice() else {
+        return None;
+    };
+    let [element] = pipeline.elements.as_slice() else {
+        return None;
+    };
+    let Expr::Collect(var_id, inner) = &element.expr.expr else {
+        return None;
+    };
+    if !matches!(&inner.expr, Expr::Subexpression(_)) {
+        return None;
+    }
+
+    // `$in` in an alias definition is evaluated when the alias is invoked, not as the
+    // script's entry input, so ignore variables inside `alias` call arguments.
+    let mut alias_spans = Vec::new();
+    inner.flat_map(
+        working_set,
+        &|expr| match &expr.expr {
+            Expr::Call(call) if working_set.get_decl(call.decl_id).name() == "alias" => {
+                vec![expr.span]
+            }
+            _ => vec![],
+        },
+        &mut alias_spans,
+    );
+    let mut var_spans = Vec::new();
+    inner.flat_map(
+        working_set,
+        &|expr| match &expr.expr {
+            Expr::Var(id) if id == var_id => vec![expr.span],
+            _ => vec![],
+        },
+        &mut var_spans,
+    );
+    if var_spans.is_empty() {
+        Some(element.expr.span)
+    } else {
+        var_spans
+            .into_iter()
+            .find(|span| !alias_spans.iter().any(|alias| alias.contains_span(*span)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -343,6 +426,60 @@ mod tests {
             .cwd(playground.path())
             .run(format!("nu test.nu {args} | from json"))
             .expect_value_eq(expected)
+    }
+
+    #[test]
+    #[deps(NU)]
+    fn script_in_without_stdin_reports_helpful_error(playground: Playground) -> Result {
+        playground.file("top_level.nu", "let eml = $in\nprint $eml")?;
+        playground.file("with_main.nu", "def main [] { $in | print }")?;
+        playground.file("piped.nu", "'hello' | print $in")?;
+        playground.file(
+            "alias.nu",
+            r#"alias e = if ($in == 1) { "one" }; 2 | e else { 1 | e }"#,
+        )?;
+
+        for script in ["top_level.nu", "with_main.nu"] {
+            test()
+                .cwd(playground.path())
+                .run(format!("nu {script} | complete | get exit_code"))
+                .expect_value_eq(1)?;
+
+            let stderr: String = test()
+                .cwd(playground.path())
+                .run(format!("nu {script} | complete | get stderr"))?;
+            assert!(stderr.contains("`$in` requires input"), "{stderr}");
+            assert!(stderr.contains("--stdin"), "{stderr}");
+            assert!(!stderr.contains("Failed to read contents"), "{stderr}");
+        }
+
+        // `$in` reading from a pipeline inside the script does not need `--stdin`.
+        test()
+            .cwd(playground.path())
+            .run("nu piped.nu | str trim")
+            .expect_value_eq("hello")?;
+
+        // `$in` inside an alias body takes the alias's pipeline input, not the script's.
+        test()
+            .cwd(playground.path())
+            .run("nu alias.nu | str trim")
+            .expect_value_eq("one")
+    }
+
+    #[test]
+    #[deps(NU)]
+    fn script_in_with_stdin_reads_input(playground: Playground) -> Result {
+        playground.file("top_level.nu", "let eml = $in\nprint $eml")?;
+        playground.file("with_main.nu", "def main [] { $in | print }")?;
+
+        for script in ["top_level.nu", "with_main.nu"] {
+            test()
+                .cwd(playground.path())
+                .run(format!("'hello' | nu --stdin {script} | str trim"))
+                .expect_value_eq("hello")?;
+        }
+
+        Ok(())
     }
 
     #[rstest]
