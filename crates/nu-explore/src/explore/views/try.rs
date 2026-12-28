@@ -16,12 +16,15 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
 };
-use std::cmp::min;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub struct TryView {
     input: Value,
     command: String,
+    /// Cursor position as a character index in `command` (`0..=command.chars().count()`).
+    cursor_pos: usize,
+    /// First visible character index when `command` is wider than the input area.
+    scroll_offset: usize,
     immediate: bool,
     table: Option<RecordView>,
     view_mode: bool,
@@ -38,11 +41,15 @@ impl TryView {
             border_color: nu_style_to_tui(config.table.separator_style),
             view_mode: false,
             command: String::new(),
+            cursor_pos: 0,
+            scroll_offset: 0,
             config,
         }
     }
 
     pub fn init(&mut self, command: String) {
+        self.cursor_pos = command.chars().count();
+        self.scroll_offset = 0;
         self.command = command;
     }
 
@@ -56,6 +63,81 @@ impl TryView {
         )?;
         self.table = Some(view);
         Ok(())
+    }
+
+    fn run_and_report(
+        &mut self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        info: &mut ViewInfo,
+    ) {
+        match self.try_run(engine_state, stack) {
+            Ok(_) => info.report = Some(Report::default()),
+            Err(err) => info.report = Some(Report::error(format!("Error: {err}"))),
+        }
+    }
+
+    /// Compute the visible slice of `self.command` and the cursor's display-column
+    /// offset within it, updating `self.scroll_offset` so the cursor stays in view.
+    fn visible_command(&mut self, max_width: usize) -> (&str, u16) {
+        if max_width == 0 {
+            return ("", 0);
+        }
+
+        let char_count = self.command.chars().count();
+        self.cursor_pos = self.cursor_pos.min(char_count);
+
+        if self.command.width() < max_width {
+            self.scroll_offset = 0;
+            let cursor_byte = byte_index(&self.command, self.cursor_pos);
+            let cursor_col = self.command[..cursor_byte].width() as u16;
+            return (&self.command, cursor_col);
+        }
+
+        if self.cursor_pos < self.scroll_offset {
+            self.scroll_offset = self.cursor_pos;
+        }
+
+        let cursor_byte = byte_index(&self.command, self.cursor_pos);
+        let mut start_byte = byte_index(&self.command, self.scroll_offset);
+
+        // Scroll right so the cursor stays strictly inside `0..max_width`.
+        while self.scroll_offset < self.cursor_pos
+            && self.command[start_byte..cursor_byte].width() >= max_width
+        {
+            let Some(c) = self.command[start_byte..].chars().next() else {
+                break;
+            };
+            start_byte += c.len_utf8();
+            self.scroll_offset += 1;
+        }
+
+        // Pull the window back left when deletions leave spare space at the end.
+        while self.scroll_offset > 0 {
+            let prev_byte = byte_index(&self.command, self.scroll_offset - 1);
+            if self.command[prev_byte..].width() < max_width {
+                self.scroll_offset -= 1;
+                start_byte = prev_byte;
+            } else {
+                break;
+            }
+        }
+
+        let visible_tail = &self.command[start_byte..];
+        let mut end_offset = 0;
+        let mut acc_width = 0;
+        for (i, c) in visible_tail.char_indices() {
+            let cw = c.width().unwrap_or(0);
+            if acc_width + cw > max_width {
+                break;
+            }
+            acc_width += cw;
+            end_offset = i + c.len_utf8();
+        }
+
+        let visible = &visible_tail[..end_offset];
+        let cursor_col = self.command[start_byte..cursor_byte].width() as u16;
+        (visible, cursor_col)
     }
 }
 
@@ -116,24 +198,10 @@ impl View for TryView {
             1,
         );
 
-        let input = self.command.as_str();
         let prompt = "❯ ";
         let prompt_width = prompt.width() as u16;
-
         let max_cmd_len = cmd_input_area.width.saturating_sub(prompt_width);
-        let display_input = if input.width() as u16 > max_cmd_len {
-            // Take last max_cmd_len chars when input is too long
-            let take_bytes = input
-                .chars()
-                .rev()
-                .take(max_cmd_len as usize)
-                .map(|c| c.len_utf8())
-                .sum::<usize>();
-            let skip = input.len() - take_bytes;
-            &input[skip..]
-        } else {
-            input
-        };
+        let (display_input, cursor_offset) = self.visible_command(max_cmd_len as usize);
 
         let cmd_line = Line::from(vec![
             Span::styled(prompt, border_color.add_modifier(Modifier::BOLD)),
@@ -142,10 +210,9 @@ impl View for TryView {
         let cmd_input = Paragraph::new(cmd_line);
         f.render_widget(cmd_input, cmd_input_area);
 
-        // Position cursor at end of input when in command mode
-        if !self.view_mode {
-            let cursor_x =
-                cmd_input_area.x + prompt_width + min(display_input.width() as u16, max_cmd_len);
+        // Position cursor at current editing position when in command mode
+        if !self.view_mode && max_cmd_len > 0 {
+            let cursor_x = cmd_input_area.x + prompt_width + cursor_offset;
             let cursor_x_max = cmd_input_area.x + cmd_input_area.width.saturating_sub(1);
             if cursor_x <= cursor_x_max {
                 f.set_cursor_position((cursor_x, cmd_input_area.y));
@@ -252,28 +319,57 @@ impl View for TryView {
 
         match &key.code {
             KeyCode::Esc => Transition::Exit,
+            KeyCode::Left => {
+                self.cursor_pos = self.cursor_pos.saturating_sub(1);
+                Transition::Ok
+            }
+            KeyCode::Right => {
+                let len = self.command.chars().count();
+                if self.cursor_pos < len {
+                    self.cursor_pos += 1;
+                }
+                Transition::Ok
+            }
+            KeyCode::Home => {
+                self.cursor_pos = 0;
+                Transition::Ok
+            }
+            KeyCode::End => {
+                self.cursor_pos = self.command.chars().count();
+                Transition::Ok
+            }
             KeyCode::Backspace => {
-                if !self.command.is_empty() {
-                    self.command.pop();
+                if self.cursor_pos > 0 {
+                    self.cursor_pos -= 1;
+                    let idx = byte_index(&self.command, self.cursor_pos);
+                    self.command.remove(idx);
 
                     if self.immediate {
-                        match self.try_run(engine_state, stack) {
-                            Ok(_) => info.report = Some(Report::default()),
-                            Err(err) => info.report = Some(Report::error(format!("Error: {err}"))),
-                        }
+                        self.run_and_report(engine_state, stack, info);
+                    }
+                }
+
+                Transition::Ok
+            }
+            KeyCode::Delete => {
+                if self.cursor_pos < self.command.chars().count() {
+                    let idx = byte_index(&self.command, self.cursor_pos);
+                    self.command.remove(idx);
+
+                    if self.immediate {
+                        self.run_and_report(engine_state, stack, info);
                     }
                 }
 
                 Transition::Ok
             }
             KeyCode::Char(c) => {
-                self.command.push(*c);
+                let idx = byte_index(&self.command, self.cursor_pos);
+                self.command.insert(idx, *c);
+                self.cursor_pos += 1;
 
                 if self.immediate {
-                    match self.try_run(engine_state, stack) {
-                        Ok(_) => info.report = Some(Report::default()),
-                        Err(err) => info.report = Some(Report::error(format!("Error: {err}"))),
-                    }
+                    self.run_and_report(engine_state, stack, info);
                 }
 
                 Transition::Ok
@@ -286,10 +382,7 @@ impl View for TryView {
                 Transition::Ok
             }
             KeyCode::Enter => {
-                match self.try_run(engine_state, stack) {
-                    Ok(_) => info.report = Some(Report::default()),
-                    Err(err) => info.report = Some(Report::error(format!("Error: {err}"))),
-                }
+                self.run_and_report(engine_state, stack, info);
 
                 Transition::Ok
             }
@@ -310,6 +403,11 @@ impl View for TryView {
     fn show_data(&mut self, i: usize) -> bool {
         self.table.as_mut().is_some_and(|v| v.show_data(i))
     }
+}
+
+/// Convert a character index into the corresponding byte offset in `s`.
+fn byte_index(s: &str, char_index: usize) -> usize {
+    s.char_indices().nth(char_index).map_or(s.len(), |(i, _)| i)
 }
 
 fn run_command(
@@ -335,4 +433,230 @@ fn run_command(
     }
 
     Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+    use nu_color_config::StyleComputer;
+    use nu_protocol::Config;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    struct TryHarness {
+        engine_state: EngineState,
+        stack: Stack,
+        info: ViewInfo,
+        view: TryView,
+    }
+
+    impl TryHarness {
+        fn new(config: ExploreConfig) -> Self {
+            Self {
+                engine_state: EngineState::new(),
+                stack: Stack::new(),
+                info: ViewInfo::default(),
+                view: TryView::new(Value::test_nothing(), config),
+            }
+        }
+
+        fn press(&mut self, code: KeyCode) -> Transition {
+            self.view.handle_input(
+                &self.engine_state,
+                &mut self.stack,
+                &Layout::default(),
+                &mut self.info,
+                KeyEvent::new(code, KeyModifiers::NONE),
+            )
+        }
+
+        fn type_str(&mut self, s: &str) {
+            for c in s.chars() {
+                self.press(KeyCode::Char(c));
+            }
+        }
+    }
+
+    fn draw_try(
+        view: &mut TryView,
+        width: u16,
+        height: u16,
+    ) -> (String, ratatui::layout::Position) {
+        let engine_state = EngineState::new();
+        let stack = Stack::new();
+        let style_computer = StyleComputer::new(&engine_state, &stack, Default::default());
+        let nu_config = Config::default();
+        let explore_config = ExploreConfig::default();
+        let lscolors = Default::default();
+        let cfg = ViewConfig::new(&nu_config, &explore_config, &style_computer, &lscolors, "");
+
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| view.draw(f, f.area(), cfg, &mut Layout::default()))
+            .unwrap();
+
+        let cursor = terminal.get_cursor_position().unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..width)
+            .map(|x| buf.cell((x, 1)).map_or(" ", |c| c.symbol()))
+            .collect();
+        (row, cursor)
+    }
+
+    #[test]
+    fn cursor_navigation_and_inline_editing() {
+        let mut h = TryHarness::new(ExploreConfig::default());
+
+        h.type_str("filter ()");
+        assert_eq!(h.view.command, "filter ()");
+        assert_eq!(h.view.cursor_pos, 9);
+
+        // Move left inside the parentheses and insert text
+        h.press(KeyCode::Left);
+        assert_eq!(h.view.cursor_pos, 8);
+        h.press(KeyCode::Char('x'));
+        assert_eq!(h.view.command, "filter (x)");
+        assert_eq!(h.view.cursor_pos, 9);
+
+        // Backspace deletes character before cursor
+        h.press(KeyCode::Backspace);
+        assert_eq!(h.view.command, "filter ()");
+        assert_eq!(h.view.cursor_pos, 8);
+
+        // Delete removes character at cursor
+        h.press(KeyCode::Delete);
+        assert_eq!(h.view.command, "filter (");
+        assert_eq!(h.view.cursor_pos, 8);
+
+        // Home/End and boundary clamping
+        h.press(KeyCode::Home);
+        assert_eq!(h.view.cursor_pos, 0);
+        h.press(KeyCode::Left);
+        h.press(KeyCode::Backspace);
+        assert_eq!(h.view.command, "filter (");
+        assert_eq!(h.view.cursor_pos, 0);
+
+        h.press(KeyCode::End);
+        assert_eq!(h.view.cursor_pos, 8);
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Delete);
+        assert_eq!(h.view.command, "filter (");
+        assert_eq!(h.view.cursor_pos, 8);
+    }
+
+    #[test]
+    fn init_places_cursor_at_end() {
+        let mut h = TryHarness::new(ExploreConfig::default());
+
+        h.view.init("where a".to_string());
+        assert_eq!(h.view.cursor_pos, 7);
+
+        h.press(KeyCode::Left);
+        h.press(KeyCode::Char('$'));
+        assert_eq!(h.view.command, "where $a");
+        assert_eq!(h.view.cursor_pos, 7);
+    }
+
+    #[test]
+    fn multibyte_and_wide_char_editing() {
+        let mut h = TryHarness::new(ExploreConfig::default());
+
+        h.type_str("éx");
+        h.press(KeyCode::Left);
+        h.press(KeyCode::Char('界'));
+        assert_eq!(h.view.command, "é界x");
+        assert_eq!(h.view.cursor_pos, 2);
+
+        h.press(KeyCode::Left);
+        h.press(KeyCode::Delete);
+        assert_eq!(h.view.command, "éx");
+        assert_eq!(h.view.cursor_pos, 1);
+
+        h.press(KeyCode::Backspace);
+        assert_eq!(h.view.command, "x");
+        assert_eq!(h.view.cursor_pos, 0);
+    }
+
+    #[test]
+    fn reactive_mode_runs_on_inline_edit_not_cursor_move() {
+        let mut h = TryHarness::new(ExploreConfig {
+            try_reactive: true,
+            ..Default::default()
+        });
+        h.view.init("ab".to_string());
+
+        // Moving the cursor alone should not trigger command execution
+        h.press(KeyCode::Left);
+        assert!(h.info.report.is_none());
+
+        // Deleting in the middle in reactive mode triggers evaluation
+        h.press(KeyCode::Delete);
+        assert_eq!(h.view.command, "a");
+        assert!(h.info.report.is_some());
+    }
+
+    #[test]
+    fn draw_positions_cursor_and_scrolls_long_command() {
+        let mut view = TryView::new(Value::test_nothing(), ExploreConfig::default());
+        // Total width 13 -> cmd_area width 11 (margin 1 each side)
+        // -> cmd_input_area x=3, width=7 -> prompt "❯ " width 2 -> max_cmd_len = 5
+        view.init("abcdefghij".to_string());
+
+        // At end: window scrolls to show tail with room for cursor at rightmost input cell
+        let (row, cursor) = draw_try(&mut view, 13, 6);
+        assert!(row.contains("❯ ghij"));
+        assert_eq!(cursor.x, 3 + 2 + 4);
+        assert_eq!(cursor.y, 1);
+
+        // Moving to start scrolls viewport back to beginning
+        view.cursor_pos = 0;
+        let (row, cursor) = draw_try(&mut view, 13, 6);
+        assert!(row.contains("❯ abcde"));
+        assert_eq!(cursor.x, 3 + 2);
+
+        // Moving right within visible window moves cursor without scrolling
+        view.cursor_pos = 3;
+        let (row, cursor) = draw_try(&mut view, 13, 6);
+        assert!(row.contains("❯ abcde"));
+        assert_eq!(cursor.x, 3 + 2 + 3);
+
+        // Deleting from the end pulls the viewport back rather than showing a blank input
+        view.cursor_pos = 10;
+        draw_try(&mut view, 13, 6);
+        view.command.truncate(6); // "abcdef"
+        view.cursor_pos = 6;
+        let (row, cursor) = draw_try(&mut view, 13, 6);
+        assert!(row.contains("❯ cdef"));
+        assert_eq!(cursor.x, 3 + 2 + 4);
+
+        // Zero available width must not panic
+        assert_eq!(view.visible_command(0), ("", 0));
+    }
+
+    #[test]
+    fn draw_positions_cursor_with_wide_characters() {
+        let mut view = TryView::new(Value::test_nothing(), ExploreConfig::default());
+        // Total width 13 -> cmd_input_area x=3, width=7, prompt width=2, max_cmd_len=5
+        view.init("你好世界".to_string());
+
+        // At end (char 4, width 8 >= 5): scrolls to "世界" (width 4), cursor at offset 4
+        assert_eq!(view.visible_command(5), ("世界", 4));
+        let (_, cursor) = draw_try(&mut view, 13, 6);
+        assert_eq!(cursor.x, 3 + 2 + 4);
+
+        // Moving to char 1 scrolls left just enough so char 1 ('好') is at offset 0
+        view.cursor_pos = 1;
+        assert_eq!(view.visible_command(5), ("好世", 0));
+        let (_, cursor) = draw_try(&mut view, 13, 6);
+        assert_eq!(cursor.x, 3 + 2);
+
+        // Moving to start then right by 1 keeps start visible and places cursor after '你' (width 2)
+        view.cursor_pos = 0;
+        assert_eq!(view.visible_command(5), ("你好", 0));
+        view.cursor_pos = 1;
+        assert_eq!(view.visible_command(5), ("你好", 2));
+        let (_, cursor) = draw_try(&mut view, 13, 6);
+        assert_eq!(cursor.x, 3 + 2 + 2);
+    }
 }
