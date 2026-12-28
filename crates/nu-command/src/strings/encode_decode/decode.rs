@@ -27,7 +27,7 @@ const OEM_CODE_PAGES: &[(usize, &str, &[char; 128])] = &[
 ];
 
 /// Encoding names completed for `decode`: canonical `encoding_rs` names, bare `utf-16`
-/// (accepted via BOM sniffing), and supported numeric OEM code pages.
+/// (decoded as UTF-16LE unless a BOM says otherwise), and supported numeric OEM code pages.
 static DECODE_ENCODINGS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     let mut encodings =
         Vec::with_capacity(super::encoding::ENCODE_ENCODINGS.len() + 1 + OEM_CODE_PAGES.len());
