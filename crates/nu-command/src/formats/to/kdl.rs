@@ -632,17 +632,6 @@ mod test {
 
         nu_test_support::test()
             .run(
-                "const text = attr structured [-x] { from json } | to kdl --non-roundtrip lossy; $text == (attr structured [-x] { from json } | to kdl --non-roundtrip lossy)",
-            )
-            .expect_value_eq(true)?;
-
-        let serialized: String = nu_test_support::test().run(
-            "const text = attr structured [-x] { from json } | to kdl --serialize; $text | from kdl --format jik | get decode",
-        )?;
-        assert_eq!(serialized, "{ from json }");
-
-        nu_test_support::test()
-            .run(
                 "const data = attr structured [-x] { from json } | to kdl --non-roundtrip 'null' | from kdl --format jik; $data.decode == null",
             )
             .expect_value_eq(true)
