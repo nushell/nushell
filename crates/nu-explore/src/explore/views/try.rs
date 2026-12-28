@@ -118,16 +118,13 @@ impl TryView {
         }
 
         let visible_tail = &self.command[start_byte..];
-        let mut end_offset = 0;
-        let mut acc_width = 0;
-        for (i, c) in visible_tail.char_indices() {
-            let cw = c.width().unwrap_or(0);
-            if acc_width + cw > max_width {
-                break;
-            }
-            acc_width += cw;
-            end_offset = i + c.len_utf8();
-        }
+        // Measure whole prefixes, like the loops above, so emoji sequences count as drawn.
+        let end_offset = visible_tail
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .take_while(|&end| visible_tail[..end].width() <= max_width)
+            .last()
+            .unwrap_or(0);
 
         let visible = &visible_tail[..end_offset];
         let cursor_col = self.command[start_byte..cursor_byte].width() as u16;
@@ -646,5 +643,12 @@ mod tests {
         assert_eq!(view.visible_command(5), ("bcd界", 3));
         let (_, cursor) = draw_try(&mut view, 13, 6);
         assert_eq!(cursor.x, 3 + 2 + 3);
+
+        // Emoji ZWJ sequences count by drawn width rather than per-codepoint sum
+        view.init("x 👨\u{200d}👩\u{200d}👧 abcdef".to_string());
+        assert_eq!(
+            view.visible_command(12),
+            ("x 👨\u{200d}👩\u{200d}👧 abcdef", 11)
+        );
     }
 }
