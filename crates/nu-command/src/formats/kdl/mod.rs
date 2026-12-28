@@ -226,26 +226,29 @@ fn kdl_diagnostic_message(diagnostic: &kdl::KdlDiagnostic) -> String {
 }
 
 pub(crate) fn resolve_non_roundtrip(
-    serialize: bool,
+    serialize_span: Option<Span>,
     non_roundtrip: Option<Spanned<String>>,
     engine_state: &EngineState,
 ) -> Result<NonRoundtrip, ShellError> {
-    match (serialize, non_roundtrip.as_ref().map(|nr| nr.item.as_str())) {
-        (false, None | Some("error")) => Ok(NonRoundtrip::Error),
-        (true, None | Some("lossy")) => Ok(NonRoundtrip::Lossy {
+    match (
+        serialize_span,
+        non_roundtrip.as_ref().map(|nr| nr.item.as_str()),
+    ) {
+        (None, None | Some("error")) => Ok(NonRoundtrip::Error),
+        (Some(_), None | Some("lossy")) => Ok(NonRoundtrip::Lossy {
             engine_state: Box::new(engine_state.clone()),
         }),
-        (false, Some("null")) => Ok(NonRoundtrip::Null),
-        (false, Some("lossy")) => Ok(NonRoundtrip::Lossy {
+        (None, Some("null")) => Ok(NonRoundtrip::Null),
+        (None, Some("lossy")) => Ok(NonRoundtrip::Lossy {
             engine_state: Box::new(engine_state.clone()),
         }),
-        (false, Some(_)) => Err(ShellError::IncompatibleParametersSingle {
+        (None, Some(_)) => Err(ShellError::IncompatibleParametersSingle {
             msg: "expected `error`, `null` or `lossy`".into(),
             span: non_roundtrip.expect("non_roundtrip is some").span,
         }),
-        (true, Some(_)) => Err(ShellError::IncompatibleParameters {
+        (Some(left_span), Some(_)) => Err(ShellError::IncompatibleParameters {
             left_message: "this is a shorthand to".into(),
-            left_span: Span::unknown(),
+            left_span,
             right_message: "this with `lossy`".into(),
             right_span: non_roundtrip.expect("non_roundtrip is some").span,
         }),
@@ -268,6 +271,28 @@ mod spec_tests {
     };
     use nu_protocol::PipelineMetadata;
     use types::NonRoundtrip;
+
+    #[test]
+    fn resolve_non_roundtrip_reports_serialize_span() {
+        let engine_state = EngineState::new();
+        let serialize_span = Span::new(10, 21);
+        let non_roundtrip = Some(Spanned {
+            item: "error".to_string(),
+            span: Span::new(22, 43),
+        });
+
+        let err = resolve_non_roundtrip(Some(serialize_span), non_roundtrip, &engine_state)
+            .expect_err("serialize with non-lossy non-roundtrip should fail");
+
+        assert!(matches!(
+            err,
+            ShellError::IncompatibleParameters {
+                left_span,
+                right_span,
+                ..
+            } if left_span == serialize_span && right_span == Span::new(22, 43)
+        ));
+    }
 
     #[test]
     fn invalid_spec_is_rejected() {

@@ -84,22 +84,11 @@ impl Command for ToKdl {
 
         let non_roundtrip_flag =
             call.get_flag::<Spanned<String>>(engine_state, stack, "non-roundtrip")?;
-        let serialize = call.has_flag(engine_state, stack, "serialize")?;
-
-        // Match YAML mutual exclusion for --serialize vs --non-roundtrip when both set with non-lossy.
-        if serialize
-            && let Some(nr) = non_roundtrip_flag.as_ref()
-            && nr.item != "lossy"
-        {
-            return Err(ShellError::IncompatibleParameters {
-                left_message: "this is a shorthand to".into(),
-                left_span: call.get_flag_span(stack, "serialize").unwrap_or(call.head),
-                right_message: "this with `lossy`".into(),
-                right_span: nr.span,
-            });
-        }
-
-        let non_roundtrip = resolve_non_roundtrip(serialize, non_roundtrip_flag, engine_state)?;
+        let serialize_span = call
+            .has_flag(engine_state, stack, "serialize")?
+            .then(|| call.get_flag_span(stack, "serialize").unwrap_or(call.head));
+        let non_roundtrip =
+            resolve_non_roundtrip(serialize_span, non_roundtrip_flag, engine_state)?;
 
         let value = input.into_value(call_span)?;
 
