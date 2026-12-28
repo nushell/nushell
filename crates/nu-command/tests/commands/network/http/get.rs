@@ -290,6 +290,51 @@ fn http_get_redirect_without_location_full_allow_errors_returns_response() -> Re
     Ok(())
 }
 
+#[test]
+fn http_get_redirect_with_malformed_location_returns_response() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .with_status(307)
+        .with_header("location", "http://exa mple.com/")
+        .with_body("redirect body")
+        .create();
+
+    test()
+        .run_with_data("http get $in", server.url())
+        .expect_value_eq("redirect body")
+}
+
+#[test]
+fn http_get_redirect_chain_ending_without_location_still_errors() -> Result {
+    let mut server = Server::new();
+    let _first = server
+        .mock("GET", "/chain")
+        .with_status(302)
+        .with_header("Location", "/noloc")
+        .with_body("first hop body")
+        .create();
+    let _second = server
+        .mock("GET", "/noloc")
+        .with_status(307)
+        .with_body("redirect body")
+        .create();
+
+    let err = test()
+        .run_with_data(
+            "let url = $in; http get --full $'($url)/chain'",
+            server.url(),
+        )
+        .expect_shell_error()?;
+    match err {
+        ShellError::NetworkFailure { msg, .. } => {
+            assert_eq!(msg, "protocol: missing a location header");
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
+}
+
 // IPv6 literals are wrapped in brackets in URLs (e.g. `http://[::1]:8080/`).
 // `url::Url` handles the brackets, but the resolver used to pass the bracketed
 // host to `getaddrinfo`, which cannot resolve it. This exercises the resolver

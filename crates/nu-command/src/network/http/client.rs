@@ -511,9 +511,9 @@ pub fn send_request_no_body<F>(
     signals: &Signals,
 ) -> (Result<Response, ShellError>, Headers)
 where
-    F: FnMut(Option<u32>) -> Result<RequestBuilder<WithoutBody>, ShellError>,
+    F: FnMut() -> Result<RequestBuilder<WithoutBody>, ShellError>,
 {
-    let request = match build_request(None) {
+    let request = match build_request() {
         Ok(request) => request,
         Err(err) => return (Err(err), Headers::new()),
     };
@@ -533,14 +533,24 @@ where
         )
     };
     let result = match send(request) {
-        Err(ShellErrorOrRequestError::RequestError(_, err))
+        Err(ShellErrorOrRequestError::RequestError(url, err))
             if is_unfollowable_redirect_error(&err) =>
         {
-            match build_request(Some(0)) {
-                Ok(request) => send(request).map(|mut response| {
-                    response.extensions_mut().insert(UnfollowedRedirect);
-                    response
-                }),
+            match build_request() {
+                Ok(request) => {
+                    let request = request.config().max_redirects(0).build();
+                    match send(request) {
+                        Ok(mut response) if is_rejected_hop(&response, &err) => {
+                            response.extensions_mut().insert(UnfollowedRedirect);
+                            Ok(response)
+                        }
+                        // The retry only reaches the first hop. A usable `Location`
+                        // there means ureq failed further down the chain, so keep
+                        // its error.
+                        Ok(_) => Err(ShellErrorOrRequestError::RequestError(url, err)),
+                        Err(e) => Err(e),
+                    }
+                }
                 Err(err) => return (Err(err), headers.unwrap_or_default()),
             }
         }
@@ -556,12 +566,26 @@ where
 #[derive(Clone, Copy)]
 struct UnfollowedRedirect;
 
-/// Errors raised by ureq when it receives a 3xx response it cannot follow.
-/// `ureq` doesn't re-export `ureq_proto::Error`, so match the display text of
-/// the two redirect-specific protocol errors instead of adding a dependency.
+/// Whether `response` is the redirect ureq gave up on: no `Location`, or the
+/// malformed one it named.
+fn is_rejected_hop(response: &Response, error: &Error) -> bool {
+    response
+        .headers()
+        .get(ureq::http::header::LOCATION)
+        .is_none_or(|location| {
+            error.to_string().ends_with(&format!(
+                "location header is malformed: {}",
+                String::from_utf8_lossy(location.as_bytes())
+            ))
+        })
+}
+
+/// Errors raised by ureq when it receives a 3xx response with a missing or
+/// malformed `Location` header. `ureq` doesn't re-export `ureq_proto::Error`,
+/// so match the display text of the two redirect-specific protocol errors
+/// instead of adding a dependency.
 fn is_unfollowable_redirect_error(error: &Error) -> bool {
     match error {
-        Error::RedirectFailed => true,
         Error::Protocol(err) => {
             let message = err.to_string();
             message == "missing a location header"

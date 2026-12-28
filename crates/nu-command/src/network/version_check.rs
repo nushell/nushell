@@ -109,13 +109,7 @@ fn send_github_request(
     span: Span,
 ) -> Result<http::Response<ureq::Body>, ShellError> {
     let (response, _) = send_request_no_body(
-        |max_redirects| {
-            let mut request = build_github_request(agent, url, token);
-            if let Some(max_redirects) = max_redirects {
-                request = request.config().max_redirects(max_redirects).build();
-            }
-            Ok(request)
-        },
+        || Ok(build_github_request(agent, url, token)),
         span,
         span,
         signals,

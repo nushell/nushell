@@ -220,17 +220,13 @@ fn helper(
             stack,
         )?)
     };
-    let build_request = |max_redirects: Option<u32>| -> Result<_, ShellError> {
+    let build_request = || -> Result<_, ShellError> {
         let mut request = client.get(&requested_url);
         request = request_set_timeout(args.timeout.clone(), request)?;
         request =
             request_add_authorization_header(args.user.clone(), args.password.clone(), request);
         request = request_add_custom_headers(args.headers.clone(), request)?;
-        request = request_set_host_header(&requested_url, request);
-        if let Some(max_redirects) = max_redirects {
-            request = request.config().max_redirects(max_redirects).build();
-        }
-        Ok(request)
+        Ok(request_set_host_header(&requested_url, request))
     };
     let (response, request_headers) = send_request_no_body(
         build_request,
