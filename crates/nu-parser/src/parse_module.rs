@@ -1652,6 +1652,16 @@ pub fn parse_use(
     )
 }
 
+/// Returns true when hiding `name` would target a built-in parser keyword rather than a
+/// non-keyword declaration (such as a prefixed module export like `overlay new`).
+fn would_hide_parser_keyword(working_set: &StateWorkingSet, name: &[u8]) -> bool {
+    crate::parse_keywords::is_parser_keyword(name)
+        && working_set
+            .find_decl(name)
+            .or_else(|| working_set.find_importer_decl(name))
+            .is_none_or(|id| working_set.get_decl(id).is_keyword())
+}
+
 pub fn parse_hide(working_set: &mut StateWorkingSet, lite_command: &LiteCommand) -> Pipeline {
     let spans = &lite_command.parts;
 
@@ -1729,6 +1739,14 @@ pub fn parse_hide(working_set: &mut StateWorkingSet, lite_command: &LiteCommand)
             if let Some(module_id) = working_set.find_module(&import_pattern.head.name) {
                 (Some(module_id), working_set.get_module(module_id).clone())
             } else if import_pattern.members.is_empty() {
+                if would_hide_parser_keyword(working_set, &import_pattern.head.name) {
+                    working_set.error(ParseError::CantHideKeyword(
+                        String::from_utf8_lossy(&import_pattern.head.name).into_owned(),
+                        import_pattern.head.span,
+                    ));
+                    return garbage_pipeline(working_set, spans);
+                }
+
                 if let Some(id) = working_set
                     .find_decl(&import_pattern.head.name)
                     .or_else(|| working_set.find_importer_decl(&import_pattern.head.name))
@@ -1835,6 +1853,13 @@ pub fn parse_hide(working_set: &mut StateWorkingSet, lite_command: &LiteCommand)
                 }
             }
         };
+
+        // Never let a module hide (e.g. `module overlay { export def new [] {} }; hide overlay`)
+        // hide an underlying parser keyword once the module's own export is gone.
+        let decls_to_hide: Vec<Vec<u8>> = decls_to_hide
+            .into_iter()
+            .filter(|name| !would_hide_parser_keyword(working_set, name))
+            .collect();
 
         let import_pattern = {
             let decls: HashSet<Vec<u8>> = decls_to_hide.iter().cloned().collect();
