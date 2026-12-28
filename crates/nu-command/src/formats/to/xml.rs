@@ -36,6 +36,11 @@ impl Command for ToXml {
                 "Output empty tags as self closing.",
                 Some('s'),
             )
+            .switch(
+                "html",
+                "Write HTML instead of XML, for example `<br>` without an end tag.",
+                None,
+            )
             .category(Category::Formats)
     }
 
@@ -47,7 +52,11 @@ To represent different types of entries different values must be written to this
 3. Processing instruction (PI): `{tag: '?<pi name>' attributes: null content: "<pi content string>"}`
 4. Text: `{tag: null attributes: null content: "<text>"}`. Or as plain `<text>` instead of record.
 
-Additionally any field which is: empty record, empty list or null, can be omitted."#
+Additionally any field which is: empty record, empty list or null, can be omitted.
+
+With `--html`, elements such as `br` and `img` have no end tag, the text of `script` and `style` isn't
+escaped, and an `html` element starts with `<!DOCTYPE html>`. Together with `query web --as-record`, this
+can change parts of an HTML page."#
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -83,6 +92,13 @@ Additionally any field which is: empty record, empty list or null, can be omitte
                 example: "{tag: root content: [[tag]; [a] [b] [c]]} | to xml --self-closed",
                 result: Some(Value::test_string("<root><a/><b/><c/></root>")),
             },
+            Example {
+                description: "Write HTML.",
+                example: "{tag: p content: ['one' {tag: br} 'two' {tag: script content: ['1 < 2']}]} | to xml --html",
+                result: Some(Value::test_string(
+                    "<p>one<br>two<script>1 < 2</script></p>",
+                )),
+            },
         ]
     }
 
@@ -107,7 +123,21 @@ Additionally any field which is: empty record, empty list or null, can be omitte
         let partial_escape = call.has_flag(engine_state, stack, "partial-escape")?;
         let self_closed = call.has_flag(engine_state, stack, "self-closed")?;
 
-        let job = Job::new(indent, partial_escape, self_closed);
+        let html = call.has_flag(engine_state, stack, "html")?;
+        // Added whitespace shows on the page, and HTML ignores the slash of `<p/>`.
+        let other = [("indent", indent.is_some()), ("self-closed", self_closed)]
+            .into_iter()
+            .find_map(|(flag, set)| (html && set).then_some(flag));
+        if let Some(other) = other {
+            return Err(ShellError::IncompatibleParameters {
+                left_message: "HTML".into(),
+                left_span: call.get_flag_span(stack, "html").unwrap_or(head),
+                right_message: format!("can't be written with `--{other}`"),
+                right_span: call.get_flag_span(stack, other).unwrap_or(head),
+            });
+        }
+
+        let job = Job::new(indent, partial_escape || html, self_closed, html);
         let input = input.try_expand_range()?;
         job.run(input, head)
     }
@@ -117,10 +147,29 @@ struct Job {
     writer: quick_xml::Writer<Cursor<Vec<u8>>>,
     partial_escape: bool,
     self_closed: bool,
+    html: bool,
+    /// The elements around the current one, for `html`.
+    parents: Vec<String>,
 }
 
+/// HTML elements that have no content and no end tag.
+const VOID_ELEMENTS: [&str; 13] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
+/// HTML elements in which text is read as it is, without character references such as `&lt;`.
+const RAW_TEXT_ELEMENTS: [&str; 7] = [
+    "script", "style", "xmp", "iframe", "noembed", "noframes", "noscript",
+];
+
 impl Job {
-    fn new(indent: Option<Spanned<i64>>, partial_escape: bool, self_closed: bool) -> Self {
+    fn new(
+        indent: Option<Spanned<i64>>,
+        partial_escape: bool,
+        self_closed: bool,
+        html: bool,
+    ) -> Self {
         let writer = indent.as_ref().map_or_else(
             || quick_xml::Writer::new(Cursor::new(Vec::new())),
             |p| quick_xml::Writer::new_with_indent(Cursor::new(Vec::new()), b' ', p.item as usize),
@@ -130,14 +179,43 @@ impl Job {
             writer,
             partial_escape,
             self_closed,
+            html,
+            parents: vec![],
         }
     }
 
+    /// Whether the children of the current element are SVG or MathML, which have the rules of XML.
+    fn in_foreign_content(&self) -> bool {
+        #[derive(PartialEq)]
+        enum Language {
+            Html,
+            Svg,
+            MathMl,
+        }
+        use Language::*;
+
+        let language = self.parents.iter().fold(Html, |language, tag| {
+            match (language, tag.as_str()) {
+                (Html, "svg") => Svg,
+                (Html, "math") => MathMl,
+                // These elements contain HTML again.
+                (Svg, "foreignObject" | "desc" | "title") => Html,
+                (MathMl, "mi" | "mo" | "mn" | "ms" | "mtext") => Html,
+                (language, _) => language,
+            }
+        });
+        language != Html
+    }
+
     fn run(mut self, mut input: PipelineData, head: Span) -> Result<PipelineData, ShellError> {
+        let content_type = match self.html {
+            true => "text/html",
+            false => "application/xml",
+        };
         let metadata = input
             .take_metadata()
             .unwrap_or_default()
-            .with_content_type(Some("application/xml".into()));
+            .with_content_type(Some(content_type.into()));
         let value = input.into_value(head)?;
 
         self.write_xml_entry(value, true).and_then(|_| {
@@ -254,6 +332,12 @@ impl Job {
                     self.write_xml_text(val.as_str(), content_span)
                 }
                 (Value::String { val: tag_name, .. }, attrs, children) => {
+                    if self.html && top_level && tag_name == "html" {
+                        // Browsers fall back to the rules of old pages without it.
+                        self.writer
+                            .write_event(Event::DocType(BytesText::from_escaped("html")))
+                            .map_err(|err| IoError::new(err, entry_span, None))?;
+                    }
                     self.write_tag_like(entry_span, tag_name, tag_span, attrs, children, top_level)
                 }
                 _ => Err(ShellError::CantConvert {
@@ -464,6 +548,18 @@ impl Job {
             });
         }
 
+        let html_element = self.html && !self.in_foreign_content();
+        let void = html_element && VOID_ELEMENTS.contains(&&*tag);
+        let skips_line_break = html_element && matches!(&*tag, "pre" | "textarea" | "listing");
+        if void && !children.is_empty() {
+            return Err(ShellError::CantConvert {
+                to_type: "HTML".to_string(),
+                from_type: Type::record().to_string(),
+                span: entry_span,
+                help: Some(format!("`{tag}` can't have content in HTML")),
+            });
+        }
+
         let self_closed = self.self_closed && children.is_empty();
         let attributes = Self::parse_attributes(attrs)?;
         let mut open_tag = BytesStart::new(tag.clone());
@@ -483,9 +579,19 @@ impl Job {
                 help: Some("Failure writing tag to xml".into()),
             })?;
 
+        if void {
+            return Ok(());
+        }
+
+        self.parents.push(tag);
+        if skips_line_break && children.first().is_some_and(starts_with_line_break) {
+            // HTML ignores a line break right after these start tags.
+            self.write_raw_text("\n", entry_span)?;
+        }
         children
             .into_iter()
             .try_for_each(|child| self.write_xml_entry(child, false))?;
+        let tag = self.parents.pop().unwrap_or_default();
 
         if !self_closed {
             let close_tag_event = Event::End(BytesEnd::new(tag));
@@ -519,14 +625,39 @@ impl Job {
     }
 
     fn write_xml_text(&mut self, val: &str, span: Span) -> Result<(), ShellError> {
-        let text = Event::Text(if self.partial_escape {
-            BytesText::from_escaped(escape::partial_escape(val))
-        } else {
-            BytesText::new(val)
-        });
+        if self.html
+            && !self.in_foreign_content()
+            && let Some(tag) = self.parents.last()
+            && RAW_TEXT_ELEMENTS.contains(&&**tag)
+        {
+            // Nothing can be escaped here, and the end tag would end the element early.
+            let end = format!("</{tag}");
+            if val.to_ascii_lowercase().contains(&end) {
+                return Err(ShellError::CantConvert {
+                    to_type: "HTML".into(),
+                    from_type: "string".into(),
+                    span,
+                    help: Some(format!("The text of `{tag}` can't contain `{end}`")),
+                });
+            }
+            return self.write_raw_text(val, span);
+        }
 
+        if self.partial_escape {
+            self.write_raw_text(&escape::partial_escape(val), span)
+        } else {
+            self.write_text_event(BytesText::new(val), span)
+        }
+    }
+
+    /// Writes text that is escaped already, or must not be.
+    fn write_raw_text(&mut self, val: &str, span: Span) -> Result<(), ShellError> {
+        self.write_text_event(BytesText::from_escaped(val), span)
+    }
+
+    fn write_text_event(&mut self, text: BytesText, span: Span) -> Result<(), ShellError> {
         self.writer
-            .write_event(text)
+            .write_event(Event::Text(text))
             .map_err(|_| ShellError::CantConvert {
                 to_type: "XML".to_string(),
                 from_type: Type::String.to_string(),
@@ -534,6 +665,17 @@ impl Job {
                 help: Some("Failure writing string to xml".into()),
             })
     }
+}
+
+/// Whether an entry is a text that starts with a line break.
+fn starts_with_line_break(entry: &Value) -> bool {
+    let text = match entry {
+        Value::Record { val, .. } if val.get(COLUMN_TAG_NAME).is_none_or(Value::is_nothing) => {
+            val.get(COLUMN_CONTENT_NAME)
+        }
+        entry => Some(entry),
+    };
+    matches!(text, Some(Value::String { val, .. }) if val.starts_with('\n'))
 }
 
 #[cfg(test)]
