@@ -176,9 +176,14 @@ fn collect_rows(mut stream: ValueIterator, shared: &Shared) {
 
         let Some(row) = stream.next() else { return };
 
+        let is_error = row.is_error();
         let mut state = shared.lock();
         state.getting_row = false;
         state.rows.push(row);
+        // Getting more rows could run more of a closure that has failed.
+        if is_error {
+            return;
+        }
         // Wake the reader for the first row, which may be late, and for a full page.
         if state.rows.len() == 1 || state.rows.len() >= state.wanted {
             shared.changed.notify_all();

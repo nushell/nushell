@@ -562,3 +562,33 @@ fn strict_zero_stops_after_one_byte() -> Result {
     assert_eq!(out, Value::binary(Vec::<u8>::new(), Span::test_data()));
     Ok(())
 }
+
+/// Showing a stream stops at the first error, like collecting it does.
+#[rstest]
+#[case::shown("")]
+#[case::table("| table")]
+#[case::expand("| table --expand")]
+#[case::abbreviated("| table --abbreviated 5")]
+#[case::print("| print")]
+#[case::where_("| where true")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn showing_a_stream_stops_at_an_error(#[case] consumer: &str) -> Result {
+    // #8615
+    let code = format!(
+        "[10 20 30 40] | each {{|x|
+            print --stderr $'run ($x)'
+            if $x == 30 {{ error make {{msg: boom}} }}
+            $x
+        }} {consumer}"
+    );
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_contains("run 30", &result.stderr);
+    assert_contains_not("run 40", &result.stderr);
+    assert_contains("boom", &result.stderr);
+    // The rows before the error are shown.
+    assert_contains("20", &result.stdout);
+    assert_eq!(result.exit_code, 1);
+    Ok(())
+}
