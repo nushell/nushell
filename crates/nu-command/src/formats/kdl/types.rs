@@ -246,7 +246,7 @@ pub(crate) fn kdl_value_to_base_nu(value: &KdlValue, span: Span) -> Result<Value
 pub(crate) fn entry_from_nu_value(
     value: &Value,
     prop_name: Option<&str>,
-    non_roundtrip: &NonRoundtrip<'_, '_>,
+    non_roundtrip: &NonRoundtrip,
     call_span: Span,
 ) -> Result<KdlEntry, ShellError> {
     // Wrapped unknown type: { value, type } (nodes format only)
@@ -283,7 +283,7 @@ pub(crate) fn entry_from_nu_value(
 /// Convert a Nu scalar (or non-roundtrip case) to KDL value + optional type annotation name.
 pub(crate) fn nu_literal_to_kdl(
     value: &Value,
-    non_roundtrip: &NonRoundtrip<'_, '_>,
+    non_roundtrip: &NonRoundtrip,
     call_span: Span,
 ) -> Result<(KdlValue, Option<&'static str>), ShellError> {
     match value {

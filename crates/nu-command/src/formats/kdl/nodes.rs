@@ -95,7 +95,7 @@ fn unique_prop_key(base: &str, used: &mut HashSet<String>) -> String {
 /// Convert Nu node-row value(s) into a KDL document.
 pub(crate) fn node_rows_to_kdl_document(
     value: &Value,
-    non_roundtrip: &NonRoundtrip<'_, '_>,
+    non_roundtrip: &NonRoundtrip,
     call_span: Span,
 ) -> Result<KdlDocument, ShellError> {
     let rows = match value {
@@ -165,7 +165,7 @@ fn record_is_node_row(record: &Record) -> bool {
 
 fn node_row_to_kdl_node(
     row: &Record,
-    non_roundtrip: &NonRoundtrip<'_, '_>,
+    non_roundtrip: &NonRoundtrip,
     call_span: Span,
 ) -> Result<KdlNode, ShellError> {
     let name = row
