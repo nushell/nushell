@@ -244,6 +244,7 @@ fn first_parse_failure<'a>(
                     ParseWarning::Deprecated { .. }
                     | ParseWarning::RangeCountsDown { .. }
                     | ParseWarning::RangePatternWithoutStart { .. }
+                    | ParseWarning::InputTakenByIn { .. }
                     | ParseWarning::OtherShellSyntax { .. }
                     | ParseWarning::IgnoredPipelineInput { .. } => None,
                 })

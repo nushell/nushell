@@ -280,6 +280,16 @@ fn external_command_dots_inside_component_args(prefix: &str) -> Result {
         .expect_value_eq("origin/main... origin//main... a.../b")
 }
 
+// #13381
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn external_command_bazel_targets(prefix: &str) -> Result {
+    test()
+        .run(format!("{prefix}cococo //... //foo/... @repo//..."))
+        .expect_value_eq("//... //foo/... @repo//...")
+}
+
 #[apply(run_external_prefixes)]
 #[nu_test_support::test]
 #[deps(TESTBIN_COCOCO)]
