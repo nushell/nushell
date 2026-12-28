@@ -4254,6 +4254,19 @@ fn table_cell_path_completions(#[case] input: &str, #[case] expected: Vec<&str>)
     match_suggestions(&expected, &suggestions);
 }
 
+#[rstest]
+#[case("$foo.", "a")]
+#[case("$foo.a.", "b")]
+fn optional_field_cell_path_completions(#[case] cell_path: &str, #[case] expected: &str) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    // A parameter has no value yet, so the completions come from its type.
+    let input = format!("def f [foo: record<a?: record<b: int>>] {{ {cell_path}");
+    let suggestions = completer.complete_blocking(&input, input.len());
+    match_suggestions(&vec![expected], &suggestions);
+}
+
 #[test]
 fn custom_value_cell_path_completions() {
     let (_, _, mut engine, mut stack) = new_engine();
