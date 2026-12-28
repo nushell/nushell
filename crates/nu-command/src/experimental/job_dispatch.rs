@@ -20,7 +20,8 @@ impl Command for JobDispatch {
         "The command runs on its own, without a terminal. It isn't in the job list, and neither `exit` nor
 closing the terminal ends it. Nushell doesn't wait for it, so a failure after the start isn't reported.
 
-The process ID is returned, for example to end the command with `kill`.
+The process ID is returned, for example to end the command with `kill`. On Windows, a command without a
+window only ends with `kill --force`.
 
 The command gets no input. Its output is discarded, unless it is redirected to a file with `o>`, `e>`
 or `o+e>`. With `o>` or `o+e>`, no process ID is returned."
@@ -111,7 +112,7 @@ or `o+e>`. With `o>` or `o+e>`, no process ID is returned."
                 result: None,
             },
             Example {
-                example: "let pid = job dispatch sleep 1hr; kill $pid",
+                example: "let pid = job dispatch sleep 3600; kill $pid",
                 description: "Start a command and end it later.",
                 result: None,
             },
