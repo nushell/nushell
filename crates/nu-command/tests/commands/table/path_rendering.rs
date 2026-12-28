@@ -201,6 +201,7 @@ fn ls_short_names_from_multiple_dirs_do_not_mix_up_same_basenames(
 ) -> Result {
     playground.empty_file("first/run.sh")?;
     playground.empty_file("second/run.sh")?;
+    playground.dir("run.sh")?;
 
     let cwd = playground.path();
     // Collect rows before rendering so duplicate names are looked up after both
@@ -223,6 +224,29 @@ fn ls_short_names_from_multiple_dirs_do_not_mix_up_same_basenames(
         !rendered.contains("file://"),
         "ambiguous same-named entries must not emit a clickable link: {rendered:?}"
     );
+
+    Ok(())
+}
+
+#[test]
+fn appending_prepending_or_unioning_ls_rows_clears_stale_path_cache(
+    playground: Playground,
+) -> Result {
+    playground.empty_file("run.sh")?;
+    playground.empty_file("sub/run.sh")?;
+
+    let cwd = playground.path();
+    for pipeline in [
+        "ls -s sub | collect | append (ls run.sh) | table --width 120",
+        "ls -s sub | collect | prepend (ls run.sh) | table --width 120",
+        "ls -s sub | collect | union (ls run.sh) | table --width 120",
+    ] {
+        let rendered = run_table_ansi(cwd, true, pipeline)?;
+        assert!(
+            !rendered.contains("/sub/run.sh"),
+            "rows merged with another listing must not link into the cached directory: {rendered:?} ({pipeline})"
+        );
+    }
 
     Ok(())
 }

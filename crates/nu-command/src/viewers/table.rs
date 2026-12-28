@@ -1782,6 +1782,10 @@ impl PathColumnRenderer {
         let cached_fullpath = self
             .path_metadata_cache
             .get_full_path(stripped_path.as_ref());
+        // `Some(None)` means the display name came from several directories, so
+        // neither its cached path nor a `cwd` lookalike identifies the row.
+        let is_ambiguous = matches!(cached_fullpath, Some(None));
+        let cached_fullpath = cached_fullpath.flatten();
 
         let Self {
             cwd,
@@ -1830,7 +1834,11 @@ impl PathColumnRenderer {
             (ansi_style, true, packed.file_type == PathFileType::Dir)
         } else {
             let fullpath = join_with_cwd(Path::new(stripped_path.as_ref()), cwd.as_deref());
-            let metadata = std::fs::symlink_metadata(&*fullpath).ok();
+            let metadata = if is_ambiguous {
+                None
+            } else {
+                std::fs::symlink_metadata(&*fullpath).ok()
+            };
             let has_metadata = metadata.is_some();
             let is_known_dir = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
             let style_path: &Path = if metadata
@@ -2203,12 +2211,12 @@ mod tests {
             has_multiple_links: false,
         };
 
-        let cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), true);
-        cache.insert("subdir", dir_meta);
-        cache.insert("code.rs", file_meta);
-        cache.insert("mystery", other_meta);
-        cache.insert(r"hooks\u{1b}E", file_meta);
-        cache.insert("bad\u{FFFD}name", file_meta);
+        let cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), true, true);
+        cache.insert("subdir", dir_meta, Path::new("subdir"));
+        cache.insert("code.rs", file_meta, Path::new("code.rs"));
+        cache.insert("mystery", other_meta, Path::new("mystery"));
+        cache.insert(r"hooks\u{1b}E", file_meta, Path::new("hooks"));
+        cache.insert("bad\u{FFFD}name", file_meta, Path::new("bad"));
 
         let renderer = PathColumnRenderer {
             path_columns: vec!["name".to_string()],
@@ -2259,8 +2267,8 @@ mod tests {
         );
 
         // `ls -m` (`check_type_column == false`) accepts MIME types without rejecting cache hit.
-        let mime_cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), false);
-        mime_cache.insert("code.rs", file_meta);
+        let mime_cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), false, true);
+        mime_cache.insert("code.rs", file_meta, Path::new("code.rs"));
         let mime_renderer = PathColumnRenderer {
             path_columns: vec!["name".to_string()],
             path_metadata_cache: mime_cache,
@@ -2304,8 +2312,8 @@ mod tests {
             mode: 0o040755,
             has_multiple_links: false,
         };
-        let cache = PathMetadataCache::new(dir_a.as_std_path().to_path_buf(), true);
-        cache.insert("item.rs", dir_meta);
+        let cache = PathMetadataCache::new(dir_a.as_std_path().to_path_buf(), true, true);
+        cache.insert("item.rs", dir_meta, Path::new("item.rs"));
 
         let engine_state = EngineState::new();
         let mut stack = Stack::new();
