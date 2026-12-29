@@ -391,8 +391,7 @@ export def prod [
 ] {
     peek | metadata access {|md|
         match $md.peek {
-            {type: "list"} => { wrap in }
-            {type: "range"} => { each {||} | wrap in }
+            {type: "list"} | {type: "range"} => { wrap in }
             {type: "empty"} => { [{}] }
         }
     }
