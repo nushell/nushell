@@ -35,6 +35,7 @@ jobs:
       skip: ${{ steps.vars.outputs.skip }}
       build_date: ${{ steps.vars.outputs.build_date }}
       nightly_tag: ${{ steps.vars.outputs.nightly_tag }}
+      source_rev: ${{ steps.vars.outputs.source_rev }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,6 +94,8 @@ jobs:
           let nightly_tag = $'($version)-nightly.($build)+($sha_short)'
           $'build_date=($date)(char nl)' o>> $env.GITHUB_OUTPUT
           $'nightly_tag=($nightly_tag)(char nl)' o>> $env.GITHUB_OUTPUT
+          # The nushell/nushell commit, before the version bump below.
+          $'source_rev=(git rev-parse origin/main | str trim)(char nl)' o>> $env.GITHUB_OUTPUT
           if (git ls-remote --tags origin $nightly_tag | is-empty) {
             ls **/Cargo.toml | each {|file|
               open --raw $file.name
@@ -332,6 +335,100 @@ jobs:
           git diff --cached --quiet && exit 0
           git commit -m "Nightly $(nu -n -c 'open nightly.json | get tag')"
           git push origin "$FLAKE_BRANCH"
+
+  # Build nu and the plugins from the source flake with Naersk, at this
+  # nightly's commit, and push them to FlakeHub Cache and to Cachix. Cachix is
+  # opt-in: set the repository variable CACHIX_CACHE to the name of a cache and the
+  # secret CACHIX_AUTH_TOKEN to a token that can push to it.
+  nix-cache:
+    name: Nix Cache
+    needs: prepare
+    if: github.repository == 'nushell/nightly' && needs.prepare.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # Authenticate to FlakeHub, which takes no stored secret.
+      id-token: write
+    steps:
+      # Determinate's Nix, since FlakeHub Cache logs in through its daemon.
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@d7938fe2aac02e4b32c5bbe01c7d508b2479ecdb # v3.26.0
+
+      # Uploads everything the build adds to the store. The cache belongs to the
+      # flake the `flakehub` job publishes: until that exists, this only logs an
+      # error and the build goes on without it.
+      - name: Setup FlakeHub Cache
+        uses: DeterminateSystems/flakehub-cache-action@b3880bad5943bf8b201424119330c1af68998888 # v3.26.0
+        with:
+          use-gha-cache: disabled
+
+      # From nushell/nushell, not from the version-bumped tree here: those are
+      # the store paths a `github:nushell/nushell` input evaluates to, and the
+      # bump leaves Cargo.lock stale for Naersk's `--locked` build.
+      - name: Build
+        env:
+          FLAKE: github:nushell/nushell/${{ needs.prepare.outputs.source_rev }}
+        run: |
+          nix build --no-link --print-build-logs --print-out-paths \
+            "$FLAKE#fullNaersk" > "$RUNNER_TEMP/nix-path"
+
+      # Without the automatic push: the Rust toolchain and the dependency builds
+      # are gigabytes that nobody who installs nu downloads.
+      - name: Setup Cachix
+        if: vars.CACHIX_CACHE != ''
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+
+      # With its closure, thus nu and every plugin.
+      - name: Push to Cachix
+        if: vars.CACHIX_CACHE != ''
+        env:
+          CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
+        run: cachix push "$CACHIX_CACHE" < "$RUNNER_TEMP/nix-path"
+
+  # Publish the source flake at this nightly's commit to FlakeHub, as a rolling
+  # release of `nushell/nightly`.
+  flakehub:
+    name: Publish to FlakeHub
+    # After the cache, so that a version has its binaries once it shows up. A
+    # failed build does not hold it back, since the other systems still have
+    # theirs.
+    needs: [prepare, nix-cache]
+    if: >-
+      !cancelled()
+      && github.repository == 'nushell/nightly'
+      && needs.prepare.result == 'success'
+      && needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Authenticate to FlakeHub, which takes no stored secret.
+      id-token: write
+    steps:
+      # The commit nix-cache builds, not the version bump on top of it: `nu`
+      # contains the commit hash, so another one would miss the cache.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_rev }}
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish
+        uses: DeterminateSystems/flakehub-push@e001ee821cdb763ef120c01f1048bfb2f938bb9c # v7
+        with:
+          name: nushell/nightly
+          visibility: public
+          rolling: true
 
   cleanup:
     name: Cleanup

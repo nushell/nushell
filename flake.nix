@@ -190,6 +190,9 @@
           default = pkgs.nushell;
           dev = pkgs.nushell.override { buildType = "debug"; };
           full = full pkgs.nushell plugins;
+          # The Naersk build with every plugin loaded at startup. The nightly
+          # workflow pushes it to the binary caches.
+          fullNaersk = pkgs.nushellNaersk.withPlugins (lib.attrValues pkgs.nushellNaersk.plugins);
         }
       );
 
