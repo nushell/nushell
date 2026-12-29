@@ -95,17 +95,17 @@ pub fn clean_charset(text: &str) -> String {
                 // Non-SGR CSI sequences (such as `\x1b[K` emitted by `ls --color=force`)
                 // are placed inside text blocks by `ansi-str` during wrapping, which
                 // desynchronizes line widths and can overflow column calculations.
-                if let Some(len) = crate::table::control_sequence_len(rest) {
-                    if rest.as_bytes()[len - 1] == b'm' {
-                        buf.push_str(&rest[..len]);
-                    }
-                    rest = &rest[len..];
-                } else if let Some(len) = osc_sequence_len(rest) {
-                    buf.push_str(&rest[..len]);
+                if let Some(len) = crate::table::control_sequence_len(rest)
+                    && rest.as_bytes()[len - 1] != b'm'
+                {
                     rest = &rest[len..];
                 } else {
-                    // A lone ESC before non-ASCII text makes `ansitok` report offsets
-                    // inside a UTF-8 character in `papergrid`.
+                    // An ESC that no printable ASCII byte follows starts no escape
+                    // sequence, and `ansitok` then reports offsets inside a UTF-8
+                    // character, which panics in `papergrid`. Drop such an ESC.
+                    if matches!(rest.as_bytes().get(1), None | Some(0x20..=0x7e)) {
+                        buf.push('\x1b');
+                    }
                     rest = &rest[1..];
                 }
             }
@@ -116,22 +116,6 @@ pub fn clean_charset(text: &str) -> String {
     buf.push_str(rest);
 
     buf
-}
-
-/// Length of a complete OSC sequence (`ESC ] ... BEL` or `ESC ] ... ESC \`)
-/// that `text` starts with.
-fn osc_sequence_len(text: &str) -> Option<usize> {
-    let body = text.strip_prefix("\x1b]")?;
-    let bytes = body.as_bytes();
-    for (i, byte) in bytes.iter().enumerate() {
-        if *byte == b'\x07' {
-            return Some(2 + i + 1);
-        }
-        if *byte == b'\x1b' && bytes.get(i + 1) == Some(&b'\\') {
-            return Some(2 + i + 2);
-        }
-    }
-    None
 }
 
 // The Joining_Group=Lam letters treated as the start of a ligature by unicode-width.
@@ -273,7 +257,7 @@ mod tests {
         assert_eq!(clean_charset("a\r\tb"), "a    b");
         let linked = "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\";
         assert_eq!(clean_charset(linked), linked);
-        assert_eq!(clean_charset("\x1b[éK"), "[éK".to_string());
+        assert_eq!(clean_charset("\x1b[éK"), "\x1b[éK".to_string());
         assert_eq!(
             clean_charset("\x1bç\u{e}\u{e}\x1b[0m"),
             "ç\u{e}\u{e}\x1b[0m"
@@ -298,9 +282,10 @@ mod tests {
 
     #[test]
     fn table_handles_invalid_escape_before_multibyte_char() {
-        let mut table = crate::NuTable::new(2, 1);
+        let mut table = crate::NuTable::new(3, 1);
         table.insert((0, 0), String::from("a"));
         table.insert((1, 0), clean_charset("\x1bç\u{e}\u{e}\x1b[0m"));
+        table.insert((2, 0), clean_charset("\x1b]0;title\x1bç\u{7}a"));
         assert!(table.draw(200).is_some());
     }
 
