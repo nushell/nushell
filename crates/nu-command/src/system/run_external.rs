@@ -657,8 +657,8 @@ fn write_pipeline_data(
 }
 
 /// Whether `err`, from feeding an external's stdin, is not worth reporting: the external stopped
-/// reading, which is up to the external, an external earlier in the pipeline failed, which only
-/// pipefail reports, or the user interrupted, which is seen wherever the shell checks next.
+/// reading, which is up to the external, or an external earlier in the pipeline failed, which only
+/// pipefail reports.
 fn is_expected_stdin_error(err: &ShellError) -> bool {
     let stopped_reading = matches!(
         err,
@@ -667,7 +667,7 @@ fn is_expected_stdin_error(err: &ShellError) -> bool {
             ..
         })
     );
-    stopped_reading || err.external_exit_code().is_some() || err.is_interrupt()
+    stopped_reading || err.external_exit_code().is_some()
 }
 
 /// Explains why an `executable` that exists could not be started, given the "not found" `err`

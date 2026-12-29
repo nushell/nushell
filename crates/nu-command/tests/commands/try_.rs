@@ -1012,6 +1012,27 @@ fn finally_runs_when_interrupted_during_try_body(#[case] code: &str) -> Result {
     Ok(())
 }
 
+/// Ctrl-C while Nushell feeds an external command's stdin inside `try` is caught by `catch`,
+/// matching other commands inside `try`.
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn catch_runs_when_interrupted_feeding_external_stdin() -> Result {
+    let code = "try { 1..100 | each {|x| if $x == 3 { kill --signal 2 $nu.pid }; sleep 20ms; $x } | to text | ^cat o> /dev/null } catch {|e| print $'caught ($e.msg)' }; print after";
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(
+        result.stdout.trim_end(),
+        "caught Operation interrupted\nafter",
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.stderr, "");
+    assert_eq!(result.exit_code, 0);
+    Ok(())
+}
+
 // `complete`, `ignore`, `save` and `tee` read an external's stdout and stderr on separate pipes.
 // A `try` with a handler sits between the two and must hand the external through untouched
 // (#19335). `ignore` swallows the `catch` output as well, so `$env.LOG` records whether the
