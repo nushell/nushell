@@ -7,7 +7,7 @@ use crate::{
     engine::{
         CachedFile, Command, DEFAULT_OVERLAY_NAME, EnvName, EnvVars, JobOutput, JobOutputWriter,
         OverlayFrame, PromptState, RunningJob, ScopeFrame, Stack, StateDelta, StateWorkingSet,
-        Variable, VisibilityStack,
+        TempFiles, Variable, VisibilityStack,
         description::{Doccomments, build_desc},
         merge_env_vars,
         signature_cache::SignatureCache,
@@ -201,6 +201,8 @@ pub struct EngineState {
     /// Text background jobs write to the terminal while the REPL waits for input. Shared with every
     /// job that clones this engine state.
     pub job_output: Arc<JobOutput>,
+    /// The temporary files of `to file`. Shared with every job that clones this engine state.
+    pub temp_files: Arc<TempFiles>,
     /// The default prompt closures, once `nu-cli` has evaluated them at startup.
     pub default_prompts: DefaultPrompts,
     pub table_decl_id: Option<DeclId>,
@@ -357,6 +359,7 @@ impl EngineState {
             })),
             prompt_state: Arc::new(PromptState::new()),
             job_output: Arc::new(JobOutput::new()),
+            temp_files: Default::default(),
             default_prompts: DefaultPrompts::default(),
             table_decl_id: None,
             signature_cache: Arc::default(),
@@ -1616,6 +1619,7 @@ impl EngineState {
         self.report_log = Default::default();
         self.prompt_state = Arc::new(PromptState::new());
         self.job_output = Arc::new(JobOutput::new());
+        self.temp_files = Default::default();
         self.editor_owned_output = false;
         self.jobs = Default::default();
         self.current_job = CurrentJob {
