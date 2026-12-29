@@ -361,7 +361,8 @@ pub(crate) fn set_last_exit_code_after_source(stack: &mut Stack, failed: bool) {
 /// anymore, as in `nu script.nu | head -1`. Most programs end that way, by SIGPIPE.
 pub fn end_if_stdout_is_closed(engine_state: &EngineState, err: &ShellError) {
     #[cfg(unix)]
-    if !engine_state.is_repl && err.is_broken_pipe() && nu_system::stdout_is_closed_pipe() {
+    // An interactive Nu has to give the terminal back first.
+    if !engine_state.is_interactive && err.is_broken_pipe() && nu_system::stdout_is_closed_pipe() {
         nu_engine::exit::kill_all_jobs(&engine_state.jobs);
         nu_system::end_by_sigpipe();
     }
