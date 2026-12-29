@@ -195,3 +195,18 @@ fn sort_float_ranges_next_to_list() -> Result {
 
     test().run(code).expect_value_eq(30)
 }
+
+#[test]
+fn sort_matrices_with_no_order_between_them() -> Result {
+    // [1 2] and [2 0] have no order as matrices, so they sort like lists. This used to panic.
+    let code = "
+        1..30
+        | each {|i| [[($i * 11 mod 31) ($i mod 3)]] | into matrix }
+        | sort
+        | each { matrix into-nu | get 0.0 | into int }
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq((1..=30).collect::<Vec<i64>>())
+}

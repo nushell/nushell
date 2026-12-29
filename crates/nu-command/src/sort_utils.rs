@@ -1,3 +1,4 @@
+use crate::matrix::value::MatrixValue;
 use nu_engine::ClosureEval;
 use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{PipelineData, Record, ShellError, Signals, Span, Value, ast::CellPath};
@@ -355,7 +356,7 @@ pub fn compare_values(
 }
 
 /// `Value::partial_cmp`, but it also has an answer for lists and records with `NaN` inside, which
-/// goes where a plain `NaN` goes.
+/// goes where a plain `NaN` goes, and for matrices.
 fn sort_cmp(left: &Value, right: &Value) -> Option<Ordering> {
     left.partial_cmp(right).or_else(|| match (left, right) {
         // One of them is `NaN`.
@@ -378,6 +379,15 @@ fn sort_cmp(left: &Value, right: &Value) -> Option<Ordering> {
             lhs.sort_cols();
             rhs.sort_cols();
             compare_items(lhs.values(), rhs.values())
+        }
+        // Matrices with no order between them sort like lists.
+        (Value::Custom { val: lhs, .. }, Value::Custom { val: rhs, .. })
+            if lhs.as_any().is::<MatrixValue>() && rhs.as_any().is::<MatrixValue>() =>
+        {
+            sort_cmp(
+                &lhs.to_base_value(left.span()).ok()?,
+                &rhs.to_base_value(right.span()).ok()?,
+            )
         }
         _ => None,
     })
