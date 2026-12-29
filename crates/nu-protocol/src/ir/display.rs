@@ -426,12 +426,13 @@ struct FmtData<'a>(&'a [u8], DataSlice);
 
 impl fmt::Display for FmtData<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Ok(s) = std::str::from_utf8(&self.0[self.1]) {
+        let bytes = &self.0[self.1];
+        if let Ok(s) = std::str::from_utf8(bytes) {
             // Write as string
             write!(f, "{s:?}")
         } else {
             // Write as byte array
-            write!(f, "0x{:x?}", self.0)
+            write!(f, "0x{bytes:x?}")
         }
     }
 }
@@ -507,6 +508,9 @@ impl fmt::Display for FmtPattern<'_> {
                     // A `..$rest` entry has no field name.
                     if matches!(pattern.pattern, Pattern::Rest(_)) {
                         write!(f, "{pattern}")?;
+                    } else if nu_utils::needs_quoting(name) {
+                        // Escape line breaks as well so a key cannot split an instruction.
+                        write!(f, "{name:?}: {pattern}")?;
                     } else {
                         write!(f, "{name}: {pattern}")?;
                     }
