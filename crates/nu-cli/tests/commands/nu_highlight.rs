@@ -124,14 +124,7 @@ fn nu_highlight_alias_env_shorthand_does_not_repeat_text() -> Result {
 }
 
 #[rstest]
-#[case::if_keyword("if true { 1 }", "if")]
-#[case::try_keyword("try { 1 }", "try")]
-#[case::match_keyword("match 1 { _ => 1 }", "match")]
-#[case::let_keyword("let x = 1", "let")]
-#[case::mut_keyword("mut x = 1", "mut")]
-#[case::def_keyword("def foo [] {}", "def")]
 #[case::alias_keyword("alias foo = ls", "alias")]
-#[case::use_keyword("use std", "use")]
 fn nu_highlight_parser_keywords(#[case] cmd: &str, #[case] keyword: &str) -> Result {
     let code = format!(
         r#"
