@@ -674,3 +674,33 @@ fn cell_path_below_an_optional_field() -> Result {
     );
     Ok(())
 }
+
+/// With several output types for the same input, the body can give any of them.
+#[rstest]
+#[case::each_type_used("[nothing -> string, nothing -> int]", "if $x { 'a' } else { 1 }")]
+#[case::one_type_unused(
+    "[nothing -> string, nothing -> int, nothing -> record]",
+    "if $x { 'a' } else { 1 }"
+)]
+#[case::other_input_between(
+    "[nothing -> string, string -> bool, nothing -> int, nothing -> list<int>]",
+    "if ($in | is-not-empty) { true } else if $x { 'a' } else { 1 }"
+)]
+#[nu_test_support::test]
+fn body_can_give_one_of_several_outputs(#[case] types: &str, #[case] body: &str) -> Result {
+    test()
+        .run(format!("def f [x: bool]: {types} {{ {body} }}; f true"))
+        .expect_value_eq("a")
+}
+
+#[rstest]
+#[case::no_output_fits("[nothing -> string, nothing -> int]")]
+#[case::fits_another_input("[nothing -> string, string -> bool]")]
+#[nu_test_support::test]
+fn body_has_to_give_one_of_the_outputs(#[case] types: &str) -> Result {
+    test()
+        .run(format!(
+            "def f []: {types} {{ if true {{ [a] }} else {{ [b] }} }}"
+        ))
+        .expect_error_code_eq("nu::parser::output_type_mismatch")
+}

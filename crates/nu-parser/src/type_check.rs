@@ -820,7 +820,11 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
         items => items,
     };
 
-    for (input_type, output_type) in items {
+    for (index, (input_type, output_type)) in items.iter().enumerate() {
+        // The first entry with this input type checks all outputs for it.
+        if items[..index].iter().any(|(input, _)| input == input_type) {
+            continue;
+        }
         let current_output_type = match block.pipelines.as_slice() {
             [] => input_type.clone(),
             pipelines => {
@@ -840,6 +844,17 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
             }
         };
 
+        // With several outputs for the same input, the body can give any of them.
+        let mut outputs = items[index..]
+            .iter()
+            .filter(|(input, _)| input == input_type)
+            .map(|(_, output)| output);
+        let output_type = match (outputs.next(), outputs.next()) {
+            (Some(first), Some(second)) => {
+                &Type::one_of([first, second].into_iter().chain(outputs).cloned())
+            }
+            _ => output_type,
+        };
         if current_output_type.is_assignable_to(output_type) {
             continue;
         };
