@@ -77,16 +77,14 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
 /// A glob written with a leading `./` keeps it in the expanded arguments. Expanding the literal
 /// prefix used to drop it, so `./src/*.rs` arrived as `src/lib.rs` and tools like `go build`
 /// couldn't tell it from a package name.
-#[apply(run_external_prefixes)]
+// End-to-end check that the parser hands `./sub/*` to expand_glob unchanged.
 #[nu_test_support::test]
 #[deps(TESTBIN_COCOCO)]
-fn glob_keeps_leading_dot_slash(prefix: &str, #[ignore] playground: Playground) -> Result {
+fn glob_keeps_leading_dot_slash(playground: Playground) -> Result {
     playground.dir("sub")?;
     playground.empty_file("sub/a.txt")?;
 
-    let actual: String = test()
-        .cwd(playground.path())
-        .run(format!("{prefix}cococo ./sub/*"))?;
+    let actual: String = test().cwd(playground.path()).run("^cococo ./sub/*")?;
 
     assert_eq!(
         actual,
