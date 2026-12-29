@@ -123,7 +123,14 @@ impl Command for ParEach {
     }
 
     fn extra_description(&self) -> &str {
-        " Uses a dedicated thread pool (idle top-level pools are reused; nested or overlapping calls use separate pools)."
+        " Uses a dedicated thread pool (idle top-level pools are reused; nested or overlapping calls use separate pools).
+
+With `--progress`, a bar in the terminal shows how many items are done. For a list or a range, it
+also shows the total and the time left. A stream, such as the output of `ls`, has no known length,
+so `collect` it first for that.
+
+What the closure prints goes above the bar. An external command that writes to the terminal itself
+draws over it, so pipe or redirect its output, for example into `ignore`."
     }
 
     fn signature(&self) -> nu_protocol::Signature {
@@ -174,7 +181,7 @@ impl Command for ParEach {
                 ])),
             },
             Example {
-                example: "ls *.png | par-each --progress {|f| ^optipng $f.name | complete }",
+                example: "ls *.png | collect | par-each --progress {|f| ^optipng $f.name | complete }",
                 description: "Show how far a slow loop is.",
                 result: None,
             },

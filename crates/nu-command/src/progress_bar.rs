@@ -1,4 +1,4 @@
-use indicatif::{ProgressBar, ProgressState, ProgressStyle};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle, TermLike};
 use nu_protocol::{
     PipelineData, Value,
     engine::{EngineState, StatusLine, StatusLineGuard},
@@ -6,7 +6,8 @@ use nu_protocol::{
 use std::{
     borrow::Cow,
     fmt,
-    sync::{Arc, Mutex},
+    io::{self, IsTerminal, Write},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -68,11 +69,97 @@ pub struct ItemProgress {
     guard: Mutex<Option<StatusLineGuard>>,
 }
 
-struct BarLine(ProgressBar);
+/// Draws a bar on stderr, unless it is hidden.
+#[derive(Debug, Default, Clone)]
+struct BarTerminal(Arc<Mutex<BarTerminalState>>);
 
-impl StatusLine for BarLine {
-    fn suspend(&self, write: &mut dyn FnMut()) {
-        self.0.suspend(write);
+#[derive(Debug, Default)]
+struct BarTerminalState {
+    is_hidden: bool,
+    is_drawn: bool,
+    /// What the bar wrote since it was last flushed
+    pending: String,
+}
+
+const CLEAR_LINE: &str = "\r\x1b[2K";
+
+impl BarTerminal {
+    fn lock(&self) -> MutexGuard<'_, BarTerminalState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self, text: &str) -> io::Result<()> {
+        self.lock().pending.push_str(text);
+        Ok(())
+    }
+}
+
+impl StatusLine for BarTerminal {
+    fn hide(&self) {
+        let mut state = self.lock();
+        state.is_hidden = true;
+        state.pending.clear();
+        if std::mem::take(&mut state.is_drawn) {
+            let _ = io::stderr().write_all(CLEAR_LINE.as_bytes());
+        }
+    }
+
+    fn show(&self) {
+        self.lock().is_hidden = false;
+    }
+}
+
+impl TermLike for BarTerminal {
+    fn width(&self) -> u16 {
+        nu_utils::terminal_size().map_or(80, |(columns, _)| columns)
+    }
+
+    fn move_cursor_up(&self, n: usize) -> io::Result<()> {
+        self.move_cursor(n, 'A')
+    }
+
+    fn move_cursor_down(&self, n: usize) -> io::Result<()> {
+        self.move_cursor(n, 'B')
+    }
+
+    fn move_cursor_right(&self, n: usize) -> io::Result<()> {
+        self.move_cursor(n, 'C')
+    }
+
+    fn move_cursor_left(&self, n: usize) -> io::Result<()> {
+        self.move_cursor(n, 'D')
+    }
+
+    fn write_line(&self, s: &str) -> io::Result<()> {
+        self.write(s)?;
+        self.write("\r\n")
+    }
+
+    fn write_str(&self, s: &str) -> io::Result<()> {
+        self.write(s)
+    }
+
+    fn clear_line(&self) -> io::Result<()> {
+        self.write(CLEAR_LINE)
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        let mut state = self.lock();
+        let pending = std::mem::take(&mut state.pending);
+        if state.is_hidden || pending.is_empty() {
+            return Ok(());
+        }
+        state.is_drawn = true;
+        io::stderr().write_all(pending.as_bytes())
+    }
+}
+
+impl BarTerminal {
+    fn move_cursor(&self, n: usize, direction: char) -> io::Result<()> {
+        if n > 0 {
+            self.write(&format!("\x1b[{n}{direction}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -86,10 +173,22 @@ impl ItemProgress {
             }
             _ => None,
         };
-        let bar = match total {
-            Some(total) => ProgressBar::new(total),
-            None => ProgressBar::new_spinner(),
+        // A background job would draw over the prompt, and a loop inside another one over its bar.
+        let terminal = BarTerminal::default();
+        let guard = if !io::stderr().is_terminal()
+            || total == Some(0)
+            || engine_state.is_background_job()
+        {
+            None
+        } else {
+            let line = Arc::new(terminal.clone());
+            engine_state.job_output.show_status_line(line)
         };
+        let target = match guard {
+            Some(_) => ProgressDrawTarget::term_like(Box::new(terminal)),
+            None => ProgressDrawTarget::hidden(),
+        };
+        let bar = ProgressBar::with_draw_target(total, target);
         let template = match total {
             Some(_) => {
                 "{spinner:.green} [{elapsed_precise}] [{bar:30.cyan/blue}] {pos}/{len} ({eta})"
@@ -102,17 +201,8 @@ impl ItemProgress {
                 .progress_chars("#>-"),
         );
 
-        // A background job would draw over the prompt, and a loop inside another one over its bar.
-        let guard = if bar.is_hidden() || total == Some(0) || engine_state.is_background_job() {
-            None
-        } else {
-            let line = Arc::new(BarLine(bar.clone()));
-            engine_state.job_output.show_status_line(line)
-        };
         if guard.is_some() {
             bar.enable_steady_tick(Duration::from_millis(100));
-        } else {
-            bar.set_draw_target(indicatif::ProgressDrawTarget::hidden());
         }
         Self {
             bar,

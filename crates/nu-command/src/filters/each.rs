@@ -44,9 +44,12 @@ values are both returned unchanged from 'each' without calling the provided clos
 Ranges and custom values which can be iterated will be treated as lists of the values 
 they represent.
 
-With `--progress`, a bar in the terminal shows how many items are done. What the closure
-prints goes above it, except for the output of external commands that write to the terminal
-themselves. Pipe or redirect that, for example into `ignore`."#
+With `--progress`, a bar in the terminal shows how many items are done. For a list or a range, it
+also shows the total and the time left. A stream, such as the output of `ls`, has no known length,
+so `collect` it first for that.
+
+What the closure prints goes above the bar. An external command that writes to the terminal itself
+draws over it, so pipe or redirect its output, for example into `ignore`."#
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -138,7 +141,7 @@ themselves. Pipe or redirect that, for example into `ignore`."#
             },
             Example {
                 description: "Show how far a slow loop is.",
-                example: "ls *.png | each --progress {|f| ^optipng $f.name | complete }",
+                example: "ls *.png | collect | each --progress {|f| ^optipng $f.name | complete }",
                 result: None,
             },
             Example {
