@@ -193,41 +193,11 @@ fn tee_null_input_preserves_nothing_value(playground: Playground) -> Result {
 }
 
 #[test]
-fn tee_propagates_upstream_error_without_running_closure(playground: Playground) -> Result {
-    let err = test()
-        .cwd(playground.path())
-        .run(r#"error make {msg: "upstream"} | tee { "ran" | save out.txt }"#)
-        .expect_shell_error()?;
-    assert_eq!(err.to_string(), "upstream");
-    assert!(!playground.path().join("out.txt").exists());
-    Ok(())
-}
-
-#[test]
-fn tee_stderr_propagates_upstream_error() -> Result {
-    let err = test()
-        .run(r#"error make {msg: "upstream"} | tee --stderr { ignore }"#)
-        .expect_shell_error()?;
-    assert_eq!(err.to_string(), "upstream");
-    Ok(())
-}
-
-#[test]
 fn tee_closure_error_on_non_streamable_value_is_returned() -> Result {
     let err = test()
         .run(r#"42 | tee { error make {msg: "boom"} }; 'continued'"#)
         .expect_shell_error()?;
     assert_eq!(err.to_string(), "boom");
-    Ok(())
-}
-
-#[test]
-fn tee_closure_division_by_zero_on_non_streamable_value_is_returned() -> Result {
-    let err = test().run("42 | tee { 5 / 0 }").expect_shell_error()?;
-    assert!(
-        matches!(err, ShellError::DivisionByZero { .. }),
-        "expected a division by zero error, got {err:?}"
-    );
     Ok(())
 }
 

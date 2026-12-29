@@ -11,9 +11,8 @@ use nu_protocol::{
 };
 use std::{
     io::{self, Read, Write},
-    sync::mpsc::{self, SyncSender, TrySendError},
+    sync::mpsc::{self, SyncSender},
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
 #[derive(Clone)]
@@ -88,12 +87,6 @@ use it in your pipeline."
         let closure: Spanned<Closure> = call.req(engine_state, stack, 0)?;
         let closure_span = call.head;
         let closure = closure.item;
-
-        // Propagate an upstream error value directly rather than passing it to the closure
-        // or reporting `--stderr` misuse.
-        if let PipelineData::Value(Value::Error { error, .. }, _) = input {
-            return Err(*error);
-        }
 
         let mut eval_block = {
             let closure_engine_state = engine_state.clone();
@@ -285,11 +278,10 @@ use it in your pipeline."
             }
             PipelineData::ListStream(stream, metadata) => {
                 let signals = engine_state.signals().clone();
-                let tee_signals = signals.clone();
                 let running = engine_state.routed_running_job();
                 let metadata_clone = metadata.clone();
 
-                Ok(tee(stream.into_iter(), tee_signals, running, move |rx| {
+                Ok(tee(stream.into_iter(), running, move |rx| {
                     let input = rx.into_pipeline_data_with_metadata(span, signals, metadata_clone);
                     eval_block(input)
                 })
@@ -334,45 +326,12 @@ fn panic_error() -> ShellError {
 /// a byte-stream tee closure consumes chunks slower than downstream).
 const TEE_CHANNEL_CAPACITY: usize = 1024;
 
-/// Sends `value` on a bounded channel while remaining responsive to interrupt signals.
-///
-/// Returns `true` if the value was sent, or `false` if the receiver disconnected
-/// or `signals` was interrupted before space became available.
-fn send_with_signals<T>(tx: &SyncSender<T>, mut value: T, signals: &Signals) -> bool {
-    const INITIAL_BACKOFF: Duration = Duration::from_micros(100);
-    const MAX_BACKOFF: Duration = Duration::from_millis(10);
-
-    let mut backoff = INITIAL_BACKOFF;
-    let mut yielded = false;
-
-    loop {
-        if signals.interrupted() {
-            return false;
-        }
-        match tx.try_send(value) {
-            Ok(()) => return true,
-            Err(TrySendError::Disconnected(_)) => return false,
-            Err(TrySendError::Full(v)) => {
-                value = v;
-                if !yielded {
-                    yielded = true;
-                    thread::yield_now();
-                } else {
-                    thread::sleep(backoff);
-                    backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
-                }
-            }
-        }
-    }
-}
-
 /// Copies the iterator to a channel on another thread. If an error is produced on that thread,
 /// it is embedded in the resulting iterator as an `Err` as soon as possible. When the iterator
 /// finishes, it waits for the other thread to finish, also handling any error produced at that
 /// point.
 fn tee<T, I: Iterator<Item = T>>(
     input: I,
-    signals: Signals,
     running: Option<RunningJob>,
     with_cloned_stream: impl FnOnce(mpsc::Receiver<T>) -> Result<(), ShellError> + Send + 'static,
 ) -> Result<TeeIterator<I>, std::io::Error>
@@ -389,7 +348,6 @@ where
         })?),
         iter: input.into_iter(),
         tx: Some(tx),
-        signals,
     })
 }
 
@@ -397,7 +355,6 @@ struct TeeIterator<I: Iterator> {
     thread: Option<JoinHandle<Result<(), ShellError>>>,
     iter: I,
     tx: Option<SyncSender<I::Item>>,
-    signals: Signals,
 }
 
 impl<I> Iterator for TeeIterator<I>
@@ -422,9 +379,9 @@ where
 
         // Get a value from the iterator
         if let Some(value) = self.iter.next() {
-            // Send a copy; if the channel is closed or interrupted, stop sending further values.
+            // Send a copy; if the channel is closed, stop sending further values.
             if let Some(tx) = &self.tx
-                && !send_with_signals(tx, value.clone(), &self.signals)
+                && tx.send(value.clone()).is_err()
             {
                 self.tx = None;
             }
@@ -450,12 +407,9 @@ impl<I: Iterator> Drop for TeeIterator<I> {
         // so the tee closure does not see truncated data.
         if let Some(tx) = self.tx.take() {
             if self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
-                while !self.signals.interrupted() {
-                    let Some(value) = self.iter.next() else {
-                        break;
-                    };
-                    // Send the input; if the channel is closed or interrupted, stop immediately.
-                    if !send_with_signals(&tx, value, &self.signals) {
+                for value in &mut self.iter {
+                    // Send the input; if the channel is closed, stop immediately.
+                    if tx.send(value).is_err() {
                         break;
                     }
                 }
@@ -485,7 +439,6 @@ struct IoTee<R: Read> {
     reader: Option<R>,
     sender: Option<SyncSender<Vec<u8>>>,
     thread: Option<JoinHandle<Result<(), ShellError>>>,
-    signals: Signals,
 }
 
 impl<R: Read> IoTee<R> {
@@ -494,7 +447,6 @@ impl<R: Read> IoTee<R> {
             reader: Some(reader),
             sender: Some(tee.sender),
             thread: Some(tee.thread),
-            signals: tee.signals,
         }
     }
 }
@@ -524,8 +476,8 @@ impl<R: Read> Read for IoTee<R> {
                     return Err(ShellErrorBridge(err).into());
                 }
             }
-        } else if let Some(sender) = self.sender.as_ref()
-            && !send_with_signals(sender, buf[..len].to_vec(), &self.signals)
+        } else if let Some(sender) = &self.sender
+            && sender.send(buf[..len].to_vec()).is_err()
         {
             self.sender = None;
         }
@@ -548,7 +500,6 @@ impl<R: Read> Drop for IoTee<R> {
 struct TeeThread {
     sender: SyncSender<Vec<u8>>,
     thread: JoinHandle<Result<(), ShellError>>,
-    signals: Signals,
 }
 
 fn spawn_tee(
@@ -558,7 +509,6 @@ fn spawn_tee(
 ) -> Result<TeeThread, ShellError> {
     let (sender, receiver) = mpsc::sync_channel(TEE_CHANNEL_CAPACITY);
     let span = info.span;
-    let signals = info.signals.clone();
 
     let thread = thread::Builder::new()
         .name("tee".into())
@@ -573,11 +523,7 @@ fn spawn_tee(
             IoError::new_with_additional_context(err, span, None, "Could not spawn tee")
         })?;
 
-    Ok(TeeThread {
-        sender,
-        thread,
-        signals,
-    })
+    Ok(TeeThread { sender, thread })
 }
 
 #[derive(Clone)]
@@ -638,17 +584,12 @@ fn tee_copies_values_to_other_thread_and_passes_them_through() {
 
     let expected_values = vec![1, 2, 3, 4];
 
-    let my_result = tee(
-        expected_values.clone().into_iter(),
-        Signals::empty(),
-        None,
-        move |rx| {
-            for val in rx {
-                let _ = tx.send(val);
-            }
-            Ok(())
-        },
-    )
+    let my_result = tee(expected_values.clone().into_iter(), None, move |rx| {
+        for val in rx {
+            let _ = tx.send(val);
+        }
+        Ok(())
+    })
     .expect("io error")
     .collect::<Result<Vec<i32>, ShellError>>()
     .expect("should not produce error");
@@ -665,7 +606,7 @@ fn tee_copies_values_to_other_thread_and_passes_them_through() {
 fn tee_forwards_errors_back_immediately() {
     use std::time::Duration;
     let slow_input = (0..100).inspect(|_| std::thread::sleep(Duration::from_millis(1)));
-    let iter = tee(slow_input, Signals::empty(), None, |_| {
+    let iter = tee(slow_input, None, |_| {
         Err(ShellError::Io(IoError::new_with_additional_context(
             shell_error::io::ErrorKind::from_std(std::io::ErrorKind::Other),
             Span::test_data(),
@@ -695,7 +636,7 @@ fn tee_waits_for_the_other_thread() {
     use std::time::Duration;
     let waited = Arc::new(AtomicBool::new(false));
     let waited_clone = waited.clone();
-    let iter = tee(0..100, Signals::empty(), None, move |_| {
+    let iter = tee(0..100, None, move |_| {
         std::thread::sleep(Duration::from_millis(10));
         waited_clone.store(true, Ordering::Relaxed);
         Err(ShellError::Io(IoError::new_with_additional_context(
@@ -722,7 +663,7 @@ fn tee_output_is_ignored_but_other_thread_get_values() {
     let input = 0u32..100u32;
     let expected_values: Vec<_> = input.clone().collect();
 
-    let my_result = tee(input, Signals::empty(), None, move |rx| {
+    let my_result = tee(input, None, move |rx| {
         for val in rx {
             let _ = tx.send(val);
         }
@@ -751,7 +692,7 @@ fn tee_other_thread_ignore_values_but_output_all_others() {
     let input = 0u32..100u32;
     let expected_values: Vec<_> = input.clone().collect();
 
-    let my_result = tee(input, Signals::empty(), None, move |rx| {
+    let my_result = tee(input, None, move |rx| {
         for val in rx {
             let _ = tx.send(val);
         }
@@ -775,11 +716,12 @@ fn tee_drop_waits_for_other_thread() {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+    use std::time::Duration;
 
     let finished = Arc::new(AtomicBool::new(false));
     let finished_clone = finished.clone();
 
-    let my_result = tee(0u32..100u32, Signals::empty(), None, move |rx| {
+    let my_result = tee(0u32..100u32, None, move |rx| {
         let count = rx.into_iter().count();
         assert_eq!(count, 100);
         std::thread::sleep(Duration::from_millis(20));
@@ -799,37 +741,8 @@ fn tee_drop_waits_for_other_thread() {
 }
 
 #[test]
-fn tee_drop_stops_on_signal_with_infinite_stream() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    let ctrlc = Arc::new(AtomicBool::new(false));
-    let signals = Signals::new(ctrlc.clone());
-
-    let my_result = tee(0u64.., signals, None, move |rx| {
-        // Keep draining `rx` until EOF (never breaking early), triggering the
-        // interrupt signal once item 10 arrives. `Drop` must stop feeding `0..`
-        // when interrupted and close `tx` so this loop terminates cleanly.
-        for val in rx {
-            if val == 10 {
-                ctrlc.store(true, Ordering::Relaxed);
-            }
-        }
-        Ok(())
-    })
-    .expect("io error")
-    .take(1)
-    .collect::<Result<Vec<_>, ShellError>>()
-    .expect("should not produce error");
-
-    assert_eq!(my_result, vec![0]);
-}
-
-#[test]
 fn tee_drop_does_not_panic_when_other_thread_panics() {
-    let iter = tee(0u32..10u32, Signals::empty(), None, |_rx| {
+    let iter = tee(0u32..10u32, None, |_rx| {
         panic!("intentional tee panic for test");
     })
     .expect("io error");
@@ -842,7 +755,7 @@ fn tee_drop_does_not_panic_when_other_thread_panics() {
 fn tee_infinite_stream_early_exit_on_both_sides() {
     let (tx, rx) = mpsc::channel();
 
-    let my_result = tee(0u64.., Signals::empty(), None, move |input| {
+    let my_result = tee(0u64.., None, move |input| {
         if let Some(first) = input.into_iter().next() {
             let _ = tx.send(first);
         }
@@ -858,164 +771,9 @@ fn tee_infinite_stream_early_exit_on_both_sides() {
 }
 
 #[test]
-fn tee_next_unblocks_on_signal_when_channel_is_full() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    let ctrlc = Arc::new(AtomicBool::new(false));
-    let signals = Signals::new(ctrlc.clone());
-    let (release_tx, release_rx) = mpsc::channel();
-
-    let mut iter = tee(0u64.., signals, None, move |_rx| {
-        // Keep `_rx` alive and undrained until the main thread has unblocked.
-        let _ = release_rx.recv();
-        Ok(())
-    })
-    .expect("io error");
-
-    // Fill all bounded channel slots while `_rx` drains nothing.
-    for expected in 0..TEE_CHANNEL_CAPACITY as u64 {
-        let item = iter
-            .next()
-            .expect("stream should yield item")
-            .expect("should not produce error");
-        assert_eq!(item, expected);
-    }
-
-    let ctrlc_trigger = ctrlc.clone();
-    let trigger = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(20));
-        ctrlc_trigger.store(true, Ordering::Relaxed);
-    });
-
-    // The next item hits a full channel and must unblock promptly when `ctrlc` flips.
-    let overflow = iter
-        .next()
-        .expect("stream should yield overflow item")
-        .expect("should not produce error");
-    assert_eq!(overflow, TEE_CHANNEL_CAPACITY as u64);
-
-    let _ = release_tx.send(());
-    drop(iter);
-    trigger.join().expect("trigger thread should finish");
-}
-
-#[test]
-fn tee_drop_unblocks_on_signal_when_channel_is_full() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    #[derive(Clone)]
-    struct TrackedItem {
-        id: usize,
-        on_drop: Option<mpsc::Sender<()>>,
-    }
-
-    impl Drop for TrackedItem {
-        fn drop(&mut self) {
-            if let Some(tx) = self.on_drop.take() {
-                let _ = tx.send(());
-            }
-        }
-    }
-
-    let ctrlc = Arc::new(AtomicBool::new(false));
-    let signals = Signals::new(ctrlc.clone());
-    let (reached_full_tx, reached_full_rx) = mpsc::channel();
-    let (unblocked_tx, unblocked_rx) = mpsc::channel();
-
-    let input = (0usize..).map(move |id| {
-        if id == TEE_CHANNEL_CAPACITY {
-            let _ = reached_full_tx.send(());
-            TrackedItem {
-                id,
-                on_drop: Some(unblocked_tx.clone()),
-            }
-        } else {
-            TrackedItem { id, on_drop: None }
-        }
-    });
-
-    let mut iter = tee(input, signals, None, move |_rx| {
-        // Keep `_rx` alive and undrained until `TeeIterator::drop` aborts the
-        // blocked send and drops the overflow item on interrupt.
-        let _ = unblocked_rx.recv();
-        Ok(())
-    })
-    .expect("io error");
-
-    let first = iter
-        .next()
-        .expect("stream should yield first item")
-        .expect("should not produce error");
-    assert_eq!(first.id, 0);
-
-    let ctrlc_trigger = ctrlc.clone();
-    let trigger = thread::spawn(move || {
-        let _ = reached_full_rx.recv();
-        thread::sleep(Duration::from_millis(20));
-        ctrlc_trigger.store(true, Ordering::Relaxed);
-    });
-
-    drop(iter);
-    trigger.join().expect("trigger thread should finish");
-}
-
-#[test]
-fn io_tee_read_unblocks_on_signal_when_channel_is_full() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    let ctrlc = Arc::new(AtomicBool::new(false));
-    let signals = Signals::new(ctrlc.clone());
-    let (release_tx, release_rx) = mpsc::channel();
-
-    let info = StreamInfo {
-        span: Span::test_data(),
-        signals,
-        type_: ByteStreamType::Unknown,
-        metadata: None,
-    };
-
-    let tee_thread = spawn_tee(info, None, move |_data| {
-        // Keep the receiver alive and undrained until `IoTee::read` unblocks.
-        let _ = release_rx.recv();
-        Ok(())
-    })
-    .expect("spawn_tee should succeed");
-
-    let mut io_tee = IoTee::new(io::repeat(b'x'), tee_thread);
-    let mut buf = [0u8; 8];
-
-    for _ in 0..TEE_CHANNEL_CAPACITY {
-        let n = io_tee.read(&mut buf).expect("read should succeed");
-        assert_eq!(n, buf.len());
-    }
-
-    let ctrlc_trigger = ctrlc.clone();
-    let trigger = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(20));
-        ctrlc_trigger.store(true, Ordering::Relaxed);
-    });
-
-    let n = io_tee
-        .read(&mut buf)
-        .expect("read should unblock on signal");
-    assert_eq!(n, buf.len());
-
-    let _ = release_tx.send(());
-    drop(io_tee);
-    trigger.join().expect("trigger thread should finish");
-}
-
-#[test]
 fn io_tee_drop_closes_reader_before_joining_tee_thread() {
+    use std::time::Duration;
+
     struct DropNotifyingReader {
         dropped_tx: Option<mpsc::Sender<()>>,
     }
