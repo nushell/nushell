@@ -30,7 +30,7 @@ refuses a lock file that is a symlink. New configurations should use the URL wit
 | `legacyPackages.<system>.nushellPlugins`  | The five plugins as an attribute set   |
 | `overlays.default`                        | Replaces Nu and the in-tree plugins    |
 | `overlays.naersk`                         | Adds `pkgs.nushellNaersk`              |
-| `overlays.naerskOverride`                 | Replaces `pkgs.nushell` using Naersk   |
+| `overlays.naerskOverride`                 | Like `default`, built with Naersk      |
 | `devShells.<system>`                      | `default`, `full`, `latest`            |
 
 The default packages run their tests while building. They take the arguments of
@@ -102,9 +102,10 @@ To try a specific revision, use `--override-input nushell github:nushell/nushell
 
 Use `inputs.nushell.packages.<system>.nushellNaersk` directly or choose one
 overlay. `overlays.naersk` adds `pkgs.nushellNaersk` alongside
-`pkgs.nushell`. `overlays.naerskOverride` puts the same build at `pkgs.nushell`.
-Both expose plugins on the shell package itself and leave `pkgs.nushellPlugins`
-alone.
+`pkgs.nushell` and leaves `pkgs.nushellPlugins` alone. `overlays.naerskOverride`
+puts the same build at `pkgs.nushell` and replaces the in-tree plugins in
+`pkgs.nushellPlugins`, as the default overlay does. With both, the shell package
+also has the plugins under `.plugins`.
 
 For example, in a NixOS configuration with `inputs` in scope:
 

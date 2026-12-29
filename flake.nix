@@ -160,7 +160,10 @@
       overlays.default = overlay;
       # Choose a side-by-side install or replace nushell. Both expose .plugins.
       overlays.naersk = naerskOverlay;
-      overlays.naerskOverride = final: _: { nushell = naerskBuild final; };
+      overlays.naerskOverride = final: previous: {
+        nushell = naerskBuild final;
+        nushellPlugins = previous.nushellPlugins // final.nushell.plugins;
+      };
 
       packages = forEachSupportedSystem (
         { pkgs, ... }:
