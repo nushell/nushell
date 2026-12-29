@@ -152,6 +152,32 @@ fn prompt_restores_the_terminal_after_a_command() -> Result {
     Ok(())
 }
 
+/// With a job still running, `exit` only warns and the prompt comes back.
+#[test]
+#[deps(NU)]
+fn prompt_restores_the_terminal_after_a_declined_exit() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"job spawn { sleep 1min }; ^stty -onlcr -echo; exit\r")?;
+            read_until(output, |buf| {
+                buf.split_once("background_jobs_running")
+                    .is_some_and(|(_, rest)| rest.contains(PROMPT_END))
+            })?;
+            terminal.write_all(b"^stty -a; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let modes: Vec<&str> = output.split_whitespace().collect();
+    assert!(modes.contains(&"onlcr"), "{output}");
+    assert!(modes.contains(&"echo"), "{output}");
+    Ok(())
+}
+
 /// The prompt changes the terminal while a job is frozen, but the job goes on with its own modes.
 #[test]
 #[deps(NU)]

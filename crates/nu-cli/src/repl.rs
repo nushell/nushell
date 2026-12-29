@@ -1469,7 +1469,10 @@ fn do_run_cmd(
 
     match eval_result {
         Err(ShellError::Exit { code, .. }) => {
-            return cleanup_exit(line_editor, engine_state, code);
+            let line_editor = cleanup_exit(line_editor, engine_state, code);
+            // Jobs are still running, so the prompt comes back.
+            nu_system::restore_terminal_modes();
+            return line_editor;
         }
         Err(err) => {
             report_shell_error(Some(stack), engine_state, &err);
