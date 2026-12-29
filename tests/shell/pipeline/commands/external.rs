@@ -700,6 +700,7 @@ fn bad_config_file_restrict_cmd_running_with_commands(playground: Playground) ->
 #[case::fail_then_print_then_fail_default("fail 20 | print aa | fail", 1)]
 #[case::fail_default_then_print_then_fail("fail | print aa | fail 20", 20)]
 #[case::let_captures_failed_pipeline("let x = fail 20 | into int", 20)]
+#[case::custom_command_tail("def test [] { fail 42 | lines | ignore }; test", 42)]
 #[nu_test_support::test]
 #[deps(NU, TESTBIN_FAIL, TESTBIN_NONU)]
 fn pipefail_feature(#[case] inp: &str, #[case] expect_code: i64) -> Result {

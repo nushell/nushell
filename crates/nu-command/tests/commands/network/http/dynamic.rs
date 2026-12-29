@@ -1,4 +1,4 @@
-use mockito::Server;
+use mockito::{Matcher, Server};
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -263,13 +263,23 @@ fn null_pipeline_does_not_satisfy_required_body(#[case] method: &str) -> Result 
     Ok(())
 }
 
-#[test]
-fn delete_rejects_list_stream_instead_of_dropping_it() -> Result {
-    let err = test()
-        .run("1..3 | each {|x| $x} | http --method delete http://localhost")
-        .expect_shell_error()?
-        .generic_error()?;
-    assert_contains("list stream", err);
+#[rstest]
+#[case("post")]
+#[case("put")]
+#[case("patch")]
+#[case("delete")]
+fn list_stream_body_with_json_content_type(#[case] method: &str) -> Result {
+    let mut server = Server::new();
+    let mock = server
+        .mock(method.to_ascii_uppercase().as_str(), "/")
+        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
+        .create();
+    let code = format!(
+        "[[a]; [1]] | where a == 1 | http --method '{method}' -t application/json {}",
+        server.url()
+    );
+    test().run(code).expect_value_eq("")?;
+    mock.assert();
     Ok(())
 }
 

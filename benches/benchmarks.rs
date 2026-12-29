@@ -1,13 +1,14 @@
 #![allow(clippy::unwrap_used)]
 
 use nu_cli::{DEFAULT_PROMPTS, eval_source, evaluate_commands};
+use nu_cmd_base::hook::eval_hook;
 use nu_config::ConfigFileKind;
 use nu_experimental::DC_GLOB;
 use nu_parser::{lex, lite_parse, parse, parse_block};
 use nu_plugin_core::{Encoder, EncodingType};
 use nu_plugin_protocol::{PluginCallResponse, PluginOutput};
 use nu_protocol::{
-    PipelineData, Signals, Span, Spanned, Type, TypeSet, Value,
+    Hooks, PipelineData, Signals, Span, Spanned, Type, TypeSet, Value,
     ast::PathMember,
     casing::Casing,
     engine::{EngineState, Stack, StateWorkingSet},
@@ -729,6 +730,78 @@ fn bench_eval_default_prompts() -> impl IntoBenchmarks {
     )
 }
 
+/// Benchmark `eval_hook` on the default `display_output` hook: warmed cache hit vs uncached
+/// re-parse/compile/merge control, cloning a pre-warmed shell engine and stack per iteration so
+/// uncached block/span growth stays bounded and shared-`Arc` CoW overhead matches the REPL.
+fn bench_display_output_default() -> impl IntoBenchmarks {
+    let inputs = [
+        ("value", Value::test_int(42)),
+        ("table_100", encoding_test_data(100, 5)),
+    ];
+    let arms = [
+        ("cached", true, Hooks::DEFAULT_DISPLAY_OUTPUT.to_string()),
+        (
+            "uncached",
+            false,
+            format!("{} ", Hooks::DEFAULT_DISPLAY_OUTPUT),
+        ),
+    ];
+
+    let mut benchmarks = Vec::with_capacity(inputs.len() * arms.len());
+    for (input_name, input_value) in inputs {
+        for (arm_name, expect_cached, hook_code) in &arms {
+            let name = format!("display_output_default/{input_name}/{arm_name}");
+            let input_value = input_value.clone();
+            let hook = Value::string(hook_code.clone(), Span::test_data());
+            let expect_cached = *expect_cached;
+            benchmarks.push(benchmark_fn(name, move |b| {
+                let mut engine = setup_shell_engine();
+                let mut stack = Stack::new();
+                // Pre-warm with this arm's exact hook text so `cached` hits `display_output_cache`
+                // and `uncached` already has its hook source in `engine.files` (deduplicating via
+                // `StateWorkingSet::add_file`, matching steady-state uncached REPL calls 2..N).
+                let _ = eval_hook(
+                    &mut engine,
+                    &mut stack,
+                    Some(PipelineData::value(Value::test_int(0), None)),
+                    &[],
+                    &hook,
+                    "display_output",
+                )
+                .expect("warmup display_output hook must succeed")
+                .into_value(Span::test_data())
+                .expect("warmup output must materialize");
+                assert_eq!(
+                    engine.display_output_cache().is_some(),
+                    expect_cached,
+                    "unexpected display_output_cache state after warmup"
+                );
+
+                let input_value = input_value.clone();
+                let hook = hook.clone();
+                b.iter(move || {
+                    let mut engine = engine.clone();
+                    let mut stack = stack.clone();
+                    let out = eval_hook(
+                        &mut engine,
+                        &mut stack,
+                        Some(PipelineData::value(input_value.clone(), None)),
+                        &[],
+                        &hook,
+                        "display_output",
+                    )
+                    .expect("display_output hook must succeed");
+                    black_box(
+                        out.into_value(Span::test_data())
+                            .expect("display_output output must materialize"),
+                    );
+                })
+            }));
+        }
+    }
+    benchmarks
+}
+
 /// End-to-end mut field assign via IR `UpdateVarCellPath`.
 /// Setup builds a large record once; the timed body only reassigns the field
 /// many times so assign cost dominates engine/stack clone overhead.
@@ -763,6 +836,18 @@ fn bench_mut_record_compound_assign(n: usize) -> impl IntoBenchmarks {
     bench_command(
         format!("mut_record_compound_assign_{n}"),
         "for _ in 1..1000 { $r.a += 1 }",
+        stack,
+        engine,
+    )
+}
+
+/// Build a list and a string item by item via IR `UpdateVarBinaryOp`. The time per item must not
+/// grow with `n`.
+fn bench_mut_append_in_loop(n: usize) -> impl IntoBenchmarks {
+    let (stack, engine) = setup_stack_and_engine_from_command("");
+    bench_command(
+        format!("mut_append_in_loop_{n}"),
+        format!("mut l = []; mut s = ''; for i in 1..{n} {{ $l ++= [$i]; $s += 'x' }}"),
         stack,
         engine,
     )
@@ -1722,6 +1807,8 @@ tango_benchmarks!(
     bench_eval_default_config(),
     // Prompt
     bench_eval_default_prompts(),
+    // Display output hook
+    bench_display_output_default(),
     // Mut field assign (IR UpdateVarCellPath) — compare vs mut_record_update_* baseline
     bench_mut_record_assign(1_000),
     bench_mut_record_assign(10_000),
@@ -1732,6 +1819,9 @@ tango_benchmarks!(
     bench_mut_record_compound_assign(1_000),
     bench_mut_record_compound_assign(10_000),
     bench_mut_record_compound_assign(100_000),
+    // Building values in a loop: time per item must stay flat as n grows
+    bench_mut_append_in_loop(1_000),
+    bench_mut_append_in_loop(10_000),
     bench_mut_record_update(1_000),
     bench_mut_record_update(10_000),
     bench_mut_record_update(100_000),

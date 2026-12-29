@@ -105,8 +105,8 @@ declared before the extern, but not `mut` variables."
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let args: Value = call.req_const(working_set, stack, 0)?;
-        let decode: Value = call.req_const(working_set, stack, 1)?;
+        let args: Value = call.req_const(stack, 0)?;
+        let decode: Value = call.req_const(stack, 1)?;
         let pipe_only = call.has_flag_const(working_set, stack, "pipe-only")?;
         Ok(structured_record(args, decode, pipe_only, call.head).into_pipeline_data())
     }

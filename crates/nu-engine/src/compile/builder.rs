@@ -1,5 +1,5 @@
 use nu_protocol::{
-    CompileError, IntoSpanned, RegId, Span, Spanned,
+    CompileError, IntoSpanned, RegId, Span, Spanned, VarId,
     ast::Pattern,
     ir::{DataSlice, Instruction, IrBlock, Literal, ScopeRegion},
 };
@@ -37,6 +37,9 @@ pub(crate) struct BlockBuilder {
     pub(crate) context_stack: ContextStack,
     /// Nested inlined-block scope regions (see [`ScopeRegion`]).
     pub(crate) scope_regions: Vec<ScopeRegion>,
+    /// The `$in` variables of the `Collect` expressions being compiled that pass their input
+    /// through instead of collecting it. Reading one of them moves the input along as it is.
+    pub(crate) stream_input_vars: Vec<VarId>,
 }
 
 impl BlockBuilder {
@@ -54,6 +57,7 @@ impl BlockBuilder {
             file_count: 0,
             context_stack: ContextStack::new(),
             scope_regions: vec![],
+            stream_input_vars: vec![],
         }
     }
 
@@ -218,6 +222,7 @@ impl BlockBuilder {
             Instruction::Move { dst, src } => allocate(&[*src], &[*dst]),
             Instruction::Clone { dst, src } => allocate(&[*src], &[*dst, *src]),
             Instruction::Collect { src_dst } => allocate(&[*src_dst], &[*src_dst]),
+            Instruction::CheckedCollect { src_dst } => allocate(&[*src_dst], &[*src_dst]),
             Instruction::TryCollect { src_dst } => allocate(&[*src_dst], &[*src_dst]),
             Instruction::Span { src_dst } => allocate(&[*src_dst], &[*src_dst]),
             Instruction::Drop { src } => allocate(&[*src], &[]),
@@ -228,6 +233,7 @@ impl BlockBuilder {
                 var_id: _,
                 preserve_origin: _,
             } => allocate(&[], &[*dst]),
+            Instruction::TakeVariable { dst, var_id: _ } => allocate(&[], &[*dst]),
             Instruction::StoreVariable { var_id: _, src } => allocate(&[*src], &[*src]),
             Instruction::DropVariable { var_id: _ } => Ok(()),
             Instruction::LoadEnv { dst, key: _ } => allocate(&[], &[*dst]),
@@ -237,7 +243,7 @@ impl BlockBuilder {
             Instruction::AppendRest { src } => allocate(&[*src], &[]),
             Instruction::PushFlag { name: _ } => Ok(()),
             Instruction::PushShortFlag { short: _ } => Ok(()),
-            Instruction::PushNamed { name: _, src } => allocate(&[*src], &[]),
+            Instruction::PushNamed { name: _, src, .. } => allocate(&[*src], &[]),
             Instruction::PushShortNamed { short: _, src } => allocate(&[*src], &[]),
             Instruction::PushParserInfo { name: _, info: _ } => Ok(()),
             Instruction::RedirectOut { mode: _ } => Ok(()),
@@ -291,6 +297,7 @@ impl BlockBuilder {
                 new_value,
                 ..
             } => allocate(&[*cell_path, *new_value], &[]),
+            Instruction::UpdateVarBinaryOp { update: _, rhs } => allocate(&[*rhs], &[]),
             Instruction::Jump { index: _ } => Ok(()),
             Instruction::UnwindJump {
                 index: _,
@@ -345,6 +352,30 @@ impl BlockBuilder {
             .len()
             .checked_sub(1)
             .expect("no last instruction")
+    }
+
+    /// In the code for `$x = …` that begins at `start`, move the variable out where it's loaded
+    /// instead of copying it, because it's overwritten next anyway. The code must mention the
+    /// variable only once.
+    ///
+    /// A jump could load the variable again or skip the store, so code with any kind of jump in it
+    /// is left alone.
+    pub(crate) fn take_variable_since(&mut self, start: usize, var_id: VarId) {
+        let code = &mut self.instructions[start..];
+        if code.iter().any(|instr| instr.branch_target().is_some()) {
+            return;
+        }
+        for instr in code {
+            if let Instruction::LoadVariable {
+                dst,
+                var_id: id,
+                preserve_origin: false,
+            } = *instr
+                && id == var_id
+            {
+                *instr = Instruction::TakeVariable { dst, var_id };
+            }
+        }
     }
 
     /// Add a comment to the last instruction.

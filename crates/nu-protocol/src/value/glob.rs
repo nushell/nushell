@@ -21,10 +21,6 @@ impl NuGlob {
         }
     }
 
-    pub fn strip_ansi_string_unlikely(self) -> Self {
-        self.map(nu_utils::strip_ansi_string_unlikely)
-    }
-
     pub fn is_expand(&self) -> bool {
         matches!(self, NuGlob::Expand(..))
     }

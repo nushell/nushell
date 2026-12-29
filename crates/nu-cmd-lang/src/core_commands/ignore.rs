@@ -253,7 +253,14 @@ fn handle_external_child(
     };
 
     if !consume_stderr && let Some(stderr) = output.stderr.as_deref() {
-        write_to_out_dest(stderr, stack.stderr(), span, false, engine_state.signals())?;
+        write_to_out_dest(
+            stderr,
+            stack.stderr(),
+            span,
+            false,
+            engine_state,
+            engine_state.signals(),
+        )?;
     }
 
     let stdout = output.stdout.unwrap_or_default();
@@ -265,7 +272,14 @@ fn handle_external_child(
 
         if let Err(err) = check_ok(exit_status, false, span) {
             if !consume_stdout && !stdout.is_empty() {
-                write_to_out_dest(&stdout, stack.stdout(), span, true, engine_state.signals())?;
+                write_to_out_dest(
+                    &stdout,
+                    stack.stdout(),
+                    span,
+                    true,
+                    engine_state,
+                    engine_state.signals(),
+                )?;
             }
             return Err(err);
         }

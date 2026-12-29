@@ -41,7 +41,11 @@ impl Command for DateToTimezone {
     }
 
     fn extra_description(&self) -> &str {
-        "Use 'date list-timezone' to list all supported time zones."
+        "Use 'date list-timezone' to list all supported time zones. With an IANA name, the date \
+         keeps the time zone: arithmetic follows its daylight saving time changes, and \
+         `format date '%Z'` prints its abbreviation. 'local' keeps the system time zone in the \
+         same way when the system names it, through the TZ environment variable or \
+         /etc/localtime. 'UTC', offsets, and 'local' without a name give a date at an offset."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -112,6 +116,13 @@ impl Command for DateToTimezone {
                 description: "Get the current date in Hawaii.",
                 example: "date now | date to-timezone US/Hawaii",
                 result: None,
+            },
+            Example {
+                description: "Get a date in New York, keeping the time zone.",
+                example: "2025-03-29T16:33:00Z | date to-timezone America/New_York",
+                result: DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+                    .ok()
+                    .map(Value::test_date),
             },
             Example {
                 description: "Get a date in a different time zone, from a string.",

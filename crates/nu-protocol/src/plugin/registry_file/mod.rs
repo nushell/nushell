@@ -91,21 +91,23 @@ impl PluginRegistryFile {
         let mut brotli_writer =
             brotli::CompressorWriter::new(writer, BUFFER_SIZE, COMPRESSION_QUALITY, WIN_SIZE);
 
-        rmp_serde::encode::write_named(&mut brotli_writer, self)
-            .map_err(|err| err.to_string())
-            .and_then(|_| brotli_writer.flush().map_err(|err| err.to_string()))
-            .map_err(|err| {
-                let error = "Failed to save plugin file";
-                let msg = "plugin file save attempted here";
-                match error_span {
-                    Some(span) => {
-                        ShellError::Generic(GenericError::new(error, msg, span).with_help(err))
-                    }
-                    None => {
-                        ShellError::Generic(GenericError::new_internal(error, msg).with_help(err))
-                    }
+        // Keep the time zones of dates in plugin examples, so `help` shows them. An older Nushell
+        // can't read those dates and marks the plugin's entry invalid until it is added again.
+        crate::with_zone_annotations(true, || {
+            rmp_serde::encode::write_named(&mut brotli_writer, self)
+        })
+        .map_err(|err| err.to_string())
+        .and_then(|_| brotli_writer.flush().map_err(|err| err.to_string()))
+        .map_err(|err| {
+            let error = "Failed to save plugin file";
+            let msg = "plugin file save attempted here";
+            match error_span {
+                Some(span) => {
+                    ShellError::Generic(GenericError::new(error, msg, span).with_help(err))
                 }
-            })
+                None => ShellError::Generic(GenericError::new_internal(error, msg).with_help(err)),
+            }
+        })
     }
 
     /// Insert or update a plugin in the plugin registry file.

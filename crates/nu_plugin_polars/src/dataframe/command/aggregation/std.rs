@@ -65,12 +65,12 @@ impl PluginCommand for ExprStd {
             },
             Example {
                 description: "Std aggregation for a group-by",
-                example: r#"[[a b]; [one 2] [one 2] [two 1] [two 1]]
+                example: "[[a b]; [one 2] [one 2] [two 1] [two 1]]
             | polars into-df
             | polars group-by a
             | polars agg (polars col b | polars std)
             | polars collect
-            | polars sort-by a"#,
+            | polars sort-by a",
                 result: Some(
                     NuDataFrame::from(
                         df!(

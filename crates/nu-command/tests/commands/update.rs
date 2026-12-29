@@ -414,3 +414,17 @@ fn update_matrix_row_preserves_matrix_type() -> Result {
 fn update_on_list_union_binds_to_untyped_let(#[case] code: &str) -> Result {
     test().run(code).expect_value_eq(test_value!([(), ()]))
 }
+
+/// One item of a list is changed in place. Other variables that share the list keep theirs.
+#[test]
+fn update_list_item_leaves_copies_alone() -> Result {
+    let code = "
+        let a = [[1 2] {b: 3}]
+        let changed = $a | update 0.1 5 | update 1.b {|x| $x + $in }
+        [$a $changed] | to nuon
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq("[[[1, 2], {b: 3}], [[1, 5], {b: 6}]]")
+}

@@ -15,6 +15,15 @@ fn writes_out_csv(playground: Playground) -> Result {
     Ok(())
 }
 
+/// `to file` is no format for `.file`.
+#[test]
+fn writes_out_list_to_dot_file(playground: Playground) -> Result {
+    test()
+        .cwd(playground.path())
+        .run("[a b] | save x.file; open --raw x.file | into string | lines")
+        .expect_value_eq(["a", "b"])
+}
+
 #[test]
 fn writes_out_list(playground: Playground) -> Result {
     let expected_file = playground.path().join("list_sample.txt");
@@ -169,14 +178,17 @@ fn save_append_will_not_overwrite_content(playground: Playground) -> Result {
 #[test]
 #[deps(TESTBIN_ECHO_ENV_MIXED)]
 fn save_stderr_and_stdout_to_same_file(playground: Playground) -> Result {
+    playground.file("new-file.txt", "original")?;
     let code = r#"
         $env.FOO = "bar";
         $env.BAZ = "ZZZ";
-        echo_env_mixed out-err FOO BAZ | save -r new-file.txt --stderr new-file.txt
+        echo_env_mixed out-err FOO BAZ | save -r -f new-file.txt --stderr new-file.txt
     "#;
 
     let err = test().cwd(playground.path()).run(code).expect_error()?;
     assert_contains("input and stderr input to same file", err.to_string());
+    let actual = fs::read_to_string(playground.path().join("new-file.txt"))?;
+    assert_eq!(actual, "original");
     Ok(())
 }
 
@@ -260,6 +272,36 @@ fn save_failure_not_overrides(playground: Playground) -> Result {
     Ok(())
 }
 
+/// A stream that comes a row per chunk is saved as it is, in order, though `save` joins the
+/// chunks that are waiting into one write.
+#[test]
+fn save_stream_matches_its_collected_value(playground: Playground) -> Result {
+    let code = "
+        1..10000 | each {|i| {a: $i}} | to csv | save stream.csv
+        1..10000 | each {|i| {a: $i}} | collect | to csv | save value.csv
+        (open --raw stream.csv) == (open --raw value.csv)
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(true)
+}
+
+/// When the stream fails, the rows that came before the failure are in the file.
+#[test]
+fn save_stream_keeps_the_rows_before_an_error(playground: Playground) -> Result {
+    let code = "
+        1..5
+        | each {|i| if $i == 4 { error make {msg: boom} } else { {a: $i} } }
+        | to csv
+        | save err.csv
+    ";
+    test().cwd(playground.path()).run(code).expect_error()?;
+    let actual = fs::read_to_string(playground.path().join("err.csv"))?;
+    assert_eq!(actual, "a\n1\n2\n3\n");
+    Ok(())
+}
+
 #[test]
 fn save_preserves_toml_comment_and_inline_table_after_update(playground: Playground) -> Result {
     playground.file(
@@ -288,6 +330,19 @@ version = "0.2.0"
 metadata = { repo = "https://example.com", keywords = ["alpha", "beta"] }
 "#
     );
+    Ok(())
+}
+
+#[test]
+fn save_leaves_out_null_fields_of_opened_toml(playground: Playground) -> Result {
+    playground.file("sample.toml", "# kept\na = 1\nb = 2\n")?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("open sample.toml | update b null | insert c null | save -f out.toml")?;
+
+    let actual = fs::read_to_string(playground.path().join("out.toml"))?;
+    assert_eq!(actual, "# kept\na = 1\n");
     Ok(())
 }
 
@@ -333,6 +388,49 @@ value = 99
 [[items]]
 name = "beta"
 value = 2
+"#
+    );
+    Ok(())
+}
+
+#[test]
+fn save_preserves_toml_inline_and_array_comments(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"# package metadata
+[package]
+name = "demo" # crate name
+version = "0.1.0" # bumped on release
+features = [
+  "std", # default runtime
+  "serde", # serialization support
+  # keep footer comment
+]
+"#,
+    )?;
+
+    let expected_file = playground.path().join("out.toml");
+
+    let () = test().cwd(playground.path()).run(
+        "open sample.toml \
+             | update package.version '0.2.0' \
+             | update package.features { append 'async' } \
+             | save -f out.toml",
+    )?;
+
+    let actual = fs::read_to_string(expected_file)?;
+    assert_eq!(
+        actual,
+        r#"# package metadata
+[package]
+name = "demo" # crate name
+version = "0.2.0" # bumped on release
+features = [
+  "std", # default runtime
+  "serde", # serialization support
+  "async",
+  # keep footer comment
+]
 "#
     );
     Ok(())
@@ -418,6 +516,16 @@ fn save_list_stream(playground: Playground) -> Result {
 }
 
 #[test]
+fn save_empty_list_as_raw(playground: Playground) -> Result {
+    let () = test()
+        .cwd(playground.path())
+        .run("[] | save --raw empty.txt")?;
+
+    assert_eq!(fs::read_to_string(playground.path().join("empty.txt"))?, "");
+    Ok(())
+}
+
+#[test]
 fn writes_out_range(playground: Playground) -> Result {
     let expected_file = playground.path().join("list_sample.json");
 
@@ -469,6 +577,35 @@ fn save_same_file_with_extension(playground: Playground) -> Result {
         "pipeline input and output are the same file",
         err.to_string(),
     );
+    Ok(())
+}
+
+// `lines` keeps the source of the byte stream, so `save` can refuse to truncate the file that the
+// lines are still read from. `drop` streams, so without this the file would end up empty.
+#[test]
+fn save_same_file_through_lines(playground: Playground) -> Result {
+    for filter in ["drop 1", "skip 1"] {
+        let code = format!(
+            "
+                'x\ny\nz\n' | save --raw --force a.txt;
+                open a.txt | lines | {filter} | save --raw --force a.txt
+            "
+        );
+
+        let err = test().cwd(playground.path()).run(code).expect_error()?;
+        assert_contains(
+            "pipeline input and output are the same file",
+            err.to_string(),
+        );
+
+        // `collect` reads all of the lines first, so it is the way to edit a file in place.
+        test()
+            .cwd(playground.path())
+            .run(format!(
+                "open a.txt | lines | {filter} | collect | save --raw --force a.txt; open --raw a.txt | lines | length"
+            ))
+            .expect_value_eq(2)?;
+    }
     Ok(())
 }
 
@@ -679,6 +816,37 @@ fn parent_redirection_doesnt_affect_save(playground: Playground) -> Result {
 }
 
 #[test]
+#[deps(NU, TESTBIN_ECHO_ENV_MIXED)]
+fn job_spawn_save_preserves_child_stderr(playground: Playground) -> Result {
+    let expected_file = playground.path().join("log.txt");
+
+    let code = r#"
+        $env.FOO = "bg-out"
+        $env.BAZ = "bg-err"
+        let j = job spawn { echo_env_mixed out-err FOO BAZ | save -f log.txt }
+        for _ in 0..250 {
+            if (job list | where id == $j | is-empty) {
+                break
+            }
+            sleep 20ms
+        }
+        if (job list | where id == $j | is-not-empty) {
+            error make { msg: "timed out waiting for save background job" }
+        }
+    "#;
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stderr.trim_end(), "bg-err");
+
+    let actual = fs::read_to_string(expected_file)?;
+    assert_eq!(actual.trim_end(), "bg-out");
+    Ok(())
+}
+
+#[test]
 fn save_missing_parent_dir(playground: Playground) -> Result {
     playground.dir("save_test_24")?;
 
@@ -836,4 +1004,37 @@ fn save_streaming_list_stream_to_csv(playground: Playground) -> Result {
     assert_contains("1,10", &actual);
     assert_contains("5,50", &actual);
     Ok(())
+}
+
+#[test]
+fn save_and_open_ods_round_trip(playground: Playground) -> Result {
+    test()
+        .cwd(playground.path())
+        .run("[[a b]; [1 'x'] [2 'y']] | save out.ods; open out.ods | get Sheet1.1.b")
+        .expect_value_eq("y")?;
+
+    test()
+        .cwd(playground.path())
+        .run("[[a]; [1]] | to ods | save piped.ods; open piped.ods | get Sheet1.0.a")
+        .expect_value_eq(1.0)?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("0x[01 02] | save raw.ods")?;
+    assert_eq!(fs::read(playground.path().join("raw.ods"))?, [1, 2]);
+
+    test()
+        .cwd(playground.path())
+        .run("[[a]; [1]] | to msgpack | save out.msgpack; open out.msgpack | get 0.a")
+        .expect_value_eq(1)?;
+
+    test()
+        .cwd(playground.path())
+        .run("{First: [[k v]; [a 1]], Second: [[k v]; [b 2]]} | save book.ODS; open book.ODS | get Second.0.k")
+        .expect_value_eq("b")?;
+
+    test()
+        .cwd(playground.path())
+        .run("1..3 | each {|i| {n: $i}} | save stream.ods; open stream.ods | get Sheet1.2.n")
+        .expect_value_eq(3.0)
 }

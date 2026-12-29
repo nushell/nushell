@@ -346,9 +346,9 @@ pub(super) fn one_line(text: &str) -> String {
 /// `@complete external`, so an argument none of its completers covers, such as a branch name,
 /// is completed by the external completer the user configured.
 ///
-/// With `tool_help`, no extern declares `--help`, so `tool --help` reaches the tool, which
-/// prints its own help, instead of showing nushell's help for the extern. A short name the
-/// source pairs with `--help`, such as `-h`, is declared on its own as a switch.
+/// With `tool_help`, no extern declares `--help`; a short name the source pairs with it, such
+/// as `-h`, is declared on its own as a switch, so it completes and reaches the tool as `-h`.
+/// `--help` itself is completed only by the external completer or, for a cobra tool, by the tool.
 ///
 /// The text works both as a module for `use` and as a script for `source` or an autoload
 /// directory. A module can't export an extern with its own name, so for `use` the file must be
@@ -435,7 +435,7 @@ pub(super) fn render(
         }
         let mut params = vec![];
         for flag in &spec.flags {
-            // A declared `--help` shows nushell's help. Its short name stays a switch, because
+            // With `tool_help`, `--help` isn't declared; its short name stays a switch, because
             // a bare `-h` would be a parse error if it took a value (curl's `-h <category>`).
             let undeclared_help = tool_help && flag.long.as_deref() == Some("help");
             let long = flag.long.as_ref().filter(|_| !undeclared_help);

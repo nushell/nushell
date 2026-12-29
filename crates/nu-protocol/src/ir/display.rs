@@ -4,10 +4,7 @@ use crate::{
     ast::{ImportPatternMember, Pattern},
     engine::EngineState,
 };
-use std::{
-    fmt::{self},
-    ops::Bound,
-};
+use std::fmt::{self};
 
 pub struct FmtIrBlock<'a> {
     pub(super) engine_state: &'a EngineState,
@@ -90,6 +87,9 @@ impl fmt::Display for FmtInstruction<'_> {
             Instruction::Collect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "collect")
             }
+            Instruction::CheckedCollect { src_dst } => {
+                write!(f, "{:WIDTH$} {src_dst}", "checked-collect")
+            }
             Instruction::TryCollect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "try-collect")
             }
@@ -116,6 +116,10 @@ impl fmt::Display for FmtInstruction<'_> {
                 } else {
                     write!(f, "{:WIDTH$} {dst}, {var}", "load-variable")
                 }
+            }
+            Instruction::TakeVariable { dst, var_id } => {
+                let var = FmtVar::new(self.engine_state, *var_id);
+                write!(f, "{:WIDTH$} {dst}, {var}", "take-variable")
             }
             Instruction::StoreVariable { var_id, src } => {
                 let var = FmtVar::new(self.engine_state, *var_id);
@@ -151,9 +155,14 @@ impl fmt::Display for FmtInstruction<'_> {
                 let short = FmtData(self.data, *short);
                 write!(f, "{:WIDTH$} {short}", "push-short-flag")
             }
-            Instruction::PushNamed { name, src } => {
+            Instruction::PushNamed {
+                name,
+                src,
+                attached,
+            } => {
                 let name = FmtData(self.data, *name);
-                write!(f, "{:WIDTH$} {name}, {src}", "push-named")
+                let attached = if *attached { ", attached" } else { "" };
+                write!(f, "{:WIDTH$} {name}, {src}{attached}", "push-named")
             }
             Instruction::PushShortNamed { short, src } => {
                 let short = FmtData(self.data, *short);
@@ -247,6 +256,15 @@ impl fmt::Display for FmtInstruction<'_> {
                     "{:WIDTH$} {var}, {cell_path}, {new_value}",
                     "update-var-cell-path"
                 )
+            }
+            Instruction::UpdateVarBinaryOp { update, rhs } => {
+                let var = FmtVar::new(self.engine_state, update.var_id);
+                let op = update.op.item;
+                write!(f, "{:WIDTH$} {var}", "update-var-binary-op")?;
+                for member in &update.path {
+                    write!(f, ".{member}")?;
+                }
+                write!(f, ", {op:?}, {rhs}")
             }
             Instruction::Jump { index } => {
                 write!(f, "{:WIDTH$} {index}", "jump")
@@ -408,12 +426,13 @@ struct FmtData<'a>(&'a [u8], DataSlice);
 
 impl fmt::Display for FmtData<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Ok(s) = std::str::from_utf8(&self.0[self.1]) {
+        let bytes = &self.0[self.1];
+        if let Ok(s) = std::str::from_utf8(bytes) {
             // Write as string
             write!(f, "{s:?}")
         } else {
             // Write as byte array
-            write!(f, "0x{:x?}", self.0)
+            write!(f, "0x{bytes:x?}")
         }
     }
 }
@@ -489,6 +508,9 @@ impl fmt::Display for FmtPattern<'_> {
                     // A `..$rest` entry has no field name.
                     if matches!(pattern.pattern, Pattern::Rest(_)) {
                         write!(f, "{pattern}")?;
+                    } else if nu_utils::needs_quoting(name) {
+                        // Escape line breaks as well so a key cannot split an instruction.
+                        write!(f, "{name:?}: {pattern}")?;
                     } else {
                         write!(f, "{name}: {pattern}")?;
                     }
@@ -515,22 +537,7 @@ impl fmt::Display for FmtPattern<'_> {
             Pattern::Value(value) => {
                 f.write_str(&value.to_parsable_string(", ", &self.engine_state.config))
             }
-            Pattern::Interval { low, high } => {
-                let config = &self.engine_state.config;
-                match low {
-                    Bound::Included(low) => f.write_str(&low.to_parsable_string(", ", config))?,
-                    Bound::Excluded(low) => write!(f, ">{}", low.to_parsable_string(", ", config))?,
-                    Bound::Unbounded => {}
-                }
-                f.write_str("..")?;
-                match high {
-                    Bound::Included(high) => f.write_str(&high.to_parsable_string(", ", config)),
-                    Bound::Excluded(high) => {
-                        write!(f, "<{}", high.to_parsable_string(", ", config))
-                    }
-                    Bound::Unbounded => Ok(()),
-                }
-            }
+            Pattern::Range(range) => write!(f, "{range}"),
             Pattern::Variable(var_id) => {
                 let variable = FmtVar::new(self.engine_state, *var_id);
                 write!(f, "{variable}")

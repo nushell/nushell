@@ -79,9 +79,7 @@ impl Command for Mktemp {
 
         let span = call.head;
         let template = call
-            .rest(engine_state, stack, 0)?
-            .first()
-            .cloned()
+            .opt(engine_state, stack, 0)?
             .map(|i: Spanned<String>| i.item);
         let directory = call.has_flag(engine_state, stack, "directory")?;
         let dry_run = call.has_flag(engine_state, stack, "dry")?;
@@ -117,7 +115,7 @@ impl Command for Mktemp {
                 .map_err(|_| ShellError::NonUtf8 { span })?,
             Err(error) => {
                 return Err(ShellError::Generic(GenericError::new_internal(
-                    format!("{error}"),
+                    error.to_string(),
                     translate!(&error.to_string()),
                 )));
             }

@@ -1,9 +1,6 @@
 # Nuon Formal Specification
 
-- version: **0.0.0+2026-08-29** - see [revisions](#revisions).
-
-- TODO: this documents the desired behavior. delete this comment, and bugs_to_fix.md, when all the
-  bugs are fixed. [bugs_to_fix](./bugs_to_fix.md)
+- version: **0.0.2+2026-12-08** - see [revisions](#revisions).
 
 - contents:
     - [value model](#value-model) - the types, and why a record is ordered
@@ -38,7 +35,7 @@
     - unquoted strings
     - single-quoted, backtick-quoted and raw (`r#'...'#`) strings
     - hex, octal and binary integers; `_` digit separators; leading `+`; leading/trailing `.`
-    - `nan`, `inf`, `-infinity`
+    - `nan`, `inf`, `-inf`
     - duration (`2min`), filesize (`1kb`) and datetime (`2000-01-01T00:00:00+00:00`) literals
     - the **table** form: `[[name, age]; [Alice, 30], [Bob, 25]]`
 
@@ -53,7 +50,8 @@
 
 - value model:
     - `nothing` `null`; `bool` `true`/`false`; `int` signed 64-bit; `float` ieee-754 binary64
-    - `string`; `duration` (nanoseconds); `filesize` (bytes); `datetime` (instant + utc offset)
+    - `string`; `duration` (nanoseconds); `filesize` (bytes); `datetime` (instant + utc offset,
+       and optionally an iana time zone)
     - `binary` a byte sequence; `cell-path` a path into a value; `range` a bounded sequence
     - `list`; `record` - an **ordered** sequence of key/value pairs. an implementation whose
        record type is a hash map cannot encode nuon correctly.
@@ -68,8 +66,13 @@
 
 - text:
     - input must be well-formed utf-8; ill-formed bytes are rejected, not repaired.
-    - a raw NUL in a string body, bare word or key should be rejected. an explicit `\u{0}` or
-       `\0` is a stated intent and is accepted.
+    - a raw NUL is rejected wherever it appears: in a string body, a bare word, a key, between
+       values or in a comment. an explicit `\u{0}` or `\0` inside double quotes is a stated
+       intent and is accepted.
+        ```nushell
+        "[\"a\u{0}b\"]" | from nuon                                              # => error
+        "[\"a\\0b\"]" | from nuon | to nuon                                      # => ["a\0b"]
+        ```
     - a leading utf-8 bom is stripped, exactly one and only at the start. `U+FEFF` anywhere else
        is ordinary content. windows editors and powershell's `Out-File` both write one, so a
        reader that refuses them cannot open files people actually have.
@@ -105,11 +108,17 @@
        the ones the writer itself emits.
     - whitespace is likewise permitted just inside `[`, `{`, `]`, `}` and around `:` and `;`.
     - a datetime must be matched before `bare`, because it is the one literal containing `:`.
+    - NUL (U+0000) matches no production: `any`, `bare` and `comment` all exclude it. see
+       [text](#text).
     - `doc_value` exists because a bare word is the one value that is not a valid document on its
        own. see [bare words](#bare-words).
-    - the empty document is an error. an empty byte sequence is not a value, and a reader that
-       returns `null` for it leaves the caller unable to tell an empty file from a file
-       containing `null`.
+    - the empty document is an error, and so is one holding only whitespace, comments or a bom.
+       an empty byte sequence is not a value, and a reader that returns `null` for it leaves the
+       caller unable to tell an empty file from a file containing `null`.
+        ```nushell
+        "" | from nuon                                                           # => error
+        "  # only a comment" | from nuon                                         # => error
+        ```
 
 ## token boundaries
 
@@ -159,7 +168,8 @@
        with the unicode `White_Space` property, which is wider than `space tab cr lf`. vertical
        tab, form feed, U+0085, U+00A0, U+1680, U+2000..U+200A, U+2028, U+2029, U+202F, U+205F and
        U+3000 all force quoting. NUL (U+0000) is in the set as well, because the reader has to
-       reject a raw one.
+       reject a raw one. so are the remaining C0 controls and DEL (U+007F): they are escaped
+       inside the quotes rather than written as raw bytes.
         ```nushell
         ["a\u{a0}b" "a\u{3000}b" "a\u{200b}b" "ab"] | each {|s| [$s] | to nuon | str contains (char dq)} | to json -r
         # => [true,true,false,false]
@@ -187,9 +197,12 @@
    as. quote any string whose text would decode as a non-string, at least:
     - `true`, `false`, `null`
     - anything the number grammar accepts, including `1_000`, `007`, `+5`, `.5`, `1.`
-    - any non-finite spelling: `nan`, `NAN`, `Inf`, `INFINITY`, `-infinity`, `+nan`
-    - any duration or filesize literal: `2min`, `1kb`, `1_000ns`, `1μs`
-    - any datetime literal: `2000-01-01`, `2000-01-01T12:34:56+05:30`
+    - any non-finite spelling: `nan`, `NaN`, `inf`, each with or without a sign. nushell's writer
+       also quotes every other case of `nan`, `inf` and `infinity`, which is more than it needs
+       and harmless.
+    - any duration or filesize literal, signed or not: `2min`, `+2min`, `-1kb`, `1_000ns`, `1μs`
+    - any datetime literal: `2000-01-01`, `2000-01-01T12:34:56+05:30`,
+       `2000-01-01[Europe/Paris]`
     - any token that makes the reader **fail** rather than misread.
 
 - committed prefixes make this worse than a type change. having seen `0x`, `0o` or `0b` the reader
@@ -264,8 +277,9 @@
     '["a\u0041b"]' | from nuon                                                  # => error: Invalid literal
     ```
 
-- the writer escapes `"`, `\` and NUL. control characters, tabs and newlines other than NUL are
-   written inside the quotes verbatim.
+- the writer escapes `"`, `\` and NUL, and every other C0 control character except tab,
+   newline, carriage return, vertical tab and form feed, plus DEL. those five are written
+   inside the quotes verbatim; the rest are written as `\a`, `\b`, `\e` or `\u{..}`.
     ```nushell
     ["a\nb"] | to nuon
     # => ["a
@@ -278,6 +292,10 @@
        promised below would not hold. the writer therefore escapes NUL as `\0` and quotes any
        string containing one, and the raw string form is not used for such a value, since it
        would carry the NUL through unchanged.
+    - the same reasoning covers the remaining C0 controls and DEL. a raw backspace eats the
+       character before it and a raw escape opens an ANSI sequence when a document is
+       displayed, so the writer escapes them, quotes any string containing one, and refuses
+       the raw string form for such a value, since it would carry the byte through unchanged.
 
 ## numbers
 
@@ -290,10 +308,11 @@
         ```nushell
         "[1_000, 1_0.5, 9_223_372_036_854_775_807]" | from nuon | to json -r     # => [1000,10.5,9223372036854775807]
         ```
-    - a decimal integer outside `int` range is **promoted to float**, silently and with loss of
-       precision. it is not an error.
+    - a decimal integer outside `int` range is an **error**, not a float. add `.0` to write it as
+       a float.
         ```nushell
-        "9223372036854775808" | from nuon | describe                             # => float
+        "9223372036854775808" | from nuon                                        # => error
+        "9223372036854775808.0" | from nuon | describe                           # => float
         ```
 
 - radix literals: `0x` hex, `0o` octal, `0b` binary. the prefix letter is **lowercase only** -
@@ -302,19 +321,23 @@
     "[0xff, 0o17, 0b101, 0xAB, 0x_f_f]" | from nuon | to json -r                # => [255,15,5,171,255]
     "0XFF" | from nuon                                                          # => error
     ```
-    - a sign does **not** combine with a radix literal, and the two signs fail differently:
-       `+0xff` is an error, but `-0xff` is the *string* `-0xff`. write a negative hex value and
-       you get a string back, with no warning of any kind.
+    - a sign combines with a radix literal: `-` negates it and `+` keeps it.
         ```nushell
-        "-0xff" | from nuon | describe                                          # => string
+        "[-0xff, +0xff, -0o17, -0b101]" | from nuon | to json -r                 # => [-255,255,-15,-5]
         ```
-    - always an integer: never promoted to float, unlike a decimal integer. the accepted
-       range is the full **unsigned** 64 bits reinterpreted as two's complement, so the upper half
-       reads back negative; past 64 bits is an error.
+    - always an integer, never a float. without a sign, the accepted range is the full
+       **unsigned** 64 bits reinterpreted as two's complement, so the upper half reads back
+       negative; past 64 bits is an error.
         ```nushell
         "[0x8000000000000000, 0xFFFFFFFFFFFFFFFF]" | from nuon | to json -r
         # => [-9223372036854775808,-1]
         "0x10000000000000000" | from nuon                                       # => error
+        ```
+    - with a sign, the result has to fit in `int`, so `-0x8000000000000000` is the smallest value
+       and `-0xffffffffffffffff` is an error.
+        ```nushell
+        "-0x8000000000000000" | from nuon                                        # => -9223372036854775808
+        "-0xffffffffffffffff" | from nuon                                        # => error
         ```
 
 - floats: digits with a `.`, an exponent, or both. unlike json, a bare leading or trailing dot is
@@ -324,14 +347,22 @@
     ```
     - the writer never emits `1.` or `.5`, so an implementation that only round-trips its own
        output will not discover this. the reader must accept them.
-    - non-finite: rust's `f64::from_str` grammar - an optional sign then an **ascii-case-
-       insensitive** `nan`, `inf` or `infinity`.
+    - non-finite: `nan`, `NaN` or `inf`, each with an optional sign. the spelling is
+       **case-sensitive**, and `infinity` is not one of them. the writer emits `NaN`, `inf` and
+       `-inf`.
         ```nushell
-        "[nan, NAN, nAn, +nan, -nan, inf, Inf, INF, Infinity, -infinity]" | from nuon | describe
-        # => list<float>
+        "[nan, NaN, +nan, -nan, inf, +inf, -inf]" | from nuon | describe         # => list<float>
+        "[NAN, nAn, Inf, INF, infinity, -infinity]" | from nuon | describe       # => list<string>
         ```
-        - folding is ascii-only: `İNF` is a string. so are `info`, `infra`, `nano`, `in`, `nan1`,
-           `infinityx`.
+        - a sign on `nan` is accepted and dropped. `info`, `infra`, `nano`, `in`, `nan1` and
+           `infinityx` are strings.
+        - json cannot spell these. `to json` writes them as `null`, as javascript's
+           `JSON.stringify` does, so they survive a nuon round trip but not a trip through json.
+           json is no use for checking how a reader handles non-finite floats.
+            ```nushell
+            [inf -inf NaN] | to nuon | from nuon | to nuon                       # => [inf, -inf, NaN]
+            [inf -inf NaN] | to json -r                                          # => [null,null,null]
+            ```
     - decimal overflow **saturates** to `±inf`, per ieee 754's decimal conversion rule. not an
        error, no fallback to string. underflow is a different case and converts to `0`.
         ```nushell
@@ -365,13 +396,16 @@
         "[1s, 1sec, 1min]" | from nuon | to json -r                              # => ["1s",1000000000,60000000000]
         ```
     - the head may be an integer or float, may be negative, and may contain `_`. a leading `+` is
-       **not** accepted: `+2min` is the string `"+2min"`.
+       accepted and dropped, as for integers: `+2min` is `2min`.
         ```nushell
-        "[1.5min, -1_000ns]" | from nuon | to json -r                            # => [90000000000,-1000]
+        "[1.5min, -1_000ns, +2min]" | from nuon | to json -r                     # => [90000000000,-1000,120000000000]
         ```
-    - overflow is an **error**; it must not wrap or saturate. a positive literal must never
-       read back as a negative duration. nushell does not do this yet: see bug 8 in
-       [bugs_to_fix](./bugs_to_fix.md).
+    - overflow is an **error**, for every unit; it must not wrap or saturate. a positive literal
+       must never read back as a negative duration.
+        ```nushell
+        "[1e30ns]" | from nuon                                                   # => error
+        "[1e30sec]" | from nuon                                                  # => error
+        ```
     - the writer emits durations in `ns`, always.
         ```nushell
         [1sec] | to nuon                                                         # => [1000000000ns]
@@ -395,9 +429,17 @@
         ```
         - `0eb` is the test that separates the two explanations. if `zb` were a known unit that
            overflowed, zero zettabytes would be zero. it is an error, so `zb` is not a unit.
-    - a leading `+` is not accepted. a filesize is never negative, and overflow is an error
-       rather than a saturation. nushell does neither yet: see bug 9 in
-       [bugs_to_fix](./bugs_to_fix.md).
+    - the head may be negative, as for durations. nushell's filesize is signed, `1kb - 2kb` is
+       `-1000b`, and the writer emits it, so the reader has to accept it. a leading `+` is
+       accepted and dropped, as for durations.
+        ```nushell
+        "[-1kb, -1_000b, +1kb]" | from nuon | to json -r                         # => [-1000,-1000,1000]
+        ```
+    - overflow is an error rather than a saturation, whatever the suffix.
+        ```nushell
+        "[1e30b]" | from nuon                                                    # => error
+        "[1e30eb]" | from nuon                                                   # => error
+        ```
     - the writer emits filesizes in `b`, always.
         ```nushell
         [1kb] | to nuon                                                          # => [1000b]
@@ -417,17 +459,25 @@
         ```
     - because `:` is otherwise structural, a datetime must be recognised as a **prefix** before
        generic bare-word scanning, which would truncate at `2000-01-01T12`.
-    - the fields are **range-checked**, not merely checked for being digits. the day check is
-       exact per month and leap-year aware.
+    - the date fields are **range-checked**, not merely checked for being digits. the day check
+       is exact per month and leap-year aware. a `YYYY-MM-DD` with a field out of range is an
+       **error**, not a string, so a typo in a date is reported rather than read as text.
         ```nushell
         "[2000-02-29, 2024-02-29]" | from nuon | to json -r
         # => ["2000-02-29T00:00:00+00:00","2024-02-29T00:00:00+00:00"]
-        "[2100-02-29, 2000-13-45, 2000-04-31, 2000-1-1]" | from nuon | to json -r
-        # => ["2100-02-29","2000-13-45","2000-04-31","2000-1-1"]
+        "[2100-02-29]" | from nuon                                               # => error
+        "[2000-13-45]" | from nuon                                               # => error
+        "[2000-04-31]" | from nuon                                               # => error
+        "[2000-1-1]" | from nuon | to json -r                                    # => ["2000-1-1"]
         ```
-        - a flat 1-31 day limit would turn roughly thirty ordinary strings a year - every 31st
-           of a 30-day month, and most of february - into datetimes no other reader accepts.
+        - a flat 1-31 day limit would read roughly thirty impossible dates a year - every 31st
+           of a 30-day month, and most of february - as datetimes no other reader accepts.
         - `2000-1-1` is a string: month and day must be two digits.
+    - the time fields are checked as well, but a time out of range leaves the whole token a
+       string rather than an error, as an out-of-range offset does.
+        ```nushell
+        "[2000-01-01T25:00:00]" | from nuon | to json -r                         # => ["2000-01-01T25:00:00"]
+        ```
     - `:60` in the seconds field, a leap second, is accepted and read as `:59`.
         ```nushell
         "[2000-01-01T23:59:60Z]" | from nuon | to json -r                        # => ["2000-01-01T23:59:59+00:00"]
@@ -442,6 +492,32 @@
         ```nushell
         {date: 2000-01-01} | to nuon                                             # => {date: 2000-01-01T00:00:00+00:00}
         ```
+    - an iana time zone in brackets may follow the date, the time or the offset, as rfc 9557
+       writes it, and the datetime keeps the zone. a date alone is midnight in the zone, a time
+       without an offset is that wall-clock time there, and `Z` is the instant shown there. the
+       name matches in any case, and the writer emits the database's spelling after the full
+       rfc-3339 form. a datetime without a zone is written exactly as before.
+        ```nushell
+        "[2025-03-29[America/New_York], 2025-03-29T12:33[America/New_York], 2025-03-29T16:33Z[America/New_York]]" | from nuon | to nuon
+        # => [2025-03-29T00:00:00-04:00[America/New_York], 2025-03-29T12:33:00-04:00[America/New_York], 2025-03-29T12:33:00-04:00[America/New_York]]
+        "[2025-03-29T12:33[europe/paris]]" | from nuon | to nuon                  # => [2025-03-29T12:33:00+01:00[Europe/Paris]]
+        ```
+        - an offset must be the zone's offset at that instant, and the zone must be one the time
+           zone database has. either mistake is an error, not a string.
+            ```nushell
+            "[2025-03-29T12:33:00-05:00[America/New_York]]" | from nuon             # => error
+            "[2025-03-29[Mars/Olympus_Mons]]" | from nuon                           # => error
+            ```
+        - a time the zone skips moves forward by the gap, and a time it repeats without an
+           offset reads as the earlier one.
+        - the writer writes the offset with its seconds when it has them (`-04:56:02` for new
+           york before 1883), so the wall clock and instant read back exactly. a datetime
+           without a zone keeps the rounded form above.
+        - text after the closing bracket, or brackets that don't hold a zone name or offset,
+           leave the token a string.
+            ```nushell
+            "[2025-03-29[1], 2025-03-29[UTC].log]" | from nuon | to json -r         # => ["2025-03-29[1]","2025-03-29[UTC].log"]
+            ```
 
 ## binary, cell-paths and ranges
 
@@ -513,10 +589,10 @@
     - it denotes exactly a list of records: each row pairs the header names with the row's cells
        positionally. it is not a distinct type, and once decoded a table is indistinguishable from
        a list of records.
-    - the header must be a list of **strings**; every row must be a list of the **same length**
-       as the header.
+    - a header cell is read like a record key, so a bare `1` names a column `"1"`. every row must
+       be a list of the **same length** as the header.
         ```nushell
-        "[[a 1]; [1 2]]" | from nuon                                             # => error
+        "[[a 1]; [1 2]]" | from nuon | to json -r                                # => [{"a":1,"1":2}]
         "[[a b]; [1]]"   | from nuon                                             # => error
         ```
     - a **duplicate column name is refused**.
@@ -641,6 +717,13 @@
    integer `123`.
 
 - an empty container under indentation emits no blank line: `{a: {}}` renders `a: {}`.
+    ```nushell
+    {a: {}, b: []} | to nuon --indent 2
+    # => {
+    # =>   a: {},
+    # =>   b: []
+    # => }
+    ```
 
 - table column alignment under indentation uses **one** measure for both the column width and the
    padding.
@@ -741,6 +824,9 @@
     - NUL (U+0000) is in the set too, and is not whitespace: the reader has to reject a raw one,
        so a writer that leaves it bare produces a document no conforming reader will accept. write
        it as `\0` inside quotes.
+    - every other C0 control character (U+0001..U+001F except tab, lf, cr, vt and ff) and DEL
+       (U+007F) are in the set too. they are not whitespace, and the writer escapes them as `\a`,
+       `\b`, `\e` or `\u{..}` inside quotes rather than writing the raw byte.
     - `.` and `$` are there because nushell gives them meaning (cell paths, variables), not
        because they are punctuation.
     - **not** in the set: `-`, `/`, `\`, `%`, `&`, `*`, `+`, `<`, `>`, `@`, `^`, `_`, `~`, and
@@ -752,10 +838,11 @@
 - checklist, in the order things actually go wrong:
     - bare word `#` handling - `[a#b]` is `["a#b"]`, `[a, # x\n b]` is `["a","b"]`.
     - the digit rule on the writer - category `Nd`, any position, runes not bytes.
+    - C0 controls and DEL escaped on write, quoted, and refused the raw string form.
     - `0x`/`0o`/`0b` written bare produce unreadable files, not misread values.
     - both micro-sign codepoints, `µ` U+00B5 and `μ` U+03BC, in the duration table.
     - datetime fields range-checked exactly, leap years included.
-    - integer overflow promotes to float; radix and unit overflow are errors.
+    - integer, radix and unit overflow are all errors.
     - float overflow saturates to `±inf`; underflow goes to zero.
     - float output never uses an exponent.
     - duplicate record keys and duplicate table columns are refused.
@@ -765,6 +852,9 @@
        them cannot read everything the writer emits.
     - table width and padding use the same measure, so cjk columns line up.
     - a leading bom is stripped, exactly one, and only at the start.
+    - the empty document is an error, not `null`.
+    - a raw NUL is refused anywhere in the document.
+    - a duration or filesize head may carry a sign, `-` or `+`.
 
 - open questions - things this document could not establish:
     - is there any stability commitment for nuon across nushell releases? nothing in the book,
@@ -788,3 +878,5 @@
 | version | changes |
 | --- | --- |
 | 0.0.0+2026-08-29 | initial revision |
+| 0.0.1+2026-11-28 | the writer escapes C0 controls and DEL in strings, forces quoting for them, and refuses the raw string form for such values |
+| 0.0.2+2026-12-08 | a filesize head may be negative, and a duration or filesize head may carry a leading `+`; a raw NUL is refused in comments too; `to json` writes non-finite floats as `null`. follows nushell's literal rules: decimal integer overflow is an error, a sign combines with a radix literal, the non-finite spellings are the case-sensitive `nan`, `NaN` and `inf`, an out-of-range date is an error, and a table header cell is read like a record key. every example now matches nushell, so `bugs_to_fix.md` is gone |

@@ -97,11 +97,27 @@ impl Session {
         }
     }
 
-    pub(super) fn on_restart(&mut self, seq: i64, cmd: &str) {
-        // Hot restart: tear down quietly and respawn from the stored launch
-        // args. The script is re-read from disk; breakpoints carry over.
+    pub(super) fn on_restart(&mut self, seq: i64, cmd: &str, req: Request) {
+        // The client sends the launch configuration again, re-resolved, so an
+        // edit to launch.json applies. Read before anything is torn down: bad
+        // arguments leave the current run alone, as they would at `launch`.
+        let new_args = match req.arguments.get("arguments") {
+            Some(args) => match serde_json::from_value::<LaunchArgs>(args.clone()) {
+                Ok(args) => Some(args),
+                Err(e) => {
+                    self.writer
+                        .respond_error(seq, cmd, format!("bad launch args: {e}"));
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        // Hot restart: tear down quietly and respawn, from the new launch args
+        // or else the stored ones. The script is re-read from disk;
+        // breakpoints carry over.
         match (
-            self.launch_args.clone(),
+            new_args.or_else(|| self.launch_args.clone()),
             self.state.take(),
             self.eval_handle.take(),
         ) {
@@ -126,6 +142,8 @@ impl Session {
                     new.break_on_error = old.break_on_error;
                 }
                 self.state = Some(new_state.clone());
+                // A later restart without arguments starts from these.
+                self.launch_args = Some(args.clone());
                 self.writer.respond(seq, cmd, ());
                 // From the pristine template, so decls parsed in the previous
                 // run don't leak into this one.

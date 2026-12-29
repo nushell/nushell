@@ -599,3 +599,37 @@ fn scope_commands_shows_deprecated_flags() -> Result {
     ";
     test().run(code).expect_value_eq([true, true])
 }
+
+#[test]
+fn deprecated_attribute_normalizes_dashed_flag_names() -> Result {
+    let code = "
+        if true {
+            @deprecated --flag '--foo'
+            @deprecated --flag bar
+            def depr [--foo, --bar] {}
+            scope commands
+            | where name == 'depr'
+            | get 0.deprecation_info
+            | each {|entry| $entry.flag}
+            | sort
+        }
+    ";
+    test().run(code).expect_value_eq(["bar", "foo"])
+}
+
+#[test]
+fn deprecated_attribute_rejects_invalid_flag_names() -> Result {
+    for flag in ["-f", "", "--", "---", "---foo"] {
+        let code = format!("@deprecated --flag '{flag}'\ndef depr [] {{}}");
+        let err = test().run(code).expect_parse_error()?;
+        assert!(matches!(
+            err,
+            ParseError::ParseTimeEval { error, .. } if matches!(
+                *error,
+                ShellError::IncorrectValue { ref msg, .. }
+                    if msg == "Give the flag's long name, like `foo` or `--foo`"
+            )
+        ));
+    }
+    Ok(())
+}

@@ -26,6 +26,7 @@ impl Command for BytesRemove {
         Signature::build("bytes remove")
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
+                (Type::list(Type::Binary), Type::list(Type::Binary)),
                 (Type::table(), Type::table()),
                 (Type::record(), Type::record()),
             ])
@@ -84,6 +85,14 @@ impl Command for BytesRemove {
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
+            Example {
+                description: "Remove a byte from each binary in a list.",
+                example: "[0x[11 22] 0x[33 11]] | bytes remove 0x[11]",
+                result: Some(Value::test_list(vec![
+                    Value::test_binary(vec![0x22]),
+                    Value::test_binary(vec![0x33]),
+                ])),
+            },
             Example {
                 description: "Remove contents.",
                 example: "0x[10 AA FF AA FF] | bytes remove 0x[10 AA]",

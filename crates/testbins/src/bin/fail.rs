@@ -30,7 +30,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Exits with failure code <c>, if not given, fail with code 1
 
             Usage: fail [EXIT_CODE]
@@ -40,7 +40,7 @@ impl Args {
 
             Options:
               -h, --help   Show this help text
-        "#};
+        "};
     }
 }
 

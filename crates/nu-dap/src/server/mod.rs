@@ -114,7 +114,7 @@ impl Session {
             "pause" => self.on_pause(seq, &cmd),
             "nuDapVisualize" => self.on_visualize(seq, &cmd, req),
             "nuDapUiReply" => self.on_ui_reply(seq, &cmd, req),
-            "restart" => self.on_restart(seq, &cmd),
+            "restart" => self.on_restart(seq, &cmd, req),
             "terminate" | "disconnect" => return self.on_terminate_or_disconnect(seq, &cmd),
             // Unimplemented requests get an error response, not a cheerful
             // `success: true` that a client would read as "it worked".

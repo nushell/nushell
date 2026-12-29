@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 #[derive(Clone)]
 pub struct ToNuon;
@@ -60,6 +61,30 @@ impl Command for ToNuon {
         "Converts table data into Nuon (Nushell Object Notation) text."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        // The serializer can only see permanent blocks. Resolve closures from
+        // this parse while their source is still in the working set.
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
+
+        // A failed conversion must fail the declaration even if the constant is never read.
+        match self.run(working_set.permanent(), stack, call, input)? {
+            PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
+            data => Ok(data),
+        }
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -67,26 +92,22 @@ impl Command for ToNuon {
         call: &Call,
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
-        let raw_strings = call.has_flag(engine_state, stack, "raw-strings")?;
-        let list_of_records = call.has_flag(engine_state, stack, "list-of-records")?;
-        let no_commas = call.has_flag(engine_state, stack, "no-commas")?;
-        let pretty = call.has_flag(engine_state, stack, "pretty")?;
-        // `--raw` drops the space after the comma and `--no-commas` drops the comma, so the
+        // An embedder can register ToNuon in the working set before merging it.
+        // Looking up its declaration in the permanent engine would panic in that case.
+        let has_flag = |name| call_has_flag(call, stack, self, name);
+        let serialize_types = has_flag("serialize")?;
+        let raw_strings = has_flag("raw-strings")?;
+        let list_of_records = has_flag("list-of-records")?;
+        let no_commas = has_flag("no-commas")?;
+        let pretty = has_flag("pretty")?;
+        // `--raw` (and zero-width `--indent 0` / `--tabs 0`, which the NUON spec defines as
+        // `--raw`) drops the space after the comma and `--no-commas` drops the comma, so the
         // two compose by subtraction into no separator at all: `[1 2 3]` is written `[123]`
         // and reads back as one integer, and a table loses its column boundaries. The
         // written form is still valid nuon, so nothing downstream can detect the loss.
         // Rejecting the pair costs nothing, because emitting a space instead would produce
         // output the same size as `--raw` alone.
-        let raw = call.has_flag(engine_state, stack, "raw")?;
-        if raw && no_commas {
-            return Err(ShellError::IncompatibleParameters {
-                left_message: "this with".into(),
-                left_span: call.get_flag_span(stack, "raw").unwrap_or(call.head),
-                right_message: "`--no-commas` drops the separator `--raw` keeps, so the pair writes no separator at all".into(),
-                right_span: call.get_flag_span(stack, "no-commas").unwrap_or(call.head),
-            });
-        }
+        let raw = has_flag("raw")?;
         let style = if raw {
             nuon::ToStyle::Raw
         } else if let Some(t) = call.get_flag(engine_state, stack, "tabs")? {
@@ -98,6 +119,23 @@ impl Command for ToNuon {
         } else {
             nuon::ToStyle::Default
         };
+        if no_commas
+            && let Some((flag_name, flag_label)) = match style {
+                nuon::ToStyle::Raw => Some(("raw", "`--raw`")),
+                nuon::ToStyle::Tabs(0) => Some(("tabs", "`--tabs 0`")),
+                nuon::ToStyle::Spaces(0) => Some(("indent", "`--indent 0`")),
+                _ => None,
+            }
+        {
+            return Err(ShellError::IncompatibleParameters {
+                left_message: "this with".into(),
+                left_span: call.get_flag_span(stack, flag_name).unwrap_or(call.head),
+                right_message: format!(
+                    "`--no-commas` drops the separator {flag_label} keeps, so the pair writes no separator at all"
+                ),
+                right_span: call.get_flag_span(stack, "no-commas").unwrap_or(call.head),
+            });
+        }
 
         let span = call.head;
         let metadata = input

@@ -92,7 +92,9 @@ impl CommandCompletion {
             .into_iter()
             .flatten()
             .map(|path_value| path_value.coerce_str().unwrap_or_default())
-            .filter_map(|directory_path| std::fs::read_dir(directory_path.as_ref()).ok())
+            .filter_map(|directory_path| {
+                std::fs::read_dir(nu_path::expand_tilde(directory_path.as_ref())).ok()
+            })
             .flatten()
             .filter_map(Result::ok)
             .filter_map(|directory_entry| {

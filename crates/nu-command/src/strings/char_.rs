@@ -427,17 +427,17 @@ impl Command for Char {
 
         // handle -i flag
         if integer {
-            let int_args = call.rest_const(working_set, stack, 0)?;
+            let int_args = call.rest_const(stack, 0)?;
             handle_integer_flag(int_args, call_span)
         }
         // handle -u flag
         else if unicode {
-            let string_args = call.rest_const(working_set, stack, 0)?;
+            let string_args = call.rest_const(stack, 0)?;
             handle_unicode_flag(string_args, call_span)
         }
         // handle the rest
         else {
-            let string_args = call.rest_const(working_set, stack, 0)?;
+            let string_args = call.rest_const(stack, 0)?;
             handle_the_rest(string_args, call_span)
         }
     }

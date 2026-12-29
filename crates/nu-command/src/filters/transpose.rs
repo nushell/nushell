@@ -37,7 +37,7 @@ impl Command for Transpose {
             )
             .switch(
                 "as-record",
-                "Transfer to record if the result is a table and contains only one row.",
+                "Transfer to record if the result is a table and contains only one row, or is empty.",
                 Some('d'),
             )
             .switch(
@@ -274,6 +274,11 @@ pub fn transpose(
         .map(|(column, desc)| {
             let mut column_num: usize = 0;
             let mut record = Record::with_capacity(seen.len());
+            let mut merged = if args.keep_all {
+                vec![false; seen.len()]
+            } else {
+                Vec::new()
+            };
 
             if !args.ignore_titles && !args.header_row {
                 record.push(
@@ -295,11 +300,12 @@ pub fn transpose(
                     if args.keep_all {
                         let current_span = val.span();
                         match val {
-                            Value::List { vals, .. } => {
+                            Value::List { vals, .. } if merged[slot] => {
                                 vals.to_mut().push(x);
                             }
                             v => {
                                 *v = Value::list(vec![std::mem::take(v), x], current_span);
+                                merged[slot] = true;
                             }
                         };
                     } else if args.keep_last {
@@ -313,11 +319,11 @@ pub fn transpose(
             Value::record(record, name)
         })
         .collect::<Vec<Value>>();
-    if result_data.len() == 1 && args.as_record {
+    if args.as_record && result_data.len() <= 1 {
         Ok(PipelineData::value(
             result_data
                 .pop()
-                .expect("already check result only contains one item"),
+                .unwrap_or_else(|| Value::record(Record::new(), name)),
             metadata,
         ))
     } else {

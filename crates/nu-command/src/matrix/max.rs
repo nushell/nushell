@@ -41,12 +41,11 @@ impl Command for MatrixMax {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let axis: Option<i64> = call.get_flag(engine_state, stack, "axis")?;
+        let axis: Option<usize> = call.get_flag(engine_state, stack, "axis")?;
         let matrix = MatrixValue::from_value(&input.into_value(head)?)?;
 
         match axis {
             Some(axis) => {
-                let axis = axis as usize;
                 if axis >= matrix.array.ndim() {
                     return Err(ShellError::Generic(
                         nu_protocol::shell_error::generic::GenericError::new(

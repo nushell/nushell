@@ -23,11 +23,27 @@ pub(crate) const TY_GLOB: &str = "glob";
 pub(crate) const TY_RANGE: &str = "range";
 pub(crate) const TY_CELL_PATH: &str = "cell-path";
 
-#[derive(Debug, Clone)]
-pub(crate) enum NonRoundtrip {
+#[derive(Clone, Copy)]
+pub(crate) enum NonRoundtrip<'a, 'b> {
     Error,
     Null,
-    Lossy { engine_state: Box<EngineState> },
+    Lossy {
+        engine_state: &'a EngineState,
+        working_set: Option<&'a StateWorkingSet<'b>>,
+    },
+}
+
+impl std::fmt::Debug for NonRoundtrip<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Error => f.write_str("Error"),
+            Self::Null => f.write_str("Null"),
+            Self::Lossy { working_set, .. } => f
+                .debug_struct("Lossy")
+                .field("has_working_set", &working_set.is_some())
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Result of interpreting a KDL value with an optional type annotation.
@@ -233,20 +249,16 @@ pub(crate) fn entry_from_nu_value(
     non_roundtrip: &NonRoundtrip,
     call_span: Span,
 ) -> Result<KdlEntry, ShellError> {
-    // Wrapped unknown type: { value, type }
+    // Wrapped unknown type: { value, type } (nodes format only)
     if let Value::Record { val, .. } = value
         && val.len() == 2
-        && val.get("value").is_some()
-        && val.get("type").is_some()
+        && let (Some(inner), Some(ty_val)) = (val.get("value"), val.get("type"))
     {
-        let inner = val.get("value").expect("checked");
-        let ty = val.get("type").expect("checked").as_str().map_err(|_| {
-            ShellError::UnsupportedInput {
-                msg: "wrapped KDL value 'type' field must be a string".into(),
-                input: "value originates from here".into(),
-                msg_span: call_span,
-                input_span: value.span(),
-            }
+        let ty = ty_val.as_str().map_err(|_| ShellError::UnsupportedInput {
+            msg: "wrapped KDL value 'type' field must be a string".into(),
+            input: "value originates from here".into(),
+            msg_span: call_span,
+            input_span: value.span(),
         })?;
         let (kdl_value, _) = nu_literal_to_kdl(inner, non_roundtrip, call_span)?;
         let mut entry = match prop_name {
@@ -301,13 +313,20 @@ pub(crate) fn nu_literal_to_kdl(
                 input_span: value.span(),
             }),
             NonRoundtrip::Null => Ok((KdlValue::Null, None)),
-            NonRoundtrip::Lossy { engine_state } => Ok((
-                KdlValue::String(
-                    val.coerce_into_string(engine_state.as_ref(), call_span)?
-                        .to_string(),
-                ),
-                None,
-            )),
+            NonRoundtrip::Lossy {
+                engine_state,
+                working_set,
+            } => {
+                let source = if let Some(working_set) = working_set
+                    && val.block_id.get() < working_set.num_blocks()
+                    && let Some(span) = working_set.get_block(val.block_id).span
+                {
+                    String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned()
+                } else {
+                    val.coerce_into_string(engine_state, call_span)?.into_owned()
+                };
+                Ok((KdlValue::String(source), None))
+            }
         },
         Value::Error { error, .. } => match non_roundtrip {
             NonRoundtrip::Error => Err(*error.clone()),
@@ -353,13 +372,5 @@ pub(crate) fn is_kdl_literal(value: &Value) -> bool {
             | Value::Glob { .. }
             | Value::Range { .. }
             | Value::CellPath { .. }
-    ) || is_wrapped_typed_value(value)
-}
-
-pub(crate) fn is_wrapped_typed_value(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Record { val, .. }
-            if val.len() == 2 && val.get("value").is_some() && val.get("type").is_some()
     )
 }

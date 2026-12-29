@@ -247,6 +247,11 @@ mod math {
                 (Type::Table(table), Type::List(list)) => {
                     Type::list(Type::Record(table.clone()).union(list.as_ref().clone()))
                 }
+                // A range joins a list as the list of numbers it counts through.
+                (Type::Range, Type::List(list)) => {
+                    Type::list(Type::Number.union(list.as_ref().clone()))
+                }
+                (Type::Range, Type::Range) => Type::list(Type::Number),
                 (Type::String, Type::String) => Type::String,
                 // TODO: should this include glob
                 (Type::Binary, Type::Binary) => Type::Binary,
@@ -766,7 +771,16 @@ pub fn check_pipeline_type(
         let output_type = working_set.decl_output_type(call.decl_id, Some(&input_type));
 
         if let Some(output_type) = output_type {
-            input_type = output_type;
+            // Keywords such as `if` have `any` in their signature, but parsing computes a more
+            // precise output type from their blocks (e.g. the union of the branch types).
+            input_type = if output_type == Type::Any
+                && elem.expr.ty != Type::Error
+                && working_set.get_decl(call.decl_id).is_keyword()
+            {
+                elem.expr.ty.clone()
+            } else {
+                output_type
+            };
             continue;
         }
 
@@ -806,7 +820,11 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
         items => items,
     };
 
-    for (input_type, output_type) in items {
+    for (index, (input_type, _)) in items.iter().enumerate() {
+        // The first entry with this input type checks all outputs for it.
+        if items[..index].iter().any(|(input, _)| input == input_type) {
+            continue;
+        }
         let current_output_type = match block.pipelines.as_slice() {
             [] => input_type.clone(),
             pipelines => {
@@ -826,7 +844,15 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
             }
         };
 
-        if current_output_type.is_assignable_to(output_type) {
+        // With several outputs for the same input, the body can give any of them.
+        let outputs = items[index..]
+            .iter()
+            .filter(|(input, _)| input == input_type)
+            .map(|(_, output)| output);
+        if outputs
+            .clone()
+            .any(|output| current_output_type.is_assignable_to(output))
+        {
             continue;
         };
 
@@ -859,7 +885,7 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
         };
 
         output_errors.push(ParseError::OutputMismatch(
-            output_type.clone(),
+            combined_type_string(outputs, "or").unwrap_or_default(),
             current_ty_string,
             span,
         ))

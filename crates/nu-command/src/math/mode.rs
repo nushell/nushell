@@ -151,6 +151,8 @@ pub fn mode(values: &[Value], _span: Span, head: Span) -> Result<Value, ShellErr
                 Ok(HashableType::new(val.to_ne_bytes(), NumberTypes::Duration))
             }
             Value::Float { val, .. } => {
+                // Signed zeros compare equal but have different bit patterns.
+                let val = if *val == 0.0 { 0.0 } else { *val };
                 Ok(HashableType::new(val.to_ne_bytes(), NumberTypes::Float))
             }
             Value::Filesize { val, .. } => Ok(HashableType::new(

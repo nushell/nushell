@@ -6,7 +6,8 @@ use std::io;
 use byteorder::{BigEndian, WriteBytesExt};
 use nu_engine::command_prelude::*;
 use nu_protocol::{
-    Signals, Spanned, ast::PathMember, shell_error::generic::GenericError, shell_error::io::IoError,
+    Signals, Spanned, ast::PathMember, engine::named_flags::call_has_flag,
+    shell_error::generic::GenericError, shell_error::io::IoError,
 };
 use rmp::encode as mp;
 
@@ -74,6 +75,23 @@ MessagePack: https://msgpack.org/
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -90,7 +108,7 @@ MessagePack: https://msgpack.org/
         let value = input.into_value(value_span)?;
         let mut out = vec![];
 
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let serialize_types = call_has_flag(call, stack, self, "serialize")?;
 
         write_value(
             &mut out,

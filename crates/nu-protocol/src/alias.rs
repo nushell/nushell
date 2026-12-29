@@ -15,6 +15,10 @@ pub struct Alias {
     /// Wrapped inner [`Command`]. `None` if alias of external call
     pub command: Option<Box<dyn Command>>,
     pub wrapped_call: Expression,
+    /// Leading `NAME=value` environment shorthands applied when the alias is called.
+    pub env_vars: Vec<(Expression, Expression)>,
+    /// Command name after alias prefix expansion, including any module qualifier.
+    pub resolved_name: Vec<u8>,
     pub description: String,
     pub extra_description: String,
 }

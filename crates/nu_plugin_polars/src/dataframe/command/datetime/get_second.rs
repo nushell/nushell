@@ -55,9 +55,9 @@ impl PluginCommand for GetSecond {
         vec![
             Example {
                 description: "Returns second from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars get-second"#,
+    $df | polars get-second",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[18i8, 18]),
@@ -69,9 +69,9 @@ impl PluginCommand for GetSecond {
             },
             Example {
                 description: "Returns second from a date in an expression",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars select (polars col 0 | polars get-second)"#,
+    $df | polars select (polars col 0 | polars get-second)",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[18i8, 18]),

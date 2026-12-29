@@ -1,4 +1,5 @@
 use crate::matrix::MatrixValue;
+use crate::matrix::value::{checked_shape_len, positive_dim};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -68,38 +69,23 @@ impl Command for MatrixReshape {
                     "at least one dimension is required, or use --flatten",
                     head,
                 ))
-            })? as usize;
+            })?;
+            let first_dim = positive_dim(first_dim, head)?;
             let rest_dims: Vec<Value> = call.rest(engine_state, stack, 1)?;
 
             let mut shape = vec![first_dim];
             for v in rest_dims {
-                match v.as_int() {
-                    Ok(d) if d > 0 => shape.push(d as usize),
-                    _ => {
-                        return Err(ShellError::Generic(
-                            nu_protocol::shell_error::generic::GenericError::new(
-                                "Invalid dimensions",
-                                "dimensions must be positive integers",
-                                head,
-                            ),
-                        ));
-                    }
-                }
+                let d = v.as_int().map_err(|_| {
+                    ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                        "Invalid dimensions",
+                        "dimensions must be positive integers",
+                        head,
+                    ))
+                })?;
+                shape.push(positive_dim(d, head)?);
             }
 
-            for &d in &shape {
-                if d == 0 {
-                    return Err(ShellError::Generic(
-                        nu_protocol::shell_error::generic::GenericError::new(
-                            "Invalid dimensions",
-                            "dimensions must be positive",
-                            head,
-                        ),
-                    ));
-                }
-            }
-
-            let expected: usize = shape.iter().product();
+            let expected = checked_shape_len(&shape, head)?;
             if expected != matrix.array.len() {
                 return Err(ShellError::Generic(
                     nu_protocol::shell_error::generic::GenericError::new(
@@ -151,9 +137,24 @@ impl Command for MatrixReshape {
 #[cfg(test)]
 mod test {
     use super::*;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(MatrixReshape)
+    }
+
+    #[test]
+    fn reshape_rejects_negative_first_dim_and_product_overflow() -> nu_test_support::Result {
+        let err = nu_test_support::test()
+            .run("matrix zeros 2 2 | matrix reshape (-1)")
+            .expect_shell_error()?;
+        assert!(err.to_string().contains("Invalid dimensions"));
+
+        let err = nu_test_support::test()
+            .run("matrix zeros 2 2 | matrix reshape 10000000000 10000000000")
+            .expect_shell_error()?;
+        assert!(err.to_string().contains("Invalid dimensions"));
+        Ok(())
     }
 }

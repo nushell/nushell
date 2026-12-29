@@ -91,7 +91,7 @@ all along the way!
 You can open a [draft][github_draft_pr] pull request based on a small,
 placeholder code change and use the PR comments to outline your design and user
 interface. You'll get feedback from other contributors that may lead to a more
-robust and perhaps more idomatic solution. The threads in the PR can be a
+robust and perhaps more idiomatic solution. The threads in the PR can be a
 convenient reference for you when writing release notes and for others on the
 team when researching issues.
 

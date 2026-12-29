@@ -173,7 +173,7 @@ fn apply(
             if strict {
                 return Err(ShellError::CantFindColumn {
                     col_name: key.clone(),
-                    span: Some(*transform_span),
+                    span: *transform_span,
                     src_span: span,
                 });
             }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::formats::to::delimited::to_delimited_data;
 use nu_engine::command_prelude::*;
-use nu_protocol::Config;
+use nu_protocol::{Config, engine::named_flags::call_has_flag};
 
 use super::delimited::{ToDelimitedDataArgs, parse_single_char_flag};
 
@@ -80,6 +80,20 @@ impl Command for ToTsv {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -88,7 +102,7 @@ impl Command for ToTsv {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
+        let noheaders = call_has_flag(call, stack, self, "noheaders")?;
         let quote = call
             .get_flag(engine_state, stack, "quote")?
             .map(|v: Value| parse_single_char_flag(v, "quote"))
@@ -102,7 +116,7 @@ impl Command for ToTsv {
             .map(|v: Value| parse_single_char_flag(v, "escape"))
             .transpose()?;
         let columns: Option<Vec<String>> = call.get_flag(engine_state, stack, "columns")?;
-        let config = engine_state.config.clone();
+        let config = stack.get_config(engine_state);
         to_tsv(input, noheaders, quote, escape, columns, head, config)
     }
 }

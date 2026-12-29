@@ -39,7 +39,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Repeat a string or char N times
 
             Usage: repeater <LETTER> <COUNT>
@@ -50,7 +50,7 @@ impl Args {
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

@@ -71,7 +71,7 @@ impl Command for First {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let rows_val: Option<Value> = call.opt_const(working_set, stack, 0)?;
+        let rows_val: Option<Value> = call.opt_const(stack, 0)?;
         let strict_mode = call.has_flag_const(working_set, stack, "strict")?;
         first_helper(
             rows_val,
@@ -431,7 +431,11 @@ fn first_helper(
                             nu_protocol::process::check_exit_status_future(vec![
                                 exit_status.map(|status| status.with_span(span)),
                             ])?;
-                            Err(ShellError::AccessEmptyContent { span: head })
+                            if strict_mode {
+                                Err(ShellError::AccessEmptyContent { span: head })
+                            } else {
+                                Ok(Value::nothing(head).into_pipeline_data_with_metadata(metadata))
+                            }
                         }
                     } else {
                         // Just take 'rows' bytes off the stream, mimicking the binary behavior

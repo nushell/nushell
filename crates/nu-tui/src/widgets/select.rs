@@ -126,12 +126,13 @@ impl TuiWidget for SelectWidget {
         let row = y.checked_sub(area.y).and_then(|y| y.checked_sub(1));
         match state.as_list_mut() {
             Some(list) => {
-                let (mut effects, hit) = list_click(id, list, row.map(usize::from), &rows, page);
+                let (effects, hit) = list_click(id, list, row.map(usize::from), &rows, page);
                 // Only a click on an item toggles it, not one on the border
-                // or the empty space below the items.
+                // or the empty space below the items. Toggling the check
+                // does not change the highlighted row, so list_click's
+                // effects are all a click needs.
                 if self.multi && hit {
                     list.toggle(list.highlight);
-                    effects.push(Effect::Selected(id.to_string()));
                 }
                 effects
             }
@@ -173,24 +174,25 @@ impl TuiWidget for SelectWidget {
             format!("{name} ({})", rows.len())
         };
         let block = super::framed(&title, focused, session, id);
-        let inner = block.inner(area);
+        let inner = super::capped(block.inner(area), theme);
         frame.render_widget(block, area);
         let highlight = list.position(&rows);
+        let scroll = list.scroll_for(&rows, inner.height as usize);
+        let glyphs = &theme.glyphs;
         let lines: Vec<Line> = rows
             .iter()
             .enumerate()
-            .skip(list.scroll_for(&rows, inner.height as usize))
+            .skip(scroll)
             .take(inner.height as usize)
             .map(|(i, item)| {
-                let checked = rows
-                    .source(i)
-                    .is_some_and(|source| list.checked.contains(&source));
                 let highlighted = highlight == Some(i);
-                let mark = match (self.multi, checked, highlighted) {
-                    (true, true, _) => "[x] ",
-                    (true, false, _) => "[ ] ",
-                    (false, _, true) => "(•) ",
-                    (false, _, false) => "( ) ",
+                let mark = if self.multi {
+                    let checked = rows
+                        .source(i)
+                        .is_some_and(|source| list.checked.contains(&source));
+                    glyphs.check.get(checked)
+                } else {
+                    glyphs.radio.get(highlighted)
                 };
                 let style = if highlighted {
                     theme.text().patch(theme.selected())
@@ -198,12 +200,16 @@ impl TuiWidget for SelectWidget {
                     theme.text()
                 };
                 Line::from(vec![
-                    TSpan::styled(mark, style),
+                    TSpan::styled(format!("{mark} "), style),
                     TSpan::styled(self.label(item, session), style),
                 ])
             })
             .collect();
         frame.render_widget(Paragraph::new(Text::from(lines)).style(theme.text()), inner);
+        if let Some(pos) = highlight {
+            let y = inner.top() + pos.saturating_sub(scroll) as u16;
+            super::draw_selected_caps(frame, inner, y, theme.text(), theme);
+        }
     }
 
     fn value(&self, id: &str, state: &WidgetState, session: &Session) -> Value {

@@ -1,6 +1,10 @@
 //! Forward execution control: continue, next/stepIn, stepOut, pause.
 //! When scrubbing recorded history these navigate the tape; only at the live
 //! frontier do they resume the eval thread.
+//!
+//! Each handler responds before it acts: once the eval thread runs, or the
+//! cursor moves, a `stopped` event can follow at once, and the spec has the
+//! response come first.
 
 use super::Session;
 use crate::dap::types::ContinueResponse;
@@ -8,6 +12,13 @@ use crate::state::RunMode;
 
 impl Session {
     pub(super) fn on_continue(&mut self, seq: i64, cmd: &str) {
+        self.writer.respond(
+            seq,
+            cmd,
+            ContinueResponse {
+                all_threads_continued: true,
+            },
+        );
         // In the past: forward to the next recorded breakpoint, else to the
         // frontier. Only at the frontier do we resume real execution.
         if let Some(Some(cur)) = self.with_state(|i| i.view_index) {
@@ -30,16 +41,10 @@ impl Session {
         } else {
             self.resume(RunMode::Continue);
         }
-        self.writer.respond(
-            seq,
-            cmd,
-            ContinueResponse {
-                all_threads_continued: true,
-            },
-        );
     }
 
     pub(super) fn on_next_or_step_in(&mut self, seq: i64, cmd: &str) {
+        self.writer.respond(seq, cmd, ());
         if let Some(Some(cur)) = self.with_state(|i| i.view_index) {
             // Forward one line through recorded history.
             let front = self.with_state(|i| i.frontier()).flatten().unwrap_or(cur);
@@ -63,10 +68,10 @@ impl Session {
             .unwrap_or(RunMode::Continue);
             self.resume(mode);
         }
-        self.writer.respond(seq, cmd, ());
     }
 
     pub(super) fn on_step_out(&mut self, seq: i64, cmd: &str) {
+        self.writer.respond(seq, cmd, ());
         if let Some(Some(cur)) = self.with_state(|i| i.view_index) {
             let target = self.with_state(|session| {
                 let front = session.frontier().unwrap_or(cur);
@@ -92,14 +97,13 @@ impl Session {
                 .unwrap_or(RunMode::Continue);
             self.resume(mode);
         }
-        self.writer.respond(seq, cmd, ());
     }
 
     pub(super) fn on_pause(&mut self, seq: i64, cmd: &str) {
+        self.writer.respond(seq, cmd, ());
         if let Some(state) = &self.state {
             let mut session = state.session_state.lock();
             session.run_mode = RunMode::PauseRequested;
         }
-        self.writer.respond(seq, cmd, ());
     }
 }

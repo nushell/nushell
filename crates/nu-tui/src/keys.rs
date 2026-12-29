@@ -95,12 +95,37 @@ pub fn normalize_bind(s: &str) -> String {
     }
 }
 
-/// A chord from a bind value: a string like `ctrl+s`, or a reedline-style
-/// record `{modifier: control, keycode: char_s}` as used in
-/// `$env.config.keybindings`.
+/// A chord from a bind value: a string like `ctrl+s`, a sequence of chords
+/// separated by spaces (`m s`), or a reedline-style record
+/// `{modifier: control, keycode: char_s}` as used in `$env.config.keybindings`.
 pub fn chord_from_value(value: &Value) -> Result<String, ShellError> {
     match value {
-        Value::String { val, .. } => Ok(normalize_bind(val)),
+        Value::String { val, .. } => val
+            .split_whitespace()
+            .map(|token| match normalize_bind(token) {
+                // No key of its own: `ctrl + s` and `ctrl+ s` were meant as
+                // `ctrl+s`. A `+` after another (`ctrl++`) is the key `+`.
+                chord
+                    if matches!(chord.as_str(), "ctrl" | "alt" | "shift" | "super")
+                        || chord
+                            .strip_suffix('+')
+                            .is_some_and(|rest| !rest.is_empty() && !rest.ends_with('+')) =>
+                {
+                    Err(ShellError::Generic(
+                        GenericError::new(
+                            "a modifier is not a key",
+                            format!("`{token}` stands alone in `{val}`"),
+                            value.span(),
+                        )
+                        .with_help(
+                            "spaces separate the keys of a sequence; write a chord without them, like `ctrl+s`",
+                        ),
+                    ))
+                }
+                chord => Ok(chord),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|chords| chords.join(" ")),
         Value::Record { val, .. } => {
             let modifier = val
                 .get("modifier")
@@ -150,7 +175,11 @@ pub fn normalize_binding(modifier: &str, keycode: &str) -> String {
     if !key.is_empty() {
         parts.push(key);
     }
-    parts.join("+")
+    let flat = parts.join("+");
+    match parse_key_token(&flat, Span::unknown()) {
+        Ok(event) => key_event_to_string(event),
+        Err(_) => flat,
+    }
 }
 
 /// Parse a comma-separated script of keys/mouse events.
@@ -524,6 +553,24 @@ mod tests {
     fn normalize_control_char_r() {
         assert_eq!(normalize_binding("control", "char_r"), "ctrl+r");
         assert_eq!(normalize_binding("none", "tab"), "tab");
+    }
+
+    #[test]
+    fn reedline_record_binds_match_real_key_chords() {
+        for (modifier, keycode, expected) in [
+            ("shift", "backtab", "shift+tab"),
+            ("none", "backtab", "shift+tab"),
+            ("none", "escape", "esc"),
+            ("none", "char_ ", "space"),
+            ("control", "char_r", "ctrl+r"),
+        ] {
+            let mut rec = nu_protocol::Record::new();
+            rec.insert("modifier", Value::test_string(modifier));
+            rec.insert("keycode", Value::test_string(keycode));
+            let chord = chord_from_value(&Value::test_record(rec)).expect("chord");
+            assert_eq!(chord, expected, "{modifier}+{keycode}");
+            assert_eq!(normalize_bind(expected), expected);
+        }
     }
 
     #[test]

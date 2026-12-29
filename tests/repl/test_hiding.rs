@@ -3,6 +3,15 @@ use rstest::rstest;
 
 use crate::repl::tests::{TestResult, fail_test, run_test};
 
+// The fix for #5985 must not hide a later definition in the same block.
+#[rstest]
+fn hide_before_definition_in_same_block(#[values("foo", "length")] name: &str) -> TestResult {
+    run_test(
+        &format!("hide {name}; def {name} [] {{ 'new' }}; {name}"),
+        "new",
+    )
+}
+
 /// A `hide` in a nested block hides the name in that block only, even when the block never runs.
 #[rstest]
 fn hide_in_nested_block_stays_in_block(
@@ -212,7 +221,20 @@ fn hides_env_in_scope_2() -> Result {
             $env.myfoosymbol
         }
     "#;
-    test().run(code).expect_value_eq("myfoosymbol")
+    match test().run(code).expect_shell_error()? {
+        ShellError::EnvVarNotFoundAtRuntime { .. } => {}
+        err => return Err(err.into()),
+    }
+
+    let outer_preserved = r#"
+        $env.myfoosymbol = "myfoosymbol"
+        do {
+            $env.myfoosymbol = "bar"
+            hide-env myfoosymbol
+        }
+        $env.myfoosymbol
+    "#;
+    test().run(outer_preserved).expect_value_eq("myfoosymbol")
 }
 
 #[test]
@@ -499,7 +521,23 @@ fn hide_shadowed_env() -> Result {
             $env.myfoosymbol
         }
     "#;
-    test().run(code).expect_value_eq("myfoosymbol")
+    match test().run(code).expect_shell_error()? {
+        ShellError::EnvVarNotFoundAtRuntime { .. } => {}
+        err => return Err(err.into()),
+    }
+
+    let outer_preserved = r#"
+        module myspammodule {
+            export-env { $env.myfoosymbol = "bar" }
+        }
+        $env.myfoosymbol = "myfoosymbol"
+        do {
+            use myspammodule
+            hide-env myfoosymbol
+        }
+        $env.myfoosymbol
+    "#;
+    test().run(outer_preserved).expect_value_eq("myfoosymbol")
 }
 
 #[test]
@@ -604,4 +642,89 @@ fn hide_module_keeps_own_definitions(#[case] code: &str) -> TestResult {
 #[case::unknown(r#"hide nothing_here; "ok""#)]
 fn hide_with_nothing_left_is_silent(#[case] code: &str) -> TestResult {
     run_test(code, "ok")
+}
+
+#[track_caller]
+fn assert_cant_hide_keyword(err: &ParseError, name: &str) {
+    assert!(
+        matches!(err, ParseError::CantHideKeyword(keyword, _) if keyword == name),
+        "expected CantHideKeyword for `{name}`, got {err:?}"
+    );
+}
+
+#[test]
+fn hide_fails_with_all_single_word_keyword_names() -> Result {
+    for name in nu_parser::single_word_parser_keywords() {
+        let code = format!("hide {name}");
+        let err = test().run(&code).expect_parse_error()?;
+        assert_cant_hide_keyword(&err, name);
+    }
+    Ok(())
+}
+
+#[rstest]
+#[case::double_quoted(r#"hide "if""#, "if")]
+#[case::single_quoted("hide 'if'", "if")]
+#[case::backtick_quoted("hide `if`", "if")]
+#[case::const_var(r#"const kw = "if"; hide $kw"#, "if")]
+#[case::overlay_use(r#"hide "overlay use""#, "overlay use")]
+#[case::export_def(r#"hide "export def""#, "export def")]
+#[case::plugin_use(r#"hide "plugin use""#, "plugin use")]
+fn hide_fails_with_quoted_and_multi_word_keywords(
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_cant_hide_keyword(&err, expected);
+    Ok(())
+}
+
+#[test]
+fn hide_keyword_does_not_break_subsequent_repl_usage() -> Result {
+    let mut tester = test();
+    let err = tester.run("hide if").expect_parse_error()?;
+    assert_cant_hide_keyword(&err, "if");
+    tester.run("if true { 1 } else { 2 }").expect_value_eq(1)
+}
+
+#[test]
+fn hide_module_named_after_keyword_without_main_works() -> Result {
+    let code = r#"
+        module if { export def bar [] { "bar" } }
+        use if
+        hide if
+        if true { "ok" } else { "no" }
+    "#;
+    test().run(code).expect_value_eq("ok")?;
+
+    let hidden_export = r#"
+        module if { export def bar [] { "bar" } }
+        use if
+        hide if
+        if bar
+    "#;
+    test().run(hidden_export).expect_parse_error().map(|_| ())
+}
+
+#[test]
+fn hide_module_matching_multi_word_keyword_keeps_keyword_intact() -> Result {
+    // Without `use`, `hide overlay` must not hide the built-in `overlay new` keyword.
+    let mut tester = test();
+    let () = tester.run(r#"module overlay { export def new [] { "custom" } }"#)?;
+    let () = tester.run("hide overlay")?;
+    tester
+        .run(r#"overlay new tmp; overlay hide tmp; "ok""#)
+        .expect_value_eq("ok")?;
+
+    // Inside a separate overlay, hiding `overlay` once restores built-in `overlay new`, and a
+    // second `hide overlay` must not hide the underlying keyword.
+    let mut tester = test();
+    let () = tester.run(r#"module overlay { export def new [] { "custom" } }"#)?;
+    let () = tester.run("overlay new mod_overlay")?;
+    let () = tester.run("use overlay")?;
+    let () = tester.run("hide overlay")?;
+    let () = tester.run("hide overlay")?;
+    tester
+        .run(r#"overlay new tmp; overlay hide tmp; overlay hide mod_overlay; "ok""#)
+        .expect_value_eq("ok")
 }

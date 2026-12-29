@@ -1,5 +1,6 @@
+use crate::core_commands::use_::eval_env_blocks;
 use nu_engine::{
-    command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block, redirect_env,
+    FileVarsGuard, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, redirect_env,
 };
 use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::generic::GenericError};
 
@@ -84,9 +85,7 @@ impl Command for ExportUse {
             // Evaluate the export-env block if there is one
             let module = engine_state.get_module(module_id);
 
-            if let Some(block_id) = module.env_block {
-                let block = engine_state.get_block(block_id);
-
+            if !module.env_blocks.is_empty() {
                 // See if the module is a file
                 let module_arg_str = String::from_utf8_lossy(
                     engine_state.get_span_contents(import_pattern.head.span),
@@ -98,44 +97,20 @@ impl Command for ExportUse {
                     caller_stack,
                     get_dirs_var_from_call(caller_stack, call),
                 )?;
-                // module_arg_str maybe a directory, in this case
-                // find_in_dirs_env returns a directory.
-                let maybe_parent = maybe_file_path_or_dir.as_ref().and_then(|path| {
-                    if path.is_dir() {
-                        Some(path.to_path_buf())
-                    } else {
-                        path.parent().map(|p| p.to_path_buf())
-                    }
-                });
+                let callee_stack = eval_env_blocks(
+                    engine_state,
+                    caller_stack,
+                    module,
+                    maybe_file_path_or_dir.as_deref(),
+                    call.head,
+                    input,
+                )?;
 
-                let mut callee_stack = caller_stack
-                    .gather_captures(engine_state, &block.captures)
-                    .reset_pipes();
-
-                // If so, set the currently evaluated directory (file-relative PWD)
-                if let Some(parent) = maybe_parent {
-                    let file_pwd = Value::string(parent.to_string_lossy(), call.head);
-                    callee_stack.add_env_var("FILE_PWD".to_string(), file_pwd);
-                }
-
-                if let Some(path) = maybe_file_path_or_dir {
-                    let module_file_path = if path.is_dir() {
-                        // the existence of `mod.nu` is verified in parsing time
-                        // so it's safe to use it here.
-                        Value::string(path.join("mod.nu").to_string_lossy(), call.head)
-                    } else {
-                        Value::string(path.to_string_lossy(), call.head)
-                    };
-                    callee_stack.add_env_var("CURRENT_FILE".to_string(), module_file_path);
-                }
-
-                let eval_block = get_eval_block(engine_state);
-
-                // Run the block (discard the result)
-                let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
-
-                // Merge the block's environment to the current stack
-                redirect_env(engine_state, caller_stack, &callee_stack);
+                // Merge the block's environment to the current stack, apart from the file
+                // variables set above for the module. The guard puts those back when it's
+                // dropped at the end of this block.
+                let mut caller_stack = FileVarsGuard::new(engine_state, caller_stack);
+                redirect_env(engine_state, &mut caller_stack, &callee_stack);
             }
         } else {
             return Err(ShellError::Generic(GenericError::new(

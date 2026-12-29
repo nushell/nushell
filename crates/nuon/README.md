@@ -99,7 +99,7 @@ Every bit of syntax NUON adds, in one kitchen sink example:
     leading_decimal_point: .8675309, and_trailing: 8675309.,
     positive_sign: +1,
     digit_separators: 1_000_000,
-    not_finite: [inf, -infinity, nan],
+    not_finite: [inf, -inf, nan],
     duration: 2min, filesize: 1kb,
     datetime: 2000-01-01T00:00:00+00:00,
     binary_literal: 0x[be ef],
@@ -115,9 +115,6 @@ Every bit of syntax NUON adds, in one kitchen sink example:
 ## Specification
 
 The list above is a summary, not a definition. The spec covers the format in enough detail to
-write a parser and a writer from. It describes how NUON should behave; `bugs_to_fix.md` tracks
-where the current implementation still differs.
+write a parser and a writer from.
 
 - [nuon_formal_specification.md](https://github.com/nushell/nushell/blob/main/crates/nuon/spec/nuon_formal_specification.md) - the format
-- [bugs_to_fix.md](https://github.com/nushell/nushell/blob/main/crates/nuon/spec/bugs_to_fix.md) - where the current implementation still disagrees
-  with the spec

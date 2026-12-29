@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 // Tests against table/structured data
 #[test]
@@ -259,4 +260,17 @@ fn cal_at_the_ends_of_the_year_range() -> Result {
     test()
         .run("cal --as-table --full-year -9999 | first | values")
         .expect_value_eq(((), 1, 2, 3, 4, 5, 6))
+}
+
+#[rstest]
+#[case::past_the_last_year(10_000)]
+#[case::before_the_first_year(-10_000)]
+#[case::wraps_to_2026_as_i32(4_294_969_322)]
+#[case::wraps_to_2026_as_negative_i32(-4_294_965_270)]
+fn cal_rejects_years_out_of_range(#[case] year: i64) -> Result {
+    let err = test()
+        .run(format!("cal --as-table --full-year {year}"))
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::TypeMismatch { .. }));
+    Ok(())
 }

@@ -327,19 +327,22 @@ fn test_tabs_indent_flag() -> Result {
         .expect_value_eq(expected_output)
 }
 
-#[test]
-fn test_from_json_content_type_metadata() -> Result {
-    let code = r#"
-        '{"a": 1, "b": 2}'
-        | metadata set --content-type 'application/json' --path-columns [name]
+#[rstest]
+#[case::object(r#"{"a": 1, "b": 2}"#)]
+#[case::empty_input("")]
+fn test_from_json_content_type_metadata(#[case] json: &str) -> Result {
+    let code = "
+        metadata set --content-type 'application/json' --path-columns [name]
         | from json
         | metadata
         | reject span
-    "#;
+    ";
 
-    test().run(code).expect_value_eq(test_record! {
-        "path_columns" => vec![Value::test_string("name")]
-    })
+    test()
+        .run_with_data(code, json)
+        .expect_value_eq(test_record! {
+            "path_columns" => vec![Value::test_string("name")]
+        })
 }
 
 #[test]
@@ -352,6 +355,63 @@ fn test_to_json_content_type_metadata() -> Result {
     ";
 
     test().run(code).expect_value_eq("application/json")
+}
+
+#[test]
+fn to_json_preserves_metadata() -> Result {
+    let code = "
+        {a: 1}
+        | metadata set --content-type 'text/plain' --path-columns [name]
+        | to json
+        | metadata
+        | reject span
+    ";
+
+    test().run(code).expect_value_eq(test_record! {
+        "path_columns" => vec![Value::test_string("name")],
+        "content_type" => "application/json",
+    })
+}
+
+#[test]
+fn to_json_can_save_back_to_the_input_file(playground: Playground) -> Result {
+    playground.file("d.json", r#"[{"a": 1}, {"a": 2}]"#)?;
+
+    test()
+        .cwd(playground.path())
+        .run("open d.json | to json | from json | where a > 1 | save -f d.json | describe")
+        .expect_value_eq("nothing")
+}
+
+#[test]
+fn to_json_keeps_metadata_on_a_range() -> Result {
+    let code = "
+        1..3
+        | metadata set --path-columns [x]
+        | to json
+        | metadata
+        | reject span
+    ";
+
+    test().run(code).expect_value_eq(test_record! {
+        "path_columns" => vec![Value::test_string("x")],
+        "content_type" => "application/json",
+    })
+}
+
+#[test]
+fn to_json_drops_the_kdl_format_hint() -> Result {
+    let code = "
+        'a 1; b x=2'
+        | from kdl
+        | to json
+        | from json
+        | each {|n| {title: $n.name}}
+        | to kdl
+        | str contains 'title=a'
+    ";
+
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
@@ -376,4 +436,86 @@ fn to_json_matches_raw_for_control_characters() -> Result {
         0..0xa0 | each {|n| char --integer $n } | all {|s| ($s | to json) == ($s | to json --raw) and ($s | to json | from json) == $s }
     ";
     test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn const_to_and_from_json() -> Result {
+    test()
+        .run("const text = {a: 1, b: [2, 3]} | to json --raw; const data = $text | from json --strict; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_from_json_objects() -> Result {
+    test()
+        .run(
+            "const rows = \"{\\\"a\\\": 1}\\n{\\\"a\\\": 2}\" | from json --objects; $rows | get a",
+        )
+        .expect_value_eq([1, 2])
+}
+
+#[test]
+fn const_to_json_serializes_closure_source() -> Result {
+    test()
+        .run("const text = attr structured [-x] { from json } | to json --serialize; $text | from json | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[rstest]
+#[case::invalid_json("const x = '{bad' | from json; 'unused'")]
+#[case::strict_rejects_comments("const x = '{/*c*/ \"a\": 1}' | from json --strict; 'unused'")]
+#[case::invalid_objects_line("const x = \"{\\\"a\\\": 1}\\n{bad\" | from json --objects; 'unused'")]
+#[case::unserialized_closure("const x = attr structured [-x] { from json } | to json; 'unused'")]
+fn const_json_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}
+
+#[rstest]
+#[case::u64_max("18446744073709551615")]
+#[case::below_i64_min("-9223372036854775809")]
+#[case::more_than_64_bits("12345678901234567890123")]
+fn from_json_large_integer(#[case] number: &str, #[values(false, true)] strict: bool) -> Result {
+    let json = format!(r#"'{{"a": [1, {number}]}}'"#);
+    test()
+        .run(format!(
+            "{json} | from json --large-ints-as-strings --strict={strict} | get a.1"
+        ))
+        .expect_value_eq(number)?;
+
+    // The rest of the file can still be used.
+    let mut tester = test();
+    let () = tester.run(format!("let data = {json} | from json --strict={strict}"))?;
+    tester.run("$data.a.0").expect_value_eq(1)?;
+    match tester.run("$data.a.1").expect_shell_error()? {
+        ShellError::CantConvert {
+            to_type, from_type, ..
+        } => assert_eq!((to_type.as_str(), from_type.as_str()), ("int", number)),
+        err => return Err(err.into()),
+    }
+    Ok(())
+}
+
+// Nothing is lost here: the float is the same number.
+#[rstest]
+#[case::power_of_two("9223372036854775808", 9223372036854775808.0)]
+#[case::power_of_ten("100000000000000000000", 1e20)]
+#[case::float_written_by_javascript("123456789012345680000", 1.2345678901234568e20)]
+#[case::with_an_exponent("1e20", 1e20)]
+fn from_json_large_integer_as_float(
+    #[case] number: &str,
+    #[case] expected: f64,
+    #[values(false, true)] strict: bool,
+) -> Result {
+    test()
+        .run(format!("'{number}' | from json --strict={strict}"))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn from_json_largest_and_smallest_int() -> Result {
+    test()
+        .run("'[9223372036854775807, -9223372036854775808]' | from json -l")
+        .expect_value_eq([i64::MAX, i64::MIN])
 }

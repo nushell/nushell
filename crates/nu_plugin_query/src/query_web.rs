@@ -2,8 +2,9 @@ use crate::{Query, web_tables::WebTable};
 use nu_plugin::{EngineInterface, EvaluatedCall, SimplePluginCommand};
 use nu_protocol::{
     Category, Example, LabeledError, Record, Signature, Span, Spanned, SyntaxShape, Value,
+    test_record,
 };
-use scraper::{Html, Selector as ScraperSelector};
+use scraper::{ElementRef, Html, Selector as ScraperSelector, node::Node};
 
 pub struct QueryWeb;
 
@@ -22,6 +23,11 @@ impl SimplePluginCommand for QueryWeb {
         Signature::build(self.name())
             .named("query", SyntaxShape::String, "Selector query.", Some('q'))
             .switch("as-html", "Return the query output as html.", Some('m'))
+            .switch(
+                "as-record",
+                "Return each element as a record with its tag, attributes and content.",
+                Some('r'),
+            )
             .named(
                 "attribute",
                 SyntaxShape::Any,
@@ -55,6 +61,13 @@ impl SimplePluginCommand for QueryWeb {
                 Some('d'),
             )
             .category(Category::Network)
+    }
+
+    fn extra_description(&self) -> &str {
+        "With `--as-record`, elements have the same form as in the output of `from xml`: an element is
+`{tag: <name>, attributes: {<name>: <value> ...}, content: [<elements and text>]}` and a text is
+`{tag: null, attributes: null, content: <text>}`. Comments are left out, and so is whitespace with a
+line break between two tags, except in preformatted text such as `<pre>`."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -95,6 +108,35 @@ pub fn web_examples() -> Vec<Example<'static>> {
             result: None,
         },
         Example {
+            example: "'<p>Hi <b id=x>you</b><br></p>' | query web --query p --as-record",
+            description: "Turn elements and everything in them into records",
+            result: Some(Value::test_list(vec![test_record! {
+                "tag" => Value::test_string("p"),
+                "attributes" => Value::test_record(Record::new()),
+                "content" => Value::test_list(vec![
+                    test_record! {
+                        "tag" => Value::test_nothing(),
+                        "attributes" => Value::test_nothing(),
+                        "content" => Value::test_string("Hi "),
+                    },
+                    test_record! {
+                        "tag" => Value::test_string("b"),
+                        "attributes" => test_record! { "id" => Value::test_string("x") },
+                        "content" => Value::test_list(vec![test_record! {
+                            "tag" => Value::test_nothing(),
+                            "attributes" => Value::test_nothing(),
+                            "content" => Value::test_string("you"),
+                        }]),
+                    },
+                    test_record! {
+                        "tag" => Value::test_string("br"),
+                        "attributes" => Value::test_record(Record::new()),
+                        "content" => Value::test_list(vec![]),
+                    },
+                ]),
+            }])),
+        },
+        Example {
             example: "http get https://example.org | query web --query a --attribute href",
             description: "Retrieve a specific html attribute instead of the default text",
             result: None,
@@ -110,6 +152,7 @@ pub fn web_examples() -> Vec<Example<'static>> {
 pub struct Selector {
     pub query: Spanned<String>,
     pub as_html: bool,
+    pub as_record: bool,
     pub attribute: Value,
     pub as_table: Value,
     pub inspect: Spanned<bool>,
@@ -120,12 +163,27 @@ pub fn parse_selector_params(call: &EvaluatedCall, input: &Value) -> Result<Valu
     let head = call.head;
     let query: Option<Spanned<String>> = call.get_flag("query")?;
     let as_html = call.has_flag("as-html")?;
+    let as_record = call.has_flag("as-record")?;
     let attribute = call
         .get_flag("attribute")?
         .unwrap_or_else(|| Value::nothing(head));
     let as_table: Value = call
         .get_flag("as-table")?
         .unwrap_or_else(|| Value::nothing(head));
+
+    if as_record
+        && let Some(other) = [
+            ("as-html", as_html),
+            ("attribute", !attribute.is_nothing()),
+            ("as-table", !as_table.is_nothing()),
+        ]
+        .into_iter()
+        .find_map(|(flag, set)| set.then_some(flag))
+    {
+        return Err(LabeledError::new("Incompatible flags")
+            .with_label(format!("can't be used with `--{other}`"), call.head)
+            .with_help("`--as-record` returns whole elements"));
+    }
 
     let inspect = call.has_flag("inspect")?;
     let inspect_span = call.get_flag_span("inspect").unwrap_or(call.head);
@@ -137,6 +195,7 @@ pub fn parse_selector_params(call: &EvaluatedCall, input: &Value) -> Result<Valu
             item: "".to_owned(),
         }),
         as_html,
+        as_record,
         attribute,
         as_table,
         inspect: Spanned {
@@ -164,6 +223,14 @@ fn begin_selector_query(
             input_html.as_str(),
             &selector.as_table,
             selector.inspect.item,
+            span,
+        )
+    } else if selector.as_record {
+        execute_selector_query_as_records(
+            input_html.as_str(),
+            selector.query,
+            selector.inspect,
+            selector.document,
             span,
         )
     } else if selector.attribute.is_empty() {
@@ -311,13 +378,13 @@ fn retrieve_table(mut table: WebTable, columns: &Value, span: Span) -> Value {
             table_out.push(Value::record(record, span))
         }
     }
-    if !at_least_one_row_filled {
-        let mut data2 = Vec::new();
-        for x in &table.data {
-            data2.push(x.join(", "));
+    if !at_least_one_row_filled && !table.has_column_headers() {
+        let joined_rows = vec![table.data.iter().map(|row| row.join(", ")).collect()];
+        // A single row with one cell joins back into itself.
+        if joined_rows != table.data {
+            table.data = joined_rows;
+            return retrieve_table(table, columns, span);
         }
-        table.data = vec![data2];
-        return retrieve_table(table, columns, span);
     }
     // table_out
 
@@ -413,6 +480,102 @@ fn execute_selector_query(
     Ok(Value::list(vals, span))
 }
 
+fn execute_selector_query_as_records(
+    input_string: &str,
+    query_string: Spanned<String>,
+    inspect: Spanned<bool>,
+    document: bool,
+    span: Span,
+) -> Result<Value, LabeledError> {
+    let doc = parse_html(input_string, document);
+
+    let vals = doc
+        .select(&fallible_css(query_string, inspect)?)
+        .map(|element| element_to_record(element, 0, span))
+        .collect::<Result<_, _>>()?;
+    Ok(Value::list(vals, span))
+}
+
+/// How deep elements may be nested. Sending deeper records to nushell can overflow the stack.
+const MAX_DEPTH: usize = 100;
+
+/// Builds the record of an element, in the form that `from xml` uses.
+fn element_to_record(element: ElementRef, depth: usize, span: Span) -> Result<Value, LabeledError> {
+    if depth > MAX_DEPTH {
+        return Err(LabeledError::new("Elements are nested too deeply")
+            .with_label(format!("more than {MAX_DEPTH} levels"), span)
+            .with_help("select elements further inside the page with `--query`"));
+    }
+
+    let node = |tag, attributes, content| {
+        let mut record = Record::with_capacity(3);
+        record.push("tag", tag);
+        record.push("attributes", attributes);
+        record.push("content", content);
+        Value::record(record, span)
+    };
+
+    let mut content = vec![];
+    // The contents of a `<template>` are in a fragment inside it.
+    let children = element.children().flat_map(|child| {
+        let fragment = child.value().is_fragment();
+        let inside = fragment.then(|| child.children()).into_iter().flatten();
+        (!fragment).then_some(child).into_iter().chain(inside)
+    });
+    for child in children {
+        match child.value() {
+            Node::Text(text) => {
+                if !is_line_break_between_tags(text) || is_preformatted(element) {
+                    content.push(node(
+                        Value::nothing(span),
+                        Value::nothing(span),
+                        Value::string(&**text, span),
+                    ));
+                }
+            }
+            _ => {
+                if let Some(child) = ElementRef::wrap(child) {
+                    content.push(element_to_record(child, depth + 1, span)?);
+                }
+            }
+        }
+    }
+
+    let attributes = element
+        .value()
+        .attrs
+        .iter()
+        .map(|(name, value)| {
+            // SVG elements can have both `href` and `xlink:href`.
+            let name = match &name.prefix {
+                // The prefix of `xmlns` is empty.
+                Some(prefix) if !prefix.is_empty() => format!("{prefix}:{}", name.local),
+                _ => name.local.to_string(),
+            };
+            (name, Value::string(&**value, span))
+        })
+        .collect();
+    Ok(node(
+        Value::string(element.value().name(), span),
+        Value::record(attributes, span),
+        Value::list(content, span),
+    ))
+}
+
+/// Whether `text` is only there to format the source. HTML treats just ASCII whitespace as
+/// whitespace, so `&nbsp;` is content.
+fn is_line_break_between_tags(text: &str) -> bool {
+    text.trim_ascii().is_empty() && text.contains('\n')
+}
+
+/// Whether whitespace in `element` is shown as it is.
+fn is_preformatted(element: ElementRef) -> bool {
+    std::iter::once(*element)
+        .chain(element.ancestors())
+        .filter_map(|node| node.value().as_element())
+        .any(|element| matches!(element.name(), "pre" | "textarea" | "listing"))
+}
+
 /// Parse input HTML either as a fragment or as a full document depending on
 /// the `document` flag.  `scraper` drops `<html>`, `<head>` and `<body>` when
 /// parsing a fragment, which is why we need the option.
@@ -456,14 +619,15 @@ pub fn css(selector: &str, inspect: bool) -> ScraperSelector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_protocol::record;
 
-    const SIMPLE_LIST: &str = r#"
+    const SIMPLE_LIST: &str = "
          <ul>
              <li>Coffee</li>
              <li>Tea</li>
              <li>Milk</li>
          </ul>
-     "#;
+     ";
 
     const NESTED_TEXT: &str = r#"<p>Hello there, <span style="color: red;">World</span></p>"#;
     const MULTIPLE_ATTRIBUTES: &str = r#"
@@ -471,26 +635,26 @@ mod tests {
         <a href="https://example.com" target="_self">Example</a>
     "#;
 
-    const TABLE_NO_HEADERS: &str = r#"
+    const TABLE_NO_HEADERS: &str = "
         <table>
             <tr><td>row1-a</td><td>row1-b</td></tr>
             <tr><td>row2-a</td><td>row2-b</td></tr>
         </table>
-    "#;
+    ";
 
-    const TABLE_NO_HEADERS_ONE_ROW: &str = r#"
+    const TABLE_NO_HEADERS_ONE_ROW: &str = "
         <table>
             <tr><td>row1-a</td><td>row1-b</td></tr>
         </table>
-    "#;
+    ";
 
-    const TABLE_WITH_HEADERS: &str = r#"
+    const TABLE_WITH_HEADERS: &str = "
         <table>
             <tr><th>name</th><th>type</th></tr>
             <tr><td>row1-a</td><td>dir</td></tr>
             <tr><td>row2-a</td><td>file</td></tr>
         </table>
-    "#;
+    ";
 
     fn null_spanned<T: ToOwned + ?Sized>(input: &T) -> Spanned<T::Owned> {
         Spanned {
@@ -689,6 +853,151 @@ mod tests {
     }
 
     #[test]
+    fn test_nested_table_does_not_add_rows_or_cells_to_outer_table() {
+        let html = "
+            <table>
+                <thead><tr><th>A</th><th>B</th><th>C</th></tr></thead>
+                <tbody>
+                    <tr>
+                        <td>1</td>
+                        <td><table>
+                            <tr><td>Picture</td><td>Name</td></tr>
+                            <tr><td>Score</td></tr>
+                        </table></td>
+                        <td>3</td>
+                    </tr>
+                </tbody>
+                <tfoot><tr><td>4</td><td>5</td><td>6</td></tr></tfoot>
+            </table>
+        ";
+        let span = Span::test_data();
+        let columns = Value::list(
+            ["A", "B", "C"]
+                .into_iter()
+                .map(|name| Value::string(name, span))
+                .collect(),
+            span,
+        );
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+
+        let nested_text = "\n                            PictureName\n                            Score\n                        ";
+        assert_eq!(
+            table_to_records(result),
+            [
+                [("A", "1"), ("B", nested_text), ("C", "3")],
+                [("A", "4"), ("B", "5"), ("C", "6")],
+            ]
+            .map(|row| row.map(|(col, val)| (col.to_owned(), val.to_owned())))
+        );
+    }
+
+    #[test]
+    fn test_table_with_cell_spans() {
+        let html = r#"
+            <table>
+                <tr><th>A</th><th>B</th><th>C</th><th>D</th></tr>
+                <tr><td>1</td><td colspan="2" rowspan="2">2</td><td>3</td></tr>
+                <tr><td>4</td><td>5</td></tr>
+            </table>
+        "#;
+        let span = Span::test_data();
+        let columns = Value::list(
+            ["A", "B", "C", "D"]
+                .into_iter()
+                .map(|name| Value::string(name, span))
+                .collect(),
+            span,
+        );
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+        assert_eq!(
+            table_to_records(result),
+            [
+                [("A", "1"), ("B", "2"), ("C", ""), ("D", "3")],
+                [("A", "4"), ("B", ""), ("C", ""), ("D", "5")],
+            ]
+            .map(|row| row.map(|(col, val)| (col.to_owned(), val.to_owned())))
+        );
+    }
+
+    #[test]
+    fn test_table_with_header_colspan_and_row_groups() {
+        let html = r#"
+            <table>
+                <thead>
+                    <tr><th rowspan="2">A</th><th colspan="2">B</th><th rowspan="2">C</th></tr>
+                    <tr><th>Left</th><th>Right</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>1</td><th>2</th><td>x</td><td rowspan="0">3</td></tr>
+                    <tr><th scope="row">4</th></tr>
+                </tbody>
+                <tbody><tr><td>5</td><td>6</td><td>7</td><td>8</td></tr></tbody>
+            </table>
+        "#;
+        let span = Span::test_data();
+        let columns = Value::list(
+            ["A", "B", "C"]
+                .into_iter()
+                .map(|name| Value::string(name, span))
+                .collect(),
+            span,
+        );
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+        assert_eq!(
+            table_to_records(result),
+            [
+                [("A", "1"), ("B", "2"), ("C", "3")],
+                [("A", "4"), ("B", "Missing column: 'B'"), ("C", "")],
+                [("A", "5"), ("B", "6"), ("C", "8")],
+            ]
+            .map(|row| row.map(|(col, val)| (col.to_owned(), val.to_owned())))
+        );
+    }
+
+    #[test]
+    fn test_missing_column_after_nested_table_in_colspan_cell() {
+        let html = r#"
+            <table>
+                <tr><th>A</th><th>B</th><th>C</th></tr>
+                <tr><td colspan="2"><table><tr><td>1</td><td>2</td></tr></table></td></tr>
+            </table>
+        "#;
+        let span = Span::test_data();
+        let columns = Value::list(vec![Value::string("C", span)], span);
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+
+        assert_eq!(
+            table_to_records(result),
+            vec![vec![("C".to_owned(), "Missing column: 'C'".to_owned())]]
+        );
+    }
+
+    #[test]
+    fn test_nested_table_matches_its_own_headers() {
+        let html = "
+            <table><tr><td>
+                <table>
+                    <tr><th>Item</th></tr>
+                    <tr><td>Inner text</td></tr>
+                </table>
+            </td></tr></table>
+        ";
+        let span = Span::test_data();
+        let columns = Value::list(vec![Value::string("Item", span)], span);
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+
+        assert_eq!(
+            table_to_records(result),
+            vec![vec![("Item".to_owned(), "Inner text".to_owned())]]
+        );
+    }
+
+    #[test]
     fn test_multiple_attributes() {
         let item = execute_selector_query_with_attributes(
             MULTIPLE_ATTRIBUTES,
@@ -732,5 +1041,142 @@ mod tests {
                 ]
             ]
         )
+    }
+
+    fn as_records(html: &str, query: &str) -> Result<Value, LabeledError> {
+        execute_selector_query_as_records(
+            html,
+            null_spanned(query),
+            null_spanned(&false),
+            /* document = */ false,
+            Span::test_data(),
+        )
+    }
+
+    fn element(tag: &str, attributes: Record, content: Vec<Value>) -> Value {
+        test_record! {
+            "tag" => Value::test_string(tag),
+            "attributes" => Value::test_record(attributes),
+            "content" => Value::test_list(content),
+        }
+    }
+
+    fn text(text: &str) -> Value {
+        test_record! {
+            "tag" => Value::test_nothing(),
+            "attributes" => Value::test_nothing(),
+            "content" => Value::test_string(text),
+        }
+    }
+
+    #[test]
+    fn test_as_record() {
+        // Unclosed tags, an entity, a comment and indentation, as in a bookmarks export.
+        let html = r#"
+            <DL>
+                <DT><A HREF="https://example.org" TAGS="">One &amp; two</A>
+                <!-- comment -->
+                <DD>Some <b>bold</b> <i>text</i><br>
+            </DL>
+        "#;
+        let attributes = record! {
+            "href" => Value::test_string("https://example.org"),
+            "tags" => Value::test_string(""),
+        };
+        let expected = element(
+            "dl",
+            Record::new(),
+            vec![
+                element(
+                    "dt",
+                    Record::new(),
+                    vec![element("a", attributes, vec![text("One & two")])],
+                ),
+                element(
+                    "dd",
+                    Record::new(),
+                    vec![
+                        text("Some "),
+                        element("b", Record::new(), vec![text("bold")]),
+                        text(" "),
+                        element("i", Record::new(), vec![text("text")]),
+                        element("br", Record::new(), vec![]),
+                    ],
+                ),
+            ],
+        );
+        assert_eq!(as_records(html, "dl"), Ok(Value::test_list(vec![expected])));
+    }
+
+    #[test]
+    fn test_as_record_attributes_with_a_prefix() {
+        let attributes = record! {
+            "href" => Value::test_string("#a"),
+            "xlink:href" => Value::test_string("#b"),
+            "xmlns" => Value::test_string("http://www.w3.org/2000/svg"),
+        };
+        assert_eq!(
+            as_records(
+                r##"<svg><use href="#a" xlink:href="#b" xmlns="http://www.w3.org/2000/svg"></use></svg>"##,
+                "use"
+            ),
+            Ok(Value::test_list(vec![element("use", attributes, vec![])]))
+        );
+    }
+
+    #[test]
+    fn test_as_record_keeps_preformatted_whitespace() {
+        let line = |code| element("i", Record::new(), vec![text(code)]);
+        assert_eq!(
+            as_records("<pre><code><i>ls</i>\n<i>pwd</i></code></pre>", "code"),
+            Ok(Value::test_list(vec![element(
+                "code",
+                Record::new(),
+                vec![line("ls"), text("\n"), line("pwd")]
+            )]))
+        );
+        assert_eq!(
+            as_records("<p>&nbsp;\n</p>", "p"),
+            Ok(Value::test_list(vec![element(
+                "p",
+                Record::new(),
+                vec![text("\u{a0}\n")]
+            )]))
+        );
+    }
+
+    #[test]
+    fn test_as_record_template() {
+        assert_eq!(
+            as_records("<template><p>x</p></template>", "template"),
+            Ok(Value::test_list(vec![element(
+                "template",
+                Record::new(),
+                vec![element("p", Record::new(), vec![text("x")])]
+            )]))
+        );
+    }
+
+    #[test]
+    fn test_as_record_without_match() {
+        assert_eq!(as_records("<p>x</p>", "b"), Ok(Value::test_list(vec![])));
+    }
+
+    #[test]
+    fn test_as_record_nested_too_deeply() {
+        let nested = |levels| format!("<p></p><section>{}", "<div>".repeat(levels));
+        assert!(as_records(&nested(MAX_DEPTH), "section").is_ok());
+        let err = as_records(&nested(MAX_DEPTH + 1), "section").unwrap_err();
+        assert_eq!(err.msg, "Elements are nested too deeply");
+    }
+
+    #[test]
+    fn test_as_record_example() {
+        let example = web_examples()
+            .into_iter()
+            .find(|example| example.example.contains("--as-record"))
+            .unwrap();
+        let html = example.example.split('\'').nth(1).unwrap();
+        assert_eq!(as_records(html, "p").ok(), example.result);
     }
 }

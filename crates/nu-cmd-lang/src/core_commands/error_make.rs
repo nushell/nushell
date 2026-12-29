@@ -208,7 +208,11 @@ impl ErrorInfo {
                 Err(err) => err,
             })
             .collect();
-        let labels = self.clone().labels();
+        let labels = if show_labels {
+            self.clone().labels()
+        } else {
+            Vec::new()
+        };
 
         match self {
             // External error with src code and url
@@ -220,6 +224,7 @@ impl ErrorInfo {
                 raw: None,
                 ..
             } => ShellError::OutsideSource {
+                orig_src: Some(Box::new(src.metadata())),
                 src: src.into(),
                 labels: labels.into_iter().map(|l| l.into()).collect(),
                 msg,
@@ -235,6 +240,7 @@ impl ErrorInfo {
                 raw: None,
                 ..
             } => ShellError::OutsideSourceNoUrl {
+                orig_src: Some(Box::new(src.metadata())),
                 src: src.into(),
                 labels: labels.into_iter().map(|l| l.into()).collect(),
                 msg,
@@ -261,6 +267,7 @@ impl ErrorInfo {
                 url: ei.url,
                 help: ei.help,
                 inner: inner.into(),
+                src: None,
             }
             .into(),
             // Error error with a raw error value somewhere
