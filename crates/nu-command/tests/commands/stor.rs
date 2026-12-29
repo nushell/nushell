@@ -27,6 +27,18 @@ fn stor_insert_create_appends_without_replacing_a_table() -> Result {
     test().run(code).expect_value_eq(vec![1, 3])
 }
 
+#[test]
+fn stor_insert_create_checks_for_a_table_before_rejecting_empty_records() -> Result {
+    let code = "
+        let missing = (try { {} | stor insert --create -t stor_empty_record } catch {|e| $e.msg })
+        stor create -t stor_empty_record -c {x: int} | ignore
+        let existing = (try { {} | stor insert --create -t stor_empty_record } catch {|e| $e.msg })
+        let insert = (try { {} | stor insert -t stor_empty_record } catch {|e| $e.msg })
+        [($missing == 'Failed to create table') ($existing == $insert)]
+    ";
+    test().run(code).expect_value_eq([true, true])
+}
+
 // Run the transaction in its own process so it can't affect other stor tests.
 #[test]
 #[deps(NU)]

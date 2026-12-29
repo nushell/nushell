@@ -187,14 +187,6 @@ pub(crate) fn create_table_if_missing(
     record: &Record,
     span: Span,
 ) -> Result<(), ShellError> {
-    if record.is_empty() {
-        return Err(ShellError::Generic(GenericError::new(
-            "Failed to create table",
-            "Cannot create table without columns",
-            span,
-        )));
-    }
-
     // An unqualified INSERT can also resolve to a temporary table or writable view.
     let exists = conn
         .prepare(&format!(
@@ -211,6 +203,14 @@ pub(crate) fn create_table_if_missing(
         })?;
     if exists {
         return Ok(());
+    }
+
+    if record.is_empty() {
+        return Err(ShellError::Generic(GenericError::new(
+            "Failed to create table",
+            "Cannot create table without columns",
+            span,
+        )));
     }
 
     create_table(
