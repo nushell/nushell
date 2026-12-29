@@ -1708,9 +1708,8 @@ pub fn parse_math_expression(
         idx += 1;
 
         if idx == spans.len() {
-            // Handle broken math expr `1 +` etc
-            working_set.error(ParseError::IncompleteMathExpression(spans[idx - 1]));
-
+            // The final fold reports IncompleteMathExpression for the garbage operator.
+            // Keep the missing operand's span separate for editor tooling.
             expr_stack.push(Expression::garbage(working_set, spans[idx - 1]));
             let missing_span = Span::new(spans[idx - 1].end, spans[idx - 1].end);
             expr_stack.push(Expression::garbage(working_set, missing_span));
