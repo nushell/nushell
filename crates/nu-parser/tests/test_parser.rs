@@ -4506,6 +4506,26 @@ mod record {
 }
 
 #[test]
+fn incomplete_math_reports_each_trailing_operator_once() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, b"1 +; 2 + 3 *", false);
+
+    let [
+        ParseError::IncompleteMathExpression(first),
+        ParseError::IncompleteMathExpression(second),
+    ] = working_set.parse_errors.as_slice()
+    else {
+        panic!(
+            "Expected one error per operator, got {:?}",
+            working_set.parse_errors
+        );
+    };
+    assert_eq!(working_set.get_span_contents(*first), b"+");
+    assert_eq!(working_set.get_span_contents(*second), b"*");
+}
+
+#[test]
 fn parse_let_in_pipeline() {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
