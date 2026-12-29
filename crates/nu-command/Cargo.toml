@@ -128,6 +128,7 @@ ureq = { workspace = true, default-features = false, features = [
 	"platform-verifier",
 ], optional = true }
 url = { workspace = true }
+tempfile = { workspace = true, optional = true }
 uu_cp = { workspace = true, optional = true }
 uu_mkdir = { workspace = true, optional = true }
 uu_mktemp = { workspace = true, optional = true }
@@ -206,6 +207,7 @@ os = [
 	"os_pipe",
 	"dep:parse_datetime",
 	"reedline",
+	"dep:tempfile",
 	"uu_cp",
 	"uu_mkdir",
 	"uu_mktemp",

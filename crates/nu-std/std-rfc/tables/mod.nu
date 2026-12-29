@@ -54,6 +54,9 @@ export def aggregate [
     }
 
     let IN = $in
+    if ($IN | is-empty) {
+        return []
+    }
     let md = metadata $in
 
     let grouped = "items" in $IN.0
@@ -109,6 +112,16 @@ def col-indices [slices: list<oneof<int, range>>]: record -> list<string> {
     columns | select ...(row-indices $slices)
 }
 
+# Build table rows tagged with their original index, without flattening list values.
+def enumerate-rows [] {
+    enumerate | each {|row|
+        match $row.item {
+            {} => ([$row] | flatten | first)
+            _ => $row
+        }
+    }
+}
+
 # Selects one or more rows while keeping the original indices.
 @example "Selects the first, fifth, and sixth rows from the table" {
     ls / | select slices 0 4..5
@@ -121,7 +134,7 @@ export def "select slices" [...slices: oneof<int, range>]: [
     list -> list
     range -> list
 ] {
-    enumerate | flatten | select ...(row-indices $slices)
+    enumerate-rows | select ...(row-indices $slices)
 }
 
 # Rejects one or more rows while keeping the original indices.
@@ -133,7 +146,7 @@ export def "reject slices" [...slices: oneof<int, range>]: [
     list -> list
     range -> list
 ] {
-  enumerate | flatten | reject ...(row-indices $slices)
+  enumerate-rows | reject ...(row-indices $slices)
 }
 
 # Select one or more columns by their indices
@@ -148,10 +161,18 @@ export def "select column-slices" [...slices: oneof<int, range>]: [
         match $meta.peek {
             {type: "record"} => {
                 let record: record = $in
-                $record | select ...($record | col-indices $slices)
+                let columns = ($record | col-indices $slices)
+                if ($columns | is-empty) {
+                    {}
+                } else {
+                    $record | select ...$columns
+                }
             }
             {type: "list", value: [$row] } => {
-                select ...($row | col-indices $slices)
+                match ($row | col-indices $slices) {
+                    [] => { each { {} } }
+                    $columns => { select ...$columns }
+                }
             }
             # the list is empty, do nothing
             {type: "list"} => { }

@@ -112,7 +112,7 @@ impl Command for Open {
             let raw_path = path.item.to_string();
             let matches: Box<dyn Iterator<Item = Result<PathBuf, ShellError>> + Send> =
                 if is_windows_device_or_pipe_path(Path::new(&raw_path)) {
-                    Box::new(std::iter::once(Ok(PathBuf::from(raw_path))))
+                    Box::new(std::iter::once(Ok(PathBuf::from(&raw_path))))
                 } else {
                     nu_engine::glob_from(
                         &path,
@@ -131,8 +131,10 @@ impl Command for Open {
                     })?
                     .1
                 };
+            let mut found = false;
             for path in matches {
                 let path = path?;
+                found = true;
                 let path = Path::new(&path);
 
                 if permission_denied(path) {
@@ -317,6 +319,16 @@ impl Command for Open {
                         }
                     }
                 }
+            }
+
+            // Without a pattern, a missing file is an error above already.
+            if !found {
+                let err = IoError::new(
+                    shell_error::io::ErrorKind::FileNotFound,
+                    arg_span,
+                    nu_path::expand_path_with(raw_path, &cwd, path.item.is_expand()),
+                );
+                return Err(err.into());
             }
         }
 

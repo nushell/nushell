@@ -402,6 +402,22 @@ fn error_if_file_not_found() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::pattern("open nope*.json")]
+#[case::brackets_in_the_name("open 'nope[1].json'")]
+#[case::variable("let file = 'nope[1].json'; open $file")]
+#[case::raw("open --raw nope*.json")]
+#[case::after_a_file("open sample.url nope*.json")]
+#[nu_test_support::test]
+fn error_if_nothing_matches(#[case] code: &str) -> Result {
+    let err = test()
+        .cwd("tests/fixtures/formats")
+        .run(code)
+        .expect_io_error()?;
+    assert_eq!(err.kind, shell_error::io::ErrorKind::FileNotFound);
+    Ok(())
+}
+
 #[test]
 fn open_wildcard() -> Result {
     test()
