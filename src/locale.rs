@@ -1,5 +1,7 @@
 //! The language of a login shell.
 
+use std::path::PathBuf;
+
 const LOCALE_CONF: &str = "/etc/locale.conf";
 
 /// The variables that locale.conf(5) lists.
@@ -32,14 +34,24 @@ pub(crate) unsafe fn load_system_locale() {
     if is_set("LANG") || is_set("LC_ALL") {
         return;
     }
-    let Ok(text) = std::fs::read_to_string(LOCALE_CONF) else {
+    // The user's file replaces the one of the system, as in Arch Linux.
+    let user_conf = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| nu_path::home_dir().map(|home| home.join(".config").into_std_path_buf()))
+        .map(|dir| dir.join("locale.conf"));
+    let Some(text) = user_conf
+        .into_iter()
+        .chain([PathBuf::from(LOCALE_CONF)])
+        .find_map(|path| std::fs::read_to_string(path).ok())
+    else {
         return;
     };
-    for (name, value) in parse(&text) {
-        if !is_set(name) {
-            // SAFETY: the caller makes sure that there is no other thread.
-            unsafe { std::env::set_var(name, value) };
-        }
+    // Check the environment before setting anything, so a later line replaces an earlier one.
+    let variables: Vec<_> = parse(&text).filter(|(name, _)| !is_set(name)).collect();
+    for (name, value) in variables {
+        // SAFETY: the caller makes sure that there is no other thread.
+        unsafe { std::env::set_var(name, value) };
     }
 }
 
