@@ -1406,15 +1406,9 @@ fn eval_instruction<D: DebugContext>(
             let new_val = ctx.collect_reg(*new_value, *span)?;
             let path = ctx.take_reg(*cell_path);
             if let PipelineData::Value(Value::CellPath { val: path, .. }, _) = path.body {
-                let new_val = if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
-                    let expected_ty = assignment_expected_type(ctx, *var_id, &path.members, *span);
-                    if let Some(expected_ty) = expected_ty {
-                        check_assignment_type(new_val, &expected_ty, *span)?
-                    } else {
-                        new_val
-                    }
-                } else {
-                    new_val
+                let new_val = match assignment_expected_type(ctx, *var_id, &path.members, *span) {
+                    Some(expected_ty) => check_assignment_type(new_val, &expected_ty, *span)?,
+                    None => new_val,
                 };
                 ctx.stack
                     .upsert_var_cell_path(*var_id, &path.members, new_val, *span)?;
@@ -1798,8 +1792,20 @@ fn update_var_binary_op(
     } = *update;
     let rhs = ctx.collect_reg(rhs, op.span)?;
 
-    // The type of a field is unknown if the type of the variable doesn't mention it
-    let expected_ty = assignment_expected_type(ctx, var_id, path, op.span);
+    // The type of a field is unknown if the type of the variable doesn't mention it. Computing the
+    // type of a field added at runtime walks its whole value, so skip it when the appended items
+    // fit an element already in the list: they can't change the list's type.
+    let fits_existing = static_assignment_type(ctx, var_id, path).is_none()
+        && ctx
+            .stack
+            .get_var_mut(var_id)
+            .and_then(|var| existing_value_mut(var, path))
+            .is_some_and(|lhs| list_append_fits_existing_elements(lhs, &op.item, &rhs));
+    let expected_ty = if fits_existing {
+        None
+    } else {
+        assignment_expected_type(ctx, var_id, path, op.span)
+    };
 
     // Adding items that fit the type of the variable can't make its value stop fitting, unless the
     // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
@@ -2512,28 +2518,57 @@ fn check_type(val: &Value, ty: &Type) -> Result<(), ShellError> {
     }
 }
 
-/// Expected type for a cell-path assignment or compound assignment.
-///
-/// Uses the static variable type when it resolves `path`, otherwise falls back to the current
-/// runtime value for concrete aggregate types whose members may have been added at runtime.
-fn assignment_expected_type(
+/// Whether appending `rhs` to a list `lhs` can't change the list's type because every appended
+/// item fits the type of an element already in `lhs`.
+fn list_append_fits_existing_elements(lhs: &Value, op: &Operator, rhs: &Value) -> bool {
+    let (
+        Operator::Math(Math::Concatenate),
+        Value::List { vals: lhs, .. },
+        Value::List { vals: rhs, .. },
+    ) = (op, lhs, rhs)
+    else {
+        return false;
+    };
+    // An item that fits one element fits the list's type. Searching from the end finds it within a
+    // few elements when a loop appends a mix of types, such as rows with a `null` cell.
+    rhs.iter().all(|item| {
+        lhs.iter()
+            .rev()
+            .any(|el| item.is_assignable_to(&el.get_type()))
+    })
+}
+
+/// Static type for a cell-path assignment, when the variable's annotation resolves `path`.
+fn static_assignment_type(
     ctx: &EvalContext<'_>,
     var_id: VarId,
     path: &[PathMember],
-    span: Span,
 ) -> Option<Type> {
     if !nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
         return None;
     }
     let variable = ctx.engine_state.get_var(var_id);
-    if let Some(ty) = variable.ty.follow_cell_path(path) {
-        return Some(ty.into_owned());
+    variable.ty.follow_cell_path(path).map(|ty| ty.into_owned())
+}
+
+/// Whether a cell-path assignment falls back to checking the runtime value.
+///
+/// Only concrete aggregate annotations can have members added at runtime; members under `any`
+/// stay unchecked.
+fn runtime_assignment_check_applies(
+    ctx: &EvalContext<'_>,
+    var_id: VarId,
+    path: &[PathMember],
+) -> bool {
+    if !nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
+        return false;
     }
+    let variable = ctx.engine_state.get_var(var_id);
     if !matches!(
         variable.ty,
         Type::Record(_) | Type::Table(_) | Type::List(_)
     ) {
-        return None;
+        return false;
     }
     // Members under an `any` annotation stay unchecked.
     let under_any =
@@ -2546,7 +2581,23 @@ fn assignment_expected_type(
                 _ => false,
             },
         );
-    if under_any {
+    !under_any
+}
+
+/// Expected type for a cell-path assignment or compound assignment.
+///
+/// Uses the static variable type when it resolves `path`, otherwise falls back to the current
+/// runtime value for concrete aggregate types whose members may have been added at runtime.
+fn assignment_expected_type(
+    ctx: &EvalContext<'_>,
+    var_id: VarId,
+    path: &[PathMember],
+    span: Span,
+) -> Option<Type> {
+    if let Some(ty) = static_assignment_type(ctx, var_id, path) {
+        return Some(ty);
+    }
+    if !runtime_assignment_check_applies(ctx, var_id, path) {
         return None;
     }
     let value = ctx.stack.get_var(var_id, span).ok()?;

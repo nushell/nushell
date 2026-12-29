@@ -422,6 +422,18 @@ fn mutable_cell_path_rejects_type_change_after_upsert(#[case] code: &str) -> Res
     "mut s = {}; $s.result = null; $s.result = 5; $s | describe",
     "record<result: int>"
 )]
+#[case::runtime_list_append_same_type(
+    "mut s = {}; $s.items = []; for i in 1..3 { $s.items ++= [$i] }; $s.items | to nuon",
+    "[1, 2, 3]"
+)]
+#[case::runtime_list_append_union(
+    r#"mut s = {}; $s.items = [1, "a"]; $s.items ++= [2]; $s.items | str join ",""#,
+    "1,a,2"
+)]
+#[case::runtime_table_append_null_column(
+    "mut s = {}; $s.rows = [{n: 1} {n: null}]; $s.rows ++= [{n: 2}]; $s.rows | get n | to nuon",
+    "[1, null, 2]"
+)]
 #[nu_test_support::test]
 #[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
 fn mutable_cell_path_accepts_matching_type(#[case] code: &str, #[case] expected: &str) -> Result {
