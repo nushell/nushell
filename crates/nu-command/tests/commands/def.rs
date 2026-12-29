@@ -293,7 +293,7 @@ fn cursed_env_flag_positions_after_signature_or_block(#[case] code: &str) -> Res
 #[rstest]
 #[case::before_signature("def spam --wrapped [...rest] { $rest.0 }; spam --foo")]
 #[case::before_signature_with_input_output(
-    "def spam --wrapped [...rest]: nothing -> nothing { $rest.0 }; spam --foo"
+    "def spam --wrapped [...rest]: nothing -> string { $rest.0 }; spam --foo"
 )]
 fn def_cursed_wrapped_flag_positions(#[case] code: &str) -> Result {
     test().run(code).expect_value_eq("--foo")

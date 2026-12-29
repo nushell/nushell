@@ -29,6 +29,7 @@ export def main [
     nothing -> table<code: string, mean: duration, std: duration, ratio: float, times: list<duration>>
     nothing -> table<code: string, mean: duration, std: duration, ratio: float>
     nothing -> string
+    nothing -> nothing
 ] {
     let $num_commands = ($commands | length)
     let $total_rounds = $rounds * $num_commands
