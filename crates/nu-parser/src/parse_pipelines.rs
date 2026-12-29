@@ -407,6 +407,7 @@ pub fn parse_block(
     let mut block = Block::new_with_capacity(lite_block.block.len());
     block.span = Some(span);
     block.parsed_scoped = scoped;
+    block.semicolons = lite_block.semicolons;
 
     if let [first, rest @ ..] = lite_block.block.as_slice() {
         // only the first pipeline receives the block's pipeline input. In a block that uses

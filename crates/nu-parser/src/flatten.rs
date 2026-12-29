@@ -44,6 +44,7 @@ pub enum FlatShape {
     RawString,
     Record,
     Redirection,
+    Semicolon,
     Signature,
     String,
     StringInterpolation,
@@ -84,6 +85,7 @@ impl FlatShape {
             FlatShape::RawString => "shape_raw_string",
             FlatShape::Record => "shape_record",
             FlatShape::Redirection => "shape_redirection",
+            FlatShape::Semicolon => "shape_semicolon",
             FlatShape::Signature => "shape_signature",
             FlatShape::String => "shape_string",
             FlatShape::StringInterpolation => "shape_string_interpolation",
@@ -132,13 +134,84 @@ The non-`into` functions (e.g., `flatten_block`) are part of the crate's public 
 and return a new `Vec` instead of modifying an existing one.
 */
 
+fn pipeline_span(pipeline: &Pipeline, block_span: Option<Span>) -> Option<Span> {
+    let in_block = |span: Span| block_span.is_none_or(|outer| outer.contains_span(span));
+    pipeline
+        .elements
+        .iter()
+        .flat_map(|el| {
+            let redir_spans = el.redirection.as_ref().into_iter().flat_map(|r| match r {
+                PipelineRedirection::Single { target, .. } => [
+                    Some(target.span()),
+                    target.expr().map(|e| e.span),
+                    None,
+                    None,
+                ],
+                PipelineRedirection::Separate { out, err } => [
+                    Some(out.span()),
+                    out.expr().map(|e| e.span),
+                    Some(err.span()),
+                    err.expr().map(|e| e.span),
+                ],
+            });
+            [Some(el.expr.span), el.pipe]
+                .into_iter()
+                .chain(redir_spans)
+                .flatten()
+        })
+        .filter(|&span| in_block(span))
+        .reduce(Span::merge)
+}
+
 fn flatten_block_into(
     working_set: &StateWorkingSet,
     block: &Block,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    if block.semicolons.is_empty() {
+        for pipeline in &block.pipelines {
+            flatten_pipeline_into(working_set, pipeline, output);
+        }
+        return;
+    }
+
+    let mut semicolons = block.semicolons.iter().copied().peekable();
+    let mut emit_semicolons_before = |pos: usize, output: &mut Vec<(Span, FlatShape)>| {
+        while let Some(&semi) = semicolons.peek() {
+            if semi.end <= pos {
+                output.push((semi, FlatShape::Semicolon));
+                semicolons.next();
+            } else {
+                break;
+            }
+        }
+    };
+
+    let mut flat_pipeline = Vec::new();
     for pipeline in &block.pipelines {
-        flatten_pipeline_into(working_set, pipeline, output);
+        let p_span = pipeline_span(pipeline, block.span);
+        if let Some(span) = p_span {
+            // Emit semicolons preceding this pipeline before any of its tokens, even if
+            // alias expansion placed an earlier span ahead of the pipeline's own tokens.
+            emit_semicolons_before(span.start, output);
+        }
+
+        flat_pipeline.clear();
+        flatten_pipeline_into(working_set, pipeline, &mut flat_pipeline);
+
+        for (span, shape) in flat_pipeline.drain(..) {
+            let src = shape.source_span(span);
+            if p_span.is_none_or(|outer| outer.contains_span(src)) {
+                // Also place semicolons that sit inside one pipeline, such as
+                // `@attr; def f [] {}` or malformed `|; ls`.
+                emit_semicolons_before(src.start, output);
+            }
+            output.push((span, shape));
+        }
+    }
+
+    for semi in semicolons {
+        output.push((semi, FlatShape::Semicolon));
     }
 }
 

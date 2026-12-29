@@ -5465,6 +5465,205 @@ fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
     assert_eq!(shapes, expected);
 }
 
+#[rstest]
+#[case::between_pipelines(
+    b"ls; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 2, 3),
+        ("ls", "shape_internalcall", 4, 6),
+    ]
+)]
+#[case::multiple_pipelines(
+    b"ls; ls; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 2, 3),
+        ("ls", "shape_internalcall", 4, 6),
+        (";", "shape_semicolon", 6, 7),
+        ("ls", "shape_internalcall", 8, 10),
+    ]
+)]
+#[case::trailing(
+    b"ls;",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 2, 3),
+    ]
+)]
+#[case::leading(
+    b"; ls",
+    &[
+        (";", "shape_semicolon", 0, 1),
+        ("ls", "shape_internalcall", 2, 4),
+    ]
+)]
+#[case::standalone(
+    b";;",
+    &[
+        (";", "shape_semicolon", 0, 1),
+        (";", "shape_semicolon", 1, 2),
+    ]
+)]
+#[case::consecutive(
+    b"ls;; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 2, 3),
+        (";", "shape_semicolon", 3, 4),
+        ("ls", "shape_internalcall", 5, 7),
+    ]
+)]
+#[case::after_newline(
+    b"ls\n; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 3, 4),
+        ("ls", "shape_internalcall", 5, 7),
+    ]
+)]
+#[case::after_pipe_pipeline(
+    b"ls | ls; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        ("|", "shape_pipe", 3, 4),
+        ("ls", "shape_internalcall", 5, 7),
+        (";", "shape_semicolon", 7, 8),
+        ("ls", "shape_internalcall", 9, 11),
+    ]
+)]
+#[case::after_incomplete_redirection(
+    b"ls o>; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        ("o>", "shape_redirection", 3, 5),
+        (";", "shape_semicolon", 5, 6),
+        ("ls", "shape_internalcall", 7, 9),
+    ]
+)]
+#[case::after_leading_pipe(
+    b"|; ls",
+    &[
+        ("|", "shape_garbage", 0, 1),
+        (";", "shape_semicolon", 1, 2),
+        ("ls", "shape_internalcall", 3, 5),
+    ]
+)]
+#[case::after_assignment(
+    b"let x = 1; $x",
+    &[
+        ("let", "shape_internalcall", 0, 3),
+        ("x", "shape_vardecl", 4, 5),
+        ("1", "shape_int", 8, 9),
+        (";", "shape_semicolon", 9, 10),
+        ("$x", "shape_variable", 11, 13),
+    ]
+)]
+#[case::after_attribute(
+    b"@echo; def f [] {}",
+    &[
+        ("echo", "shape_internalcall", 1, 5),
+        (";", "shape_semicolon", 5, 6),
+        ("def", "shape_internalcall", 7, 10),
+        ("f", "shape_string", 11, 12),
+        ("[]", "shape_signature", 13, 15),
+        ("{}", "shape_closure", 16, 18),
+    ]
+)]
+#[case::inside_blocks_and_empty_semicolon_block(
+    b"if true { ls; ls } else { ; }",
+    &[
+        ("if", "shape_internalcall", 0, 2),
+        ("true", "shape_bool", 3, 7),
+        ("{ ", "shape_block", 8, 10),
+        ("ls", "shape_internalcall", 10, 12),
+        (";", "shape_semicolon", 12, 13),
+        ("ls", "shape_internalcall", 14, 16),
+        (" }", "shape_block", 16, 18),
+        ("else", "shape_keyword", 19, 23),
+        ("{ ", "shape_block", 24, 26),
+        (";", "shape_semicolon", 26, 27),
+        (" }", "shape_block", 27, 29),
+    ]
+)]
+#[case::inside_closure_and_subexpression(
+    b"def f [] { (ls; ls); ls }",
+    &[
+        ("def", "shape_internalcall", 0, 3),
+        ("f", "shape_string", 4, 5),
+        ("[]", "shape_signature", 6, 8),
+        ("{ ", "shape_closure", 9, 11),
+        ("(", "shape_block", 11, 12),
+        ("ls", "shape_internalcall", 12, 14),
+        (";", "shape_semicolon", 14, 15),
+        ("ls", "shape_internalcall", 16, 18),
+        (")", "shape_block", 18, 19),
+        (";", "shape_semicolon", 19, 20),
+        ("ls", "shape_internalcall", 21, 23),
+        (" }", "shape_closure", 23, 25),
+    ]
+)]
+#[case::with_in_variable_binding(
+    b"$in; $in",
+    &[
+        ("$in", "shape_variable", 0, 3),
+        (";", "shape_semicolon", 3, 4),
+        ("$in", "shape_variable", 5, 8),
+    ]
+)]
+#[case::with_same_block_alias(
+    b"alias m = mycmd -l; m -a; mycmd",
+    &[
+        ("alias", "shape_internalcall", 0, 5),
+        ("m", "shape_string", 6, 7),
+        ("=", "shape_keyword", 8, 9),
+        ("mycmd", "shape_internalcall", 10, 15),
+        ("-l", "shape_flag", 16, 18),
+        (";", "shape_semicolon", 18, 19),
+        ("m", "shape_internalcall", 20, 21),
+        ("-l", "shape_flag", 16, 18),
+        ("-a", "shape_flag", 22, 24),
+        (";", "shape_semicolon", 24, 25),
+        ("mycmd", "shape_internalcall", 26, 31),
+    ]
+)]
+fn flatten_semicolons(#[case] source: &[u8], #[case] expected: &[(&str, &str, usize, usize)]) {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Alias));
+    working_set.add_decl(Box::new(AttrEcho));
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(Let));
+    working_set.add_decl(Box::new(LsTest));
+    let mycmd = Signature::build("mycmd")
+        .switch("long", "Long format.", Some('l'))
+        .switch("all", "Show all.", Some('a'));
+    working_set.add_decl(mycmd.predeclare());
+    let _ = engine_state.merge_delta(working_set.render());
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let offset = working_set.next_span_start();
+    let block = parse(&mut working_set, None, source, false);
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+                span.start - offset,
+                span.end - offset,
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|&(text, shape, start, end)| (text.to_string(), shape.to_string(), start, end))
+        .collect();
+    assert_eq!(shapes, expected);
+}
+
 #[test]
 fn math_expression_collapses_precedence_before_if_and_match() {
     let mut engine_state = EngineState::new();

@@ -90,10 +90,61 @@ fn flatten_alias_from_sourced_file_has_no_position_for_its_body(playground: Play
         .expect_value_eq(test_value!([
             {content: "source", shape: "shape_internalcall", span: {start: 0, end: 6}},
             {content: "aliases.nu", shape: "shape_filepath", span: {start: 7, end: 17}},
+            {content: ";", shape: "shape_semicolon", span: {start: 17, end: 18}},
             {content: "l", shape: "shape_internalcall", span: {start: 19, end: 20}},
             {content: "-a", shape: "shape_flag", span: {start: 21, end: 23}},
             {content: "-l", shape: "shape_flag", span: {start: (), end: ()}},
         ]))
+}
+
+#[rstest]
+#[case::table("ast 'ls; ls' --flatten")]
+#[case::json("ast 'ls; ls' --flatten --json | from json")]
+fn flatten_preserves_semicolons_between_pipelines(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(test_value!([
+        {content: "ls", shape: "shape_internalcall", span: {start: 0, end: 2}},
+        {content: ";", shape: "shape_semicolon", span: {start: 2, end: 3}},
+        {content: "ls", shape: "shape_internalcall", span: {start: 4, end: 6}},
+    ]))
+}
+
+#[test]
+fn flatten_preserves_semicolons_in_module_and_in_closure() -> Result {
+    test()
+        .run("ast 'module m { export def a [] {}; export def b [] {} }' --flatten")
+        .expect_value_eq(test_value!([
+            {content: "module", shape: "shape_internalcall", span: {start: 0, end: 6}},
+            {content: "m", shape: "shape_string", span: {start: 7, end: 8}},
+            {content: "{ ", shape: "shape_block", span: {start: 9, end: 11}},
+            {content: "export def", shape: "shape_internalcall", span: {start: 11, end: 21}},
+            {content: "a", shape: "shape_string", span: {start: 22, end: 23}},
+            {content: "[]", shape: "shape_signature", span: {start: 24, end: 26}},
+            {content: "{}", shape: "shape_closure", span: {start: 27, end: 29}},
+            {content: ";", shape: "shape_semicolon", span: {start: 29, end: 30}},
+            {content: "export def", shape: "shape_internalcall", span: {start: 31, end: 41}},
+            {content: "b", shape: "shape_string", span: {start: 42, end: 43}},
+            {content: "[]", shape: "shape_signature", span: {start: 44, end: 46}},
+            {content: "{}", shape: "shape_closure", span: {start: 47, end: 49}},
+            {content: " }", shape: "shape_block", span: {start: 49, end: 51}},
+        ]))?;
+
+    test()
+        .run("ast 'do { $in; $in }' --flatten")
+        .expect_value_eq(test_value!([
+            {content: "do", shape: "shape_internalcall", span: {start: 0, end: 2}},
+            {content: "{ ", shape: "shape_block", span: {start: 3, end: 5}},
+            {content: "$in", shape: "shape_variable", span: {start: 5, end: 8}},
+            {content: ";", shape: "shape_semicolon", span: {start: 8, end: 9}},
+            {content: "$in", shape: "shape_variable", span: {start: 10, end: 13}},
+            {content: " }", shape: "shape_block", span: {start: 13, end: 15}},
+        ]))
+}
+
+#[test]
+fn ast_json_includes_semicolon_spans() -> Result {
+    test()
+        .run("ast 'ls; ls' --json | get block | from json | get semicolons | get span_source")
+        .expect_value_eq(test_value!([";"]))
 }
 
 #[test]
@@ -106,5 +157,36 @@ fn std_structure_leaves_out_alias_body_tokens() -> Result {
         .expect_value_eq(test_value!([
             {text: "l", kind: "internalcall", span: {start: 0, end: 1}},
             {text: "-a", kind: "flag", span: {start: 2, end: 4}},
+        ]))
+}
+
+#[test]
+fn std_structure_keeps_semicolons() -> Result {
+    test()
+        .run("use std/util structure; structure 'ls; ls'")
+        .expect_value_eq(test_value!([
+            {text: "ls", kind: "internalcall", span: {start: 0, end: 2}},
+            {text: ";", kind: "semicolon", span: {start: 2, end: 3}},
+            {text: "ls", kind: "internalcall", span: {start: 4, end: 6}},
+        ]))
+}
+
+#[test]
+fn flatten_semicolon_precedes_env_shorthand_alias_expansion() -> Result {
+    test()
+        .run("ast 'alias l = ls -l; FOO=bar l -a' --flatten")
+        .expect_value_eq(test_value!([
+            {content: "alias", shape: "shape_internalcall", span: {start: 0, end: 5}},
+            {content: "l", shape: "shape_string", span: {start: 6, end: 7}},
+            {content: "=", shape: "shape_keyword", span: {start: 8, end: 9}},
+            {content: "ls", shape: "shape_internalcall", span: {start: 10, end: 12}},
+            {content: "-l", shape: "shape_flag", span: {start: 13, end: 15}},
+            {content: ";", shape: "shape_semicolon", span: {start: 15, end: 16}},
+            {content: "-l", shape: "shape_flag", span: {start: 13, end: 15}},
+            {content: "FOO", shape: "shape_string", span: {start: 17, end: 20}},
+            {content: "=", shape: "shape_record", span: {start: 20, end: 21}},
+            {content: "bar", shape: "shape_string", span: {start: 21, end: 24}},
+            {content: "l", shape: "shape_internalcall", span: {start: 25, end: 26}},
+            {content: "-a", shape: "shape_flag", span: {start: 27, end: 29}},
         ]))
 }

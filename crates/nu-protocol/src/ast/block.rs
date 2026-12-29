@@ -11,6 +11,12 @@ use std::sync::Arc;
 pub struct Block {
     pub signature: Box<Signature>,
     pub pipelines: Vec<Pipeline>,
+    /// Spans of `;` statement separators inside this block, in source order.
+    ///
+    /// Kept alongside `pipelines` so AST flattening (`ast --flatten`, syntax
+    /// highlighting) and IDE tooling do not lose semicolons between pipelines.
+    #[serde(default)]
+    pub semicolons: Vec<Span>,
     pub captures: Vec<(VarId, Span)>,
     pub redirect_env: bool,
     /// The block compiled to IR instructions. Not available for subexpressions.
@@ -78,6 +84,7 @@ impl Block {
         Self {
             signature: Box::new(Signature::new("")),
             pipelines: vec![],
+            semicolons: vec![],
             captures: vec![],
             redirect_env: false,
             ir_block: None,
@@ -94,6 +101,7 @@ impl Block {
         Self {
             signature: Box::new(Signature::new("")),
             pipelines: Vec::with_capacity(capacity),
+            semicolons: vec![],
             captures: vec![],
             redirect_env: false,
             ir_block: None,
@@ -137,6 +145,7 @@ where
         Self {
             signature: Box::new(Signature::new("")),
             pipelines: pipelines.collect(),
+            semicolons: vec![],
             captures: vec![],
             redirect_env: false,
             ir_block: None,
