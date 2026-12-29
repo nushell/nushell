@@ -1727,12 +1727,9 @@ pub fn parse_math_expression(
         idx += 1;
 
         let rhs = if idx == spans.len() {
-            // A broken math expr, `1 +` etc. The operator still takes its place by precedence,
-            // with an operand that is missing, so that what is left of it is grouped as it
-            // will be once the operand is written: `a == 1 and` is `(a == 1) and _`. A word
-            // that is no operator binds loosest and takes everything left of it.
-            working_set.error(ParseError::IncompleteMathExpression(spans[idx - 1]));
-
+            // Use the operator's precedence even when its operand is missing, so the editor
+            // sees `a == 1 and` as `(a == 1) and _`. The final fold reports the error at
+            // the operator. Keep a separate empty span for the missing operand.
             op = Expression::garbage(working_set, spans[idx - 1]);
             let missing_span = Span::new(spans[idx - 1].end, spans[idx - 1].end);
             Expression::garbage(working_set, missing_span)
