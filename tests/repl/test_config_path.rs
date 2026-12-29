@@ -904,7 +904,7 @@ fn history_path_stays_unchanged_when_history_locked_after_startup(
 #[cfg(feature = "sqlite")]
 #[test]
 #[deps(NU)]
-fn config_nu_history_path_reflects_file_format_and_path_changes(playground: Playground) -> Result {
+fn config_nu_history_path_reflects_file_format_change(playground: Playground) -> Result {
     let xdg_config = playground.path().join("xdg-config");
     let xdg_state = playground.path().join("xdg-state");
     let nu_config_dir = xdg_config.join("nushell");
