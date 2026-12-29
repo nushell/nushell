@@ -2077,6 +2077,31 @@ fn a_slow_evaluate_neither_blocks_the_loop_nor_hangs() {
     assert!(msg.contains("did not finish within"), "{msg}");
 }
 
+/// A list in the launch args is a list for `main`, as it is for `nu script.nu`.
+#[test]
+#[deps(NU)]
+fn main_receives_a_list() {
+    let mut d = Dap::spawn();
+    d.start(
+        &example("main_list.nu"),
+        json!({ "args": ["--hosts", "[web1, web2]"] }),
+        &[],
+    );
+    let mut out = String::new();
+    loop {
+        let event = d
+            .recv_until(|m| {
+                m["type"] == "event" && (m["event"] == "output" || m["event"] == "terminated")
+            })
+            .unwrap();
+        if event["event"] == "terminated" {
+            break;
+        }
+        out.push_str(event["body"]["output"].as_str().unwrap_or(""));
+    }
+    assert!(out.contains("web1+web2"), "{out}");
+}
+
 /// `main` is called through a source nu-dap synthesizes, `<entry-call>`, which
 /// no client can open. stopOnEntry stops on the first line of `main`, the
 /// synthetic frame is a label with no source, and stepping out of `main` never
