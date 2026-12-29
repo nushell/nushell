@@ -53,6 +53,11 @@ impl Command for Tutor {
                 result: None,
             },
             Example {
+                description: "Learn how to import commands from a module and load a script.",
+                example: "tutor modules",
+                result: None,
+            },
+            Example {
                 description: "Search a tutorial by phrase.",
                 example: "tutor --find \"$in\"",
                 result: None,
@@ -116,6 +121,7 @@ fn tutor(
             ],
             custom_command_tutor(),
         ),
+        (vec!["modules", "module", "use", "source"], modules_tutor()),
         (vec!["closure", "closures"], closure_tutor()),
         (
             vec!["pipeline-input", "pipeline-inputs", "pipeline", "pipelines"],
@@ -797,6 +803,49 @@ help def
 "#
 }
 
+fn modules_tutor() -> &'static str {
+    r#"
+A module groups related commands. You choose which ones to share with
+`export` and which ones to bring into scope with `use`.
+
+Start in an empty directory and run each code block separately at the
+prompt. Nu needs the files to exist when it parses `use` and `source`.
+
+Save a module in `greeter.nu`. The helper `greeting` stays private.
+```
+'def greeting [] { "Hello" }
+export def greet [name: string] { $"(greeting), ($name)!" }' | save greeter.nu
+```
+
+With `use greeter.nu`, the module name becomes part of the command name.
+```
+use greeter.nu
+greeter greet Ada
+# Hello, Ada!
+```
+
+Importing `greet` on its own lets you use the shorter command name.
+```
+use greeter.nu greet
+greet Grace
+# Hello, Grace!
+```
+
+The `source` command runs a script in the current scope. Try it with a
+script that defines a variable. First, save the script as `guest.nu`.
+```
+'let guest = "Lin"' | save guest.nu
+```
+
+Source the script, then pass its variable to `greet`.
+```
+source guest.nu
+greet $guest
+# Hello, Lin!
+```
+"#
+}
+
 fn pipeline_input_tutor() -> &'static str {
     "
 Custom commands can receive values from the pipeline. This allows you to
@@ -955,6 +1004,18 @@ fn display(help: &str, engine_state: &EngineState, stack: &mut Stack, span: Span
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "os")]
+    use nu_test_support::playground::{Playground, PlaygroundFs};
+
+    #[cfg(feature = "os")]
+    #[nu_test_support::test]
+    fn modules_tutorial_examples(playground: Playground) -> nu_test_support::Result {
+        let mut nu = nu_test_support::test().cwd(playground.path());
+        let examples = modules_tutor().split("```").skip(1).step_by(2);
+        let greeting: String = nu.run_multiple(examples)?;
+        assert_eq!(greeting, "Hello, Lin!");
+        Ok(())
+    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
