@@ -68,6 +68,20 @@ def select-slice--out_of_bounds [] {
 }
 
 @test
+def select-slice--list_of_lists [] {
+  let output = [[1 2] [3 4]] | select slices 1
+  assert equal $output.index [1]
+  assert equal $output.item [[3 4]]
+}
+
+@test
+def reject-slice--list_of_lists [] {
+  let output = [[1 2] [3 4]] | reject slices 0
+  assert equal $output.index [1]
+  assert equal $output.item [[3 4]]
+}
+
+@test
 def reject-slice--single_index [] {
   assert equal (
     $test_table | reject slices 4
