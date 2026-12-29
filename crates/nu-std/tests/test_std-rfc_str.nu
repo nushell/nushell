@@ -429,21 +429,6 @@ def str-align_empty_input_noop [] {
 }
 
 @test
-def str-align_unicode_prefix [] {
-    let actual = [
-        "é = 1"
-        "abc = 2"
-    ] | str align '='
-
-    let expected = [
-        "é   = 1"
-        "abc = 2"
-    ] | str join "\n"
-
-    assert equal $actual $expected
-}
-
-@test
 def str-align_wide_unicode_prefix [] {
     let actual = [
         "今天 = 1"

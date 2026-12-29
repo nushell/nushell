@@ -174,12 +174,7 @@ export def align [
             }
         }
     )
-    let $in_range = $entries | where idx >= 0
-    let $max = if ($in_range | is-empty) {
-        0
-    } else {
-        $in_range | get width | math max
-    }
+    let $max = $entries | get width | math max
 
     $entries
     | each {|entry|
@@ -188,11 +183,7 @@ export def align [
         } else {
             # `str index-of` returns a byte offset while columns are display widths.
             let $padding_len = $max - $entry.width
-            let $padding = if $padding_len > 0 {
-                seq 1 $padding_len | each { $char } | str join
-            } else {
-                ""
-            }
+            let $padding = seq 1 $padding_len | each { $char } | str join
             if $center {
                 $"($padding)($entry.line)"
             } else {
