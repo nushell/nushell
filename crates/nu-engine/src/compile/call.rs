@@ -423,15 +423,16 @@ fn typed_short_flag<'a>(
     let typed = working_set.get_span_contents(long.span);
     let typed = std::str::from_utf8(typed.strip_prefix(b"-").unwrap_or(typed)).ok()?;
     let short = signature.get_long_flag(&long.item)?.short?;
-    // In an alias, the span can be the name of the alias, so compare it.
+    // An alias that ends in a flag with a value gives that flag an empty span, and the flag
+    // before it in a batch a span over both, so only one typed character counts.
     typed.chars().eq([short]).then_some(FlagRef::Short(typed))
 }
 
-/// Whether `expr` is written out in the code and has a type other than string.
+/// Whether `expr` is written out in the code and has a type other than string. A bool is left out:
+/// its text is the same anyway, and `--flag=false` needs the value.
 fn is_non_string_literal(expr: &Expression) -> bool {
     match &expr.expr {
-        Expr::Bool(_)
-        | Expr::Int(_)
+        Expr::Int(_)
         | Expr::Float(_)
         | Expr::Binary(_)
         | Expr::DateTime(_)
@@ -441,7 +442,6 @@ fn is_non_string_literal(expr: &Expression) -> bool {
             .into_iter()
             .flatten()
             .all(is_non_string_literal),
-        Expr::FullCellPath(path) => path.tail.is_empty() && is_non_string_literal(&path.head),
         _ => false,
     }
 }

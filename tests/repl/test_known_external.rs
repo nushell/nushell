@@ -207,6 +207,7 @@ fn known_external_arg_internally_quoted_options() -> TestResult {
 #[case::date("2024-01-01 --value 2024-01-01")]
 #[case::range("1..3")]
 #[case::null("null")]
+#[case::bool("true --flag=false")]
 fn known_external_gets_arguments_as_typed(#[case] args: &str) -> TestResult {
     run_test(
         &format!(

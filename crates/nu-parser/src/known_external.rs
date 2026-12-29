@@ -127,7 +127,19 @@ impl Command for KnownExternal {
         }
 
         // `--help` asks for the program's own help, which is text to show, not data to decode.
-        let asks_for_help = call.has_flag(engine_state, stack, "help")?;
+        // `-h` reaches the call under its short name, as it was typed.
+        let help_short = self
+            .signature
+            .get_long_flag("help")
+            .and_then(|flag| flag.short);
+        let asks_for_help = call.has_flag(engine_state, stack, "help")?
+            || help_short.is_some_and(|help| {
+                call.arguments(stack).iter().any(|arg| {
+                    matches!(arg, engine::Argument::Flag { data, short, .. }
+                        if std::str::from_utf8(&data[*short])
+                            .is_ok_and(|short| short.chars().eq([help])))
+                })
+            });
         let structured = self
             .structured
             .as_ref()
