@@ -13,8 +13,7 @@ pub fn restore_terminal_modes() {
             InputFlags, LocalFlags, OutputFlags, SetArg, tcgetattr, tcsetattr,
         };
 
-        // SAFETY: the file descriptor is only used for these calls.
-        let stdin = unsafe { crate::stdin_fd() };
+        let stdin = std::io::stdin();
         let Ok(now) = tcgetattr(&stdin) else {
             return;
         };

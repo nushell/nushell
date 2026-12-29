@@ -309,10 +309,7 @@ fn unix_wait(child_pid: Pid, foreground: bool) -> std::io::Result<ForegroundWait
                 return Ok(Frozen(UnfreezeHandle {
                     child_pid,
                     // Only a process that had the terminal has set its modes.
-                    // SAFETY: the file descriptor is only used for this call.
-                    terminal_modes: foreground
-                        .then(|| tcgetattr(unsafe { stdin_fd() }).ok())
-                        .flatten(),
+                    terminal_modes: foreground.then(|| tcgetattr(io::stdin()).ok()).flatten(),
                 }));
             }
             Ok(_) => {
@@ -352,8 +349,7 @@ impl UnfreezeHandle {
 
         let foreground = pipeline_state.is_some();
         if foreground && let Some(modes) = &self.terminal_modes {
-            // SAFETY: the file descriptor is only used for this call.
-            let _ = tcsetattr(unsafe { stdin_fd() }, SetArg::TCSANOW, modes);
+            let _ = tcsetattr(io::stdin(), SetArg::TCSANOW, modes);
         }
 
         // we only keep the guard for its drop impl
