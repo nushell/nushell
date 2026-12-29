@@ -20,17 +20,15 @@ const VARIABLES: [&str; 14] = [
     "LC_IDENTIFICATION",
 ];
 
-/// Set the language of the system for a login shell that was started without one.
+/// The language of the system, as environment variables, for a login shell that was started
+/// without one.
 ///
 /// Whoever starts a login shell may leave this to the shell. Others do it in `/etc/profile`, which
 /// Nushell can't run. Without it, programs show umlauts and other characters as `?`.
-///
-/// # Safety
-/// No other thread may be running, since this changes the environment of the process.
-pub(crate) unsafe fn load_system_locale() {
+pub(crate) fn system_locale() -> Vec<(&'static str, String)> {
     let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     if is_set("LANG") || is_set("LC_ALL") {
-        return;
+        return Vec::new();
     }
     // The user's file (`$XDG_CONFIG_HOME` or `~/.config`) replaces the one of the system.
     let Some(text) = dirs::config_dir()
@@ -39,14 +37,12 @@ pub(crate) unsafe fn load_system_locale() {
         .chain([LOCALE_CONF.into()])
         .find_map(|path| std::fs::read_to_string(path).ok())
     else {
-        return;
+        return Vec::new();
     };
-    // Check the environment before setting anything, so a later line replaces an earlier one.
-    let variables: Vec<_> = parse(&text).filter(|(name, _)| !is_set(name)).collect();
-    for (name, value) in variables {
-        // SAFETY: the caller makes sure that there is no other thread.
-        unsafe { std::env::set_var(name, value) };
-    }
+    parse(&text)
+        .filter(|(name, _)| !is_set(name))
+        .map(|(name, value)| (name, value.to_string()))
+        .collect()
 }
 
 /// The variables in the text of a `locale.conf`. Lines with anything else are ignored.
