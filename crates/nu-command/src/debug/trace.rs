@@ -58,8 +58,13 @@ and the output of an external command still stream."
 
         let tracer = Box::new(Tracer::default());
         let (data, _) = run_with_debugger(engine_state, tracer, call.head, || {
-            let mut data = ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)?
-                .run_with_input_and_exit_status(input)?;
+            let mut data = ClosureEvalOnce::try_new_preserve_out_dest(
+                engine_state,
+                stack,
+                closure,
+                call.head,
+            )?
+            .run_with_input_and_exit_status(input)?;
             data.body = match data.body {
                 PipelineData::ListStream(stream, metadata) => {
                     PipelineData::value(stream.into_value()?, metadata)
