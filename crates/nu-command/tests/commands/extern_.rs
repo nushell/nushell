@@ -13,6 +13,18 @@ fn custom_command_takes_precedence_over_multiword_extern() -> Result {
 }
 
 #[test]
+fn merged_custom_command_takes_precedence_over_multiword_extern() -> Result {
+    // A `def` from an earlier REPL line (or config) is permanent when a later
+    // line declares a multi-word extern; the extern must not take precedence.
+    test()
+        .run_multiple([
+            "def --wrapped foo [...rest: string] { $rest | str join '|' }",
+            "extern 'foo bar' []; foo bar",
+        ])
+        .expect_value_eq("bar")
+}
+
+#[test]
 fn inner_longer_extern_shadows_outer_longer_extern() -> Result {
     // The innermost extern decides whether a custom command from an outer scope is shadowed.
     test()

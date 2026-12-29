@@ -815,7 +815,7 @@ impl<'a> StateWorkingSet<'a> {
 
     /// Like [`Self::find_decl`], also returning the scope rank of the declaration:
     /// 0 is the innermost scope, larger ranks are outer scopes, and permanent
-    /// declarations get `usize::MAX`.
+    /// declarations get the rank of the outermost scope in the current parse.
     pub fn find_decl_with_rank(&self, name: &[u8]) -> Option<(DeclId, usize)> {
         self.lookup_decl_with_rank(name, self.delta.scope.iter().rev(), true)
     }
@@ -952,7 +952,9 @@ impl<'a> StateWorkingSet<'a> {
     ) -> Option<(DeclId, usize)> {
         let mut removed_overlays = vec![];
         let mut visibility = VisibilityStack::default();
+        let mut outer_rank = 0;
         for (rank, scope_frame) in frames.enumerate() {
+            outer_rank = rank;
             if self.search_predecls
                 && let Some(decl_id) = scope_frame.predecls.get(name)
                 && visibility.is_decl_id_visible(decl_id)
@@ -983,7 +985,7 @@ impl<'a> StateWorkingSet<'a> {
         if permanent {
             self.permanent_state
                 .find_decl(name, &removed_overlays)
-                .map(|decl_id| (decl_id, usize::MAX))
+                .map(|decl_id| (decl_id, outer_rank))
         } else {
             None
         }
