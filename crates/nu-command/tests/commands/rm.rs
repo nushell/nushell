@@ -820,3 +820,313 @@ fn check_rm_symlink_keeps_target(playground: Playground, command: &str) -> Resul
     assert!(playground.path().join("target/x").exists());
     Ok(())
 }
+
+#[test]
+fn rm_recursive_verbose_lists_all_files_and_subdirectories(playground: Playground) -> Result {
+    playground.at("tree", |tree| {
+        tree.empty_file("a.txt")?;
+        tree.empty_file(".hidden_file")?;
+        tree.empty_file("sub/b.txt")?;
+        tree.empty_file("sub/deep/c.txt")?;
+        tree.dir("empty_sub")?;
+        tree.empty_file(".hidden_dir/d.txt")
+    })?;
+
+    let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
+
+    assert!(!playground.path().join("tree").exists());
+
+    let mut deleted_paths = Vec::new();
+    for row in &rows {
+        let record = row.as_record()?;
+        assert!(
+            record.get("deleted").is_some_and(Value::is_true),
+            "expected deleted=true in row {row:?}"
+        );
+        assert!(
+            record.get("error").is_some_and(Value::is_nothing),
+            "expected error=null in row {row:?}"
+        );
+        let path = record
+            .get("path")
+            .and_then(|v| v.as_str().ok())
+            .expect("path column should be a string");
+        deleted_paths.push(std::path::PathBuf::from(path));
+    }
+
+    let expected = [
+        "tree/a.txt",
+        "tree/.hidden_file",
+        "tree/sub/b.txt",
+        "tree/sub/deep/c.txt",
+        "tree/sub/deep",
+        "tree/sub",
+        "tree/empty_sub",
+        "tree/.hidden_dir/d.txt",
+        "tree/.hidden_dir",
+        "tree",
+    ]
+    .map(|rel| playground.path().join(rel));
+
+    assert_eq!(
+        deleted_paths.len(),
+        expected.len(),
+        "rows: {deleted_paths:?}"
+    );
+    let pos = |rel: &str| {
+        let target = playground.path().join(rel);
+        deleted_paths
+            .iter()
+            .position(|p| p == &target)
+            .unwrap_or_else(|| panic!("missing `{rel}` in {deleted_paths:?}"))
+    };
+
+    // Every child must appear before its parent directory (bottom-up deletion order).
+    assert!(pos("tree/sub/deep/c.txt") < pos("tree/sub/deep"));
+    assert!(pos("tree/sub/deep") < pos("tree/sub"));
+    assert!(pos("tree/sub/b.txt") < pos("tree/sub"));
+    assert!(pos("tree/sub") < pos("tree"));
+    assert!(pos("tree/empty_sub") < pos("tree"));
+    assert!(pos("tree/a.txt") < pos("tree"));
+    assert!(pos("tree/.hidden_file") < pos("tree"));
+    assert!(pos("tree/.hidden_dir/d.txt") < pos("tree/.hidden_dir"));
+    assert!(pos("tree/.hidden_dir") < pos("tree"));
+    assert_eq!(deleted_paths.last(), Some(&playground.path().join("tree")));
+
+    Ok(())
+}
+
+#[test]
+fn rm_recursive_verbose_empty_directory(playground: Playground) -> Result {
+    playground.dir("empty_dir")?;
+
+    let code = "
+        let rows = (rm -rv empty_dir)
+        [($rows | length), ($rows.0.deleted), ($rows.0.error == null), ($rows.0.path | path basename)]
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!([1, true, true, "empty_dir"]))?;
+    assert!(!playground.path().join("empty_dir").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn rm_recursive_verbose_does_not_follow_symlinks(playground: Playground) -> Result {
+    playground.empty_file("outside/keep.txt")?;
+    playground.symlink("outside", "top_link")?;
+
+    // Top-level symlink to a directory: removes only the symlink and returns a single row.
+    let top_rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv top_link")?;
+    assert_eq!(top_rows.len(), 1);
+    let top_rec = top_rows[0].as_record()?;
+    assert!(top_rec.get("deleted").is_some_and(Value::is_true));
+    assert!(top_rec.get("error").is_some_and(Value::is_nothing));
+    assert_eq!(
+        top_rec.get("path").and_then(|v| v.as_str().ok()),
+        Some(
+            playground
+                .path()
+                .join("top_link")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    assert!(
+        playground
+            .path()
+            .join("top_link")
+            .symlink_metadata()
+            .is_err()
+    );
+    assert!(playground.path().join("outside/keep.txt").exists());
+
+    // Nested symlinks inside a recursively removed directory (to dir, broken, and parent loop).
+    playground.empty_file("tree/file.txt")?;
+    std::os::unix::fs::symlink(
+        playground.path().join("outside"),
+        playground.path().join("tree/link_to_dir"),
+    )?;
+    std::os::unix::fs::symlink(
+        playground.path().join("does_not_exist"),
+        playground.path().join("tree/broken_link"),
+    )?;
+    std::os::unix::fs::symlink("..", playground.path().join("tree/loop_link"))?;
+
+    let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
+
+    assert!(!playground.path().join("tree").exists());
+    assert!(playground.path().join("outside/keep.txt").exists());
+
+    let mut actual: Vec<std::path::PathBuf> = rows
+        .iter()
+        .map(|row| {
+            let rec = row.as_record().expect("row should be a record");
+            assert!(rec.get("deleted").is_some_and(Value::is_true));
+            assert!(rec.get("error").is_some_and(Value::is_nothing));
+            std::path::PathBuf::from(
+                rec.get("path")
+                    .and_then(|v| v.as_str().ok())
+                    .expect("path column should be a string"),
+            )
+        })
+        .collect();
+    actual.sort();
+
+    let mut expected = vec![
+        playground.path().join("tree"),
+        playground.path().join("tree/broken_link"),
+        playground.path().join("tree/file.txt"),
+        playground.path().join("tree/link_to_dir"),
+        playground.path().join("tree/loop_link"),
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn rm_recursive_verbose_with_force(playground: Playground) -> Result {
+    // Missing target with -rfv produces an empty table and no error.
+    test()
+        .cwd(playground.path())
+        .run("rm -rfv nonexistent | is-empty")
+        .expect_value_eq(true)?;
+
+    // Overlapping targets with -rfv report each removed entry once without errors.
+    let code = "
+        for _ in 1..10 {
+            mkdir dir
+            touch dir/file.txt
+            let rows = (rm -rfv dir dir/file.txt)
+            if ($rows | length) != 2 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
+                error make { msg: $'unexpected rows: ($rows | to nuon)' }
+            }
+        }
+    ";
+    let () = test().cwd(playground.path()).run(code)?;
+    assert!(!playground.path().join("dir").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn rm_recursive_verbose_reports_partial_errors_and_continues(playground: Playground) -> Result {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeGuard(Vec<std::path::PathBuf>);
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                if path.exists() {
+                    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+    }
+
+    playground.empty_file("tree/ok.txt")?;
+    playground.empty_file("tree/locked/protected.txt")?;
+    playground.dir("tree/unreadable_empty")?;
+    playground.empty_file("tree/unreadable_full/secret.txt")?;
+
+    let locked = playground.path().join("tree/locked");
+    let unreadable_empty = playground.path().join("tree/unreadable_empty");
+    let unreadable_full = playground.path().join("tree/unreadable_full");
+    let _guard = ModeGuard(vec![
+        locked.clone(),
+        unreadable_empty.clone(),
+        unreadable_full.clone(),
+    ]);
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
+    fs::set_permissions(&unreadable_empty, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&unreadable_full, fs::Permissions::from_mode(0o000))?;
+
+    let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
+
+    assert!(!playground.path().join("tree/ok.txt").exists());
+    assert!(!unreadable_empty.exists());
+    assert!(playground.path().join("tree/locked/protected.txt").exists());
+    assert!(unreadable_full.exists());
+    assert!(playground.path().join("tree").exists());
+
+    let find = |rel: &str| {
+        let target = playground.path().join(rel);
+        rows.iter()
+            .find_map(|row| {
+                let rec = row.as_record().ok()?;
+                let path = rec.get("path")?.as_str().ok()?;
+                (Path::new(path) == target).then_some((
+                    rec.get("deleted")?.is_true(),
+                    !rec.get("error")?.is_nothing(),
+                ))
+            })
+            .unwrap_or_else(|| panic!("missing `{rel}` in rows: {rows:?}"))
+    };
+
+    assert_eq!(find("tree/ok.txt"), (true, false));
+    assert_eq!(find("tree/unreadable_empty"), (true, false));
+    assert_eq!(find("tree/locked/protected.txt"), (false, true));
+    assert_eq!(find("tree/locked"), (false, true));
+    assert_eq!(find("tree/unreadable_full"), (false, true));
+    assert_eq!(find("tree"), (false, true));
+    Ok(())
+}
+
+#[cfg(all(feature = "trash-support", target_os = "linux"))]
+#[test]
+#[deps(NU)]
+fn rm_recursive_verbose_with_trash_preserves_dir_and_lists_entries(
+    playground: Playground,
+) -> Result {
+    playground.dir("xdg")?;
+    playground.empty_file("outside/keep.txt")?;
+    playground.empty_file("tree/a.txt")?;
+    playground.empty_file("tree/sub/b.txt")?;
+    std::os::unix::fs::symlink(
+        playground.path().join("outside"),
+        playground.path().join("tree/link"),
+    )?;
+
+    let xdg = playground.path().join("xdg");
+    let code = format!(
+        "with-env {{ XDG_DATA_HOME: '{}' }} {{ nu -n -c 'rm -rtv tree | to json' | complete }}",
+        xdg.display()
+    );
+    let result: CompleteResult = test().cwd(playground.path()).run(code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+
+    // `tree` is gone from the working directory and preserved intact as a folder in Trash.
+    assert!(!playground.path().join("tree").exists());
+    assert!(playground.path().join("outside/keep.txt").exists());
+    let trashed = xdg.join("Trash/files/tree");
+    assert!(trashed.join("a.txt").exists());
+    assert!(trashed.join("sub/b.txt").exists());
+
+    // Verbose output still lists every entry under `tree` (without following `link`).
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&result.stdout).expect("valid JSON output");
+    let mut actual: Vec<std::path::PathBuf> = rows
+        .iter()
+        .map(|row| {
+            assert_eq!(row["deleted"], serde_json::Value::Bool(true));
+            assert_eq!(row["error"], serde_json::Value::Null);
+            std::path::PathBuf::from(row["path"].as_str().expect("path string"))
+        })
+        .collect();
+    actual.sort();
+
+    let mut expected = vec![
+        playground.path().join("tree"),
+        playground.path().join("tree/a.txt"),
+        playground.path().join("tree/link"),
+        playground.path().join("tree/sub"),
+        playground.path().join("tree/sub/b.txt"),
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
+    Ok(())
+}

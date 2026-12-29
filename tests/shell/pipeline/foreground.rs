@@ -96,7 +96,7 @@ fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
     })
 }
 
-fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<()> {
+fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<String> {
     let mut buf = String::new();
     let mut chunk = [0u8; 4096];
 
@@ -113,7 +113,7 @@ fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Resul
         buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
     }
 
-    Ok(())
+    Ok(buf)
 }
 
 fn has_line(text: &str, expected: &str) -> bool {
@@ -321,6 +321,136 @@ fn ctrl_c_at_verbose_rm_prompt_prints_what_was_done() -> Result {
         assert!(rest.contains("Operation interrupted"), "{rest:?}");
         Ok(())
     })?;
+
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn rm_recursive_interactive_verbose_lists_confirmed_tree_and_skips_declined() -> Result {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("a/sub"))?;
+    std::fs::write(dir.path().join("a/file.txt"), "")?;
+    std::fs::write(dir.path().join("a/sub/nested.txt"), "")?;
+    std::fs::create_dir_all(dir.path().join("b"))?;
+    std::fs::write(dir.path().join("b/keep.txt"), "")?;
+    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+    let code = format!(
+        "cd '{path}'; rm --permanent -r -i -v a b | select path deleted | to json --raw | print"
+    );
+
+    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+        let prompt1 = read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        let first_is_a = prompt1.contains("/a'");
+        terminal.write_all(if first_is_a { b"y" } else { b"n" })?;
+
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(if first_is_a { b"n" } else { b"y" })?;
+
+        let mut rest = String::new();
+        output.read_to_string(&mut rest)?;
+        assert!(
+            rest.contains("file.txt"),
+            "missing confirmed file: {rest:?}"
+        );
+        assert!(
+            rest.contains("nested.txt"),
+            "missing confirmed nested file: {rest:?}"
+        );
+        assert!(
+            !rest.contains("keep.txt"),
+            "declined directory children should not be listed: {rest:?}"
+        );
+        Ok(())
+    })?;
+
+    assert!(!dir.path().join("a").exists());
+    assert!(dir.path().join("b/keep.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn ctrl_c_at_recursive_verbose_rm_prompt_prints_removed_children() -> Result {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("d1/sub"))?;
+    std::fs::write(dir.path().join("d1/x.txt"), "")?;
+    std::fs::write(dir.path().join("d1/sub/y.txt"), "")?;
+    std::fs::create_dir_all(dir.path().join("d2"))?;
+    std::fs::write(dir.path().join("d2/z.txt"), "")?;
+    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+    let code =
+        format!("cd '{path}'; try {{ rm --permanent -r -i -v d1 d2 }} catch {{|e| print $e.msg }}");
+
+    let mut confirmed_d1 = false;
+    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+        let prompt1 = read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        confirmed_d1 = prompt1.contains("/d1'");
+        terminal.write_all(b"y")?;
+
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"\x03")?;
+
+        let mut rest = String::new();
+        output.read_to_string(&mut rest)?;
+        if confirmed_d1 {
+            assert!(
+                rest.contains("rm: removed '") && rest.contains("x.txt"),
+                "{rest:?}"
+            );
+            assert!(rest.contains("y.txt"), "{rest:?}");
+        } else {
+            assert!(
+                rest.contains("rm: removed '") && rest.contains("z.txt"),
+                "{rest:?}"
+            );
+        }
+        assert!(rest.contains("Operation interrupted"), "{rest:?}");
+        Ok(())
+    })?;
+
+    if confirmed_d1 {
+        assert!(!dir.path().join("d1").exists());
+        assert!(dir.path().join("d2/z.txt").exists());
+    } else {
+        assert!(!dir.path().join("d2").exists());
+        assert!(dir.path().join("d1/sub/y.txt").exists());
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn rm_recursive_interactive_once_verbose_confirm_and_decline() -> Result {
+    for confirm in [true, false] {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(dir.path().join("tree/sub"))?;
+        std::fs::write(dir.path().join("tree/a.txt"), "")?;
+        std::fs::write(dir.path().join("tree/sub/b.txt"), "")?;
+        let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+        let code =
+            format!("cd '{path}'; rm --permanent -r -I -v tree | get path | to json --raw | print");
+
+        with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+            read_until(output, |buf| buf.contains("[Y/N]: "))?;
+            terminal.write_all(if confirm { b"y" } else { b"n" })?;
+
+            let mut rest = String::new();
+            output.read_to_string(&mut rest)?;
+            if confirm {
+                assert!(rest.contains("a.txt"), "{rest:?}");
+                assert!(rest.contains("b.txt"), "{rest:?}");
+            } else {
+                assert!(rest.contains("[]"), "{rest:?}");
+            }
+            Ok(())
+        })?;
+
+        assert_eq!(dir.path().join("tree").exists(), !confirm);
+    }
 
     Ok(())
 }
