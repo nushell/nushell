@@ -47,7 +47,6 @@ nu-color-config.workspace = true
 nu-config.workspace = true
 nu-table.workspace = true
 nu-experimental.workspace = true
-nu-system.workspace = true
 nu-ansi-term.workspace = true
 reedline = { workspace = true, features = ["bashisms"] }
 

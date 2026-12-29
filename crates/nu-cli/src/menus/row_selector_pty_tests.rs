@@ -73,7 +73,10 @@ fn description_menu_shows_and_accepts_examples_pty() {
     child.write_keys(b"\x1b[1;3B"); // Alt+Down
     child.wait_for("SORT-BY MODIFIED", Then::Paint);
     child.write_keys(b"\r\r");
-    child.wait_for("__ROW_SELECTOR_RESULT__ls | sort-by modified\r", Then::Nothing);
+    child.wait_for(
+        "__ROW_SELECTOR_RESULT__ls | sort-by modified\r",
+        Then::Nothing,
+    );
     child.wait_success();
 }
 
