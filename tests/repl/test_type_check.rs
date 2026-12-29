@@ -694,13 +694,15 @@ fn body_can_give_one_of_several_outputs(#[case] types: &str, #[case] body: &str)
 }
 
 #[rstest]
-#[case::no_output_fits("[nothing -> string, nothing -> int]")]
-#[case::fits_another_input("[nothing -> string, string -> bool]")]
+#[case::no_output_fits("[nothing -> string, nothing -> int]", "if true { [a] } else { [b] }")]
+#[case::fits_another_input("[nothing -> string, string -> bool]", "true")]
+#[case::no_record_fits(
+    "[nothing -> record<a: int>, nothing -> record<b: string>]",
+    "{c: true}"
+)]
 #[nu_test_support::test]
-fn body_has_to_give_one_of_the_outputs(#[case] types: &str) -> Result {
+fn body_has_to_give_one_of_the_outputs(#[case] types: &str, #[case] body: &str) -> Result {
     test()
-        .run(format!(
-            "def f []: {types} {{ if true {{ [a] }} else {{ [b] }} }}"
-        ))
+        .run(format!("def f []: {types} {{ {body} }}"))
         .expect_error_code_eq("nu::parser::output_type_mismatch")
 }
