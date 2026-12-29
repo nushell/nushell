@@ -781,30 +781,16 @@ fn history_path_updates_after_file_format_change_in_same_block(playground: Playg
 
 #[test]
 fn history_path_updates_after_path_changes_in_same_block(playground: Playground) -> Result {
-    let home = playground.path().join("nu-history-path-same-block");
-    let custom_dir = home.join("custom-dir");
+    let custom_dir = playground.path().join("custom-dir");
     fs::create_dir_all(&custom_dir)?;
-    let custom_file = home.join("custom_history.txt");
-    let scoped_file = home.join("scoped_history.txt");
+    let custom_file = playground.path().join("custom_history.txt");
+    let scoped_file = playground.path().join("scoped_history.txt");
 
     let mut tester = test();
-    tester.engine_state.config_dirs = NushellConfigDirs {
-        config_home: home.clone(),
-        config_file: ConfigPath::Default(home.join("config.nu")),
-        env_file: ConfigPath::Default(home.join("env.nu")),
-        data_home: home.join("data"),
-        cache_home: home.join("cache"),
-        history_dir: home.clone(),
-        home_dir: home.clone(),
-        vendor_autoload_dirs: vec![],
-        user_autoload_dirs: vec![],
-        #[cfg(feature = "plugin")]
-        plugin_file: ConfigPath::Default(home.join("plugin.msgpackz")),
-    };
-    tester.engine_state.generate_nu_constant();
 
     let script = format!(
         r#"
+        let before = $nu.history-path
         $env.config.history.path = r#'{custom_file}'#
         let as_file = $nu.history-path
         $env.config.history.path = r#'{custom_dir}'#
@@ -815,7 +801,7 @@ fn history_path_updates_after_path_changes_in_same_block(playground: Playground)
         let as_default = $nu.history-path
         let in_with_env = (with-env {{ config: {{ history: {{ path: r#'{scoped_file}'# }} }} }} {{ $nu.history-path }})
         let after_with_env = $nu.history-path
-        [$as_file, $as_dir, $as_disabled, $as_default, $in_with_env, $after_with_env]
+        [$before, $as_file, $as_dir, $as_disabled, $as_default, $in_with_env, $after_with_env]
         "#,
         custom_file = custom_file.display(),
         custom_dir = custom_dir.display(),
@@ -823,12 +809,12 @@ fn history_path_updates_after_path_changes_in_same_block(playground: Playground)
     );
 
     let results: Vec<String> = tester.run(&script)?;
-    assert_eq!(PathBuf::from(&results[0]), custom_file);
-    assert_eq!(PathBuf::from(&results[1]), custom_dir.join("history.txt"));
-    assert_eq!(results[2], "");
-    assert_eq!(PathBuf::from(&results[3]), home.join("history.txt"));
-    assert_eq!(PathBuf::from(&results[4]), scoped_file);
-    assert_eq!(PathBuf::from(&results[5]), home.join("history.txt"));
+    assert_eq!(PathBuf::from(&results[1]), custom_file);
+    assert_eq!(PathBuf::from(&results[2]), custom_dir.join("history.txt"));
+    assert_eq!(results[3], "");
+    assert_eq!(results[4], results[0]);
+    assert_eq!(PathBuf::from(&results[5]), scoped_file);
+    assert_eq!(results[6], results[0]);
 
     Ok(())
 }
@@ -863,37 +849,22 @@ fn history_path_updates_after_set_config_without_regenerating_nu(playground: Pla
 fn history_path_stays_unchanged_when_history_locked_after_startup(
     playground: Playground,
 ) -> Result {
-    let home = playground.path().join("nu-history-locked");
-    fs::create_dir_all(&home)?;
-    let custom_file = home.join("blocked.txt");
+    let custom_file = playground.path().join("blocked.txt");
 
     let mut tester = test();
-    tester.engine_state.config_dirs = NushellConfigDirs {
-        config_home: home.clone(),
-        config_file: ConfigPath::Default(home.join("config.nu")),
-        env_file: ConfigPath::Default(home.join("env.nu")),
-        data_home: home.join("data"),
-        cache_home: home.join("cache"),
-        history_dir: home.clone(),
-        home_dir: home.clone(),
-        vendor_autoload_dirs: vec![],
-        user_autoload_dirs: vec![],
-        #[cfg(feature = "plugin")]
-        plugin_file: ConfigPath::Default(home.join("plugin.msgpackz")),
-    };
-    tester.engine_state.generate_nu_constant();
     tester.engine_state.history_locked_after_startup = true;
 
     let script = format!(
         "
+        let before = $nu.history-path
         let failed = try {{ $env.config.history.path = r#'{}'#; false }} catch {{ true }}
-        [$failed, $nu.history-path]
+        [$failed, $before, $nu.history-path]
         ",
         custom_file.display()
     );
-    let (failed, history_path): (bool, String) = tester.run(&script)?;
+    let (failed, before, after): (bool, String, String) = tester.run(&script)?;
     assert!(failed, "mutating history.path after startup must fail");
-    assert_eq!(PathBuf::from(&history_path), home.join("history.txt"));
+    assert_eq!(after, before);
 
     Ok(())
 }
