@@ -100,7 +100,22 @@ pub fn clean_charset(text: &str) -> String {
                 {
                     rest = &rest[len..];
                 } else {
-                    buf.push('\x1b');
+                    // `ansitok` reads a control or non-ASCII byte that follows an ESC
+                    // as part of the escape sequence and then reports offsets inside a
+                    // UTF-8 character, which panics in `papergrid`. Keep the ESC only
+                    // before an SGR, or before intermediates and a final byte.
+                    let keep = if rest.starts_with("\x1b[") {
+                        crate::table::control_sequence_len(rest).is_some()
+                    } else {
+                        let mut after = rest
+                            .bytes()
+                            .skip(1)
+                            .skip_while(|b| (0x20..=0x2f).contains(b));
+                        matches!(after.next(), None | Some(0x30..=0x7e))
+                    };
+                    if keep {
+                        buf.push('\x1b');
+                    }
                     rest = &rest[1..];
                 }
             }
@@ -252,7 +267,11 @@ mod tests {
         assert_eq!(clean_charset("a\r\tb"), "a    b");
         let linked = "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\";
         assert_eq!(clean_charset(linked), linked);
-        assert_eq!(clean_charset("\x1b[éK"), "\x1b[éK".to_string());
+        assert_eq!(clean_charset("\x1b[éK"), "[éK".to_string());
+        assert_eq!(
+            clean_charset("\x1bç\u{e}\u{e}\x1b[0m"),
+            "ç\u{e}\u{e}\x1b[0m"
+        );
     }
 
     #[test]
@@ -269,6 +288,17 @@ mod tests {
         });
         let out = table.draw(90);
         assert!(out.is_some());
+    }
+
+    #[test]
+    fn table_handles_invalid_escape_before_multibyte_char() {
+        let mut table = crate::NuTable::new(5, 1);
+        table.insert((0, 0), String::from("a"));
+        table.insert((1, 0), clean_charset("\x1bç\u{e}\u{e}\x1b[0m"));
+        table.insert((2, 0), clean_charset("\x1b]0;title\x1bç\u{7}a"));
+        table.insert((3, 0), clean_charset("\x1b(ç\u{e}\u{e}\u{e}\x1b"));
+        table.insert((4, 0), clean_charset("\x1b[ç\u{e}\u{e}\u{e}\x1b"));
+        assert!(table.draw(200).is_some());
     }
 
     #[test]
