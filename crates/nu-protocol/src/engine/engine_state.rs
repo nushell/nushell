@@ -12,7 +12,7 @@ use crate::{
         merge_env_vars,
         signature_cache::SignatureCache,
     },
-    eval_const::create_nu_constant,
+    eval_const::{create_history_path_value, create_nu_constant},
     report_error::ReportLog,
     shell_error::{generic::GenericError, io::IoError},
 };
@@ -1188,8 +1188,14 @@ impl EngineState {
     }
 
     fn replace_config(&mut self, conf: Arc<Config>) {
+        let history_path_changed = self.config.history.path != conf.history.path
+            || self.config.history.file_format != conf.history.file_format;
         self.config_epoch = self.config_epoch.wrapping_add(1);
         self.config = conf;
+
+        if history_path_changed {
+            self.generate_nu_constant();
+        }
     }
 
     pub fn set_config(&mut self, conf: impl Into<Arc<Config>>) {
@@ -1235,6 +1241,26 @@ impl EngineState {
     pub fn get_constant(&self, var_id: VarId) -> Option<&Value> {
         let var = self.get_var(var_id);
         var.const_val.as_ref()
+    }
+
+    /// Get `$nu`, reflecting any unmerged `$env.config.history` changes on `stack`.
+    ///
+    /// While a config file (such as `config.nu`) or block is still executing (before
+    /// [`Self::merge_env`]), changes to `$env.config.history.file_format` or
+    /// `$env.config.history.path` live in `stack.config` while `self.config` and the
+    /// cached `$nu` constant still hold the previous values.
+    pub fn get_nu_constant(&self, stack: &Stack) -> Option<Value> {
+        let mut nu = self.get_constant(NU_VARIABLE_ID)?.clone();
+        if let Some(stack_config) = &stack.config
+            && (stack_config.history.path != self.config.history.path
+                || stack_config.history.file_format != self.config.history.file_format)
+            && let Value::Record { val, internal_span } = &mut nu
+        {
+            let history_path =
+                create_history_path_value(self, Some(stack), &stack_config.history, *internal_span);
+            val.to_mut().insert("history-path", history_path);
+        }
+        Some(nu)
     }
 
     pub fn generate_nu_constant(&mut self) {
