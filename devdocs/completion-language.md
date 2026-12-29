@@ -1070,6 +1070,11 @@ Each of these is a parse error of the declaration:
   per call, and a call over it keeps nushell's plain highlighting.
 - **Status line.** It names the parameter at the cursor, also inside a sequence
   (`ssh bob@` → `host: string`), the command a delegation runs, and the other readings.
+- **Examples.** Press Alt+Down after `ls | sort-by ` to see examples for `sort-by`. Choose
+  `sort-by modified` and press Enter to put `ls | sort-by modified` on the command line.
+  Changing the layout of `examples_menu` keeps the same examples. When a preview is too long
+  to fit, Alt+Down and Alt+Up scroll it by half a page. Close the preview with Esc before
+  opening the examples.
 - **Declarations.** In `extern` and `type` bodies, completion offers providers, constant tables,
   their columns and fixed-column values, parent flags in section names, and type names.
 - **LSP.** Hover shows a `type`'s full right-hand side and the joins of a hole; go-to-definition
