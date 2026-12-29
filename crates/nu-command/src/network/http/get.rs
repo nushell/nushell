@@ -6,6 +6,7 @@ use crate::network::http::client::{
     request_set_timeout, send_request_no_body, transport_error_response,
 };
 use nu_engine::command_prelude::*;
+use std::sync::Arc;
 
 use super::client::RedirectMode;
 
@@ -218,25 +219,31 @@ fn helper(
     let cwd = engine_state.cwd(None)?;
     let unix_socket_path = expand_unix_socket_path(args.unix_socket, &cwd);
 
-    let mut request = if args.pool {
-        http_client_pool(engine_state, stack)?.get(&requested_url)
+    let client = if args.pool {
+        http_client_pool(engine_state, stack)?
     } else {
-        let client = http_client(
+        Arc::new(http_client(
             args.insecure,
             redirect_mode,
             unix_socket_path,
             engine_state,
             stack,
-        )?;
-        client.get(&requested_url)
+        )?)
     };
-
-    request = request_set_timeout(args.timeout, request)?;
-    request = request_add_authorization_header(args.user, args.password, request);
-    request = request_add_custom_headers(args.headers, request)?;
-    request = request_set_host_header(&requested_url, request);
-    let (response, request_headers) =
-        send_request_no_body(request, request_span, call.head, engine_state.signals());
+    let build_request = || -> Result<_, ShellError> {
+        let mut request = client.get(&requested_url);
+        request = request_set_timeout(args.timeout.clone(), request)?;
+        request =
+            request_add_authorization_header(args.user.clone(), args.password.clone(), request);
+        request = request_add_custom_headers(args.headers.clone(), request)?;
+        Ok(request_set_host_header(&requested_url, request))
+    };
+    let (response, request_headers) = send_request_no_body(
+        build_request,
+        request_span,
+        call.head,
+        engine_state.signals(),
+    );
 
     let request_flags = RequestFlags {
         raw: args.raw,

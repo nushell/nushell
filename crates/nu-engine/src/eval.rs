@@ -274,12 +274,12 @@ impl CallEval {
         engine_state: &EngineState,
         block: &Block,
         input: PipelineData,
-    ) -> Result<PipelineData, ShellError> {
+    ) -> Result<PipelineExecutionData, ShellError> {
         // Reset even when a parameter is missing, so the error doesn't leak into the next call.
         let finalized = self.finalize_arguments(&block.signature);
         self.reset_arguments();
         finalized?;
-        (self.eval)(engine_state, &mut self.callee_stack, block, input).map(|p| p.body)
+        (self.eval)(engine_state, &mut self.callee_stack, block, input)
     }
 
     /// Export the modified environment from callee to the caller.
@@ -449,13 +449,9 @@ pub fn eval_variable(
 ) -> Result<Value, ShellError> {
     match var_id {
         // $nu
-        nu_protocol::NU_VARIABLE_ID => {
-            if let Some(val) = engine_state.get_constant(var_id) {
-                Ok(val.clone())
-            } else {
-                Err(ShellError::VariableNotFoundAtRuntime { span })
-            }
-        }
+        nu_protocol::NU_VARIABLE_ID => engine_state
+            .get_nu_constant(stack)
+            .ok_or(ShellError::VariableNotFoundAtRuntime { span }),
         // $env
         ENV_VARIABLE_ID => {
             let env_vars = stack.get_env_vars(engine_state);

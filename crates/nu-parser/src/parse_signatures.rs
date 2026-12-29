@@ -612,8 +612,27 @@ pub fn parse_signature(
         return garbage(working_set, span);
     }
 
-    if (has_paren && bytes.ends_with(b")")) || (!has_paren && bytes.ends_with(b"]")) {
+    let closing = if has_paren { b')' } else { b']' };
+    if bytes.ends_with(&[closing]) {
         end -= 1;
+    } else if bytes.ends_with(&[closing, b':'])
+        && record_bracket_table(bytes, span.start, &[], &[], false)
+            .1
+            .close_of(span.start)
+            == Some(end - 2)
+    {
+        // The signature itself is closed; the trailing `:` starts an input/output
+        // type annotation, but its type was not part of this token (for example it
+        // was written on the next line). Point at the colon instead of reporting
+        // the already-closed signature as an unclosed delimiter, then drop the
+        // colon so the parameters still parse. Require the opener at `span.start`
+        // to close at `end - 2`, so a missing outer closer whose last `]` actually
+        // belongs to a nested list still reports the unclosed signature.
+        working_set.error(ParseError::Expected(
+            "a type after ':'",
+            Span::new(end - 1, end),
+        ));
+        end -= 2;
     } else if let Some(closing) = record_bracket_table(bytes, span.start, &[], &[], false)
         .1
         .close_of(span.start)

@@ -313,13 +313,21 @@ impl ParsedMenu {
             .transpose()
     }
 
-    /// Checks what the text of this menu names: its layout, input mode and
-    /// output mode. The fields of the layout itself, such as `columns`, are still
-    /// read when the prompt is built.
+    /// Whether the first entry is selected when this menu opens, if `preselect`
+    /// is set. Unset keeps reedline's default, which selects it.
+    pub fn preselect(&self) -> Result<Option<bool>, ShellError> {
+        self.preselect.as_ref().map(Value::as_bool).transpose()
+    }
+
+    /// Checks what this menu sets outside its layout: its input mode, output
+    /// mode and `preselect`, and that the layout is a known one. The fields of
+    /// the layout itself, such as `columns`, are still read when the prompt is
+    /// built.
     pub(crate) fn validate(&self, config: &Config) -> Result<(), ShellError> {
         self.layout(config)?;
         self.input_mode(config)?;
         self.output_mode(config)?;
+        self.preselect()?;
         Ok(())
     }
 }
@@ -525,6 +533,7 @@ mod tests {
             only_buffer_difference: None,
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: Value::test_record(record! {}),
             r#type: layout,
             source: None,
@@ -618,6 +627,19 @@ mod tests {
 
         menu.output_mode = Some(Value::test_string("nope"));
         assert_eq!(rejected(menu.output_mode(&config)), "'nope'");
+        Ok(())
+    }
+
+    #[test]
+    fn a_menu_preselect_is_an_optional_bool() -> Result<(), ShellError> {
+        let mut menu = menu(Value::test_nothing());
+        assert_eq!(menu.preselect()?, None);
+
+        menu.preselect = Some(Value::test_bool(false));
+        assert_eq!(menu.preselect()?, Some(false));
+
+        menu.preselect = Some(Value::test_string("false"));
+        assert!(menu.preselect().is_err());
         Ok(())
     }
 

@@ -592,62 +592,40 @@ impl Record {
 
 impl CompareTypes<CollectionColumns<Type>> for Record {
     fn compare_types(&self, other: &CollectionColumns<Type>) -> Option<TypeRelation> {
-        match (self.is_empty(), other.is_empty()) {
-            (true, true) => return Some(TypeRelation::Equal),
-            (true, false) => return Some(TypeRelation::Supertype),
-            (false, true) => return Some(TypeRelation::Subtype),
-            (false, false) => {}
+        if other.is_empty() {
+            return Some(match self.is_empty() {
+                true => TypeRelation::Equal,
+                false => TypeRelation::Subtype,
+            });
         }
 
-        let (flipped, eq) = match self.len().cmp(&other.len()) {
-            std::cmp::Ordering::Less => (false, false),
-            std::cmp::Ordering::Equal => (false, true),
-            std::cmp::Ordering::Greater => (true, false),
+        // An optional field that this record leaves out counts as if it wasn't in the type.
+        let left_out = |name: &str| other.is_optional(name) && !self.contains(name);
+        let fields = other.iter().filter(|(name, _)| !left_out(name)).count();
+
+        let compare_field = |val: &Value, name: &str, ty: &Type| {
+            if *ty == Type::Any || val.is_any() || (val.is_nothing() && other.is_optional(name)) {
+                // Not really" equal", just used to continue without affecting the outcome.
+                Some(TypeRelation::Equal)
+            } else {
+                val.compare_types(ty)
+            }
         };
 
-        let start = match eq {
-            true => TypeRelation::Equal,
-            false => TypeRelation::Supertype,
-        };
-
-        if flipped {
-            let lhs = other;
-            let rhs = self;
-            lhs.iter()
-                .map(|(lhs_key, lhs_ty)| {
-                    match rhs.get(lhs_key) {
-                        Some(rhs_val) => {
-                            if CompareTypes::<Type>::is_any(lhs_ty) || rhs_val.is_any() {
-                                // Not really" equal", just used to continue without affecting the outcome.
-                                Some(TypeRelation::Equal)
-                            } else {
-                                // `CompareTypes<Value> for Type` is not implemented
-                                // lhs_ty.compare_types(rhs_val)
-                                rhs_val.compare_types(lhs_ty).map(TypeRelation::reverse)
-                            }
-                        }
-                        None => None,
-                    }
-                })
-                .try_fold(start, |acc, e| acc.combine(e?))
-                .map(TypeRelation::reverse)
+        if self.len() > fields {
+            // Extra fields in the record are fine, as long as it has all fields of the type.
+            other
+                .iter()
+                .filter(|(name, _)| !left_out(name))
+                .map(|(name, ty)| compare_field(self.get(name)?, name, ty))
+                .try_fold(TypeRelation::Subtype, |acc, e| acc.combine(e?))
         } else {
-            let lhs = self;
-            let rhs = other;
-            lhs.iter()
-                .map(|(lhs_key, lhs_val)| {
-                    match rhs.get(lhs_key) {
-                        Some(rhs_ty) => {
-                            if lhs_val.is_any() || CompareTypes::<Type>::is_any(rhs_ty) {
-                                // Not really" equal", just used to continue without affecting the outcome.
-                                Some(TypeRelation::Equal)
-                            } else {
-                                lhs_val.compare_types(rhs_ty)
-                            }
-                        }
-                        None => None,
-                    }
-                })
+            let start = match self.len() == fields {
+                true => TypeRelation::Equal,
+                false => TypeRelation::Supertype,
+            };
+            self.iter()
+                .map(|(name, val)| compare_field(val, name, other.get(name)?))
                 .try_fold(start, |acc, e| acc.combine(e?))
         }
     }

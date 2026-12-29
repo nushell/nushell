@@ -1,5 +1,7 @@
+use super::TextReader;
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_engine::command_prelude::*;
+use nu_protocol::{ByteStream, ListStream, PipelineMetadata, Signals};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -135,10 +137,122 @@ fn split_chars(
     graphemes: bool,
 ) -> Result<PipelineData, ShellError> {
     let span = call.head;
+    if let PipelineData::ByteStream(stream, metadata) = input {
+        return Ok(stream_split_chars(
+            stream,
+            metadata,
+            span,
+            graphemes,
+            engine_state.signals(),
+        ));
+    }
     input.map(
         move |x| split_chars_helper(&x, span, graphemes),
         engine_state.signals(),
     )
+}
+
+/// Lazily splits a [`ByteStream`] into characters or grapheme clusters as a [`ListStream`].
+fn stream_split_chars(
+    stream: ByteStream,
+    metadata: Option<PipelineMetadata>,
+    call_span: Span,
+    graphemes: bool,
+    signals: &Signals,
+) -> PipelineData {
+    let src_span = stream.span();
+    let iter = StreamChars::new(TextReader::new(stream, call_span), graphemes);
+
+    PipelineData::list_stream(ListStream::new(iter, src_span, signals.clone()), metadata)
+}
+
+/// Incrementally decodes a [`ByteStream`] into individual Unicode scalar values or
+/// extended grapheme clusters without collecting the entire input in memory.
+struct StreamChars {
+    reader: TextReader,
+    graphemes: bool,
+    /// Decoded UTF-8 text waiting to be emitted. In grapheme mode, the last
+    /// grapheme cluster is retained until the next chunk or EOF so clusters
+    /// spanning chunk boundaries stay intact.
+    pending_text: String,
+    /// Byte offset in `pending_text` of the next text to emit. Text before it
+    /// was already emitted and is dropped on the next read.
+    cursor: usize,
+    /// End of the text that is ready to emit. In grapheme mode the last cluster
+    /// starts here and waits for the next chunk or EOF.
+    ready_end: usize,
+    done: bool,
+}
+
+impl StreamChars {
+    fn new(reader: TextReader, graphemes: bool) -> Self {
+        Self {
+            reader,
+            graphemes,
+            pending_text: String::new(),
+            cursor: 0,
+            ready_end: 0,
+            done: false,
+        }
+    }
+
+    fn take_ready(&mut self) -> Option<Value> {
+        if self.cursor >= self.ready_end {
+            return None;
+        }
+        let slice = &self.pending_text[self.cursor..self.ready_end];
+        if self.graphemes {
+            let g = slice.graphemes(true).next()?;
+            self.cursor += g.len();
+            Some(Value::string(g, self.reader.src_span))
+        } else {
+            let ch = slice.chars().next()?;
+            self.cursor += ch.len_utf8();
+            Some(Value::string(ch.to_string(), self.reader.src_span))
+        }
+    }
+
+    fn fill_next(&mut self) -> Option<Value> {
+        if self.cursor > 0 {
+            self.pending_text.drain(..self.cursor);
+            self.ready_end -= self.cursor;
+            self.cursor = 0;
+        }
+
+        match self.reader.read_into(&mut self.pending_text) {
+            Err(err) => return Some(err),
+            Ok(more) => self.done = !more,
+        }
+
+        self.ready_end = if self.graphemes && !self.done {
+            self.pending_text
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(idx, _)| idx)
+        } else {
+            self.pending_text.len()
+        };
+        None
+    }
+}
+
+impl Iterator for StreamChars {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(val) = self.take_ready() {
+                return Some(val);
+            }
+            if self.done {
+                return None;
+            }
+            if let Some(err_val) = self.fill_next() {
+                self.done = true;
+                return Some(err_val);
+            }
+        }
+    }
 }
 
 fn split_chars_helper(v: &Value, name: Span, graphemes: bool) -> Value {
@@ -182,9 +296,310 @@ fn split_chars_helper(v: &Value, name: Span, graphemes: bool) -> Value {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::strings::str_::ChunkedReader;
+    use nu_protocol::{ByteStreamType, DataSource};
+    use std::{
+        io::{self, Read},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(SplitChars)
+    }
+
+    #[test]
+    fn streaming_split_chars_matches_full_string_across_chunk_sizes() {
+        let samples = [
+            "",
+            "hello",
+            "a\r\nb\r\r\nc\n\u{0301}",
+            "e\u{0301} Ame\u{0301}lie a\u{0301}\u{0302}",
+            "🇯🇵ほげ ふが ぴよ",
+            "👨‍👩‍👧‍👦👨‍👩‍👧‍👦 🏳️\u{200D}🌈 👋🏽",
+            "🇯🇵🇺🇸🇫🇷🇷🇸🇮🇴",
+            "🇯🇵🇯",
+            "🇯🇵\u{0301}🇺🇸",
+            "हिन्दी क्\u{200D}ष क\u{094D}\u{0903}ष क\u{094D}\u{200D}👨",
+            "👨\u{094D}\u{200D}👨",
+            "\u{17D2}\u{034F}\u{1780}\n\u{17D2}\u{034F}\u{1780}",
+            "1\u{FE0F}\u{20E3}#\u{FE0F}\u{20E3}",
+            "\u{1100}\u{1161}\u{11A8}\u{0600}a",
+        ];
+
+        let span = Span::test_data();
+        for sample in samples {
+            let expected_chars: Vec<String> = sample.chars().map(|c| c.to_string()).collect();
+            let expected_graphemes: Vec<String> =
+                sample.graphemes(true).map(str::to_owned).collect();
+
+            for (graphemes, expected) in [(false, &expected_chars), (true, &expected_graphemes)] {
+                for chunk_size in [1, 2, 3, 7, 13, 64] {
+                    let reader = ChunkedReader {
+                        data: sample.as_bytes().to_vec(),
+                        pos: 0,
+                        chunk_size,
+                    };
+                    let stream =
+                        ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
+                    let out = stream_split_chars(stream, None, span, graphemes, &Signals::empty());
+                    let val = out.into_value(span).unwrap();
+                    let actual: Vec<String> = val
+                        .into_list()
+                        .unwrap()
+                        .into_iter()
+                        .map(|v| v.coerce_into_string().unwrap())
+                        .collect();
+                    assert_eq!(
+                        &actual, expected,
+                        "mismatch for {sample:?} (graphemes={graphemes}, chunk_size={chunk_size})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_split_chars_is_lazy_on_infinite_stream() {
+        struct CountingRepeat {
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl Read for CountingRepeat {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                let chunk = b"ab";
+                let n = buf.len().min(chunk.len());
+                buf[..n].copy_from_slice(&chunk[..n]);
+                Ok(n)
+            }
+        }
+
+        let span = Span::test_data();
+        for graphemes in [false, true] {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let stream = ByteStream::read(
+                CountingRepeat {
+                    reads: reads.clone(),
+                },
+                span,
+                Signals::empty(),
+                ByteStreamType::String,
+            );
+            let out = stream_split_chars(stream, None, span, graphemes, &Signals::empty());
+            let PipelineData::ListStream(list_stream, _) = out else {
+                panic!("expected ListStream for ByteStream input");
+            };
+            let first_five: Vec<String> = list_stream
+                .into_iter()
+                .take(5)
+                .map(|v| v.coerce_into_string().unwrap())
+                .collect();
+            assert_eq!(first_five, vec!["a", "b", "a", "b", "a"]);
+            assert!(
+                reads.load(Ordering::Relaxed) < 100,
+                "expected bounded reads for lazy stream"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_split_chars_handles_types_metadata_spans_and_errors() {
+        let src_span = Span::new(10, 20);
+        let call_span = Span::new(30, 40);
+        let md = Some(PipelineMetadata {
+            data_source: DataSource::FilePath("unicode.txt".into()),
+            content_type: Some("text/plain".into()),
+            ..Default::default()
+        });
+
+        // Valid String and Unknown streams preserve metadata and item spans.
+        for stream_type in [ByteStreamType::String, ByteStreamType::Unknown] {
+            let s = ByteStream::read(
+                io::Cursor::new("🇯🇵a".as_bytes().to_vec()),
+                src_span,
+                Signals::empty(),
+                stream_type,
+            );
+            let out = stream_split_chars(s, md.clone(), call_span, true, &Signals::empty());
+            assert_eq!(out.metadata_ref(), md.as_ref());
+            let vals = out.into_value(call_span).unwrap().into_list().unwrap();
+            assert_eq!(vals.len(), 2);
+            assert_eq!(vals[0].span(), src_span);
+            assert_eq!(vals[0].as_str().unwrap(), "🇯🇵");
+            assert_eq!(vals[1].as_str().unwrap(), "a");
+        }
+
+        // Invalid UTF-8 on Unknown stream surfaces OnlySupportsThisInputType { wrong_type: "binary" }.
+        let bad = vec![b'a', 0xE0, 0x80, 0xAF];
+        let unk_bad = ByteStream::read(
+            io::Cursor::new(bad.clone()),
+            src_span,
+            Signals::empty(),
+            ByteStreamType::Unknown,
+        );
+        let out = stream_split_chars(unk_bad, md.clone(), call_span, false, &Signals::empty());
+        assert_eq!(out.metadata_ref(), md.as_ref());
+        let err = out.into_value(call_span).unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::OnlySupportsThisInputType {
+                ref exp_input_type,
+                ref wrong_type,
+                dst_span,
+                src_span: s,
+            } if exp_input_type == "string"
+                && wrong_type == "binary"
+                && dst_span == call_span
+                && s == src_span
+        ));
+
+        // Invalid UTF-8 on tagged String stream surfaces exact NonUtf8Custom message.
+        let expected_msg = String::from_utf8(bad.clone()).unwrap_err().to_string();
+        let str_bad = ByteStream::read(
+            io::Cursor::new(bad),
+            src_span,
+            Signals::empty(),
+            ByteStreamType::String,
+        );
+        let err = stream_split_chars(str_bad, md, call_span, false, &Signals::empty())
+            .into_value(call_span)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::NonUtf8Custom { span, ref msg } if span == src_span && msg == &expected_msg
+        ));
+
+        // Interrupted stream signals stop cleanly with Interrupted error.
+        let interrupted = Signals::new(Arc::new(AtomicBool::new(true)));
+        let s = ByteStream::read(
+            io::Cursor::new(b"hello".to_vec()),
+            src_span,
+            interrupted,
+            ByteStreamType::String,
+        );
+        let err = stream_split_chars(s, None, call_span, false, &Signals::empty())
+            .into_value(call_span)
+            .unwrap_err();
+        assert!(matches!(err, ShellError::Interrupted { .. }));
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn streaming_split_chars_child_trimming_and_exit_precedence() {
+        use nu_protocol::{ByteStreamSource, process::ChildProcess};
+        use nu_system::ExitStatus;
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        // A ChildProcess stream trims one trailing \n or \r\n.
+        // `streaming_split_chars_trim_newline_across_chunk_sizes` checks the payload shapes.
+        let (reader, mut writer) = os_pipe::pipe().unwrap();
+        writer.write_all(b"a\r\n").unwrap();
+        drop(writer);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(ExitStatus::Exited(0))).unwrap();
+        let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
+        let stream = ByteStream::new(
+            ByteStreamSource::Child(Box::new(child)),
+            Span::test_data(),
+            Signals::empty(),
+            ByteStreamType::Unknown,
+        );
+        let actual_child =
+            stream_split_chars(stream, None, Span::test_data(), false, &Signals::empty())
+                .into_value(Span::test_data())
+                .unwrap();
+        assert_eq!(
+            actual_child,
+            Value::test_list(vec![Value::test_string("a")])
+        );
+
+        // Non-zero exit code takes precedence over valid output and invalid UTF-8.
+        for (payload, ty) in [
+            (b"hello".as_slice(), ByteStreamType::Unknown),
+            (b"ab\xFFrest".as_slice(), ByteStreamType::String),
+            (b"ab\xFFrest".as_slice(), ByteStreamType::Unknown),
+            (b"a\xE2\x82".as_slice(), ByteStreamType::String),
+        ] {
+            for graphemes in [false, true] {
+                let (reader, mut writer) = os_pipe::pipe().unwrap();
+                writer.write_all(payload).unwrap();
+                drop(writer);
+                let (tx, rx) = mpsc::channel();
+                tx.send(Ok(ExitStatus::Exited(7))).unwrap();
+                let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
+                let stream = ByteStream::new(
+                    ByteStreamSource::Child(Box::new(child)),
+                    Span::test_data(),
+                    Signals::empty(),
+                    ty,
+                );
+                let err = stream_split_chars(
+                    stream,
+                    None,
+                    Span::test_data(),
+                    graphemes,
+                    &Signals::empty(),
+                )
+                .into_value(Span::test_data())
+                .unwrap_err();
+                assert!(
+                    matches!(err, ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7),
+                    "expected NonZeroExitCode(7) for payload={payload:?} ty={ty:?} graphemes={graphemes}, got {err:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_split_chars_trim_newline_across_chunk_sizes() {
+        let span = Span::test_data();
+        for payload in [
+            "",
+            "\n",
+            "\r\n",
+            "\r",
+            "\n\n",
+            "\r\r\n",
+            "\r\n\n",
+            "a\r\n",
+            "a\r\n\r\n",
+            "🇯🇵\r\n",
+            "e\u{0301}\n",
+        ] {
+            let trimmed = payload
+                .strip_suffix("\r\n")
+                .or_else(|| payload.strip_suffix('\n'))
+                .unwrap_or(payload);
+            for graphemes in [false, true] {
+                let expected: Vec<String> = if graphemes {
+                    trimmed.graphemes(true).map(str::to_owned).collect()
+                } else {
+                    trimmed.chars().map(|c| c.to_string()).collect()
+                };
+                for chunk_size in [1, 2, 3, 7] {
+                    let reader = ChunkedReader {
+                        data: payload.as_bytes().to_vec(),
+                        pos: 0,
+                        chunk_size,
+                    };
+                    let stream =
+                        ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
+                    let mut reader = TextReader::new(stream, span);
+                    reader.trim_trailing_newline = true;
+                    let iter = StreamChars::new(reader, graphemes);
+                    let actual: Vec<String> =
+                        iter.map(|v| v.coerce_into_string().unwrap()).collect();
+                    assert_eq!(
+                        actual, expected,
+                        "trim mismatch for payload={payload:?} graphemes={graphemes} chunk_size={chunk_size}"
+                    );
+                }
+            }
+        }
     }
 }

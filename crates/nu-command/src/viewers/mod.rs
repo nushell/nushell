@@ -1,4 +1,5 @@
 mod griddle;
+mod paged_stream;
 mod search_highlight;
 mod table;
 

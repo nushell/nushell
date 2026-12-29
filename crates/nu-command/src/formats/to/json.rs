@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::FromValue;
+use nu_protocol::{FromValue, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct ToJson;
@@ -41,6 +41,23 @@ impl Command for ToJson {
         "Converts table data into JSON text."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -48,10 +65,10 @@ impl Command for ToJson {
         call: &Call,
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let raw = call.has_flag(engine_state, stack, "raw")?;
+        let raw = call_has_flag(call, stack, self, "raw")?;
         let use_tabs = call.get_flag(engine_state, stack, "tabs")?;
         let indent = call.get_flag(engine_state, stack, "indent")?;
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let serialize_types = call_has_flag(call, stack, self, "serialize")?;
 
         let span = call.head;
         let mut metadata = input

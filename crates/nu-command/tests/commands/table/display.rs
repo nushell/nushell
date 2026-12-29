@@ -1247,8 +1247,9 @@ fn table_row_stripe_colors() -> Result {
 fn table_striped_rows_of_the_outer_table_only() -> Result {
     // A nested table has no stripes of its own: its lines are on the stripe of
     // the row it is in, the second one here.
+    // The rows are a stream, so keep a slow machine from splitting them into two tables.
     let lines = striped_lines(
-        "$env.config.table.striped = true",
+        "$env.config.table.striped = true; $env.config.table.batch_duration = 1day",
         "each {|row| {a: $row.a, b: [[x]; [1] [2] [3]]} } | first 2 | table --expand",
     )?;
     let expected = [vec!["false"; 10], vec!["true"; 7], vec!["false"]].concat();

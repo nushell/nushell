@@ -305,7 +305,7 @@ impl Command for UTouch {
                     ))
                 }
                 _ => ShellError::Generic(GenericError::new(
-                    format!("{err}"),
+                    err.to_string(),
                     translate!(&err.to_string()),
                     call.head,
                 )),

@@ -25,3 +25,21 @@ fn view_ir_shows_typed_parser_info(#[case] code: &str, #[case] expected: &str) -
     assert_contains_not("Expression", ir.as_str());
     Ok(())
 }
+
+/// An operand must not include adjacent data or introduce extra fields or lines.
+#[rstest]
+#[case::binary(
+    r#"view ir { [0x[ff] "before" 0x[ff80] "after" "" 0x[80]] }"#,
+    &["binary(0x[ff])", r#"string("before")"#, "binary(0x[ff, 80])", r#"string("after")"#, r#"string("")"#, "binary(0x[80])"]
+)]
+#[case::record_pattern(
+    r#"view ir { match {} { {plain: _, "a: _, b": _, "": _, "a\n\"b": {"x y": _}} => 1 } }"#,
+    &[r#"({plain: _, "a: _, b": _, "": _, "a\n\"b": {"x y": _}})"#]
+)]
+fn view_ir_keeps_each_operand_whole(#[case] code: &str, #[case] expected: &[&str]) -> Result {
+    let ir: String = test().run(code)?;
+    for operand in expected {
+        assert_contains(*operand, ir.as_str());
+    }
+    Ok(())
+}

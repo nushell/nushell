@@ -384,6 +384,7 @@ fn parse_named_type_params(
     }
 
     let mut sig = Vec::new();
+    let mut optional = Vec::new();
     let mut idx = 0;
 
     let key_error = |span| {
@@ -409,12 +410,22 @@ fn parse_named_type_params(
             continue;
         }
 
-        let Some(key) =
-            parse_value(working_set, tokens[idx].span, &SyntaxShape::String, None).as_string()
+        // `b?: int` and `"b"?: int` are the optional field `b`, `"b?": int` is a field named `b?`.
+        let mut key_span = tokens[idx].span;
+        let is_optional = matches!(working_set.get_span_contents(key_span), [_, .., b'?']);
+        if is_optional {
+            key_span.end -= 1;
+        }
+
+        let Some(key) = parse_value(working_set, key_span, &SyntaxShape::String, None).as_string()
         else {
             working_set.error(key_error(tokens[idx].span));
             return CollectionColumns::default();
         };
+
+        if is_optional {
+            optional.push(key.clone());
+        }
 
         // we want to allow such an annotation
         // `record<name>` where the user leaves out the type
@@ -454,7 +465,7 @@ fn parse_named_type_params(
         idx += 1;
     }
 
-    sig.into()
+    CollectionColumns::from(sig).with_optional(|name| optional.iter().any(|field| field == name))
 }
 
 fn parse_type_params(

@@ -980,6 +980,8 @@ mod tests {
         bad_flag.only_buffer_difference = Some(Value::test_int(3));
         let mut bad_output_mode = old.menus[0].clone();
         bad_output_mode.output_mode = Some(Value::test_string("bogus"));
+        let mut bad_preselect = old.menus[0].clone();
+        bad_preselect.preselect = Some(Value::test_string("bogus"));
 
         for bad in [
             grid,
@@ -989,6 +991,7 @@ mod tests {
             no_input_mode,
             bad_flag,
             bad_output_mode,
+            bad_preselect,
         ] {
             let mut new = old.clone();
             let good = old.menus[0].clone();

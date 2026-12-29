@@ -102,6 +102,8 @@ impl nu_protocol::CustomValue for SemverValue {
             Value::String { val, .. } => parse::parse_version(val, true)
                 .ok()
                 .and_then(|(other_version, _)| self.version.partial_cmp(&other_version)),
+            // Null sorts last. `operation` uses this for `==` and `!=`.
+            Value::Nothing { .. } => Some(Ordering::Less),
             _ => None,
         }
     }
@@ -180,6 +182,8 @@ impl nu_protocol::CustomValue for SemverValue {
                     let result = match comparison {
                         Comparison::Equal => ordering == Ordering::Equal,
                         Comparison::NotEqual => ordering != Ordering::Equal,
+                        // Ordering against null gives null, as for built-in types.
+                        _ if right.is_nothing() => return Ok(Value::nothing(op)),
                         Comparison::LessThan => ordering == Ordering::Less,
                         Comparison::LessThanOrEqual => {
                             matches!(ordering, Ordering::Less | Ordering::Equal)

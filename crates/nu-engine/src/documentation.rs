@@ -64,7 +64,8 @@ pub fn get_full_help(
 
     let sig = engine_state
         .get_signature(command)
-        .update_from_command(command);
+        .update_from_command(command)
+        .for_help(command.command_type());
 
     // Create ansi colors
     let mut help_style = HelpStyle::default();

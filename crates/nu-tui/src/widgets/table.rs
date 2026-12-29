@@ -36,7 +36,7 @@ pub struct TableWidget {
 /// Chords `--capture-keys` leaves alone: list navigation, and the global
 /// keys (focus, submit, quit, pages) that must keep working on a capturing
 /// table.
-pub(crate) fn is_reserved_chord(chord: &str) -> bool {
+pub(crate) fn is_reserved_chord(chord: &str, has_tabs: bool) -> bool {
     matches!(
         chord,
         "up" | "down"
@@ -58,7 +58,11 @@ pub(crate) fn is_reserved_chord(chord: &str) -> bool {
             | "q"
             | "["
             | "]"
-    )
+    ) || (has_tabs
+        && matches!(
+            chord,
+            "ctrl+left" | "ctrl+shift+tab" | "ctrl+right" | "ctrl+tab"
+        ))
 }
 
 /// The `selected` value of a table or select: checked rows for `--multi`,
@@ -265,7 +269,7 @@ impl TuiWidget for TableWidget {
         {
             return Some(effects);
         }
-        if self.capture_keys && !is_reserved_chord(&key.chord) {
+        if self.capture_keys && !is_reserved_chord(&key.chord, session.has_tabs()) {
             return Some(vec![Effect::Capture(id.to_string(), key.chord.clone())]);
         }
         None

@@ -2,7 +2,7 @@ use std::io::Cursor;
 
 use calamine::*;
 use jiff::{civil, tz::TimeZone};
-use nu_protocol::DateTime;
+use nu_protocol::{DateTime, engine::named_flags::call_has_flag};
 
 use nu_engine::command_prelude::*;
 
@@ -56,6 +56,7 @@ pub(super) fn collect_binary(
 }
 
 pub(super) fn from_sheets(
+    cmd: &dyn Command,
     mut sheets: Sheets<Cursor<Vec<u8>>>,
     input_span: Span,
     engine_state: &EngineState,
@@ -64,12 +65,12 @@ pub(super) fn from_sheets(
 ) -> std::result::Result<PipelineData, ShellError> {
     let head = call.head;
 
-    let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
+    let noheaders = call_has_flag(call, stack, cmd, "noheaders")?;
     let first_row = call
         .get_flag::<u32>(engine_state, stack, "first-row")?
         .map(HeaderRow::Row)
         .unwrap_or(HeaderRow::FirstNonEmptyRow);
-    let prefer_integers = call.has_flag(engine_state, stack, "prefer-integers")?;
+    let prefer_integers = call_has_flag(call, stack, cmd, "prefer-integers")?;
     let sheet_names = {
         let sel_sheets = call
             .get_flag::<Vec<String>>(engine_state, stack, "sheets")?

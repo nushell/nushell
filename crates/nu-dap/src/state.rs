@@ -320,7 +320,7 @@ impl SessionState {
         };
 
         // Positions on the requested line, in column order.
-        let on_line = || positions.range((line, i64::MIN)..(line + 1, i64::MIN));
+        let on_line = || positions.range((line, i64::MIN)..=(line, i64::MAX));
 
         if let Some(&(line, column)) = on_line().find(|(_, c)| *c >= column) {
             return (
@@ -348,11 +348,14 @@ impl SessionState {
     /// Every position on `line..=end_line` that can carry a breakpoint, for
     /// the client's `breakpointLocations` request. Empty before the parse.
     pub(crate) fn positions_in(&self, file: FileId, line: i64, end_line: i64) -> Vec<(i64, i64)> {
+        if end_line < line {
+            return Vec::new();
+        }
         self.valid_positions
             .get(&file)
             .map(|positions| {
                 positions
-                    .range((line, i64::MIN)..(end_line.saturating_add(1), i64::MIN))
+                    .range((line, i64::MIN)..=(end_line, i64::MAX))
                     .copied()
                     .collect()
             })
@@ -488,12 +491,20 @@ impl ClientCoords {
 
     /// A line as the client numbered it, as a 1-based line.
     pub(crate) fn line_from_client(&self, line: i64) -> i64 {
-        if self.lines_start_at1 { line } else { line + 1 }
+        if self.lines_start_at1 {
+            line
+        } else {
+            line.saturating_add(1)
+        }
     }
 
     /// A 1-based line, numbered the way the client expects to read it.
     pub(crate) fn line_to_client(&self, line: i64) -> i64 {
-        if self.lines_start_at1 { line } else { line - 1 }
+        if self.lines_start_at1 {
+            line
+        } else {
+            line.saturating_sub(1)
+        }
     }
 
     /// A column as the client numbered it, as a 1-based column.
@@ -501,7 +512,7 @@ impl ClientCoords {
         if self.columns_start_at1 {
             column
         } else {
-            column + 1
+            column.saturating_add(1)
         }
     }
 
@@ -510,7 +521,7 @@ impl ClientCoords {
         if self.columns_start_at1 {
             column
         } else {
-            column - 1
+            column.saturating_sub(1)
         }
     }
 }
@@ -854,5 +865,36 @@ mod tests {
         assert_eq!(session.positions_in(file, 4, 4), LINE4.to_vec());
         assert_eq!(session.positions_in(file, 5, 6), vec![(6, 1)]);
         assert_eq!(session.positions_in(file, 7, 9), Vec::new());
+    }
+
+    #[test]
+    fn positions_in_snap_and_client_coords_handle_reversed_and_max_bounds() {
+        let mut positions = LINE4.to_vec();
+        positions.push((i64::MAX, 1));
+        let (state, file) = parsed(&positions);
+        let session = state.session_state.lock();
+
+        assert_eq!(session.positions_in(file, 6, 4), Vec::<(i64, i64)>::new());
+        assert_eq!(session.positions_in(file, 4, 2), Vec::<(i64, i64)>::new());
+        assert_eq!(
+            session.positions_in(file, i64::MAX, i64::MAX),
+            vec![(i64::MAX, 1)]
+        );
+        assert_eq!(
+            session.snap(file, i64::MAX, Some(1)),
+            (
+                BpPos {
+                    line: i64::MAX,
+                    column: Some(1)
+                },
+                true
+            )
+        );
+
+        let zero_based = ClientCoords::new(Some(false), Some(false));
+        assert_eq!(zero_based.line_from_client(i64::MAX), i64::MAX);
+        assert_eq!(zero_based.column_from_client(i64::MAX), i64::MAX);
+        assert_eq!(zero_based.line_to_client(i64::MIN), i64::MIN);
+        assert_eq!(zero_based.column_to_client(i64::MIN), i64::MIN);
     }
 }
