@@ -545,6 +545,11 @@ impl ChildProcess {
         self
     }
 
+    /// Whether a failure of the process is ignored.
+    pub fn ignores_error(&self) -> bool {
+        *self.ignore_error.lock().expect("lock should success")
+    }
+
     pub fn span(&self) -> Span {
         self.span
     }
@@ -684,10 +689,7 @@ impl ChildProcess {
     /// A failure to feed its stdin comes first, as it may be why the process failed. It isn't the
     /// process's own error, so ignoring those doesn't ignore it.
     fn check_exit(&self) -> Result<(), ShellError> {
-        let ignore_error = *self
-            .ignore_error
-            .lock()
-            .expect("lock ignore error should success");
+        let ignore_error = self.ignores_error();
         let mut exit_status = self
             .exit_status
             .lock()
