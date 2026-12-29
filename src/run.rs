@@ -52,13 +52,16 @@ fn load_config(
         let start_time = Instant::now();
         nu_cli::eval_default_prompts(engine_state, stack);
         // Load user env.nu when explicitly overridden or when running in a config-loading mode.
-        if engine_state.config_dirs.env_file.is_override() || loads_user_config {
+        // Only explicit `--env-config` overrides stay strict; default env.nu errors are reported
+        // and execution continues, matching the REPL, `login.nu`, and autoload scripts.
+        let env_override = engine_state.config_dirs.env_file.is_override();
+        if env_override || loads_user_config {
             config_files::read_config_file(
                 engine_state,
                 stack,
                 ConfigFileKind::Env,
                 create_scaffold,
-                true,
+                env_override,
                 parsed_nu_cli_args.env_file.as_ref(),
             );
         } else {
@@ -70,13 +73,16 @@ fn load_config(
         let start_time = Instant::now();
 
         // Load user config.nu when explicitly overridden or when running in a config-loading mode.
-        if engine_state.config_dirs.config_file.is_override() || loads_user_config {
+        // Only explicit `--config` overrides stay strict; default config.nu errors are reported
+        // and execution continues, matching the REPL, `login.nu`, and autoload scripts.
+        let config_override = engine_state.config_dirs.config_file.is_override();
+        if config_override || loads_user_config {
             config_files::read_config_file(
                 engine_state,
                 stack,
                 ConfigFileKind::Config,
                 create_scaffold,
-                true,
+                config_override,
                 parsed_nu_cli_args.config_file.as_ref(),
             );
         }

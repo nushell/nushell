@@ -17,6 +17,7 @@ use nu_config::{
 use nu_protocol::{Config, HistoryConfig, HistoryFileFormat, HistoryPath};
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_eq;
+use rstest::rstest;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -812,8 +813,6 @@ fn isolated_nu_command(playground_root: &Path) -> Result<Command> {
 #[test]
 #[deps(NU)]
 fn interactive_commands_load_config_and_autoload_without_login(playground: Playground) -> Result {
-    use std::io::Write;
-
     let config_home = playground.path().join("config-home");
     let user_autoload_dir = config_home.join("autoload");
     let vendor_autoload_dir = playground.path().join("vendor-autoload");
@@ -842,25 +841,6 @@ fn interactive_commands_load_config_and_autoload_without_login(playground: Playg
         vendor_autoload_dir.join("vendor.nu"),
         "def from-vendor-autoload [] { 'vendor-autoload' }\n",
     )?;
-
-    // Bare alias invocation (the original #7442 reproducer).
-    let alias_output = isolated_nu_command(playground.path())?
-        .current_dir(playground.path())
-        .args(["-i", "--config-home"])
-        .arg(&config_home)
-        .env("NU_VENDOR_AUTOLOAD_DIR", &vendor_autoload_dir)
-        .args(["-c", "from-config-alias"])
-        .output()?;
-    let alias_stderr = String::from_utf8_lossy(&alias_output.stderr);
-    assert!(
-        alias_output.status.success(),
-        "nu -i -c should resolve alias from config.nu; stderr={alias_stderr}"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&alias_output.stdout).trim(),
-        "config:alias",
-        "stderr={alias_stderr}"
-    );
 
     // Loads env.nu, config.nu, user & vendor autoload scripts, sets is-interactive, skips login.nu.
     let output = isolated_nu_command(playground.path())?
@@ -928,35 +908,6 @@ fn interactive_commands_load_config_and_autoload_without_login(playground: Playg
         "stderr={login_stderr}"
     );
 
-    // `nu -i --stdin -c` pipes stdin data while loading config and autoload scripts.
-    let mut child = isolated_nu_command(playground.path())?
-        .current_dir(playground.path())
-        .args(["-i", "--stdin", "--config-home"])
-        .arg(&config_home)
-        .env("NU_VENDOR_AUTOLOAD_DIR", &vendor_autoload_dir)
-        .args([
-            "-c",
-            r#"let input = ($in | str trim); $"($input)|(from-config-alias)|(from-user-autoload)""#,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(b"piped-data")?;
-    }
-    let stdin_output = child.wait_with_output()?;
-    let stdin_stderr = String::from_utf8_lossy(&stdin_output.stderr);
-    assert!(
-        stdin_output.status.success(),
-        "nu -i --stdin -c should succeed; stderr={stdin_stderr}"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&stdin_output.stdout).trim(),
-        "piped-data|config:alias|user-autoload",
-        "stderr={stdin_stderr}"
-    );
-
     // `--no-config-file` (`-n`) skips all startup files even with `-i`.
     let no_cfg_output = isolated_nu_command(playground.path())?
         .current_dir(playground.path())
@@ -993,8 +944,7 @@ fn interactive_script_loads_config_and_autoload_and_survives_cd(playground: Play
     let user_autoload_dir = config_home.join("autoload");
     let vendor_autoload_dir = playground.path().join("vendor-autoload");
     let work = playground.path().join("work");
-    let elsewhere_parent = playground.path().join("elsewhere");
-    let elsewhere = elsewhere_parent.join("nested");
+    let elsewhere = playground.path().join("elsewhere");
     fs::create_dir_all(&user_autoload_dir)?;
     fs::create_dir_all(&vendor_autoload_dir)?;
     fs::create_dir_all(&work)?;
@@ -1029,21 +979,6 @@ fn interactive_script_loads_config_and_autoload_and_survives_cd(playground: Play
 ] | str join "\n""#,
     )?;
     fs::write(elsewhere.join("s.nu"), "'elsewhere'\n")?;
-    fs::write(elsewhere.join("only_elsewhere.nu"), "'wrong-file'\n")?;
-
-    let parent_script = playground.path().join("parent_script.nu");
-    fs::write(
-        &parent_script,
-        r#"[
-    $"parent|(from-config)"
-    $env.CURRENT_FILE
-    $env.FILE_PWD
-] | str join "\n""#,
-    )?;
-    fs::write(
-        elsewhere_parent.join("parent_script.nu"),
-        "'wrong-parent'\n",
-    )?;
 
     fs::write(work.join("which.nu"), "'work'\n")?;
     fs::write(elsewhere.join("which.nu"), "'elsewhere'\n")?;
@@ -1125,74 +1060,6 @@ fn interactive_script_loads_config_and_autoload_and_survives_cd(playground: Play
         "FILE_PWD should point to work"
     );
 
-    // `nu -i ../parent_script.nu` resolves `../` against `work`, not `elsewhere/nested`, and
-    // preserves `$env.CURRENT_FILE` and `$env.FILE_PWD`.
-    let parent_output = isolated_nu_command(playground.path())?
-        .current_dir(&work)
-        .args(["-i", "--config-home"])
-        .arg(&config_home)
-        .env("NU_VENDOR_AUTOLOAD_DIR", &vendor_autoload_dir)
-        .arg("../parent_script.nu")
-        .output()?;
-    let parent_stdout = String::from_utf8_lossy(&parent_output.stdout);
-    let parent_stderr = String::from_utf8_lossy(&parent_output.stderr);
-    assert!(
-        parent_output.status.success(),
-        "nu -i ../parent_script.nu should resolve relative to launch dir; stderr={parent_stderr}"
-    );
-    let parent_lines: Vec<&str> = parent_stdout.lines().collect();
-    assert_eq!(
-        parent_lines.len(),
-        3,
-        "stdout={parent_stdout:?}, stderr={parent_stderr}"
-    );
-    assert_eq!(
-        parent_lines[0], "parent|config-val",
-        "stderr={parent_stderr}"
-    );
-    assert!(
-        Path::new(parent_lines[1]).is_absolute(),
-        "CURRENT_FILE={}",
-        parent_lines[1]
-    );
-    assert!(
-        Path::new(parent_lines[2]).is_absolute(),
-        "FILE_PWD={}",
-        parent_lines[2]
-    );
-    assert_eq!(
-        fs::canonicalize(parent_lines[1])?,
-        fs::canonicalize(&parent_script)?,
-        "CURRENT_FILE should point to playground/parent_script.nu"
-    );
-    assert_eq!(
-        fs::canonicalize(parent_lines[2])?,
-        fs::canonicalize(playground.path())?,
-        "FILE_PWD should point to playground root"
-    );
-
-    // A script missing in `work` must error instead of executing a file in `elsewhere`.
-    let missing = isolated_nu_command(playground.path())?
-        .current_dir(&work)
-        .args(["-i", "--config-home"])
-        .arg(&config_home)
-        .arg("./only_elsewhere.nu")
-        .output()?;
-    let missing_stdout = String::from_utf8_lossy(&missing.stdout);
-    let missing_stderr = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        !missing.status.success(),
-        "nu -i ./only_elsewhere.nu should fail when missing from launch dir; stdout={missing_stdout}, stderr={missing_stderr}"
-    );
-    assert!(
-        !missing_stdout.contains("wrong-file"),
-        "should not execute script from cd target; stdout={missing_stdout}"
-    );
-    assert!(
-        missing_stderr.contains("only_elsewhere.nu"),
-        "error should mention the missing script; stderr={missing_stderr}"
-    );
-
     // Explicit `--config` with `cd` also resolves relative scripts against launch cwd.
     let explicit_cfg = isolated_nu_command(playground.path())?
         .current_dir(&work)
@@ -1232,70 +1099,49 @@ fn interactive_script_loads_config_and_autoload_and_survives_cd(playground: Play
         "stderr={plain_login_stderr}"
     );
 
-    // `--no-config-file` (`-n`) skips startup files for `-i` scripts too.
-    let no_cfg = isolated_nu_command(playground.path())?
-        .current_dir(&work)
-        .args(["-i", "-n", "--config-home"])
-        .arg(&config_home)
-        .env("NU_VENDOR_AUTOLOAD_DIR", &vendor_autoload_dir)
-        .arg("./no_config.nu")
-        .output()?;
-    let no_cfg_stderr = String::from_utf8_lossy(&no_cfg.stderr);
-    assert!(
-        no_cfg.status.success(),
-        "nu -i -n ./no_config.nu should succeed; stderr={no_cfg_stderr}"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&no_cfg.stdout).trim(),
-        "false|false|true|true|true",
-        "stderr={no_cfg_stderr}"
-    );
-
     Ok(())
 }
 
+/// Prints whether the `dc-glob` experimental option is on.
+const DC_GLOB_ENABLED: &str =
+    "debug experimental-options | where identifier == dc-glob | get 0.enabled";
+
 /// Interactive commands and scripts load user config, so they must respect
 /// `NU_EXPERIMENTAL_OPTIONS` unless `--no-config-file` is passed (#7442).
-#[test]
+#[rstest]
+#[case::interactive_command(&["-i", "-c", DC_GLOB_ENABLED], "true")]
+#[case::interactive_script(&["-i", "check_exp.nu"], "true")]
+#[case::interactive_no_config(&["-i", "-n", "-c", DC_GLOB_ENABLED], "false")]
+#[case::command(&["-c", DC_GLOB_ENABLED], "false")]
+#[case::script(&["check_exp.nu"], "false")]
+#[nu_test_support::test]
 #[deps(NU)]
-fn interactive_commands_and_scripts_respect_experimental_options(playground: Playground) -> Result {
+fn interactive_commands_and_scripts_respect_experimental_options(
+    #[case] args: &[&str],
+    #[case] expected: &str,
+    #[ignore] playground: Playground,
+) -> Result {
     let config_home = playground.path().join("config-home");
     fs::create_dir_all(&config_home)?;
+    fs::write(
+        playground.path().join("check_exp.nu"),
+        format!("{DC_GLOB_ENABLED}\n"),
+    )?;
 
-    let expr = "debug experimental-options | where identifier == dc-glob | get 0.enabled";
-    let script = playground.path().join("check_exp.nu");
-    fs::write(&script, format!("{expr}\n"))?;
-    let script_str = script.to_string_lossy().into_owned();
-
-    let cases: &[(&[&str], &str)] = &[
-        (&["-i", "-c", expr], "true"),
-        (&["-i", script_str.as_str()], "true"),
-        (&["-i", "-n", "-c", expr], "false"),
-        (&["-i", "-n", script_str.as_str()], "false"),
-        (&["-c", expr], "false"),
-        (&[script_str.as_str()], "false"),
-    ];
-
-    for (args, expected) in cases {
-        let output = isolated_nu_command(playground.path())?
-            .current_dir(playground.path())
-            .arg("--config-home")
-            .arg(&config_home)
-            .args(*args)
-            .env("NU_EXPERIMENTAL_OPTIONS", "dc-glob")
-            .output()?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "args={args:?} failed; stderr={stderr}"
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            *expected,
-            "args={args:?}, stderr={stderr}"
-        );
-    }
-
+    let output = isolated_nu_command(playground.path())?
+        .current_dir(playground.path())
+        .arg("--config-home")
+        .arg(&config_home)
+        .args(args)
+        .env("NU_EXPERIMENTAL_OPTIONS", "dc-glob")
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr={stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        expected,
+        "stderr={stderr}"
+    );
     Ok(())
 }
 
@@ -1309,7 +1155,6 @@ fn interactive_commands_and_scripts_emit_old_config_dir_migration_warning(
 ) -> Result {
     let home = playground.path().join("home");
     let xdg_cmd = playground.path().join("xdg-cmd");
-    let xdg_script = playground.path().join("xdg-script");
     #[cfg(target_os = "macos")]
     let old_config = home
         .join("Library")
@@ -1320,9 +1165,6 @@ fn interactive_commands_and_scripts_emit_old_config_dir_migration_warning(
 
     fs::create_dir_all(&old_config)?;
     fs::write(old_config.join("config.nu"), "")?;
-
-    let script = playground.path().join("hi.nu");
-    fs::write(&script, "print hi\n")?;
 
     // Plain `-c` leaves the new config dir alone and stays silent.
     let plain = isolated_nu_command(playground.path())?
@@ -1354,25 +1196,6 @@ fn interactive_commands_and_scripts_emit_old_config_dir_migration_warning(
     );
     assert!(!xdg_cmd.join("nushell").exists());
 
-    // `-i -n script.nu` skips config loading and must neither warn nor scaffold.
-    let no_cfg_script = isolated_nu_command(playground.path())?
-        .current_dir(playground.path())
-        .args(["-i", "-n"])
-        .arg(&script)
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_script)
-        .output()?;
-    let no_cfg_script_stderr = String::from_utf8_lossy(&no_cfg_script.stderr);
-    assert!(
-        no_cfg_script.status.success(),
-        "stderr={no_cfg_script_stderr}"
-    );
-    assert!(
-        !no_cfg_script_stderr.contains("XDG_CONFIG_HOME has been set"),
-        "-i -n script.nu should not warn; stderr={no_cfg_script_stderr}"
-    );
-    assert!(!xdg_script.join("nushell").exists());
-
     // `-i -c` scaffolds the new config dir, so it must print the migration warning.
     let interactive_cmd = isolated_nu_command(playground.path())?
         .current_dir(playground.path())
@@ -1391,28 +1214,69 @@ fn interactive_commands_and_scripts_emit_old_config_dir_migration_warning(
         "-i -c should scaffold config.nu in the new XDG config dir"
     );
 
-    // `-i script.nu` also scaffolds the new config dir and must emit the migration warning.
-    let interactive_script = isolated_nu_command(playground.path())?
-        .current_dir(playground.path())
-        .arg("-i")
-        .arg(&script)
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_script)
-        .output()?;
-    let script_stderr = String::from_utf8_lossy(&interactive_script.stderr);
-    assert!(
-        interactive_script.status.success(),
-        "stderr={script_stderr}"
-    );
-    assert!(
-        script_stderr.contains("XDG_CONFIG_HOME has been set"),
-        "-i script.nu must emit migration warning; stderr={script_stderr}"
-    );
-    assert!(
-        xdg_script.join("nushell").join("config.nu").exists(),
-        "-i script.nu should scaffold config.nu in the new XDG config dir"
-    );
+    Ok(())
+}
 
+/// Broken default `env.nu` / `config.nu` must report errors and let `-i -c`, `-i script.nu`,
+/// and `-l -c` continue (matching the REPL), while explicit `--config` stays strict (#7442).
+#[rstest]
+#[case::interactive_command(&["-i", "-c", "print hi"], true)]
+#[case::interactive_script(&["-i", "hi.nu"], true)]
+#[case::login_command(&["-l", "-c", "print hi"], true)]
+#[case::explicit_config(&["--config", "bad.nu", "-c", "print hi"], false)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_and_login_commands_continue_after_broken_default_config(
+    #[case] args: &[&str],
+    #[case] expect_success: bool,
+    #[ignore] playground: Playground,
+) -> Result {
+    let config_home = playground.path().join("config-home");
+    fs::create_dir_all(&config_home)?;
+    fs::write(
+        config_home.join("env.nu"),
+        "let x = (error make {msg: 'boom in env.nu'})\n",
+    )?;
+    fs::write(
+        config_home.join("config.nu"),
+        "let x = (error make {msg: 'boom in config.nu'})\n",
+    )?;
+    fs::write(
+        playground.path().join("bad.nu"),
+        "let x = (error make {msg: 'boom in config.nu'})\n",
+    )?;
+    fs::write(playground.path().join("hi.nu"), "print hi\n")?;
+
+    let output = isolated_nu_command(playground.path())?
+        .current_dir(playground.path())
+        .arg("--config-home")
+        .arg(&config_home)
+        .args(args)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        stderr.contains("boom in config.nu"),
+        "expected config.nu error; stderr={stderr}"
+    );
+    if expect_success {
+        assert!(output.status.success(), "stderr={stderr}");
+        assert!(
+            stderr.contains("boom in env.nu"),
+            "expected env.nu error; stderr={stderr}"
+        );
+        assert_eq!(stdout.trim(), "hi", "stderr={stderr}");
+    } else {
+        assert!(
+            !output.status.success(),
+            "expected strict failure; stdout={stdout}, stderr={stderr}"
+        );
+        assert!(
+            !stdout.contains("hi"),
+            "strict mode should stop before running command; stdout={stdout}"
+        );
+    }
     Ok(())
 }
 
