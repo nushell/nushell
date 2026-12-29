@@ -109,6 +109,8 @@ fn compare_procs(interval: Duration, long: bool) -> io::Result<Vec<ProcessInfo>>
                 ),
                 process_group_id: Some(proc.ki_pgid),
                 session_id: Some(proc.ki_sid.into()),
+                // Controlling terminal resolution is only implemented on Linux.
+                tty: None,
                 priority: Some(proc.ki_pri.pri_level.into()),
                 nice: Some(proc.ki_nice.into()),
                 thread_count: Some(proc.ki_numthreads.into()),

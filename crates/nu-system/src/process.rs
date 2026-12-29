@@ -37,6 +37,7 @@ pub struct ProcessInfo {
     pub(crate) start_time: Option<SystemTime>,
     pub(crate) process_group_id: Option<i32>,
     pub(crate) session_id: Option<i64>,
+    pub(crate) tty: Option<String>,
     pub(crate) priority: Option<i64>,
     pub(crate) nice: Option<i64>,
     pub(crate) thread_count: Option<i64>,
@@ -140,6 +141,11 @@ impl ProcessInfo {
     /// Session id
     pub fn session_id(&self) -> Option<i64> {
         self.session_id
+    }
+
+    /// Controlling terminal
+    pub fn tty(&self) -> Option<&str> {
+        self.tty.as_deref()
     }
 
     /// Scheduling priority
