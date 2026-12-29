@@ -112,10 +112,9 @@ def col-indices [slices: list<oneof<int, range>>]: record -> list<string> {
 # Build table rows tagged with their original index, without flattening list values.
 def enumerate-rows [] {
     enumerate | each {|row|
-        if ($row.item | describe --detailed).type == "record" {
-            [$row] | flatten | first
-        } else {
-            $row
+        match $row.item {
+            {} => ([$row] | flatten | first)
+            _ => $row
         }
     }
 }
