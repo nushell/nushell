@@ -349,6 +349,9 @@ pub fn compare_values(
             (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 Ok(lhs.total_cmp(&(*rhs as f64)))
             }
+            // Text comes before every custom value. `Value::partial_cmp` does that only with the text on
+            // the left. With a version on the left, it compares version numbers.
+            (Value::Custom { .. }, Value::String { .. }) => Ok(Ordering::Greater),
             _ => Ok(sort_cmp(left, right).unwrap_or(Ordering::Equal)),
         }
     }

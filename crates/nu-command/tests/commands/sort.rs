@@ -186,6 +186,35 @@ fn sort_lists_with_semver_next_to_string() -> Result {
 }
 
 #[test]
+fn sort_versions_next_to_text() -> Result {
+    let code = "
+        [('2.0.0' | into semver) '10.0.0' ('1.0.0' | into semver) '3.0.0']
+        | sort
+        | each { into string }
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq(["10.0.0", "3.0.0", "1.0.0", "2.0.0"])
+}
+
+#[test]
+fn sort_many_versions_next_to_text_without_panicking() -> Result {
+    // Sorting only panics with more than 20 items.
+    let code = "
+        1..21
+        | each {|i|
+            let version = $'($i * 11 mod 22).0.0'
+            if $i mod 3 == 0 { $version } else { $version | into semver }
+        }
+        | sort
+        | length
+    ";
+
+    test().run(code).expect_value_eq(21)
+}
+
+#[test]
 fn sort_float_ranges_next_to_list() -> Result {
     // 0.1 + 0.2 and 0.3 must compare the same way in ranges and in lists, or sorting this panics.
     let code = "
