@@ -122,6 +122,7 @@ On Windows based systems, Nushell will wait for the command to finish and then e
                 help: err.to_string(),
                 span: call.head,
             })?;
+            engine_state.temp_files.delete_all();
             std::process::exit(status.code().expect("status.code() succeeds on Windows"))
         }
     }

@@ -32,8 +32,26 @@ fn is_incomplete(engine: EngineState, line: &str) -> bool {
 #[case::trailing_space("[1 2 ")]
 #[case::record("{a: 1")]
 #[case::interpolation("$\"abc(")]
+#[case::type_alias_generic("type T = record<")]
+#[case::type_alias_generic_second_line("type T = record<\n  a: int,")]
+#[case::let_type_generic("let x: record<")]
+#[case::mut_type_generic("mut x: record<")]
+#[case::const_type_generic("const x: record<")]
+#[case::for_type_generic("for x: record<")]
+#[case::def_output_type_generic("def f []: nothing -> record<")]
+#[case::def_input_type_generic("def f []: record<")]
+#[case::extern_output_type_generic("extern f []: nothing -> record<")]
 fn unfinished_line_is_incomplete(#[case] line: &str) {
     assert!(is_incomplete(engine(), line));
+}
+
+#[rstest]
+#[case::complete_multiline_type_alias("type T = record<\n  a: int,\n  b: string\n>")]
+#[case::complete_multiline_let("let x: record<\n  a: int\n> = {a: 1}")]
+#[case::complete_multiline_def("def f []: nothing -> record<\n  a: int\n> { {a: 1} }")]
+#[case::incomplete_comparison_not_type("let x = 1 <")]
+fn complete_or_non_type_lines_are_not_incomplete(#[case] line: &str) {
+    assert!(!is_incomplete(engine(), line));
 }
 
 /// A one-byte file has its error at offset 0, which is the offset right after the line.

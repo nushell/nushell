@@ -166,6 +166,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             DebugExperimentalOptions,
             DebugInfo,
             DebugProfile,
+            DebugTrace,
             Explain,
             Inspect,
             Metadata,
@@ -256,6 +257,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             Ls,
             UMkdir,
             Mktemp,
+            ToFile,
             UMv,
             UCp,
             Open,
@@ -302,6 +304,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             Term,
             TermSize,
             TermQuery,
+            WatchTime,
             Whoami,
         };
 
@@ -355,6 +358,7 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             ToMsgpack,
             ToMsgpackz,
             ToNuon,
+            ToOds,
             TO_TEXT,
             TO_TXT,
             ToToml,
@@ -559,6 +563,11 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             JobRecv,
             JobFlush,
             JobWait,
+        }
+
+        #[cfg(feature = "os")]
+        bind_command! {
+            JobDispatch,
         }
 
         #[cfg(all(unix, feature = "os"))]

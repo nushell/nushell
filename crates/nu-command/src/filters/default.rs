@@ -1,5 +1,5 @@
 use nu_engine::{ClosureEval, command_prelude::*};
-use nu_protocol::{ListStream, Signals};
+use nu_protocol::{ListStream, PipelineExecutionData, Signals};
 
 #[derive(Clone)]
 pub struct Default;
@@ -47,6 +47,17 @@ impl Command for Default {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         let default_value: Value = call.req(engine_state, stack, 0)?;
         let columns: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
         let empty = call.has_flag(engine_state, stack, "empty")?;
@@ -158,7 +169,7 @@ fn default(
     default_when_empty: bool,
     columns: Vec<CellPath>,
     signals: &Signals,
-) -> Result<PipelineData, ShellError> {
+) -> Result<PipelineExecutionData, ShellError> {
     let mut input = if !columns.is_empty() {
         input.into_stream_or_original(engine_state)
     } else {
@@ -179,7 +190,7 @@ fn default(
                 columns.as_slice(),
                 default_when_empty,
             )
-            .map(|x| x.into_pipeline_data_with_metadata(metadata))
+            .map(|x| x.into_pipeline_data_with_metadata(metadata).into())
         } else if matches!(
             input,
             PipelineData::ListStream(..) | PipelineData::Value(Value::List { .. }, _)
@@ -203,7 +214,8 @@ fn default(
                         item
                     }
                 })
-                .into_pipeline_data_with_metadata(head, signals.clone(), metadata))
+                .into_pipeline_data_with_metadata(head, signals.clone(), metadata)
+                .into())
         // If columns are given, but input does not use columns, return an error
         } else {
             Err(ShellError::PipelineMismatch {
@@ -232,10 +244,10 @@ fn default(
         // stream's internal state already preserves the original signals config, so if this
         // Signals::empty list stream gets interrupted it will be caught by the underlying iterator
         let ls = ListStream::new(stream, span, Signals::empty());
-        Ok(PipelineData::list_stream(ls, metadata))
+        Ok(PipelineData::list_stream(ls, metadata).into())
     // Otherwise, return the input as is
     } else {
-        Ok(input.set_metadata(metadata))
+        Ok(input.set_metadata(metadata).into())
     }
 }
 
@@ -284,12 +296,12 @@ impl DefaultValue {
     }
 
     /// Used when we know the value won't need to be cached to allow streaming.
-    fn single_run_pipeline_data(self) -> Result<PipelineData, ShellError> {
+    fn single_run_pipeline_data(self) -> Result<PipelineExecutionData, ShellError> {
         match self {
-            DefaultValue::Uncalculated(mut closure) => {
-                closure.item.run_with_input(PipelineData::empty())
-            }
-            DefaultValue::Calculated(val) => Ok(val.into_pipeline_data()),
+            DefaultValue::Uncalculated(mut closure) => closure
+                .item
+                .run_with_input_and_exit_status(PipelineData::empty()),
+            DefaultValue::Calculated(val) => Ok(val.into_pipeline_data().into()),
         }
     }
 }

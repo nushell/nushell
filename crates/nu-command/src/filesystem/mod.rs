@@ -1,5 +1,6 @@
 mod cd;
 mod du;
+mod follow;
 mod glob;
 mod idx;
 mod ls;

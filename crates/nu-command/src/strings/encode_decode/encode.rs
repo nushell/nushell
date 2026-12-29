@@ -23,7 +23,12 @@ impl Command for Encode {
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("encode")
             .input_output_types(vec![(Type::String, Type::Binary)])
-            .required("encoding", SyntaxShape::String, "The text encoding to use.")
+            .param(
+                PositionalArg::new("encoding", SyntaxShape::String)
+                    .desc("The text encoding to use.")
+                    .completion(Completion::new_list(super::encoding::ENCODE_ENCODINGS))
+                    .required(),
+            )
             .switch(
                 "ignore-errors",
                 "When a character isn't in the given encoding, replace with a HTML entity (like `&#127880;`).",

@@ -1,7 +1,7 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
     CustomExample, OutDest,
-    engine::{self, Closure, CommandType, Redirection},
+    engine::{self, Closure, CommandType, Redirection, named_flags::find_signature_flag},
     ir::{self, DataSlice},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
@@ -127,7 +127,13 @@ impl Command for KnownExternal {
         }
 
         // `--help` asks for the program's own help, which is text to show, not data to decode.
-        let asks_for_help = call.has_flag(engine_state, stack, "help")?;
+        // `-h` reaches the call under its short name, as it was typed.
+        let asks_for_help = call.has_flag(engine_state, stack, "help")?
+            || call.arguments(stack).iter().any(|arg| {
+                matches!(arg, engine::Argument::Flag { data, short, .. }
+                    if find_signature_flag(&self.signature, b"", &data[*short])
+                        .is_some_and(|flag| flag.long == "help"))
+            });
         let structured = self
             .structured
             .as_ref()

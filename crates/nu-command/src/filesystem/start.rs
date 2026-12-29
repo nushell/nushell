@@ -44,9 +44,7 @@ impl Command for Start {
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let path = call
-            .req::<Spanned<String>>(engine_state, stack, 0)?
-            .map(nu_utils::strip_ansi_string_unlikely);
+        let path = call.req::<Spanned<String>>(engine_state, stack, 0)?;
         let path_no_whitespace = path.item.trim_end_matches(|x| matches!(x, '\x09'..='\x0d'));
         let full_path = match open_target(path_no_whitespace) {
             OpenTarget::Url(url) => {

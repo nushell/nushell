@@ -1,6 +1,6 @@
 use nu_engine::{command_prelude::*, get_eval_block_with_early_return};
 #[cfg(feature = "os")]
-use nu_protocol::process::ChildPipe;
+use nu_protocol::process::{ChildPipe, check_exit_status_future};
 #[cfg(test)]
 use nu_protocol::shell_error;
 use nu_protocol::{
@@ -106,15 +106,21 @@ use it in your pipeline."
             let eval_block_with_early_return = get_eval_block_with_early_return(engine_state);
 
             move |input| {
-                let result = eval_block_with_early_return(
+                let output = eval_block_with_early_return(
                     &closure_engine_state,
                     &mut closure_stack,
                     &block,
                     input,
-                )
-                .map(|p| p.body);
-                // Make sure to drain any iterator produced to avoid unexpected behavior
-                result.and_then(|data| data.drain().map(|_| ()))
+                )?;
+                // Make sure to drain any iterator produced to avoid unexpected behavior. Do so
+                // before waiting for the exit statuses, because an external that fills a pipe
+                // nobody reads never exits.
+                output.body.drain()?;
+                #[cfg(feature = "os")]
+                if nu_experimental::PIPE_FAIL.get() {
+                    check_exit_status_future(output.exit)?;
+                }
+                Ok(())
             }
         };
 

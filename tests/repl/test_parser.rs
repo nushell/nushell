@@ -275,6 +275,16 @@ fn comment_skipping_in_pipeline_3() -> Result {
     test().run(code).expect_value_eq(12)
 }
 
+#[rstest]
+#[case::same_line("{ # comment\n |x| $x + 1 }")]
+#[case::own_line("{\n  # comment\n  # another\n\n  |x|\n  $x + 1\n}")]
+#[case::with_a_pipe("{ # |y| $y\n |x| $x + 1 }")]
+#[case::no_params("{ # comment\n || $in + 1 }")]
+#[nu_test_support::test]
+fn comment_before_the_parameters(#[case] closure: &str) -> Result {
+    test().run(format!("5 | do {closure} 5")).expect_value_eq(6)
+}
+
 #[test]
 fn still_string_if_hashtag_is_middle_of_string() -> Result {
     test()
@@ -1640,6 +1650,42 @@ fn unary_minus_type_error() -> Result {
         }
     );
     Ok(())
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[test]
+fn leading_hyphen_custom_command_and_alias_are_callable() -> Result {
+    test()
+        .run(r#"def "-test" [x: int, --double] { if $double { $x * 2 } else { $x } }; -test 21 --double"#)
+        .expect_value_eq(42)?;
+    test()
+        .run(r#"def "-test" [] { "ok" }; alias t = -test; t"#)
+        .expect_value_eq("ok")
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[test]
+fn unknown_leading_hyphen_command_fails_as_external() -> Result {
+    let err = test().run("-what?").expect_shell_error()?;
+    assert_matches!(err, ShellError::ExternalCommand { .. });
+    Ok(())
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[rstest]
+#[case::int("-42", "int")]
+#[case::float("-3.5", "float")]
+#[case::leading_dot_float("-.5", "float")]
+#[case::hex("-0x10", "int")]
+#[case::inf("-inf", "float")]
+#[case::nan("-NaN", "float")]
+#[case::duration("-5sec", "duration")]
+#[case::filesize("-10kb", "filesize")]
+#[case::range("-3..1", "range")]
+fn negative_literals_remain_values(#[case] code: &str, #[case] expected_type: &str) -> Result {
+    test()
+        .run(format!("{code} | describe"))
+        .expect_value_eq(expected_type)
 }
 
 #[test]

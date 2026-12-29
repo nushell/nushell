@@ -1,7 +1,7 @@
 use super::{BlockBuilder, CompileError, RedirectModes, compile_expression, keyword::*};
 use crate::{DEFERRED_ARGUMENTS_PARSER_INFO, HELP_DECL_ID_PARSER_INFO};
 use nu_protocol::{
-    DeclId, IntoSpanned, RegId, Span, Spanned, Type,
+    DeclId, IntoSpanned, RegId, Signature, Span, Spanned, Type,
     ast::{Argument, Call, Expr, Expression, ExternalArgument, FlagRef},
     engine::{ENV_VARIABLE_ID, IN_VARIABLE_ID, NU_VARIABLE_ID, StateWorkingSet},
     ir::{Instruction, Literal, ParserInfo},
@@ -245,6 +245,9 @@ pub(crate) fn compile_call(
 
     // `metadata $var` needs the variable's definition span, not the use-site span.
     let preserve_var_origin = decl.name() == "metadata";
+    let known_external = decl
+        .is_known_external()
+        .then(|| working_set.get_signature_shared(call.decl_id));
 
     // It's important that we evaluate the args first before trying to set up the argument
     // state for the call.
@@ -282,6 +285,13 @@ pub(crate) fn compile_call(
                     return Ok(arg_reg);
                 }
 
+                // The program gets the text as it was typed, like after `^`: `3.10`, not `3.1`.
+                if known_external.is_some() && is_non_string_literal(expr) {
+                    let text = builder.data(working_set.get_span_contents(expr.span))?;
+                    builder.load_literal(arg_reg, Literal::String(text).into_spanned(expr.span))?;
+                    return Ok(arg_reg);
+                }
+
                 compile_expression(
                     working_set,
                     builder,
@@ -311,12 +321,13 @@ pub(crate) fn compile_call(
                         && working_set.get_span_contents(Span::new(long.span.end, expr.span.start))
                             == b"="
                 });
-                compiled_args.push(CompiledArg::Named(
-                    FlagRef::from_named(long, short.as_ref()),
-                    arg_reg,
-                    arg.span(),
-                    attached,
-                ));
+                // `-m` of a known external can belong to a command it runs, which may not know
+                // the long name: `uv run python -m build`.
+                let flag = known_external
+                    .as_ref()
+                    .and_then(|signature| typed_short_flag(working_set, signature, long))
+                    .unwrap_or_else(|| FlagRef::from_named(long, short.as_ref()));
+                compiled_args.push(CompiledArg::Named(flag, arg_reg, arg.span(), attached));
             }
             Argument::Spread(_) => compiled_args.push(CompiledArg::Spread(
                 arg_reg.expect("expr() None in non-Named"),
@@ -400,6 +411,39 @@ pub(crate) fn compile_call(
     )?;
 
     Ok(())
+}
+
+/// The short flag that was typed for the flag `long`, if it wasn't its long name. The parser only
+/// keeps the long name, and the span of what was typed: `-o`, or `o` as part of `-xo`.
+fn typed_short_flag<'a>(
+    working_set: &'a StateWorkingSet,
+    signature: &Signature,
+    long: &Spanned<String>,
+) -> Option<FlagRef<'a>> {
+    let typed = working_set.get_span_contents(long.span);
+    let typed = std::str::from_utf8(typed.strip_prefix(b"-").unwrap_or(typed)).ok()?;
+    let short = signature.get_long_flag(&long.item)?.short?;
+    // An alias that ends in a flag with a value gives that flag an empty span, and the flag
+    // before it in a batch a span over both, so only one typed character counts.
+    typed.chars().eq([short]).then_some(FlagRef::Short(typed))
+}
+
+/// Whether `expr` is written out in the code and has a type other than string. A bool is left out:
+/// its text is the same anyway, and `--flag=false` needs the value.
+fn is_non_string_literal(expr: &Expression) -> bool {
+    match &expr.expr {
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Binary(_)
+        | Expr::DateTime(_)
+        | Expr::ValueWithUnit(_)
+        | Expr::Nothing => true,
+        Expr::Range(range) => [&range.from, &range.next, &range.to]
+            .into_iter()
+            .flatten()
+            .all(is_non_string_literal),
+        _ => false,
+    }
 }
 
 pub(crate) fn compile_help(

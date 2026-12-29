@@ -682,6 +682,13 @@ pub fn parse_paren_expr(
         return expr;
     }
 
+    if working_set.parse_errors[starting_error_count..]
+        .iter()
+        .any(|err| matches!(err, ParseError::NestingTooDeep(_)))
+    {
+        return garbage(working_set, span);
+    }
+
     working_set.parse_errors.truncate(starting_error_count);
 
     if let SyntaxShape::Signature = shape {
@@ -698,11 +705,18 @@ pub fn parse_paren_expr(
     if fcp_error_count > starting_error_count {
         let first_error = &working_set.parse_errors[starting_error_count];
         let malformed_subexpr = is_unmatched_paren(first_error);
+        let hit_nesting_limit = working_set.parse_errors[starting_error_count..]
+            .iter()
+            .any(|err| matches!(err, ParseError::NestingTooDeep(_)));
         // Only fall back to string interpolation when the opening `(` actually closes before the
-        // end of `span` (for example `(1)+(2)` or `(1)+(2`). Otherwise `parse_string_interpolation`
-        // reaches the end still inside the same expression and calls `parse_full_cell_path` on
-        // `span` again, causing exponential backtracking on nested unclosed `(`.
-        if malformed_subexpr && opening_paren_closes(working_set.get_span_contents(span)) {
+        // end of `span` (for example `(1)+(2)` or `(1)+(2`), and not after hitting the nesting
+        // limit. Otherwise `parse_string_interpolation` reaches the end still inside the same
+        // expression and calls `parse_full_cell_path` on `span` again, causing exponential
+        // backtracking on nested unclosed `(`.
+        if malformed_subexpr
+            && !hit_nesting_limit
+            && opening_paren_closes(working_set.get_span_contents(span))
+        {
             working_set.parse_errors.truncate(starting_error_count);
             while working_set.delta.scope.len() > starting_scope_count {
                 working_set.exit_scope();

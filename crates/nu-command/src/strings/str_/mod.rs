@@ -30,15 +30,43 @@ pub use stats::StrStats;
 pub use substring::StrSubstring;
 pub use trim::StrTrim;
 
+use fancy_regex::Regex;
 use nu_protocol::{
     ByteStream, ByteStreamType, IntoPipelineData, PipelineData, PipelineMetadata, ShellError, Span,
-    Value,
+    Spanned, Value, engine::EngineState,
 };
 use nu_utils::IgnoreCaseExt;
 #[cfg(test)]
 use rand_chacha::ChaCha8Rng;
 use std::borrow::Cow;
 use std::io::{self, Write};
+
+/// A literal string or a regular expression compiled once for the whole pipeline.
+pub(super) enum Matcher {
+    Literal(Spanned<String>),
+    Regex(Regex),
+}
+
+impl Matcher {
+    pub(super) fn new(
+        engine_state: &EngineState,
+        find: Spanned<String>,
+        regex: bool,
+        multiline: bool,
+    ) -> Result<Self, ShellError> {
+        if !regex && !multiline {
+            Ok(Self::Literal(find))
+        } else {
+            let Spanned { item, span } = find;
+            let pattern = if multiline {
+                format!("(?m){item}")
+            } else {
+                item
+            };
+            engine_state.compile_regex(&pattern, span).map(Self::Regex)
+        }
+    }
+}
 
 /// Passes each chunk [`ByteStream::write_to`] reads to a closure.
 pub(crate) struct ChunkWriter<F>(pub(crate) F);
@@ -222,7 +250,7 @@ impl Utf8Validator {
 /// Pending trailing newline bytes held back when trimming one trailing `\n` or `\r\n`
 /// from external process streams (`ByteStreamSource::is_external()`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PendingNewline {
+pub(super) enum PendingNewline {
     None,
     Cr,
     Lf,
@@ -240,7 +268,11 @@ impl PendingNewline {
     }
 }
 
-fn emit_with_trim(pending: &mut PendingNewline, mut chunk: &str, on_chunk: &mut impl FnMut(&str)) {
+pub(super) fn emit_with_trim(
+    pending: &mut PendingNewline,
+    mut chunk: &str,
+    on_chunk: &mut impl FnMut(&str),
+) {
     if chunk.is_empty() {
         return;
     }
@@ -295,18 +327,17 @@ pub(super) fn finish_utf8_stream(
 ) -> Result<PipelineData, ShellError> {
     match outcome {
         Utf8StreamOutcome::Valid => Ok(on_valid().into_pipeline_data_with_metadata(metadata)),
-        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(head, stream_span, metadata)),
+        Utf8StreamOutcome::TypeMismatchBinary => {
+            Ok(binary_type_error(head, stream_span).into_pipeline_data_with_metadata(metadata))
+        }
         Utf8StreamOutcome::InvalidTaggedString(failure) => {
             Err(failure.into_shell_error(stream_span))
         }
     }
 }
 
-fn binary_type_error(
-    head: Span,
-    src_span: Span,
-    metadata: Option<PipelineMetadata>,
-) -> PipelineData {
+/// The error for a stream that is binary or isn't valid UTF-8.
+pub(super) fn binary_type_error(head: Span, src_span: Span) -> Value {
     Value::error(
         ShellError::OnlySupportsThisInputType {
             exp_input_type: "string".into(),
@@ -316,7 +347,6 @@ fn binary_type_error(
         },
         head,
     )
-    .into_pipeline_data_with_metadata(metadata)
 }
 
 /// Outcome of streaming a [`ByteStream`] as UTF-8 after draining to EOF and waiting on any child.

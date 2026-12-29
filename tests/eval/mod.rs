@@ -478,3 +478,56 @@ fn early_return_in_module_export_env_does_not_abort_caller(playground: Playgroun
         .run("def foo [] { use mod.nu *; hi }; foo")
         .expect_value_eq("hi")
 }
+
+/// `$in` is the same everywhere in the body of a command, also in the blocks of `if`, `for` and so
+/// on. Closures and later elements of a pipeline have their own.
+#[rstest]
+#[case::if_("let x = 1; if true { $in }", ["a", "b"])]
+#[case::else_("let x = 1; if false { } else if true { $in }", ["a", "b"])]
+#[case::match_("let x = 1; match 1 { _ => { $in } }", ["a", "b"])]
+#[case::try_("let x = 1; try { $in }", ["a", "b"])]
+#[case::nested("let x = 1; if true { let y = 1; if true { $in } }", ["a", "b"])]
+#[case::used_before("let x = $in; if true { $in }", ["a", "b"])]
+#[case::used_after("if true { print -n ($in | length) }; $in", ["a", "b"])]
+#[case::let_("let x = 1; let y = if true { $in }; $y", ["a", "b"])]
+#[case::assignment("mut x = []; $x = if true { $in }; $x", ["a", "b"])]
+#[case::in_a_list("[...(if true { $in })]", ["a", "b"])]
+#[case::for_("mut x = []; for i in 1..2 { $x ++= [($in | get ($i - 1))] }; $x", ["a", "b"])]
+#[case::while_("mut x = []; while ($x | length) < 2 { $x ++= [($in | get ($x | length))] }; $x", ["a", "b"])]
+#[case::loop_("loop { return $in }", ["a", "b"])]
+#[case::nested_loops("for i in [1] { for j in [1] { return $in } }", ["a", "b"])]
+#[case::alias_after("let x = 1; let y = if true { $in }; alias z = ls; $y", ["a", "b"])]
+#[case::alias_statement("let y = collect; alias z = if true { $in }; $y", ["a", "b"])]
+#[case::closure("[c d] | each { let x = 1; if true { $in } }", ["c", "d"])]
+#[case::own_input("let x = 1; [c d] | if true { $in }", ["c", "d"])]
+#[case::own_input_in_a_list("let x = 1; [c d] | [...(if true { $in })]", ["c", "d"])]
+#[nu_test_support::test]
+fn in_is_the_same_in_nested_blocks(#[case] body: &str, #[case] expected: [&str; 2]) -> Result {
+    test()
+        .run(format!("def f [] {{ {body} }}; [a b] | f"))
+        .expect_value_eq(expected)
+}
+
+/// All uses of an alias share its blocks, so they keep their own `$in`.
+#[rstest]
+#[case::after_a_statement("let x = 1; a")]
+#[case::in_a_loop("for i in [1] { a }")]
+#[case::after_a_statement_in_the_same_source("alias b = if true { $in }; let x = 1; b")]
+#[nu_test_support::test]
+fn in_of_an_alias_is_left_alone(#[case] code: &str) -> Result {
+    test()
+        .run_multiple(["alias a = if true { $in }", code])
+        .expect_value_eq(())
+}
+
+/// A parenthesized `if` with a cell path after it still streams its input.
+#[test]
+fn if_with_a_cell_path_streams_its_input() -> Result {
+    test()
+        .run(
+            "[1 2]
+            | each {|x| if $x == 2 { error make {msg: boom} }; $x }
+            | (if true { $in | first 1 }).0",
+        )
+        .expect_value_eq(1)
+}

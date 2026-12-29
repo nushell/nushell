@@ -391,3 +391,24 @@ fn test_path_columns_metadata(#[case] code: &str, #[case] metadata: Metadata) ->
     assert_eq!(target_metadata, out_metadata);
     Ok(())
 }
+
+#[rstest]
+#[case::no_end("1.. | get 5", 6)]
+#[case::no_end_with_step("1..3.. | get 5", 11)]
+#[case::far_into_range("1..9223372036854775807 | get 9223372036854775806", i64::MAX)]
+fn gets_range_item_without_counting_to_it(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn gets_several_items_of_range_without_end() -> Result {
+    test().run("1.. | get 0 5").expect_value_eq([1, 6])
+}
+
+#[test]
+fn index_past_end_of_range() -> Result {
+    let err = test().run("1..3 | get 5").expect_shell_error()?;
+    assert_matches!(err, ShellError::AccessBeyondEndOfStream { .. });
+
+    test().run("1..3 | get 5?").expect_value_eq(())
+}
