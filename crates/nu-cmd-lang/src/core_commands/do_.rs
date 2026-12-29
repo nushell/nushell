@@ -2,7 +2,7 @@ use nu_engine::{ClosureEvalOnce, command_prelude::*};
 #[cfg(feature = "os")]
 use nu_protocol::process::{ChildPipe, ChildProcess};
 use nu_protocol::{
-    ByteStream, ByteStreamSource, PipelineExecutionData,
+    ByteStream, ByteStreamSource, PipelineExecutionData, Signals,
     engine::Closure,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
@@ -12,28 +12,61 @@ use std::{
     thread,
 };
 
+/// Whether `err` must pass through `do --ignore-errors` untouched.
+///
+/// `exit` isn't an error, and a pending termination signal (such as SIGTERM or SIGHUP with a
+/// waiting `finally` block) ends the script like `exit`.
+fn escapes_ignore_errors(err: &ShellError) -> bool {
+    err.is_exit() || (err.is_interrupt() && nu_protocol::termination_pending())
+}
+
 /// A stream that reads like `stream`, for `do --ignore-errors`, but ends where reading it fails
-/// instead of failing. Only an `exit` still comes through, since that isn't an error.
-fn ending_at_read_error(stream: ByteStream) -> ByteStream {
-    let (span, signals, type_) = (stream.span(), stream.signals().clone(), stream.type_());
+/// instead of failing. `exit` and pending termination signals still come through.
+fn ending_at_read_error(stream: ByteStream, signals: Signals) -> ByteStream {
+    let (span, type_) = (stream.span(), stream.type_());
     let known_size = stream.known_size();
     let mut reader = stream.reader();
 
-    ByteStream::from_fn(span, signals, type_, move |buffer| {
-        let Some(reader) = &mut reader else {
+    // Use `Signals::empty()` on the outer stream so `ByteStream`'s own signal checks don't
+    // bypass this wrapper before it can catch and reset an ignored interrupt.
+    ByteStream::from_fn(span, Signals::empty(), type_, move |buffer| {
+        let Some(active_reader) = &mut reader else {
             return Ok(false);
         };
-        match reader.fill_buf() {
-            Ok(bytes) => {
-                let len = bytes.len();
-                buffer.extend_from_slice(bytes);
-                reader.consume(len);
-                Ok(len > 0)
+        loop {
+            if signals.interrupted() {
+                reader = None;
+                if nu_protocol::termination_pending() {
+                    return Err(ShellError::Interrupted { span });
+                }
+                signals.reset();
+                return Ok(false);
             }
-            Err(err) => match ShellErrorBridge::try_from(err) {
-                Ok(ShellErrorBridge(err)) if err.is_exit() => Err(err),
-                _ => Ok(false),
-            },
+            match active_reader.fill_buf() {
+                Ok([]) if signals.interrupted() => continue,
+                Ok([]) => {
+                    reader = None;
+                    return Ok(false);
+                }
+                Ok(bytes) => {
+                    let len = bytes.len();
+                    buffer.extend_from_slice(bytes);
+                    active_reader.consume(len);
+                    return Ok(true);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    reader = None;
+                    return match ShellErrorBridge::try_from(err) {
+                        Ok(ShellErrorBridge(err)) if escapes_ignore_errors(&err) => Err(err),
+                        Ok(ShellErrorBridge(err)) if err.is_interrupt() => {
+                            signals.reset();
+                            Ok(false)
+                        }
+                        _ => Ok(false),
+                    };
+                }
+            }
         }
     })
     .with_known_size(known_size)
@@ -232,9 +265,10 @@ impl Command for Do {
                 if let ByteStreamSource::Child(child) = stream.source_mut() {
                     child.ignore_stdin_errors();
                     child.ignore_error(true);
+                    child.reset_signals_on_interrupt(engine_state.signals().clone());
                 }
                 if matches!(stream.source(), ByteStreamSource::Read(_)) {
-                    stream = ending_at_read_error(stream);
+                    stream = ending_at_read_error(stream, engine_state.signals().clone());
                 }
                 Ok(PipelineData::byte_stream(stream, metadata))
             }
@@ -243,13 +277,60 @@ impl Command for Do {
             Ok(PipelineData::Value(Value::Error { error, .. }, ..)) if error.is_exit() => {
                 Err(*error)
             }
-            Ok(PipelineData::Value(Value::Error { .. }, ..)) | Err(_) if ignore_all_errors => {
+            Err(err) if ignore_all_errors => {
+                if escapes_ignore_errors(&err) {
+                    return Err(err);
+                }
+                if err.is_interrupt() {
+                    engine_state.signals().reset();
+                }
+                Ok(PipelineData::empty())
+            }
+            Ok(PipelineData::Value(Value::Error { error, .. }, ..)) if ignore_all_errors => {
+                if escapes_ignore_errors(&error) {
+                    return Err(*error);
+                }
+                if error.is_interrupt() {
+                    engine_state.signals().reset();
+                }
                 Ok(PipelineData::empty())
             }
             Ok(PipelineData::ListStream(stream, metadata)) if ignore_all_errors => {
-                let stream = stream.map(move |value| match &value {
-                    Value::Error { error, .. } if !error.is_exit() => Value::nothing(head),
-                    _ => value,
+                let signals = engine_state.signals().clone();
+                let stream = stream.modify(move |mut iter| {
+                    let mut interrupted = false;
+                    std::iter::from_fn(move || {
+                        if interrupted {
+                            return None;
+                        }
+                        let Some(value) = iter.next() else {
+                            // `InterruptIter` ends the stream with `None` when interrupted without
+                            // yielding a `Value::Error`.
+                            if signals.interrupted() {
+                                interrupted = true;
+                                if nu_protocol::termination_pending() {
+                                    return Some(Value::error(
+                                        ShellError::Interrupted { span: head },
+                                        head,
+                                    ));
+                                }
+                                signals.reset();
+                            }
+                            return None;
+                        };
+                        match &value {
+                            Value::Error { error, .. } if escapes_ignore_errors(error) => {
+                                Some(value)
+                            }
+                            Value::Error { error, .. } if error.is_interrupt() => {
+                                interrupted = true;
+                                signals.reset();
+                                None
+                            }
+                            Value::Error { .. } => Some(Value::nothing(head)),
+                            _ => Some(value),
+                        }
+                    })
                 });
                 Ok(PipelineData::list_stream(stream, metadata))
             }

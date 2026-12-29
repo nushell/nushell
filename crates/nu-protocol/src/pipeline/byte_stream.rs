@@ -564,10 +564,9 @@ impl ByteStream {
     pub fn lines_with_exit_check(self) -> Lines {
         #[cfg(feature = "os")]
         let exit_status = match &self.stream {
-            ByteStreamSource::Child(child) => Some(
-                ExitStatusGuard::new(child.clone_exit_status_future(), child.clone_ignore_error())
-                    .with_span(child.span()),
-            ),
+            ByteStreamSource::Child(child) => {
+                Some(child.exit_status_guard().with_span(child.span()))
+            }
             _ => None,
         };
         let reader = self
