@@ -601,7 +601,13 @@ mod child_pgroup {
     /// behavior for our child. Async-signal-safe.
     fn reset_signals() {
         let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-        for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
+        for signal in [
+            Signal::SIGQUIT,
+            Signal::SIGTSTP,
+            Signal::SIGTTIN,
+            Signal::SIGTTOU,
+            Signal::SIGTERM,
+        ] {
             let _ = unsafe { sigaction(signal, &default) };
         }
     }
