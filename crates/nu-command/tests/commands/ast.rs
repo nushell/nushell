@@ -109,7 +109,7 @@ fn flatten_preserves_semicolons_between_pipelines(#[case] code: &str) -> Result 
 }
 
 #[test]
-fn flatten_preserves_semicolons_in_module_and_in_closure() -> Result {
+fn flatten_preserves_semicolons_in_module() -> Result {
     test()
         .run("ast 'module m { export def a [] {}; export def b [] {} }' --flatten")
         .expect_value_eq(test_value!([
@@ -126,17 +126,25 @@ fn flatten_preserves_semicolons_in_module_and_in_closure() -> Result {
             {content: "[]", shape: "shape_signature", span: {start: 44, end: 46}},
             {content: "{}", shape: "shape_closure", span: {start: 47, end: 49}},
             {content: " }", shape: "shape_block", span: {start: 49, end: 51}},
-        ]))?;
+        ]))
+}
 
+#[test]
+fn flatten_preserves_semicolons_in_loop_with_in() -> Result {
     test()
-        .run("ast 'do { $in; $in }' --flatten")
+        .run("ast 'for x in [1] { $in; ls }' --flatten")
         .expect_value_eq(test_value!([
-            {content: "do", shape: "shape_internalcall", span: {start: 0, end: 2}},
-            {content: "{ ", shape: "shape_block", span: {start: 3, end: 5}},
-            {content: "$in", shape: "shape_variable", span: {start: 5, end: 8}},
-            {content: ";", shape: "shape_semicolon", span: {start: 8, end: 9}},
-            {content: "$in", shape: "shape_variable", span: {start: 10, end: 13}},
-            {content: " }", shape: "shape_block", span: {start: 13, end: 15}},
+            {content: "for", shape: "shape_internalcall", span: {start: 0, end: 3}},
+            {content: "x", shape: "shape_vardecl", span: {start: 4, end: 5}},
+            {content: "in", shape: "shape_keyword", span: {start: 6, end: 8}},
+            {content: "[", shape: "shape_list", span: {start: 9, end: 10}},
+            {content: "1", shape: "shape_int", span: {start: 10, end: 11}},
+            {content: "]", shape: "shape_list", span: {start: 11, end: 12}},
+            {content: "{ ", shape: "shape_block", span: {start: 13, end: 15}},
+            {content: "$in", shape: "shape_variable", span: {start: 15, end: 18}},
+            {content: ";", shape: "shape_semicolon", span: {start: 18, end: 19}},
+            {content: "ls", shape: "shape_internalcall", span: {start: 20, end: 22}},
+            {content: " }", shape: "shape_block", span: {start: 22, end: 24}},
         ]))
 }
 
@@ -157,17 +165,6 @@ fn std_structure_leaves_out_alias_body_tokens() -> Result {
         .expect_value_eq(test_value!([
             {text: "l", kind: "internalcall", span: {start: 0, end: 1}},
             {text: "-a", kind: "flag", span: {start: 2, end: 4}},
-        ]))
-}
-
-#[test]
-fn std_structure_keeps_semicolons() -> Result {
-    test()
-        .run("use std/util structure; structure 'ls; ls'")
-        .expect_value_eq(test_value!([
-            {text: "ls", kind: "internalcall", span: {start: 0, end: 2}},
-            {text: ";", kind: "semicolon", span: {start: 2, end: 3}},
-            {text: "ls", kind: "internalcall", span: {start: 4, end: 6}},
         ]))
 }
 

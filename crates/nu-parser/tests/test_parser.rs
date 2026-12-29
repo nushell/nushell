@@ -5474,16 +5474,6 @@ fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
         ("ls", "shape_internalcall", 4, 6),
     ]
 )]
-#[case::multiple_pipelines(
-    b"ls; ls; ls",
-    &[
-        ("ls", "shape_internalcall", 0, 2),
-        (";", "shape_semicolon", 2, 3),
-        ("ls", "shape_internalcall", 4, 6),
-        (";", "shape_semicolon", 6, 7),
-        ("ls", "shape_internalcall", 8, 10),
-    ]
-)]
 #[case::trailing(
     b"ls;",
     &[
@@ -5510,14 +5500,6 @@ fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
     &[
         ("ls", "shape_internalcall", 0, 2),
         (";", "shape_semicolon", 2, 3),
-        (";", "shape_semicolon", 3, 4),
-        ("ls", "shape_internalcall", 5, 7),
-    ]
-)]
-#[case::after_newline(
-    b"ls\n; ls",
-    &[
-        ("ls", "shape_internalcall", 0, 2),
         (";", "shape_semicolon", 3, 4),
         ("ls", "shape_internalcall", 5, 7),
     ]

@@ -134,32 +134,15 @@ The non-`into` functions (e.g., `flatten_block`) are part of the crate's public 
 and return a new `Vec` instead of modifying an existing one.
 */
 
+/// The span from the first to the last element or pipe of `pipeline` inside `block_span`,
+/// or `None` if none of them is in it.
 fn pipeline_span(pipeline: &Pipeline, block_span: Option<Span>) -> Option<Span> {
-    let in_block = |span: Span| block_span.is_none_or(|outer| outer.contains_span(span));
     pipeline
         .elements
         .iter()
-        .flat_map(|el| {
-            let redir_spans = el.redirection.as_ref().into_iter().flat_map(|r| match r {
-                PipelineRedirection::Single { target, .. } => [
-                    Some(target.span()),
-                    target.expr().map(|e| e.span),
-                    None,
-                    None,
-                ],
-                PipelineRedirection::Separate { out, err } => [
-                    Some(out.span()),
-                    out.expr().map(|e| e.span),
-                    Some(err.span()),
-                    err.expr().map(|e| e.span),
-                ],
-            });
-            [Some(el.expr.span), el.pipe]
-                .into_iter()
-                .chain(redir_spans)
-                .flatten()
-        })
-        .filter(|&span| in_block(span))
+        .flat_map(|el| [Some(el.expr.span), el.pipe])
+        .flatten()
+        .filter(|&span| block_span.is_none_or(|outer| outer.contains_span(span)))
         .reduce(Span::merge)
 }
 
