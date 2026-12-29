@@ -199,7 +199,8 @@ def db_setup [
           value: ''
         }
         $dummy_record | into sqlite (universal_db_path) -t $table
-        open (universal_db_path) | query db $"DELETE FROM \"($table)\" WHERE key = :key" --params { key: $uuid }
+        # `to nuon` never gives an empty string, so only placeholder rows match
+        open (universal_db_path) | query db $"DELETE FROM \"($table)\" WHERE value = ''"
       }
       false => {
         # Create the stor table if it doesn't exist

@@ -324,6 +324,7 @@ def local-table-name-sql-keyword-or-digits [] {
     for table in ["select" "123"] {
         let key = (random uuid)
 
+        kv set -t $table $key 1
         kv set -t $table $key 42
         assert equal (kv get -t $table $key) 42
         assert equal (kv list -t $table | where key == $key | get value | first) 42
