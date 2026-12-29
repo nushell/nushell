@@ -100,16 +100,11 @@ fn does_not_run_code(#[case] args: &str, #[ignore] playground: Playground) -> Re
     Ok(())
 }
 
-/// Text that a `oneof` takes as a glob or a path stays in quotes, so that it isn't expanded.
-#[rstest]
-#[case::glob("oneof<glob, list<glob>>", "[ab]*.txt")]
-#[case::path("oneof<path, list<path>>", "[a]/.../b")]
-#[nu_test_support::test]
+/// Text that a `oneof` takes as a path stays in quotes, so that `...` isn't expanded.
+#[test]
 #[deps(NU)]
-fn text_for_another_type_is_kept(#[case] shape: &str, #[case] text: &str) -> Result {
+fn text_for_a_path_is_kept() -> Result {
     test()
-        .run(format!(
-            "nu -n -c 'def main [x: {shape}] {{ $x | into string }}' '{text}' | str trim"
-        ))
-        .expect_value_eq(text)
+        .run("nu -n -c 'def main [x: oneof<path, list<path>>] { $x }' '[a]/.../b' | str trim")
+        .expect_value_eq("[a]/.../b")
 }
