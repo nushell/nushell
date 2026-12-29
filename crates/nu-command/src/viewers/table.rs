@@ -941,6 +941,8 @@ struct PagingTableCreator {
     stack: Stack,
     elements_displayed: usize,
     reached_end: bool,
+    /// The error that ended the stream, reported after the rows before it
+    error: Option<ShellError>,
     table_config: TableConfig,
     row_offset: usize,
     config: std::sync::Arc<Config>,
@@ -964,6 +966,7 @@ impl PagingTableCreator {
             table_config,
             elements_displayed: 0,
             reached_end: false,
+            error: None,
             row_offset: 0,
         }
     }
@@ -998,32 +1001,45 @@ impl Iterator for PagingTableCreator {
     type Item = ShellResult<Vec<u8>>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(error) = self.error.take() {
+            return Some(Err(error));
+        }
+
         if self.reached_end && self.elements_displayed > 0 {
             return None;
         }
 
         let signals = self.engine_state.signals();
-        let (batch, omitted_rows, end) = match (&mut self.stream, self.table_config.abbreviation) {
-            (RowSource::Direct(stream), Some(abbr)) => {
-                stream_collect_abbreviated(stream, abbr, signals, self.head)
-            }
-            (stream, _) => {
-                // Pull from stream until time runs out or we have enough items
-                let (batch, end) = stream.collect_page(
-                    self.config.table.stream_page_size.get() as usize,
-                    self.config.table.batch_duration,
-                    signals,
-                    self.head,
-                );
-                (batch, None, end)
-            }
-        };
+        let (mut batch, omitted_rows, end) =
+            match (&mut self.stream, self.table_config.abbreviation) {
+                (RowSource::Direct(stream), Some(abbr)) => {
+                    stream_collect_abbreviated(stream, abbr, signals, self.head)
+                }
+                (stream, _) => {
+                    // Pull from stream until time runs out or we have enough items
+                    let (batch, end) = stream.collect_page(
+                        self.config.table.stream_page_size.get() as usize,
+                        self.config.table.batch_duration,
+                        signals,
+                        self.head,
+                    );
+                    (batch, None, end)
+                }
+            };
 
         let batch_size = batch.len();
 
         // Count how much elements were displayed and if end of stream was reached
         self.elements_displayed += batch_size;
         self.reached_end = self.reached_end || end;
+
+        if let Some(Value::Error { error, .. }) = batch.pop_if(|value| value.is_error()) {
+            self.reached_end = true;
+            if batch.is_empty() {
+                return Some(Err(*error));
+            }
+            self.error = Some(*error);
+        }
 
         if batch.is_empty() {
             // If this iterator has not displayed a single entry and reached its end, display
@@ -1099,7 +1115,12 @@ fn stream_collect(
 
     let mut batch = Vec::with_capacity(size);
     for (i, item) in stream.enumerate() {
+        // Getting more items could run more of a closure that has failed.
+        let is_error = item.is_error();
         batch.push(item);
+        if is_error {
+            break;
+        }
 
         // We buffer until `$env.config.table.batch_duration`, then we send out what we have so far
         if (Instant::now() - start_time) >= batch_duration {
@@ -1142,7 +1163,12 @@ fn stream_collect_abbreviated(
         return (vec![], None, false);
     }
 
+    let mut error = None;
     for item in stream {
+        if item.is_error() {
+            error = Some(item);
+            break;
+        }
         read += 1;
 
         if read <= size {
@@ -1172,6 +1198,7 @@ fn stream_collect_abbreviated(
         Some(omitted)
     };
     head.extend(tail);
+    head.extend(error);
 
     (head, omitted_rows, end)
 }
