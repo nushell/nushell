@@ -22,6 +22,21 @@ pub(crate) fn compile_expression(
     in_reg: Option<RegId>,
     out_reg: RegId,
 ) -> Result<(), CompileError> {
+    // Deeply nested expressions that parse within the stack guard can still
+    // overflow IR compilation on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        compile_expression_inner(working_set, builder, expr, redirect_modes, in_reg, out_reg)
+    })
+}
+
+fn compile_expression_inner(
+    working_set: &StateWorkingSet,
+    builder: &mut BlockBuilder,
+    expr: &Expression,
+    redirect_modes: RedirectModes,
+    in_reg: Option<RegId>,
+    out_reg: RegId,
+) -> Result<(), CompileError> {
     let drop_input = |builder: &mut BlockBuilder| {
         if let Some(in_reg) = in_reg
             && in_reg != out_reg

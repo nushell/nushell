@@ -240,9 +240,7 @@ impl Visibility {
     /// Take new values from the other but keep own values
     pub fn append(&mut self, other: &Visibility) {
         for (decl_id, visible) in other.decl_ids.iter() {
-            if !self.decl_ids.contains_key(decl_id) {
-                self.decl_ids.insert(*decl_id, *visible);
-            }
+            self.decl_ids.entry(*decl_id).or_insert(*visible);
         }
         for (type_alias_id, visible) in other.type_alias_ids.iter() {
             self.type_alias_ids

@@ -1,6 +1,6 @@
 use rstest::rstest;
 
-use nu_protocol::{IntoPipelineData, PipelineMetadata, Span};
+use nu_protocol::{IntoPipelineData, PipelineMetadata, ShellError, Span};
 use nu_test_support::prelude::*;
 
 /// checks that garbage is highlighted as error
@@ -30,6 +30,18 @@ fn nu_highlight_color_detection(#[case] cmd: &str, #[case] shape: &str) -> Resul
     tester
         .run_with_data("nu-highlight | $in has (ansi $color)", cmd)
         .expect_value_eq(true)
+}
+
+#[test]
+fn nu_highlight_rejects_missing_redirection_target() -> Result {
+    let error = test()
+        .run("'ls || foo; 1 o>' | nu-highlight --reject-garbage")
+        .expect_shell_error()?;
+    assert!(matches!(
+        error,
+        ShellError::OutsideSpannedLabeledError { span, .. } if span == Span::new(13, 15)
+    ));
+    Ok(())
 }
 
 #[test]
@@ -80,9 +92,9 @@ fn nu_highlight_aliased_external_unresolved() -> Result {
 }
 
 #[rstest]
-#[case::alias("alias foo = E=ENV ^env", "external", "E=ENV")]
+#[case::alias("alias foo = E=ENV ^env", "external", "env")]
 #[case::no_args("alias foo = E=ENV", "external", "E=ENV")]
-#[case::export_alias("export alias foo = E=ENV ^env", "external", "E=ENV")]
+#[case::export_alias("export alias foo = E=ENV ^env", "external", "env")]
 #[case::env_shorthand("E=ENV ^env", "external", "env")]
 #[case::command_defined_later("alias foo = bar 1; def bar [a] {}", "external", "bar")]
 #[case::equals_argument("alias foo = ^echo a = b", "externalarg", "=")]
@@ -114,4 +126,11 @@ fn nu_highlight_removes_content_type_metadata() -> Result {
 
     assert_eq!(out_meta, in_meta.map(|m| m.with_content_type(None)));
     Ok(())
+}
+
+#[test]
+fn nu_highlight_alias_env_shorthand_does_not_repeat_text() -> Result {
+    test()
+        .run(r#""alias f = FOO=bar echo hi\nprint 1\nf" | nu-highlight | ansi strip"#)
+        .expect_value_eq("alias f = FOO=bar echo hi\nprint 1\nf")
 }

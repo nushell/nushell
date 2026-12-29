@@ -22,7 +22,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::{BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{Arc, OnceLock},
     thread,
@@ -63,154 +63,13 @@ If you create a custom command with this name, that will be used instead."
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cwd = engine_state.cwd(Some(stack))?;
         let rest = call.rest::<Value>(engine_state, stack, 0)?;
-        let name_args = rest.split_first().map(|(x, y)| (x, y.to_vec()));
-
-        let Some((name, mut call_args)) = name_args else {
-            return Err(ShellError::MissingParameter {
-                param_name: "no command given".into(),
-                span: call.head,
-            });
-        };
-
-        let name_str: Cow<str> = match &name {
-            Value::Glob { val, .. } => Cow::Borrowed(val),
-            Value::String { val, .. } => Cow::Borrowed(val),
-            Value::List { vals, .. } => {
-                let Some((first, args)) = vals.split_first() else {
-                    return Err(ShellError::MissingParameter {
-                        param_name: "external command given as list empty".into(),
-                        span: call.head,
-                    });
-                };
-                // Prepend elements in command list to the list of arguments except the first
-                call_args.splice(..0, args.to_vec());
-                first.coerce_str()?
-            }
-            _ => Cow::Owned(name.clone().coerce_into_string()?),
-        };
-
-        let expanded_name = match &name {
-            // Expand tilde and ndots on the name if it's a bare string / glob (#13000)
-            Value::Glob { no_expand, .. } if !*no_expand => {
-                expand_ndots_safe(expand_tilde(&*name_str))
-            }
-            _ => Path::new(&*name_str).to_owned(),
-        };
-
-        let paths = nu_engine::env::path_str(engine_state, stack, call.head).unwrap_or_default();
-
-        // Resolve the executable path once and reuse it below. `which` is
-        // expensive, especially on Windows where it probes every PATHEXT
-        // extension in every PATH directory, so repeating it for each check
-        // below tripled that cost per external command.
-        let executable_path = which(&expanded_name, &paths, cwd.as_ref());
-
-        // Upper-cased extension of the resolved path, shared by both Windows
-        // checks below.
-        let ext = executable_path
-            .as_ref()
-            .and_then(|path| path.extension())
-            .map(|ext| ext.to_string_lossy().to_uppercase());
-
-        // On Windows, the user could have run the cmd.exe built-in commands "assoc"
-        // and "ftype" to create a file association for an arbitrary file extension.
-        // They then could have added that extension to the PATHEXT environment variable.
-        // For example, a nushell script with extension ".nu" can be set up with
-        // "assoc .nu=nuscript" and "ftype nuscript=C:\path\to\nu.exe '%1' %*",
-        // and then by adding ".NU" to PATHEXT. In this case we use the which command,
-        // which will find the executable with or without the extension. If "which"
-        // returns true, that means that we've found the script and we believe the
-        // user wants to use the windows association to run the script. The only
-        // easy way to do this is to run cmd.exe with the script as an argument.
-        // File extensions of .COM, .EXE, .BAT, and .CMD are ignored because Windows
-        // can run those files directly. PS1 files are also ignored and that
-        // extension is handled in a separate block below.
-        let pathext_script_in_windows = cfg!(windows)
-            && executable_path.is_some()
-            && ext
-                .as_deref()
-                .is_none_or(|ext| !matches!(ext, "COM" | "EXE" | "BAT" | "CMD" | "PS1"));
-
-        // let's make sure it's a .ps1 script, but only on Windows
-        let potential_powershell_script = cfg!(windows) && ext.as_deref() == Some("PS1");
-        let path_to_ps1_executable = if potential_powershell_script {
-            executable_path.clone()
-        } else {
-            None
-        };
-
-        // Find the absolute path to the executable. On Windows, set the
-        // executable to "cmd.exe" if it's a CMD internal command. If the
-        // command is not found, display a helpful error message.
-        let executable = if cfg!(windows)
-            && (is_cmd_internal_command(&name_str) || pathext_script_in_windows)
-        {
-            PathBuf::from("cmd.exe")
-        } else if cfg!(windows) && potential_powershell_script && path_to_ps1_executable.is_some() {
-            // If we're on Windows and we're trying to run a PowerShell script, we'll use
-            // `powershell.exe` to run it. We shouldn't have to check for powershell.exe because
-            // it's automatically installed on all modern windows systems.
-            PathBuf::from("powershell.exe")
-        } else {
-            // Use the path resolved above - though this has no effect if it's
-            // an absolute path already
-            let Some(executable) = executable_path else {
-                return Err(command_not_found(
-                    &name_str,
-                    call.head,
-                    engine_state,
-                    stack,
-                    &cwd,
-                ));
-            };
-            executable
-        };
-
-        // Create the command.
-        let mut command = std::process::Command::new(&executable);
-
-        // Configure PWD.
-        command.current_dir(&cwd);
-
-        // Configure environment variables.
-        let envs = env_to_strings(engine_state, stack)?;
-        command.env_clear();
-        command.envs(envs);
-
-        // Configure args.
-        let args = eval_external_arguments(engine_state, stack, call_args)?;
-        #[cfg(windows)]
-        if is_cmd_internal_command(&name_str) || pathext_script_in_windows {
-            // For a script run through its file association, normalize the name as
-            // typed so that `./script.nu` isn't parsed as the command `.` (#19584).
-            // Only the typed name is handed to CMD, never the cwd or a PATH dir, so
-            // characters such as spaces or `&` in those directories can't reach
-            // CMD's parser.
-            let cmd_target = if pathext_script_in_windows && !is_cmd_internal_command(&name_str) {
-                cmd_script_path(&expanded_name)
-            } else {
-                expanded_name.clone()
-            };
-            // The /D flag disables execution of AutoRun commands from registry.
-            // The /C flag followed by a command name instructs CMD to execute
-            // that command and quit.
-            command.args(["/D", "/C", &cmd_target.to_string_lossy()]);
-            for arg in &args {
-                command.raw_arg(escape_cmd_argument(arg)?);
-            }
-        } else if potential_powershell_script {
-            command.args([
-                "-File",
-                &path_to_ps1_executable.unwrap_or_default().to_string_lossy(),
-            ]);
-            command.args(args.into_iter().map(|s| s.item));
-        } else {
-            command.args(args.into_iter().map(|s| s.item));
-        }
-        #[cfg(not(windows))]
-        command.args(args.into_iter().map(|s| s.item));
+        let PreparedCommand {
+            mut command,
+            executable,
+            name,
+            cwd,
+        } = prepare_external_command(engine_state, stack, call.head, rest)?;
 
         // Configure stdout and stderr. If both are set to `OutDest::Pipe`,
         // we'll set up a pipe that merges two streams into one.
@@ -326,25 +185,7 @@ If you create a custom command with this name, that will be used instead."
         };
 
         let mut child = child
-            .map_err(|err| -> ShellError {
-                // `which` found the executable, so "not found" here means that something the OS
-                // needs to start it is missing. Only Unix has shebang lines, and if the
-                // executable was removed since `which` found it, the path is what is missing.
-                if cfg!(unix) && err.kind() == std::io::ErrorKind::NotFound && executable.exists() {
-                    return ShellError::ExternalCommand {
-                        label: format!("`{name_str}` exists but could not be started"),
-                        help: start_failure_help(&executable, &cwd, &err),
-                        span: call.head,
-                    };
-                }
-                IoError::new_with_additional_context(
-                    err,
-                    call.head,
-                    Some(executable.clone()),
-                    "Could not start the external command",
-                )
-                .into()
-            })?
+            .map_err(|err| start_error(err, &name, &executable, &cwd, call.head))?
             .ok_or(ShellError::Interrupted { span: call.head })?;
 
         // If we need to copy data into the child process, do it now.
@@ -430,6 +271,204 @@ If you create a custom command with this name, that will be used instead."
     }
 }
 
+/// An external command that is ready to be spawned, except for its stdio.
+pub(crate) struct PreparedCommand {
+    pub command: std::process::Command,
+    /// The program that is started. For a script on Windows, this can be its interpreter.
+    pub executable: PathBuf,
+    /// The name of the command as given.
+    pub name: String,
+    pub cwd: nu_path::AbsolutePathBuf,
+}
+
+/// Find the program that the first item in `rest` names, and set up its arguments, directory and
+/// environment.
+pub(crate) fn prepare_external_command(
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    head: Span,
+    rest: Vec<Value>,
+) -> Result<PreparedCommand, ShellError> {
+    let cwd = engine_state.cwd(Some(stack))?;
+    let name_args = rest.split_first().map(|(x, y)| (x, y.to_vec()));
+
+    let Some((name, mut call_args)) = name_args else {
+        return Err(ShellError::MissingParameter {
+            param_name: "no command given".into(),
+            span: head,
+        });
+    };
+
+    let name_str: Cow<str> = match &name {
+        Value::Glob { val, .. } => Cow::Borrowed(val),
+        Value::String { val, .. } => Cow::Borrowed(val),
+        Value::List { vals, .. } => {
+            let Some((first, args)) = vals.split_first() else {
+                return Err(ShellError::MissingParameter {
+                    param_name: "external command given as list empty".into(),
+                    span: head,
+                });
+            };
+            // Prepend elements in command list to the list of arguments except the first
+            call_args.splice(..0, args.to_vec());
+            first.coerce_str()?
+        }
+        _ => Cow::Owned(name.clone().coerce_into_string()?),
+    };
+
+    let expanded_name = match &name {
+        // Expand tilde and ndots on the name if it's a bare string / glob (#13000)
+        Value::Glob { no_expand, .. } if !*no_expand => expand_ndots_safe(expand_tilde(&*name_str)),
+        _ => Path::new(&*name_str).to_owned(),
+    };
+
+    let paths = nu_engine::env::path_str(engine_state, stack, head).unwrap_or_default();
+
+    // Resolve the executable path once and reuse it below. `which` is
+    // expensive, especially on Windows where it probes every PATHEXT
+    // extension in every PATH directory, so repeating it for each check
+    // below tripled that cost per external command.
+    let executable_path = which(&expanded_name, &paths, cwd.as_ref());
+
+    // Upper-cased extension of the resolved path, shared by both Windows
+    // checks below.
+    let ext = executable_path
+        .as_ref()
+        .and_then(|path| path.extension())
+        .map(|ext| ext.to_string_lossy().to_uppercase());
+
+    // On Windows, the user could have run the cmd.exe built-in commands "assoc"
+    // and "ftype" to create a file association for an arbitrary file extension.
+    // They then could have added that extension to the PATHEXT environment variable.
+    // For example, a nushell script with extension ".nu" can be set up with
+    // "assoc .nu=nuscript" and "ftype nuscript=C:\path\to\nu.exe '%1' %*",
+    // and then by adding ".NU" to PATHEXT. In this case we use the which command,
+    // which will find the executable with or without the extension. If "which"
+    // returns true, that means that we've found the script and we believe the
+    // user wants to use the windows association to run the script. The only
+    // easy way to do this is to run cmd.exe with the script as an argument.
+    // File extensions of .COM, .EXE, .BAT, and .CMD are ignored because Windows
+    // can run those files directly. PS1 files are also ignored and that
+    // extension is handled in a separate block below.
+    let pathext_script_in_windows = cfg!(windows)
+        && executable_path.is_some()
+        && ext
+            .as_deref()
+            .is_none_or(|ext| !matches!(ext, "COM" | "EXE" | "BAT" | "CMD" | "PS1"));
+
+    // let's make sure it's a .ps1 script, but only on Windows
+    let potential_powershell_script = cfg!(windows) && ext.as_deref() == Some("PS1");
+    let path_to_ps1_executable = if potential_powershell_script {
+        executable_path.clone()
+    } else {
+        None
+    };
+
+    // Find the absolute path to the executable. On Windows, set the
+    // executable to "cmd.exe" if it's a CMD internal command. If the
+    // command is not found, display a helpful error message.
+    let executable =
+        if cfg!(windows) && (is_cmd_internal_command(&name_str) || pathext_script_in_windows) {
+            PathBuf::from("cmd.exe")
+        } else if cfg!(windows) && potential_powershell_script && path_to_ps1_executable.is_some() {
+            // If we're on Windows and we're trying to run a PowerShell script, we'll use
+            // `powershell.exe` to run it. We shouldn't have to check for powershell.exe because
+            // it's automatically installed on all modern windows systems.
+            PathBuf::from("powershell.exe")
+        } else {
+            // Use the path resolved above - though this has no effect if it's
+            // an absolute path already
+            let Some(executable) = executable_path else {
+                return Err(command_not_found(
+                    &name_str,
+                    head,
+                    engine_state,
+                    stack,
+                    &cwd,
+                ));
+            };
+            executable
+        };
+
+    // Create the command.
+    let mut command = std::process::Command::new(&executable);
+
+    // Configure PWD.
+    command.current_dir(&cwd);
+
+    // Configure environment variables.
+    let envs = env_to_strings(engine_state, stack)?;
+    command.env_clear();
+    command.envs(envs);
+
+    // Configure args.
+    let args = eval_external_arguments(engine_state, stack, call_args)?;
+    #[cfg(windows)]
+    if is_cmd_internal_command(&name_str) || pathext_script_in_windows {
+        // For a script run through its file association, normalize the name as
+        // typed so that `./script.nu` isn't parsed as the command `.` (#19584).
+        // Only the typed name is handed to CMD, never the cwd or a PATH dir, so
+        // characters such as spaces or `&` in those directories can't reach
+        // CMD's parser.
+        let cmd_target = if pathext_script_in_windows && !is_cmd_internal_command(&name_str) {
+            cmd_script_path(&expanded_name)
+        } else {
+            expanded_name.clone()
+        };
+        // The /D flag disables execution of AutoRun commands from registry.
+        // The /C flag followed by a command name instructs CMD to execute
+        // that command and quit.
+        command.args(["/D", "/C", &cmd_target.to_string_lossy()]);
+        for arg in &args {
+            command.raw_arg(escape_cmd_argument(arg)?);
+        }
+    } else if potential_powershell_script {
+        command.args([
+            "-File",
+            &path_to_ps1_executable.unwrap_or_default().to_string_lossy(),
+        ]);
+        command.args(args.into_iter().map(|s| s.item));
+    } else {
+        command.args(args.into_iter().map(|s| s.item));
+    }
+    #[cfg(not(windows))]
+    command.args(args.into_iter().map(|s| s.item));
+
+    Ok(PreparedCommand {
+        command,
+        name: name_str.into_owned(),
+        executable,
+        cwd,
+    })
+}
+
+/// The error for a program that was found, but that the OS couldn't start.
+pub(crate) fn start_error(
+    err: std::io::Error,
+    name: &str,
+    executable: &Path,
+    cwd: &AbsolutePath,
+    head: Span,
+) -> ShellError {
+    // `which` found the executable, so "not found" here means that something the OS
+    // needs to start it is missing. Only Unix has shebang lines, and if the
+    // executable was removed since `which` found it, the path is what is missing.
+    if cfg!(unix) && err.kind() == std::io::ErrorKind::NotFound && executable.exists() {
+        return ShellError::ExternalCommand {
+            label: format!("`{name}` exists but could not be started"),
+            help: start_failure_help(executable, cwd, &err),
+            span: head,
+        };
+    }
+    IoError::new_with_additional_context(
+        err,
+        head,
+        Some(executable.to_path_buf()),
+        "Could not start the external command",
+    )
+    .into()
+}
+
 /// Evaluate all arguments, performing expansions when necessary.
 pub fn eval_external_arguments(
     engine_state: &EngineState,
@@ -469,6 +508,18 @@ fn coerce_into_string(engine_state: &EngineState, val: Value) -> Result<String, 
             span: val.span(),
         }),
         Value::Glob { val, .. } => Ok(val),
+        // Other shells pass `{}` and `{{.Names}}` on, so it may not be clear that this is code.
+        Value::Record { .. } | Value::Closure { .. } => {
+            let text = String::from_utf8_lossy(engine_state.get_span_contents(val.span()));
+            let quoted = text.starts_with('{') && !text.contains(['\'', '\n']);
+            Err(ShellError::CantConvert {
+                to_type: "string".into(),
+                from_type: val.get_type().to_string(),
+                span: val.span(),
+                help: quoted
+                    .then(|| format!("To pass it to the command as text, quote it: `'{text}'`.")),
+            })
+        }
         _ => val.coerce_into_string(),
     }
 }
@@ -504,14 +555,20 @@ fn expand_glob(
     // We must use `nu_engine::glob_from` here, in order to ensure we get paths from the correct
     // dir
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
+    // `glob_from` expands the literal prefix, which loses a leading `./` in the matches. Put it
+    // back so `./src/*.rs` reaches the program spelled the way the pattern was written.
+    let keep_dot = Path::new(arg).components().next() == Some(Component::CurDir);
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
 
         for m in matches {
             signals.check(&span)?;
-            if let Ok(arg) = m {
-                let arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
-                result.push(arg.into());
+            if let Ok(path) = m {
+                let mut path = resolve_globbed_path_to_cwd_relative(path, prefix.as_ref(), cwd);
+                if keep_dot && path.is_relative() {
+                    path = Path::new(".").join(path);
+                }
+                result.push(path.into());
             } else {
                 result.push(fallback());
             }
@@ -600,8 +657,8 @@ fn write_pipeline_data(
 }
 
 /// Whether `err`, from feeding an external's stdin, is not worth reporting: the external stopped
-/// reading, which is up to the external, an external earlier in the pipeline failed, which only
-/// pipefail reports, or the user interrupted, which is seen wherever the shell checks next.
+/// reading, which is up to the external, or an external earlier in the pipeline failed, which only
+/// pipefail reports.
 fn is_expected_stdin_error(err: &ShellError) -> bool {
     let stopped_reading = matches!(
         err,
@@ -610,7 +667,7 @@ fn is_expected_stdin_error(err: &ShellError) -> bool {
             ..
         })
     );
-    stopped_reading || err.external_exit_code().is_some() || err.is_interrupt()
+    stopped_reading || err.external_exit_code().is_some()
 }
 
 /// Explains why an `executable` that exists could not be started, given the "not found" `err`
@@ -954,6 +1011,11 @@ mod test {
         assert_eq!(actual, expected);
 
         let actual = expand_glob("./*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let expected = if cfg!(windows) {
+            &[r".\a.txt", r".\b.txt"]
+        } else {
+            &["./a.txt", "./b.txt"]
+        };
         assert_eq!(actual, expected);
 
         let actual = expand_glob("'*.txt'", cwd, Span::test_data(), Signals::empty()).unwrap();

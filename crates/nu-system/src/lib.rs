@@ -42,7 +42,7 @@ pub use self::foreground::prepare_background_command;
 pub use self::foreground::stdin_fd;
 pub use self::foreground::{
     ForegroundChild, ForegroundGuard, ForegroundState, ForegroundWaitStatus, UnfreezeHandle,
-    settle_before_fork,
+    settle_before_fork, spawn_detached,
 };
 
 pub use self::terminal_modes::restore_terminal_modes;

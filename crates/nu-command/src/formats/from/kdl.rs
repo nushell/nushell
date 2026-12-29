@@ -3,6 +3,7 @@ use crate::formats::kdl::{
     parse_kdl_document,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 use std::str::FromStr;
 
 #[derive(Clone)]
@@ -270,6 +271,20 @@ impl Command for FromKdl {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -301,7 +316,7 @@ impl Command for FromKdl {
             None => KdlFormat::Nodes,
         };
 
-        let ignore_types = call.has_flag(engine_state, stack, "ignore-types")?;
+        let ignore_types = call_has_flag(call, stack, self, "ignore-types")?;
 
         let document = parse_kdl_document(&kdl_string.0, spec, span)?;
 

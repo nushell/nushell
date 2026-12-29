@@ -328,6 +328,13 @@ pub enum ParseError {
     )]
     NameIsKeyword(String, String, #[label("'{0}' is a parser keyword")] Span),
 
+    #[error("Can't hide parser keyword `{0}`.")]
+    #[diagnostic(
+        code(nu::parser::cant_hide_keyword),
+        help("Parser keywords cannot be hidden so language constructs keep working.")
+    )]
+    CantHideKeyword(String, #[label("'{0}' is a parser keyword")] Span),
+
     #[error("Incorrect value")]
     #[diagnostic(code(nu::parser::incorrect_value), help("{2}"))]
     IncorrectValue(String, #[label("unexpected {0}")] Span, String),
@@ -488,6 +495,14 @@ pub enum ParseError {
     #[error("Non-UTF8 string.")]
     #[diagnostic(code(nu::parser::non_utf8))]
     NonUtf8(#[label = "non-UTF8 string"] Span),
+
+    /// Input is nested deeper than the parser's recursion limit.
+    #[error("Nesting level too deep.")]
+    #[diagnostic(
+        code(nu::parser::nesting_too_deep),
+        help("Reduce the nesting depth of blocks, lists, records, types, patterns, or bindings.")
+    )]
+    NestingTooDeep(#[label("nested too deeply")] Span),
 
     #[error("The `{0}` command doesn't have flag `{1}`.")]
     #[diagnostic(code(nu::parser::unknown_flag), help("{3}"))]
@@ -957,6 +972,7 @@ impl ParseError {
             ParseError::AssignInPipeline(_, _, _, s) => *s,
             ParseError::NameIsBuiltinVar(_, s) => *s,
             ParseError::NameIsKeyword(_, _, s) => *s,
+            ParseError::CantHideKeyword(_, s) => *s,
             ParseError::CaptureOfMutableVar(s) => *s,
             ParseError::ColumnDefinedTwice(_, s, _) => *s,
             ParseError::IncorrectValue(_, s, _) => *s,
@@ -1042,6 +1058,7 @@ impl ParseError {
             ParseError::AttributeRequiresDefinition(s) => *s,
             ParseError::MissingSpaceBeforeBlock(s) => *s,
             ParseError::KeywordShadowModuleMain(_, s) => *s,
+            ParseError::NestingTooDeep(s) => *s,
         }
     }
 }

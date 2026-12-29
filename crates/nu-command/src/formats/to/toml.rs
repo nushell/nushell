@@ -1,6 +1,6 @@
 use crate::formats::{preserve_toml_document, read_toml_source_from_metadata, remove_null_fields};
 use nu_engine::command_prelude::*;
-use nu_protocol::{PipelineMetadata, ast::PathMember};
+use nu_protocol::{PipelineMetadata, ast::PathMember, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct ToToml;
@@ -40,6 +40,28 @@ impl Command for ToToml {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
+
+        // A failed conversion must fail the declaration even if the constant is never read.
+        match self.run(working_set.permanent(), stack, call, input)? {
+            PipelineData::Value(Value::Error { error, .. }, _) => Err(*error),
+            data => Ok(data),
+        }
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -48,7 +70,7 @@ impl Command for ToToml {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let serialize_types = call_has_flag(call, stack, self, "serialize")?;
 
         to_toml(engine_state, input, head, serialize_types)
     }

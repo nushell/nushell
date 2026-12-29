@@ -19,13 +19,13 @@ export def dedent [
 ]: string -> string {
     let string = $in
 
-    if ($string !~ $'^\s*(char lsep)') {
+    if ($string !~ '^\s*\r?\n') {
         return (error make {
             msg: 'First line must be empty'
         })
     }
 
-    if ($string !~ $'(char lsep)[ \t]*$') {
+    if ($string !~ '\r?\n[ \t]*$') {
         return (error make {
             msg: 'Last line must contain only whitespace indicating the dedent'
         })
@@ -33,7 +33,7 @@ export def dedent [
 
     # Get indent characters from the last line
     let indent_chars = $string
-        | str replace -r $"\(?s\).*(char lsep)\([ \t]*\)$" '$1'
+        | str replace -r '(?s).*\r?\n([ \t]*)$' '$1'
 
     # Skip the first and last lines
     let lines = (
@@ -101,9 +101,9 @@ export def unindent [
     let text = (
         $in
         # Remove the first line if it is only whitespace (tabs or spaces)
-        | str replace -r $'^[ \t]*(char lsep)' ''
+        | str replace -r '^[ \t]*\r?\n' ''
         # Remove the last line if it is only whitespace (tabs or spaces)
-        | str replace -r $'(char lsep)[ \t]*$' ''
+        | str replace -r '\r?\n[ \t]*$' ''
     )
 
     # Early return if there is only a single, empty (other than whitespace) line
@@ -153,30 +153,45 @@ export def align [
     if ($in | is-empty) { return "" }
     let $input = $in | to text | lines
 
-    let $indexes = (
+    let $entries = (
         $input
         | enumerate
         | each {|x|
             if $x.index in ($range | default 0..) {
-                $x.item | str index-of $target
+                let $idx = $x.item | str index-of $target
+                if $idx == -1 {
+                    {line: $x.item, idx: -1, width: 0}
+                } else {
+                    let $prefix = $x.item | str substring ..<$idx
+                    {
+                        line: $x.item
+                        idx: $idx
+                        width: ($prefix | str stats | get unicode-width)
+                    }
+                }
             } else {
-                -1
+                {line: $x.item, idx: -1, width: 0}
             }
         }
     )
-    let $max = $indexes | math max
+    let $max = $entries | get width | math max
 
-    $input
-    | zip $indexes
-    | each {|x|
-        # Fold adding a `$char` at the index until they are in the same column
-        # If the substring is not in the line, the index is -1 and it is left as it is
-        seq 1 (if $x.1 == -1 { 0 } else { $max - $x.1 })
-        | reduce -f ($x.0 | split chars) {|_, acc|
-            let $idx = if $center { 0 } else { $x.1 }
-            $acc | insert $idx $char
+    $entries
+    | each {|entry|
+        if $entry.idx == -1 {
+            $entry.line
+        } else {
+            # `str index-of` returns a byte offset while columns are display widths.
+            let $padding_len = $max - $entry.width
+            let $padding = seq 1 $padding_len | each { $char } | str join
+            if $center {
+                $"($padding)($entry.line)"
+            } else {
+                let $left = $entry.line | str substring ..<$entry.idx
+                let $right = $entry.line | str substring $entry.idx..
+                $"($left)($padding)($right)"
+            }
         }
-        | str join
     }
     | str join (char nl)
 }

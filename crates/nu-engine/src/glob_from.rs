@@ -114,8 +114,23 @@ pub fn glob_from(
         return Ok((prefix, Box::new(std::iter::once(Ok(path)))));
     };
 
+    // A name with an escape sequence, like `$"(ansi red)file"`, isn't a valid pattern because of the
+    // `[` in it. If there's a file with exactly this name, use it instead of failing.
+    let invalid_pattern = |prefix: PathBuf, error: String| {
+        let path = prefix.join(&pattern);
+        if fs::symlink_metadata(&path).is_err() {
+            return Err(ShellError::Generic(GenericError::new(
+                "Error extracting glob pattern",
+                error,
+                span,
+            )));
+        }
+        let path: Box<dyn Iterator<Item = _> + Send> = Box::new(std::iter::once(Ok(path)));
+        Ok((Some(prefix), path))
+    };
+
     let hidden_name_filter = skip_hidden.then(|| HiddenNameFilter::new(prefix.clone(), &pattern));
-    let pattern = pattern.to_string_lossy();
+    let pattern_text = pattern.to_string_lossy();
 
     if nu_experimental::DC_GLOB.get() {
         // The caller's match options carry over, so hidden names are skipped the same way the
@@ -124,14 +139,11 @@ pub fn glob_from(
             interrupt: signals.interrupt_flag(),
             ..nu_glob::dc_glob::GlobWalkOptions::nu_glob(options.unwrap_or_default())
         };
-        let iter =
-            nu_glob::dc_glob::glob_with(&prefix, pattern.as_ref(), &walk_options).map_err(|e| {
-                ShellError::Generic(GenericError::new(
-                    "Error extracting glob pattern",
-                    e.to_string(),
-                    span,
-                ))
-            })?;
+        let iter = match nu_glob::dc_glob::glob_with(&prefix, pattern_text.as_ref(), &walk_options)
+        {
+            Ok(iter) => iter,
+            Err(e) => return invalid_pattern(prefix, e.to_string()),
+        };
 
         // dc-glob returns paths relative to the traversal start directory.
         // Join them with `prefix` to produce absolute paths, matching the
@@ -149,14 +161,10 @@ pub fn glob_from(
         Ok((Some(prefix), keep_allowed(mapped, hidden_name_filter)))
     } else {
         let glob_options = options.unwrap_or_default();
-        let glob =
-            nu_glob::glob_with_parent(&pattern, glob_options, &prefix, signals).map_err(|e| {
-                ShellError::Generic(GenericError::new(
-                    "Error extracting glob pattern",
-                    e.to_string(),
-                    span,
-                ))
-            })?;
+        let glob = match nu_glob::glob_with_parent(&pattern_text, glob_options, &prefix, signals) {
+            Ok(glob) => glob,
+            Err(e) => return invalid_pattern(prefix, e.to_string()),
+        };
 
         let mapped = glob.map(move |x| match x {
             Ok(v) => Ok(v),

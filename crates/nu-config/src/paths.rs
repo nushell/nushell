@@ -115,6 +115,11 @@ pub struct NushellConfigDirs {
     /// Maps to `$nu.cache-dir`.
     pub cache_home: PathBuf,
 
+    /// The directory of the history file, unless `$env.config.history.path` is set:
+    /// the state directory (e.g. `~/.local/state/nushell`), or [`Self::config_home`]
+    /// if a history file from an earlier version is there.
+    pub history_dir: PathBuf,
+
     /// The user's home directory, or empty if none could be found.
     /// Maps to `$nu.home-dir`.
     pub home_dir: PathBuf,
@@ -153,6 +158,7 @@ impl NushellConfigDirs {
             env_file: ConfigPath::empty_default(),
             data_home: PathBuf::new(),
             cache_home: PathBuf::new(),
+            history_dir: PathBuf::new(),
             home_dir: PathBuf::new(),
             vendor_autoload_dirs: Vec::new(),
             user_autoload_dirs: Vec::new(),

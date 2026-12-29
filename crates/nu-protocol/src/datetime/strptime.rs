@@ -13,6 +13,10 @@
 //! offset: then `%Z` skips the name, as chrono did, so `%z %Z` reads `+0900 JST` and
 //! `date '+%F %T %z %Z'` output. `UTC` or `GMT` beside an offset other than zero is an error.
 //!
+//! When the entire format is `%s` followed by `%f` or `%N`, the last nine digits are the
+//! fraction. A width of 1 to 9, as in `%s%3f` or `%s%3N`, sets the number of fraction digits.
+//! As in `format date`, the fraction counts up from the whole second even before 1970.
+//!
 //! The rest is jiff's reading: second 60 is second 59, a field read twice keeps the last value,
 //! `%s` wins over a date and time, two-digit years are 1969 to 2068, and `%f` reads fraction
 //! digits, so `123` is 0.123 seconds. Offsets past a day are out of range, as in
@@ -29,7 +33,7 @@ use jiff::{
 #[derive(Debug)]
 pub struct ParsedDate {
     fields: BrokenDownTime,
-    /// Whether `%s` read a negative number. jiff reads `-0` as 0 and keeps the fraction apart
+    /// Whether to subtract the fraction. jiff reads `-0` as 0 and keeps the fraction apart
     /// without a sign, so `-0.5` would lose it.
     negative_timestamp: bool,
 }
@@ -37,6 +41,23 @@ pub struct ParsedDate {
 impl ParsedDate {
     /// Reads all of `text` with `format`.
     pub fn parse(text: &str, format: &str) -> Result<Self, DateParseError> {
+        // Without a separator, jiff's %s consumes the fraction too.
+        let fraction_digits = match format.as_bytes() {
+            [b'%', b's', b'%', width @ b'1'..=b'9', b'f' | b'N'] => usize::from(width - b'0'),
+            b"%s%f" | b"%s%N" => 9,
+            _ => 0,
+        };
+        if fraction_digits != 0 {
+            let (seconds, fraction) = text
+                .split_at_checked(text.len().saturating_sub(fraction_digits))
+                .ok_or(DateParseError::Invalid)?;
+            return Ok(Self {
+                fields: BrokenDownTime::parse("%s.%f", format!("{seconds}.{fraction}"))?,
+                // `format date` rounds %s down, so the fraction always counts up.
+                negative_timestamp: false,
+            });
+        }
+
         if format == "%+" {
             let date = DateTime::parse_rfc3339(text)?;
             let mut fields = BrokenDownTime::from(date.to_civil());

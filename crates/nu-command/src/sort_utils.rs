@@ -1,8 +1,12 @@
+use crate::matrix::value::MatrixValue;
 use nu_engine::ClosureEval;
 use nu_protocol::shell_error::generic::GenericError;
-use nu_protocol::{PipelineData, Record, ShellError, Span, Value, ast::CellPath};
+use nu_protocol::{PipelineData, Record, ShellError, Signals, Span, Value, ast::CellPath};
 use nu_utils::IgnoreCaseExt;
-use std::{borrow::Cow, cmp::Ordering};
+use std::{
+    borrow::{Borrow, Cow},
+    cmp::Ordering,
+};
 
 /// A specification of sort order for `sort_by`.
 ///
@@ -346,7 +350,61 @@ pub fn compare_values(
             (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 Ok(lhs.total_cmp(&(*rhs as f64)))
             }
-            _ => Ok(left.partial_cmp(right).unwrap_or(Ordering::Equal)),
+            _ => Ok(sort_cmp(left, right).unwrap_or(Ordering::Equal)),
+        }
+    }
+}
+
+/// `Value::partial_cmp`, but it also has an answer for lists and records with `NaN` inside, which
+/// goes where a plain `NaN` goes, and for matrices.
+fn sort_cmp(left: &Value, right: &Value) -> Option<Ordering> {
+    left.partial_cmp(right).or_else(|| match (left, right) {
+        // One of them is `NaN`.
+        (Value::Int { .. } | Value::Float { .. }, Value::Int { .. } | Value::Float { .. }) => {
+            compare_values(left, right, false, false).ok()
+        }
+        (Value::List { vals: lhs, .. }, Value::List { vals: rhs, .. }) => {
+            compare_items(lhs.iter(), rhs.iter())
+        }
+        // A range compares as the list it counts through.
+        (Value::Range { val: lhs, .. }, Value::List { vals: rhs, .. }) => {
+            let items = lhs.into_range_iter(left.span(), Signals::empty());
+            compare_items(items, rhs.iter())
+        }
+        (Value::List { .. }, Value::Range { .. }) => sort_cmp(right, left).map(Ordering::reverse),
+        // Their columns are the same, or `Value::partial_cmp` would have had an answer.
+        (Value::Record { val: lhs, .. }, Value::Record { val: rhs, .. }) => {
+            let mut lhs = lhs.clone().into_owned();
+            let mut rhs = rhs.clone().into_owned();
+            lhs.sort_cols();
+            rhs.sort_cols();
+            compare_items(lhs.values(), rhs.values())
+        }
+        // Matrices with no order between them sort like lists.
+        (Value::Custom { val: lhs, .. }, Value::Custom { val: rhs, .. })
+            if lhs.as_any().is::<MatrixValue>() && rhs.as_any().is::<MatrixValue>() =>
+        {
+            sort_cmp(
+                &lhs.to_base_value(left.span()).ok()?,
+                &rhs.to_base_value(right.span()).ok()?,
+            )
+        }
+        _ => None,
+    })
+}
+
+/// Compare two lists item by item, then by their length.
+fn compare_items(
+    mut left: impl Iterator<Item = impl Borrow<Value>>,
+    mut right: impl Iterator<Item = impl Borrow<Value>>,
+) -> Option<Ordering> {
+    loop {
+        match (left.next(), right.next()) {
+            (Some(left), Some(right)) => match sort_cmp(left.borrow(), right.borrow())? {
+                Ordering::Equal => {}
+                ordering => return Some(ordering),
+            },
+            (left, right) => return Some(left.is_some().cmp(&right.is_some())),
         }
     }
 }

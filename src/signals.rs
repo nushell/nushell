@@ -65,11 +65,12 @@ mod termination {
         let watcher = std::thread::Builder::new().name("signals".into());
         let _ = watcher.spawn(move || {
             for signal in watched.forever() {
-                if request_termination(signal) {
+                let requested = request_termination(signal, || {
                     if let Some(flag) = interrupt.interrupt_flag() {
                         handle_interrupt(&flag, &handlers, &jobs, false);
                     }
-                } else {
+                });
+                if !requested {
                     end_process(signal);
                 }
             }

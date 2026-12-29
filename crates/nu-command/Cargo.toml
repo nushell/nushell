@@ -35,6 +35,7 @@ nu-glob.workspace = true
 nu-json = { workspace = true, features = ["nu-protocol", "preserve_order"] }
 nu-parser.workspace = true
 ndarray = { workspace = true }
+same-file = { workspace = true }
 semver = { workspace = true }
 typetag = "0.2"
 nu-path.workspace = true
@@ -143,6 +144,7 @@ uuid = { workspace = true, features = [
 v_htmlescape = { workspace = true }
 wax = { workspace = true }
 which = { workspace = true, optional = true }
+zip = { workspace = true }
 unicode-width = { workspace = true }
 data-encoding = { version = "2.11.0", features = ["alloc"] }
 
