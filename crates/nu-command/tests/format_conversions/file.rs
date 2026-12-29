@@ -41,6 +41,36 @@ fn file_is_deleted_when_the_script_ends(#[case] code: &str) -> Result {
 }
 
 #[test]
+#[deps(NU)]
+fn finally_can_read_the_file_after_exit() -> Result {
+    let code = "let file = 'a' | to file; try { exit 1 } finally { open --raw $file | print }";
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout.trim(), "a", "{}", result.stderr);
+    Ok(())
+}
+
+/// The file of a job that is still writing it
+#[test]
+#[deps(NU)]
+fn unfinished_file_is_deleted_when_nu_exits(playground: Playground) -> Result {
+    // The job writes the first item, and then waits for a message that never comes.
+    let code = "
+        job spawn { generate {|_| job send 0; {out: 'a', next: (job recv)} } 0 | to text | to file }
+        job recv
+    ";
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run_with_data(
+            "let code; with-env {TMPDIR: $env.PWD, TMP: $env.PWD, TEMP: $env.PWD} { nu -n -c $code | complete }",
+            code,
+        )?;
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    assert_eq!(std::fs::read_dir(playground.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
 fn file_is_deleted_when_the_job_ends() -> Result {
     let code = "
         let own = 'a' | to file

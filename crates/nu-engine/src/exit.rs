@@ -14,6 +14,7 @@ pub fn cleanup_exit<T>(tag: T, engine_state: &EngineState, exit_code: i32) -> T 
         return tag;
     }
 
+    engine_state.temp_files.delete_all();
     std::process::exit(exit_code);
 }
 
@@ -49,7 +50,6 @@ pub fn cleanup<T>(tag: T, engine_state: &EngineState) -> Option<T> {
 
     drop(jobs);
     kill_all_jobs(&engine_state.jobs);
-    engine_state.temp_files.delete_all();
 
     drop(tag);
     None

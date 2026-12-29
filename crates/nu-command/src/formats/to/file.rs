@@ -27,7 +27,10 @@ impl Command for ToFile {
         "This is for programs that only read from a file. The file is complete before the program starts.
 
 Nushell deletes the file when the script, the job or the command line at the prompt that made it
-is done. To keep a file, use `save`. Convert other data first, for example with `to json`."
+is done. `nu --mcp` keeps it until it exits. With `exec`, the file stays, since Nushell isn't running
+anymore to delete it. To keep a file on purpose, use `save`.
+
+Convert other data first, for example with `to json`."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -65,10 +68,16 @@ is done. To keep a file, use `save`. Convert other data first, for example with 
         let head = call.head;
         let from_io_error = |err| IoError::new(err, head, None);
 
-        let mut file = tempfile::Builder::new()
+        // Hand the file to `temp_files` before writing it, so that it's deleted even when Nu exits
+        // while a job is still writing it.
+        let (mut file, path) = tempfile::Builder::new()
             .prefix("nu-")
             .tempfile()
+            .and_then(|file| file.keep().map_err(|err| err.error))
             .map_err(from_io_error)?;
+        engine_state
+            .temp_files
+            .add(engine_state.current_job.id, path.clone());
         match input {
             PipelineData::ByteStream(stream, ..) => stream.write_to(&mut file)?,
             PipelineData::Value(Value::String { val, .. }, ..) => {
@@ -87,16 +96,9 @@ is done. To keep a file, use `save`. Convert other data first, for example with 
                 });
             }
         }
-        file.flush().map_err(from_io_error)?;
-
         // Close the file, so that other programs can open it on Windows.
-        let path = file
-            .into_temp_path()
-            .keep()
-            .map_err(|err| from_io_error(err.error))?;
-        engine_state
-            .temp_files
-            .add(engine_state.current_job.id, path.clone());
+        drop(file);
+
         let path = path.into_os_string().into_string().map_err(|path| {
             ShellError::Generic(GenericError::new(
                 "Path is not UTF-8",
