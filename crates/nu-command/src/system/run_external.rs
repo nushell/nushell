@@ -1,6 +1,6 @@
 use itertools::Itertools;
 use nu_cmd_base::hook::eval_hook;
-use nu_engine::{command_prelude::*, env_to_strings, eval_ir_call};
+use nu_engine::{command_prelude::*, eval_ir_call};
 use nu_path::{AbsolutePath, dots::expand_ndots_safe, expand_tilde};
 use nu_protocol::{
     ByteStream, DeclId, NuGlob, OutDest, Signals, UseAnsiColoring, did_you_mean, ir,
@@ -328,7 +328,8 @@ pub(crate) fn prepare_external_command(
     // expensive, especially on Windows where it probes every PATHEXT
     // extension in every PATH directory, so repeating it for each check
     // below tripled that cost per external command.
-    let executable_path = which(&expanded_name, &paths, cwd.as_ref());
+    let sys = crate::NuWhichSys::from_env(engine_state, stack)?;
+    let executable_path = sys.which(&expanded_name, &paths, cwd.as_ref());
 
     // Upper-cased extension of the resolved path, shared by both Windows
     // checks below.
@@ -397,7 +398,7 @@ pub(crate) fn prepare_external_command(
     command.current_dir(&cwd);
 
     // Configure environment variables.
-    let envs = env_to_strings(engine_state, stack)?;
+    let envs = sys.child_env(engine_state, stack)?;
     command.env_clear();
     command.envs(envs);
 
@@ -914,9 +915,7 @@ fn suggestion_signatures(engine_state: &EngineState, command_span: Span) -> Vec<
 /// This is a wrapper around `which::which_in()` except that, on Windows, it
 /// also searches the current directory before any PATH entries.
 ///
-/// Note: the `which.rs` crate always uses PATHEXT from the environment. As
-/// such, changing PATHEXT within Nushell doesn't work without updating the
-/// actual environment of the Nushell process.
+/// Uses the process PATHEXT. Commands resolve programs with the shell environment.
 pub fn which(name: impl AsRef<OsStr>, paths: &str, cwd: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     let paths = format!("{};{}", cwd.display(), paths);

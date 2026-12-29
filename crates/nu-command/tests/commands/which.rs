@@ -268,6 +268,31 @@ fn which_respects_pathext_from_env(playground: Playground) -> Result {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn unrepresentable_pathext_does_not_hide_builtins() -> Result {
+    test()
+        .run("with-env {PATHEXT: null} { which ls | get 0.command }")
+        .expect_value_eq("ls")
+}
+
+#[cfg(windows)]
+#[test]
+fn which_lists_programs_with_pathext_as_a_list(playground: Playground) -> Result {
+    playground.empty_file("nu_lookup.cmd")?;
+    playground.empty_file("nu_lookup.bat")?;
+    test()
+        .cwd(playground.path())
+        .run(
+            "
+            with-env {Path: [$env.PWD], PATHEXT: ['無' '.CMD']} {
+                which | where command starts-with 'nu_lookup.' | get command
+            }
+        ",
+        )
+        .expect_value_eq(vec!["nu_lookup.cmd"])
+}
+
 // A `PATHEXT` removed with `hide-env` must stay hidden: `which` must not fall
 // back to the process `PATHEXT`, which would resurrect the hidden value (the
 // process `PATHEXT` includes `.CMD` by default, so `foo.cmd` would be found

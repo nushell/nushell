@@ -505,6 +505,49 @@ fn redirect_combine(prefix: &str, #[ignore] playground: Playground) -> Result {
     Ok(())
 }
 
+#[nu_test_support::test]
+fn missing_program_precedes_unrelated_env_conversions() -> Result {
+    let err = test()
+        .run(
+            "
+            $env.OTHER = 'value'
+            $env.ENV_CONVERSIONS = {OTHER: {
+                from_string: {|v| $v}
+                to_string: {|_| error make {msg: 'unexpected conversion'}}
+            }}
+            ^nu_missing_7171
+        ",
+        )
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::ExternalCommand { .. }));
+    Ok(())
+}
+
+// The process PATHEXT cannot satisfy both orders. Resolve the same name twice
+// to check that a previous lookup doesn't cache the order either (#7171).
+#[cfg(windows)]
+#[nu_test_support::test]
+fn external_uses_shell_pathext(playground: Playground) -> Result {
+    playground.file("nu_lookup.bat", "@exit /b 17")?;
+    playground.file("nu_lookup.cmd", "@exit /b 23")?;
+
+    let codes: Vec<i64> = test()
+        .inherit_env_if_set("SystemRoot")
+        .cwd(playground.path())
+        .run(
+            "
+            hide-env -i PATHEXT
+            overlay new ext_test
+            load-env {PathExt: '.BAT;.CMD'}
+            let first = with-env {PATHEXT: '.CMD;.BAT'} { ^nu_lookup | complete }
+            let second = with-env {PATHEXT: '.BAT;.CMD'} { ^nu_lookup | complete }
+            [$first.exit_code $second.exit_code]
+        ",
+        )?;
+    assert_eq!(codes, [23, 17]);
+    Ok(())
+}
+
 #[cfg(windows)]
 #[apply(run_external_prefixes)]
 #[nu_test_support::test]

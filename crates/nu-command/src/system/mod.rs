@@ -48,4 +48,5 @@ pub(crate) use run_external::{PreparedCommand, prepare_external_command, start_e
 pub use run_internal::RunInternal;
 pub use sys::*;
 pub use uname::UName;
+pub(crate) use which_::NuWhichSys;
 pub use which_::Which;

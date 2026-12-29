@@ -1,5 +1,29 @@
 use nu_test_support::prelude::*;
 
+#[cfg(windows)]
+#[test]
+#[deps(NU)]
+fn exec_uses_converted_pathext_once(playground: Playground) -> Result {
+    playground.file("nu_lookup.bat", "@exit /b 17")?;
+    playground.file("nu_lookup.cmd", "@exit /b 23")?;
+    let result: CompleteResult = test()
+        .inherit_env_if_set("SystemRoot")
+        .env("PATHEXT", ".EXE;.BAT;.CMD")
+        .cwd(playground.path())
+        .run(
+            r#"nu -n -c '
+            $env.ENV_CONVERSIONS = {PATHEXT: {
+                from_string: {|v| $v}
+                to_string: {|_| print -e converted; ".CMD;.BAT"}
+            }}
+            exec nu_lookup
+        ' | complete"#,
+        )?;
+    assert_eq!(result.exit_code, 23, "{}", result.stderr);
+    assert_eq!(result.stderr.trim(), "converted");
+    Ok(())
+}
+
 #[test]
 #[deps(TESTBIN_COCOCO)]
 fn basic_exec() -> Result {

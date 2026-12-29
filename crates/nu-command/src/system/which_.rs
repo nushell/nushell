@@ -1,7 +1,7 @@
 use nu_engine::{command_prelude::*, env, scope::ScopeData};
 use nu_protocol::PipelineMetadata;
 use nu_protocol::engine::CommandType;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -170,16 +170,38 @@ fn get_entry_in_commands(
 /// environment. Only when the shell has never seen `PATHEXT` do we fall back
 /// to the process `PATHEXT`, so default behavior is unchanged. Returns `None`
 /// when unset everywhere, which is the normal case on non-Windows systems.
-fn env_path_ext(engine_state: &EngineState, stack: &Stack) -> Option<OsString> {
+fn env_path_ext(engine_state: &EngineState, stack: &Stack) -> Result<Option<OsString>, ShellError> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
     if let Some(value) = stack.get_env_var(engine_state, "PATHEXT") {
-        return env::env_to_string("PATHEXT", value, engine_state, stack)
-            .ok()
-            .map(OsString::from);
+        // A conversion with the exact spelling of the exported key wins on Windows.
+        let key = stack
+            .get_env_var(engine_state, env::var::ENV_CONVERSIONS)
+            .and_then(|v| v.as_record().ok())
+            .filter(|r| r.columns().any(|k| k.eq_ignore_ascii_case("PATHEXT")))
+            .and_then(|_| {
+                stack
+                    .get_env_var_names(engine_state)
+                    .into_iter()
+                    .find(|k| k.eq_ignore_ascii_case("PATHEXT"))
+            });
+        return match env::env_to_string(
+            key.as_deref().unwrap_or("PATHEXT"),
+            value,
+            engine_state,
+            stack,
+        ) {
+            Ok(text) => Ok(Some(text.into())),
+            // The child environment omits values with no string representation.
+            Err(ShellError::EnvVarNotAString { .. }) => Ok(None),
+            Err(err) => Err(err),
+        };
     }
     if stack.is_env_var_hidden("PATHEXT") {
-        None
+        Ok(None)
     } else {
-        std::env::var_os("PATHEXT")
+        Ok(std::env::var_os("PATHEXT"))
     }
 }
 
@@ -189,7 +211,7 @@ fn env_path_ext(engine_state: &EngineState, stack: &Stack) -> Option<OsString> {
 /// to `PATHEXT` (for example via `with-env`), the same way it already honors
 /// in-shell changes to `PATH` (which is passed in explicitly).
 #[derive(Clone)]
-struct NuWhichSys {
+pub(crate) struct NuWhichSys {
     path_ext: Option<OsString>,
 }
 
@@ -246,6 +268,54 @@ impl Sys for NuWhichSys {
     }
 }
 
+impl NuWhichSys {
+    pub(crate) fn from_env(engine_state: &EngineState, stack: &Stack) -> Result<Self, ShellError> {
+        Ok(Self {
+            path_ext: env_path_ext(engine_state, stack)?,
+        })
+    }
+
+    /// Resolve a program for execution, searching the current directory first on Windows.
+    pub(crate) fn which(
+        &self,
+        name: impl AsRef<OsStr>,
+        paths: &str,
+        cwd: &Path,
+    ) -> Option<PathBuf> {
+        #[cfg(windows)]
+        let paths = format!("{};{paths}", cwd.display());
+        first_in_path(name.as_ref(), cwd, paths.into(), self.path_ext.clone())
+    }
+
+    /// Convert the rest of the environment only after the program has been found.
+    pub(crate) fn child_env(
+        &self,
+        engine_state: &EngineState,
+        stack: &Stack,
+    ) -> Result<HashMap<String, String>, ShellError> {
+        let converted = self
+            .path_ext
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .map(|s| ("PATHEXT", s));
+        env::env_to_strings_with(engine_state, stack, converted)
+    }
+}
+
+fn first_in_path(
+    name: &OsStr,
+    cwd: &Path,
+    paths: OsString,
+    path_ext: Option<OsString>,
+) -> Option<PathBuf> {
+    WhichConfig::new_with_sys(NuWhichSys { path_ext })
+        .binary_name(name.to_owned())
+        .custom_cwd(cwd.to_path_buf())
+        .custom_path_list(paths)
+        .first_result()
+        .ok()
+}
+
 fn get_first_entry_in_path(
     item: &str,
     span: Span,
@@ -253,13 +323,12 @@ fn get_first_entry_in_path(
     paths: impl AsRef<OsStr>,
     path_ext: &Option<OsString>,
 ) -> Option<Value> {
-    WhichConfig::new_with_sys(NuWhichSys {
-        path_ext: path_ext.clone(),
-    })
-    .binary_name(item.into())
-    .custom_cwd(cwd.as_ref().to_path_buf())
-    .custom_path_list(paths.as_ref().to_os_string())
-    .first_result()
+    first_in_path(
+        item.as_ref(),
+        cwd.as_ref(),
+        paths.as_ref().to_owned(),
+        path_ext.clone(),
+    )
     .map(|path| {
         let full_path = path.to_string_lossy().to_string();
         entry(
@@ -271,7 +340,6 @@ fn get_first_entry_in_path(
             span,
         )
     })
-    .ok()
 }
 
 fn get_all_entries_in_path(
@@ -454,7 +522,7 @@ fn which(
 
     // Source PATHEXT from the shell environment so `which` honors in-shell
     // changes to `$env.PATHEXT`, just like it already honors `$env.PATH`.
-    let path_ext = env_path_ext(engine_state, stack);
+    let path_ext = env_path_ext(engine_state, stack).unwrap_or_default();
 
     let metadata = PipelineMetadata::default().with_path_columns(vec!["path".into()]);
 
@@ -556,13 +624,8 @@ mod windows {
                 return pathext
                     .to_string_lossy()
                     .split(';')
-                    // Filter out empty tokens and ';' at the end
-                    .filter(|f| f.len() > 1)
-                    .any(|ext| {
-                        // Cut off the leading '.' character
-                        let ext = &ext[1..];
-                        extension.eq_ignore_ascii_case(ext)
-                    });
+                    .filter_map(|ext| ext.strip_prefix('.'))
+                    .any(|ext| !ext.is_empty() && extension.eq_ignore_ascii_case(ext));
             }
 
             // Check using file properties

@@ -1,6 +1,6 @@
 use nu_cmd_base::util::get_editor;
 use nu_config::ConfigFileKind;
-use nu_engine::{command_prelude::*, env_to_strings, get_full_help};
+use nu_engine::{command_prelude::*, get_full_help};
 use nu_protocol::{PipelineMetadata, shell_error::io::IoError};
 use nu_system::ForegroundChild;
 
@@ -73,12 +73,14 @@ pub(super) fn start_editor(
     let (editor_name, editor_args) = get_editor(engine_state, stack, call.head)?;
     let paths = nu_engine::env::path_str(engine_state, stack, call.head)?;
     let cwd = engine_state.cwd(Some(stack))?;
+    let sys = crate::NuWhichSys::from_env(engine_state, stack)?;
     let editor_executable =
-        crate::which(&editor_name, &paths, cwd.as_ref()).ok_or(ShellError::ExternalCommand {
-            label: format!("`{editor_name}` not found"),
-            help: "Failed to find the editor executable".into(),
-            span: call.head,
-        })?;
+        sys.which(&editor_name, &paths, cwd.as_ref())
+            .ok_or(ShellError::ExternalCommand {
+                label: format!("`{editor_name}` not found"),
+                help: "Failed to find the editor executable".into(),
+                span: call.head,
+            })?;
 
     let config_path = match kind {
         ConfigFileKind::Config => engine_state.config_dirs.config_file.as_path(),
@@ -96,7 +98,7 @@ pub(super) fn start_editor(
     command.current_dir(cwd);
 
     // Configure environment variables.
-    let envs = env_to_strings(engine_state, stack)?;
+    let envs = sys.child_env(engine_state, stack)?;
     command.env_clear();
     command.envs(envs);
 
