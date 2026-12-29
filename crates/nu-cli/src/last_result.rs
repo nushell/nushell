@@ -230,7 +230,6 @@ struct ByteStreamTee {
     capture: StreamCapture,
     type_: ByteStreamType,
     trim_trailing_newline: bool,
-    preformatted: bool,
     /// How much of the budget can hold bytes, once the value that wraps them is paid for.
     max_bytes: usize,
     prefix: Vec<u8>,
@@ -247,7 +246,6 @@ impl ByteStreamTee {
             reader,
             type_,
             trim_trailing_newline,
-            preformatted: false,
             max_bytes: capture.budget.saturating_sub(std::mem::size_of::<Value>()),
             capture,
             prefix: Vec::new(),
@@ -300,7 +298,7 @@ impl Drop for ByteStreamTee {
             self.type_,
             self.trim_trailing_newline && whole,
         );
-        self.capture.store(copy.with_format_hint(self.preformatted));
+        self.capture.store(copy);
     }
 }
 
@@ -328,7 +326,6 @@ fn tee_byte_stream(
 ) -> PipelineData {
     let span = stream.span();
     let type_ = stream.type_();
-    let preformatted = stream.is_preformatted();
     let stream_signals = stream.signals().clone();
     // External streams trim a single trailing newline when decoded to string.
     let trim_trailing_newline = stream.source().is_external();
@@ -352,13 +349,8 @@ fn tee_byte_stream(
     };
 
     let capture = StreamCapture::new(stack, metadata.clone(), signals, span, budget);
-    let mut tee = ByteStreamTee::new(reader, capture, type_, trim_trailing_newline);
-    // Both the forwarded stream and its replay in $ans.last retain the same text.
-    tee.preformatted = preformatted;
-    PipelineData::ByteStream(
-        ByteStream::read(tee, span, stream_signals, type_).with_format_hint(preformatted),
-        metadata,
-    )
+    let tee = ByteStreamTee::new(reader, capture, type_, trim_trailing_newline);
+    PipelineData::ByteStream(ByteStream::read(tee, span, stream_signals, type_), metadata)
 }
 
 #[cfg(test)]
@@ -596,21 +588,6 @@ mod test {
         drop(reader);
         assert_eq!(stored_last(&stack), Some(Value::test_string("abc")));
         assert!(stack.last_result_was_truncated());
-    }
-
-    #[test]
-    fn byte_tee_keeps_literal_text_on_display_and_replay() {
-        let stack = Stack::new();
-        let span = Span::test_data();
-        let source =
-            ByteStream::read_string("hello".into(), span, Signals::empty()).with_format_hint(true);
-        let data = tee_byte_stream(&stack, source, None, ROOMY_BUDGET, Signals::empty());
-        let displayed = data.into_value(span).expect("read the entire stream");
-        for value in [displayed, stored_last(&stack).expect("captured text")] {
-            assert!(
-                matches!(value, Value::String { val, preformatted: true, .. } if val == "hello")
-            );
-        }
     }
 
     #[test]

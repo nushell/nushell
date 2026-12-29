@@ -202,8 +202,6 @@ pub struct ByteStream {
     span: Span,
     signals: Signals,
     type_: ByteStreamType,
-    /// Keep explicitly formatted text literal when collected or read in chunks.
-    pub(super) preformatted: bool,
     known_size: Option<u64>,
     caller_spans: Vec<Span>,
 }
@@ -221,7 +219,6 @@ impl ByteStream {
             span,
             signals,
             type_,
-            preformatted: false,
             known_size: None,
             caller_spans: vec![],
         }
@@ -455,17 +452,6 @@ impl ByteStream {
         self
     }
 
-    /// Whether collected text should be printed literally.
-    pub fn is_preformatted(&self) -> bool {
-        self.preformatted
-    }
-
-    /// Preserve the display hint when forwarding the same bytes, e.g. in tee.
-    pub fn with_format_hint(mut self, preformatted: bool) -> Self {
-        self.preformatted = preformatted;
-        self
-    }
-
     pub fn with_type(mut self, type_: ByteStreamType) -> Self {
         self.type_ = type_;
         self
@@ -624,13 +610,7 @@ impl ByteStream {
     /// then the stream is considered empty and `None` will be returned.
     pub fn chunks(self) -> Option<Chunks> {
         let reader = self.stream.reader()?;
-        Some(Chunks::new(
-            reader,
-            self.span,
-            self.signals,
-            self.type_,
-            self.preformatted,
-        ))
+        Some(Chunks::new(reader, self.span, self.signals, self.type_))
     }
 
     /// Convert the [`ByteStream`] into its inner [`ByteStreamSource`].
@@ -765,7 +745,6 @@ impl ByteStream {
     pub fn into_value(self) -> Result<Value, ShellError> {
         let span = self.span;
         let trim = self.stream.is_external();
-        let preformatted = self.preformatted;
         let value = match self.type_ {
             // If the type is specified, then the stream should always become that type:
             ByteStreamType::Binary => Value::binary(self.into_bytes()?, span),
@@ -776,7 +755,7 @@ impl ByteStream {
                 value_from_bytes(self.into_bytes()?, span, ByteStreamType::Unknown, trim)
             }
         };
-        Ok(value.with_format_hint(preformatted))
+        Ok(value)
     }
 
     /// Consume and drop all bytes of the [`ByteStream`].
@@ -855,9 +834,7 @@ impl ByteStream {
             return Ok(None);
         };
         let copy = ByteStreamSource::Child(Box::new(child.copy_stdout()?));
-        Ok(Some(
-            Self::new(copy, span, signals, type_).with_format_hint(self.preformatted),
-        ))
+        Ok(Some(Self::new(copy, span, signals, type_)))
     }
 
     /// Write the stream to `dest` like [`write_to`](Self::write_to), unless it's an external
@@ -1150,19 +1127,12 @@ pub struct Chunks {
     span: Span,
     signals: Signals,
     type_: ByteStreamType,
-    preformatted: bool,
     /// Trailing incomplete UTF-8 bytes (at most 3) carried over from the previous chunk.
     pending: Vec<u8>,
 }
 
 impl Chunks {
-    fn new(
-        reader: SourceReader,
-        span: Span,
-        signals: Signals,
-        type_: ByteStreamType,
-        preformatted: bool,
-    ) -> Self {
+    fn new(reader: SourceReader, span: Span, signals: Signals, type_: ByteStreamType) -> Self {
         Self {
             reader: BufReader::new(reader),
             pos: 0,
@@ -1170,7 +1140,6 @@ impl Chunks {
             span,
             signals,
             type_,
-            preformatted,
             pending: Vec::new(),
         }
     }
@@ -1284,9 +1253,7 @@ impl Iterator for Chunks {
                 }
                 // String produces an error if UTF-8 can't be parsed
                 ByteStreamType::String => match self.next_string().transpose()? {
-                    Ok(string) => Some(Ok(
-                        Value::string(string, self.span).with_format_hint(self.preformatted)
-                    )),
+                    Ok(string) => Some(Ok(Value::string(string, self.span))),
                     Err((_, err)) => {
                         self.error = true;
                         Some(Err(err))
@@ -1296,10 +1263,7 @@ impl Iterator for Chunks {
                 // fail
                 ByteStreamType::Unknown => {
                     match self.next_string().transpose()? {
-                        Ok(string) => {
-                            Some(Ok(Value::string(string, self.span)
-                                .with_format_hint(self.preformatted)))
-                        }
+                        Ok(string) => Some(Ok(Value::string(string, self.span))),
                         Err((buf, _)) if !buf.is_empty() => {
                             // Switch to binary mode
                             self.type_ = ByteStreamType::Binary;
@@ -1517,7 +1481,6 @@ mod tests {
             Span::test_data(),
             Signals::empty(),
             type_,
-            false,
         )
     }
 

@@ -223,7 +223,7 @@ fn create_grid_output(
     }
 
     if let Some(grid_display) = grid.fit_into_width(cols as usize) {
-        Ok(Value::preformatted_string(grid_display.to_string(), call.head).into_pipeline_data())
+        Ok(Value::string(grid_display.to_string(), call.head).into_pipeline_data())
     } else {
         Err(ShellError::Generic(
             GenericError::new(

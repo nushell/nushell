@@ -175,6 +175,6 @@ the declaration may not be in scope.
             format!("{}", ir_block.display(engine_state))
         };
 
-        Ok(Value::preformatted_string(formatted, call.head).into_pipeline_data())
+        Ok(Value::string(formatted, call.head).into_pipeline_data())
     }
 }

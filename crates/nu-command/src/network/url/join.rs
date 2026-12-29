@@ -166,7 +166,7 @@ Use '##intro' for a fragment whose data starts with '#'.
             })
             .collect();
 
-        Ok(Value::preformatted_string(output?, head).into_pipeline_data())
+        Ok(Value::string(output?, head).into_pipeline_data())
     }
 }
 

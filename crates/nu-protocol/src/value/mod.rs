@@ -106,11 +106,6 @@ pub enum Value {
     #[non_exhaustive]
     String {
         val: String,
-        /// The producer explicitly formatted this string. This local hint
-        /// affects only final display and is not part of the wire format.
-        #[doc(hidden)]
-        #[serde(skip)]
-        preformatted: bool,
         /// note: spans are being refactored out of Value
         /// please use .span() instead of matching this span value
         #[serde(rename = "span")]
@@ -258,9 +253,7 @@ impl Debug for Value {
                     .field("val", val)
                     .field("internal_span", internal_span)
                     .finish(),
-                Self::String {
-                    val, internal_span, ..
-                } => f
+                Self::String { val, internal_span } => f
                     .debug_struct("String")
                     .field("val", val)
                     .field("internal_span", internal_span)
@@ -420,13 +413,8 @@ impl Clone for Value {
                 internal_span: *internal_span,
             },
             Value::Float { val, internal_span } => Value::float(*val, *internal_span),
-            Value::String {
-                val,
-                internal_span,
-                preformatted,
-            } => Value::String {
+            Value::String { val, internal_span } => Value::String {
                 val: val.clone(),
-                preformatted: *preformatted,
                 internal_span: *internal_span,
             },
             Value::Glob {
@@ -1981,22 +1969,8 @@ impl Value {
     pub fn string(val: impl Into<String>, span: Span) -> Value {
         Value::String {
             val: val.into(),
-            preformatted: false,
             internal_span: span,
         }
-    }
-
-    /// Text that should print literally even when a string color is configured.
-    pub fn preformatted_string(val: impl Into<String>, span: Span) -> Value {
-        Self::string(val, span).with_format_hint(true)
-    }
-
-    /// Carry the display hint across conversions from byte streams to strings.
-    pub fn with_format_hint(mut self, formatted: bool) -> Self {
-        if let Value::String { preformatted, .. } = &mut self {
-            *preformatted = formatted;
-        }
-        self
     }
 
     pub fn glob(val: impl Into<String>, no_expand: bool, span: Span) -> Value {

@@ -667,7 +667,6 @@ fn pretty_hex_stream(
             }
         },
     )
-    .with_format_hint(true)
 }
 
 fn handle_record(
@@ -685,7 +684,7 @@ fn handle_record(
             input.stack,
             input.cfg.use_ansi_coloring,
         );
-        let value = Value::preformatted_string(value, span);
+        let value = Value::string(value, span);
         return Ok(value.into_pipeline_data());
     };
 
@@ -734,7 +733,7 @@ fn handle_record(
         None => report_unsuccessful_output(input.engine_state.signals(), input.cfg.width),
     };
 
-    let val = Value::preformatted_string(result, span);
+    let val = Value::string(result, span);
     let data = val.into_pipeline_data();
 
     Ok(data)
@@ -940,10 +939,7 @@ fn handle_row_stream(
         Signals::empty(),
         ByteStreamType::String,
     );
-    Ok(PipelineData::byte_stream(
-        stream.with_format_hint(true),
-        None,
-    ))
+    Ok(PipelineData::byte_stream(stream, None))
 }
 
 struct PagingTableCreator {

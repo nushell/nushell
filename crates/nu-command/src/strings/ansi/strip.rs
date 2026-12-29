@@ -89,12 +89,12 @@ fn action(input: &Value, args: &Arguments, _span: Span) -> Value {
     let span = input.span();
     match input {
         Value::String { val, .. } => {
-            Value::preformatted_string(nu_utils::strip_ansi_likely(val).to_string(), span)
+            Value::string(nu_utils::strip_ansi_likely(val).to_string(), span)
         }
         other => {
             // Fake stripping ansi for other types and just show the abbreviated string
             // instead of showing an error message
-            Value::preformatted_string(other.to_abbreviated_string(&args.config), span)
+            Value::string(other.to_abbreviated_string(&args.config), span)
         }
     }
 }

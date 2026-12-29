@@ -31,13 +31,11 @@ pub fn truncate_value_to_budget(value: Value, budget: usize) -> (Value, bool) {
     match value {
         Value::List { vals, .. } => truncate_list(&vals, budget, span),
         Value::Record { val, .. } => truncate_record(val.into_owned(), budget, span),
-        Value::String {
-            val, preformatted, ..
-        } => truncate_string(&val, budget, span, preformatted),
+        Value::String { val, .. } => truncate_string(&val, budget, span),
         Value::Binary { val, .. } => truncate_binary(&val, budget, span),
         Value::Glob { val, .. } => {
             // Truncated globs become plain strings (prefix of the pattern).
-            truncate_string(&val, budget, span, false)
+            truncate_string(&val, budget, span)
         }
         other => {
             // Cannot partially shrink; store nothing and mark truncated.
@@ -78,10 +76,9 @@ fn truncate_list(vals: &[Value], budget: usize, span: Span) -> (Value, bool) {
 pub fn truncate_list_item(item: &Value, remaining: usize) -> Option<Value> {
     let span = item.span();
     let (partial, _) = match item {
-        Value::String {
-            val, preformatted, ..
-        } => truncate_string(val, remaining, span, *preformatted),
-        Value::Glob { val, .. } => truncate_string(val, remaining, span, false),
+        Value::String { val, .. } | Value::Glob { val, .. } => {
+            truncate_string(val, remaining, span)
+        }
         Value::Binary { val, .. } => truncate_binary(val, remaining, span),
         Value::List { vals, .. } => truncate_list(vals, remaining, span),
         _ => return None,
@@ -132,7 +129,7 @@ fn truncate_record(record: crate::Record, budget: usize, span: Span) -> (Value, 
     (Value::record(out, span), truncated)
 }
 
-fn truncate_string(val: &str, budget: usize, span: Span, preformatted: bool) -> (Value, bool) {
+fn truncate_string(val: &str, budget: usize, span: Span) -> (Value, bool) {
     // memory_size for string is size_of::<Value>() + capacity.
     if std::mem::size_of::<Value>() > budget {
         return (Value::nothing(span), true);
@@ -148,7 +145,7 @@ fn truncate_string(val: &str, budget: usize, span: Span, preformatted: bool) -> 
 
     loop {
         let prefix = val[..end].to_string();
-        let out = Value::string(prefix, span).with_format_hint(preformatted);
+        let out = Value::string(prefix, span);
         if out.memory_size() <= budget {
             return (out, true);
         }
@@ -317,19 +314,6 @@ mod tests {
                 assert!(budget < Value::test_list(vec![Value::test_int(0)]).memory_size());
             }
             other => panic!("unexpected truncated type: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn literal_string_prefix_stays_literal() {
-        let text = Value::preformatted_string("hello world", Span::test_data());
-        let budget = std::mem::size_of::<Value>() + 5;
-        let item = truncate_list_item(&text, budget).expect("prefix fits");
-        let (prefix, _) = truncate_value_to_budget(text, budget);
-        for value in [item, prefix] {
-            assert!(
-                matches!(value, Value::String { val, preformatted: true, .. } if val == "hello")
-            );
         }
     }
 

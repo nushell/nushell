@@ -40,309 +40,190 @@ fn help_has_no_ansi_when_stdout_is_not_terminal() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn scalar_colors_only_affect_final_display() -> TestResult {
-    let settings = "
-        $env.config.use_ansi_coloring = true
-        $env.config.color_config.string = 'red'
-        $env.config.color_config.bool = 'red'
-        $env.config.color_config.binary = 'red'
-        $env.config.color_config.int = { |n| if $n == 42 { 'blue' } else { 'red' } }
-        $env.config.color_config.float = 'red'
-        $env.config.color_config.datetime = 'red'
-        $env.config.color_config.nothing = 'red'
-        $env.config.datetime_format.normal = '%Y-%m-%d'
-    ";
-    for (code, expected) in [
-        ("'hello'", "\x1b[31mhello\x1b[0m\n"),
-        ("'text' | metadata set -f file", "\x1b[31mtext\x1b[0m\n"),
-        ("42", "\x1b[34m42\x1b[0m\n"),
-        ("1.2345678", "\x1b[31m1.2345678\x1b[0m\n"),
-        ("2024-03-04", "\x1b[31m2024-03-04\x1b[0m\n"),
-        ("'42' | to text | into int", "\x1b[34m42\x1b[0m\n"),
-        ("$'(ansi green)hello(ansi reset)'", "\x1b[32mhello\x1b[0m\n"),
-        ("true", "\x1b[31mtrue\x1b[0m\n"),
-        ("null", ""),
-        ("42 | table | describe", "\x1b[31mint\x1b[0m\n"),
-        (
-            "$env.config.hooks.display_output = null; 42",
-            "\x1b[34m42\x1b[0m\n",
-        ),
-        (
-            "$env.config.hooks.display_output = null; '42' | find '4' | into int",
-            "\x1b[34m42\x1b[0m\n",
-        ),
-        (
-            "$env.config.hooks.display_output = ''; 42",
-            "\x1b[34m42\x1b[0m\n",
-        ),
-        (
-            "$env.config.hooks.display_output = {||}; 42",
-            "\x1b[34m42\x1b[0m\n",
-        ),
-        (
-            "$env.config.hooks.display_output = {|| 'custom' }; 42",
-            "custom\n",
-        ),
-        ("def table [--expand(-e)] { 'custom' }; 'x'", "custom\n"),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+const SCALAR_COLOR_SETTINGS: &str = "
+    $env.config.use_ansi_coloring = true
+    $env.config.color_config.string = 'red'
+    $env.config.color_config.bool = 'red'
+    $env.config.color_config.binary = 'red'
+    $env.config.color_config.int = { |n| if $n == 42 { 'blue' } else { 'red' } }
+    $env.config.color_config.float = 'red'
+    $env.config.color_config.datetime = 'red'
+    $env.config.color_config.nothing = 'red'
+    $env.config.datetime_format.normal = '%Y-%m-%d'
+";
+
+#[rstest::rstest]
+#[case::string("'hello'", "\x1b[31mhello\x1b[0m\n")]
+#[case::source_metadata("'text' | metadata set -f file", "\x1b[31mtext\x1b[0m\n")]
+#[case::integer("42", "\x1b[34m42\x1b[0m\n")]
+#[case::float_precision("1.2345678", "\x1b[31m1.2345678\x1b[0m\n")]
+#[case::date_format("2024-03-04", "\x1b[31m2024-03-04\x1b[0m\n")]
+#[case::boolean("true", "\x1b[31mtrue\x1b[0m\n")]
+#[case::nothing("null", "")]
+#[case::table_preserves_input_type("42 | table | describe", "\x1b[31mint\x1b[0m\n")]
+#[case::already_colored("$'(ansi green)hello(ansi reset)'", "\x1b[32mhello\x1b[0m\n")]
+#[case::trailing_newline("'hello' + (char nl)", "\x1b[31mhello\n\x1b[0m\n")]
+#[case::empty_string("''", "\n")]
+#[case::json_integer("42 | metadata set -c application/json", "42\n")]
+#[case::json_boolean("true | metadata set -c application/json", "true\n")]
+#[case::text_integer("42 | metadata set -c text/plain", "42\n")]
+#[case::remove_integer_type(
+    "42 | metadata set -c application/json | metadata set -c null",
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::remove_string_type(
+    "'hello' | metadata set -c text/plain | metadata set -c null",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::remove_type_in_closure(
+    "'hello' | metadata set -c text/plain | metadata set {|m| $m | reject content_type}",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::inherited_content_type("'42' | to text | into int", "42\n")]
+#[case::json_text("42 | to json -r", "42\n")]
+#[case::remove_json_type("42 | to json -r | metadata set -c null", "\x1b[31m42\x1b[0m\n")]
+#[case::stored_string("let x = (42 | to json -r); $x", "\x1b[31m42\x1b[0m\n")]
+#[case::stripped_string(
+    "$'(ansi green)hello(ansi reset)' | ansi strip",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::collected_string("[1] | each { 42 | to json -r } | first", "\x1b[31m42\x1b[0m\n")]
+#[case::record_field(
+    "let row = (42 | to json -r | wrap json); $row.json",
+    "\x1b[31m42\x1b[0m\n"
+)]
+#[case::substring(
+    "'abc' | metadata set -c text/plain | str substring 0..1",
+    "\x1b[31mab\x1b[0m\n"
+)]
+#[case::no_hook("$env.config.hooks.display_output = null; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::converted_search_result(
+    "$env.config.hooks.display_output = null; '42' | find '4' | into int",
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::empty_hook("$env.config.hooks.display_output = ''; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::blank_hook("$env.config.hooks.display_output = ' '; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::empty_closure("$env.config.hooks.display_output = {||}; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::custom_hook("$env.config.hooks.display_output = {|| 'custom' }; 42", "custom\n")]
+#[case::shadowed_table("def table [--expand(-e)] { 'custom' }; 'x'", "custom\n")]
+#[case::alias_pipeline(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              alias 'table -e' = if true { table | math abs }
              -42",
-            "42\n",
-        ),
-        ("$'(ansi green)hello(ansi reset)' | ansi strip", "hello\n"),
-        (
-            "'hello' | find 'll' | ansi strip | metadata | get search_highlight.regex | to json -r",
-            "\"ll\"\n",
-        ),
-        (
-            "{msg: $'(ansi green)hello(ansi reset)', other: 'world'} | ansi strip msg | get msg",
-            "hello\n",
-        ),
-        (
-            "{msg: 'hello', other: 'world'} | ansi strip msg | get other",
-            "\x1b[31mworld\x1b[0m\n",
-        ),
-        (
-            "{msg: 'hello', other: 'world'} | ansi strip msg | ansi strip other | get msg",
-            "hello\n",
-        ),
-        (
-            "[$'(ansi green)hello(ansi reset)'] | ansi strip | first",
-            "hello\n",
-        ),
-        (
-            "['hello'] | find 'ell' | ansi strip | get 0 | metadata | get search_highlight.regex | to json -r",
-            "\"ell\"\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "42\n"
+)]
+#[case::custom_expanded_table(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { ansi strip }
              'hello'",
-            "hello\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "hello\n"
+)]
+#[case::custom_integer(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { math abs }
              42",
-            "42\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "42\n"
+)]
+#[case::binary_output(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { 0x[4142] }
              42",
-            "AB",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "AB"
+)]
+#[case::converted_binary(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { table | into binary }
              'AB'",
-            "AB",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "AB"
+)]
+#[case::custom_table_pipeline(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { table | math abs }
              42",
-            "42\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 80, rows: 50} }
+    "42\n"
+)]
+#[case::unused_renderer(
+    "def 'term size' [] { {columns: 80, rows: 50} }
              def 'table -e' [] { 'custom' }
              42",
-            "\x1b[34m42\x1b[0m\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 80, rows: 50} }
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::unused_alias(
+    "def 'term size' [] { {columns: 80, rows: 50} }
              alias 'table -e' = if true { let x = 'custom'; $x }
              42",
-            "\x1b[34m42\x1b[0m\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::custom_float(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { into float }
              42",
-            "42.0\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "42.0\n"
+)]
+#[case::negative_zero(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { math abs }
              -0.0",
-            "0.0\n",
-        ),
-        (
-            "def 'term size' [] { {columns: 200, rows: 50} }
+    "0.0\n"
+)]
+#[case::custom_content_type(
+    "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { metadata set -c text/plain }
              'hello'",
-            "hello\n",
-        ),
-        ("$env.config.datetime_format.normal = ''; 2024-03-04", "\n"),
-        (
-            "$env.config.color_config.datetime = {|| error make {msg: 'unexpected styling'} }
+    "hello\n"
+)]
+#[case::empty_date_format("$env.config.datetime_format.normal = ''; 2024-03-04", "\n")]
+#[case::formatted_date(
+    "$env.config.color_config.datetime = {|| error make {msg: 'unexpected styling'} }
              $env.config.datetime_format.normal = $'(ansi green)%Y(ansi reset)'
              2024-03-04",
-            "\x1b[32m2024\x1b[0m\n",
-        ),
-        ("$env.config.use_ansi_coloring = false; 42", "42\n"),
-        (
-            "def --env 'term size' [] {
+    "\x1b[32m2024\x1b[0m\n"
+)]
+#[case::ansi_disabled("$env.config.use_ansi_coloring = false; 42", "42\n")]
+#[case::renderer_disables_ansi(
+    "def --env 'term size' [] {
                 $env.config.use_ansi_coloring = false
                 {columns: 80, rows: 24}
              }
              'hello'",
-            "hello\n",
-        ),
-        (
-            "['old'] | ansi strip | prepend 'new' | first",
-            "\x1b[31mnew\x1b[0m\n",
-        ),
-        (
-            "['old'] | ansi strip | append 'new' | last",
-            "\x1b[31mnew\x1b[0m\n",
-        ),
-        ("['old'] | ansi strip | append 'new' | first", "old\n"),
-        ("[1] | each { 'hello' | ansi strip } | first", "hello\n"),
-        ("[1] | par-each { 'hello' | ansi strip } | first", "hello\n"),
-        (
-            "['left' 'right'] | ansi strip | first | metadata | get span | view span $in.start $in.end | to json -r",
-            "\"'left'\"\n",
-        ),
-        ("1 | par-each { 'hello' | ansi strip }", "hello\n"),
-        ("1 | par-each { 42 | to json -r }", "42\n"),
-        ("[1] | each { 42 | to json -r } | first", "42\n"),
-        ("[1] | par-each { 42 | to json -r } | first", "42\n"),
-        (
-            "let x = ('hello' | ansi strip | tee { ignore }); $x",
-            "hello\n",
-        ),
-        (
-            "let x = ({PORT: 8080} | to dotenv | tee { ignore }); $x",
-            "PORT=8080\n\n",
-        ),
-        ("'hello' | ansi strip | into string", "hello\n"),
-        ("{PORT: 8080} | to dotenv | into string", "PORT=8080\n\n"),
-        (
-            "$env.config.use_ansi_coloring = false; let t = ({a: 42} | table --theme none); $env.config.use_ansi_coloring = true; $t",
-            " a   42 \n",
-        ),
-        (
-            "$env.config.use_ansi_coloring = false; let t = ([{a: 42}] | table --theme none); $env.config.use_ansi_coloring = true; $t",
-            " #   a  \n 0   42 \n\n",
-        ),
-        ("[a b] | grid --width 80", "a │ b\n\n"),
-        ("ast '1' --json | get error", "null\n"),
-        ("'hello' | ansi opt", "hello\n"),
-        ("let x = (['hello'] | str join | ansi opt); $x", "hello\n"),
-        (
-            "[1] | each { 42 | to json -r | str uppercase } | first",
-            "42\n",
-        ),
-        (
-            "[1] | each { '42' | metadata set -c application/json } | first",
-            "42\n",
-        ),
-        (
-            "let row = ([{a: 42}] | to csv | wrap csv); $row.csv",
-            "a\n42\n\n",
-        ),
-        ("'hello' | ansi strip | par-each { $in } | first", "hello\n"),
-        (
-            "let xs = ([{a: 42}] | to csv | each { $in }); $xs.0",
-            "a\n42\n\n",
-        ),
-        (
-            "[{a: 42}] | to csv | str substring 2..3",
-            "\x1b[31m42\x1b[0m\n",
-        ),
-        (
-            "'abc' | metadata set -c text/plain | str substring 0..1",
-            "\x1b[31mab\x1b[0m\n",
-        ),
-        ("[1] | each { [{a: 42}] | to csv } | first", "a\n42\n\n"),
-        ("let x = (42 | to json -r); $x", "42\n"),
-        ("let row = (42 | to json -r | wrap json); $row.json", "42\n"),
-        ("[1] | each --flatten { 42 | to json -r } | first", "42\n"),
-        (
-            "[1] | each --flatten { [{a: 42}] | to csv } | first",
-            "a\n42\n\n",
-        ),
-        ("('a' | ansi strip) + 'b'", "\x1b[31mab\x1b[0m\n"),
-        ("'a' + ('b' | ansi strip)", "\x1b[31mab\x1b[0m\n"),
-        (
-            "mut s = ('a' | ansi strip); $s ++= 'b'; $s",
-            "\x1b[31mab\x1b[0m\n",
-        ),
-        ("1 | par-each { [{a: 42}] | to csv }", "a\n42\n"),
-        (
-            "[[a b]; [x hello]] | find ell --columns [b] | ansi strip a | metadata | get search_highlight.columns | to json -r",
-            "[\"b\"]\n",
-        ),
-        ("1 | par-each { ['hello'] | ansi strip } | first", "hello\n"),
-        ("'hello' | ansi strip | $in", "hello\n"),
-        ("'hello' | ansi strip | do { $in }", "hello\n"),
-        ("{PORT: 8080} | to dotenv | $in", "PORT=8080\n\n"),
-        (
-            "['old'] | ansi strip | each { 'new' } | first",
-            "\x1b[31mnew\x1b[0m\n",
-        ),
-        (
-            "['old'] | ansi strip | par-each { 'new' } | first",
-            "\x1b[31mnew\x1b[0m\n",
-        ),
-        ("42 | to json -r", "42\n"),
-        ("{a: 'AT&T'} | url build-query", "a=AT%26T\n"),
-        (
-            "{scheme: 'https', host: 'example.com'} | url join",
-            "https://example.com\n",
-        ),
-        ("{PORT: 8080} | to dotenv", "PORT=8080\n\n"),
-        ("{PORT: 8080} | to dotenv | table", "PORT=8080\n\n"),
-        (
-            "{PORT: 8080} | to dotenv | metadata set {|m| $m}",
-            "PORT=8080\n\n",
-        ),
-        (
-            "[{PORT: '8080'}] | find 8080 | first | to dotenv | metadata | get search_highlight.regex | to json -r",
-            "\"8080\"\n",
-        ),
-        (
-            "{PORT: 8080} | to dotenv | str substring 5..8",
-            "\x1b[31m8080\x1b[0m\n",
-        ),
-        (
-            "{PORT: 8080} | to dotenv | from dotenv | get PORT",
-            "\x1b[31m8080\x1b[0m\n",
-        ),
-        (
-            "$env.config.hooks.display_output = 'metadata | columns | str join'; {PORT: 8080} | to dotenv",
-            "span",
-        ),
-        ("'hello' + (char nl)", "\x1b[31mhello\n\x1b[0m\n"),
-        ("''", "\n"),
-        (
-            "$env.config.hooks.display_output = null; $env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
-            "\x1b[31mtrue\x1b[0m\n",
-        ),
-        (
-            "$env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
-            "\x1b[31mtrue\x1b[0m\n",
-        ),
-    ] {
-        let output = Command::new(cargo_bin!())
-            .args(["-n", "--no-std-lib", "-c", &format!("{settings}{code}")])
-            .output()?;
-        assert!(
-            output.status.success(),
-            "{code} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            output.stderr.is_empty(),
-            "{code}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(String::from_utf8(output.stdout)?, expected, "{code}");
-    }
+    "hello\n"
+)]
+#[case::metadata_hook(
+    "$env.config.hooks.display_output = 'metadata | columns | str join'; {PORT: 8080} | to dotenv",
+    "span"
+)]
+#[case::force_without_hook(
+    "$env.config.hooks.display_output = null; $env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
+    "\x1b[31mtrue\x1b[0m\n"
+)]
+#[case::force_with_hook(
+    "$env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
+    "\x1b[31mtrue\x1b[0m\n"
+)]
+#[case::typed_string("'hello' | metadata set -c text/plain", "hello\n")]
+#[case::empty_closure_string(
+    "$env.config.hooks.display_output = {||}; 'hello'",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::uncolored_pipeline("'hello' | str length", "\x1b[31m5\x1b[0m\n")]
+fn scalar_colors_only_affect_final_display(
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> TestResult {
+    let output = Command::new(cargo_bin!())
+        .args([
+            "-n",
+            "--no-std-lib",
+            "-c",
+            &format!("{SCALAR_COLOR_SETTINGS}{code}"),
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stderr.is_empty(),
+        "{code}: {stderr}"
+    );
+    assert_eq!(String::from_utf8(output.stdout)?, expected, "{code}");
     Ok(())
 }
 

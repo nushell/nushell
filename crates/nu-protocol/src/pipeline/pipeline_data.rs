@@ -60,7 +60,7 @@ impl PipelineData {
     }
 
     pub fn value(val: Value, metadata: impl Into<Option<PipelineMetadata>>) -> Self {
-        PipelineData::Value(val, None).set_metadata(metadata.into())
+        PipelineData::Value(val, metadata.into())
     }
 
     pub fn list_stream(stream: ListStream, metadata: impl Into<Option<PipelineMetadata>>) -> Self {
@@ -68,7 +68,7 @@ impl PipelineData {
     }
 
     pub fn byte_stream(stream: ByteStream, metadata: impl Into<Option<PipelineMetadata>>) -> Self {
-        PipelineData::ByteStream(stream, None).set_metadata(metadata.into())
+        PipelineData::ByteStream(stream, metadata.into())
     }
 
     /// Returns a reference to the metadata if it exists.
@@ -102,18 +102,6 @@ impl PipelineData {
     }
 
     pub fn set_metadata(mut self, metadata: Option<PipelineMetadata>) -> Self {
-        // Collection, iteration and wrapping can discard pipeline metadata.
-        // Keep a serializer's choice on the text it produced.
-        if metadata
-            .as_ref()
-            .is_some_and(|md| md.content_type.is_some())
-        {
-            match &mut self {
-                Self::Value(Value::String { preformatted, .. }, _) => *preformatted = true,
-                Self::ByteStream(stream, _) => stream.preformatted = true,
-                _ => {}
-            }
-        }
         match &mut self {
             PipelineData::Empty => {}
             PipelineData::Value(_, meta)
@@ -223,16 +211,12 @@ impl PipelineData {
                     metadata,
                 ))
             }
-            PipelineData::Value(
-                Value::String {
-                    val, preformatted, ..
-                },
-                metadata,
-            ) => Ok(PipelineData::byte_stream(
-                ByteStream::read_string(val, span, engine_state.signals().clone())
-                    .with_format_hint(preformatted),
-                metadata,
-            )),
+            PipelineData::Value(Value::String { val, .. }, metadata) => {
+                Ok(PipelineData::byte_stream(
+                    ByteStream::read_string(val, span, engine_state.signals().clone()),
+                    metadata,
+                ))
+            }
             PipelineData::Value(Value::Binary { val, .. }, metadata) => {
                 Ok(PipelineData::byte_stream(
                     ByteStream::read_binary(val, span, engine_state.signals().clone()),
@@ -621,11 +605,10 @@ impl PipelineData {
             PipelineData::ByteStream(stream, metadata) => {
                 // TODO: is this behavior desired / correct ?
                 let span = stream.span();
-                let formatted = stream.preformatted;
                 let iter = match String::from_utf8(stream.into_bytes()?) {
                     Ok(mut str) => {
                         str.truncate(str.trim_end_matches(LINE_ENDING_PATTERN).len());
-                        f(Value::string(str, span).with_format_hint(formatted))
+                        f(Value::string(str, span))
                     }
                     Err(err) => f(Value::binary(err.into_bytes(), span)),
                 };
@@ -692,11 +675,10 @@ impl PipelineData {
             PipelineData::ByteStream(stream, metadata) => {
                 // TODO: is this behavior desired / correct ?
                 let span = stream.span();
-                let formatted = stream.preformatted;
                 let value = match String::from_utf8(stream.into_bytes()?) {
                     Ok(mut str) => {
                         str.truncate(str.trim_end_matches(LINE_ENDING_PATTERN).len());
-                        Value::string(str, span).with_format_hint(formatted)
+                        Value::string(str, span)
                     }
                     Err(err) => Value::binary(err.into_bytes(), span),
                 };

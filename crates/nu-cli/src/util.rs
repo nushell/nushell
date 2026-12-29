@@ -290,16 +290,10 @@ pub fn print_pipeline(
     let hook = config.hooks.display_output.as_ref();
     let default_hook =
         matches!(hook, Some(Value::String { val, .. }) if val == Hooks::DEFAULT_DISPLAY_OUTPUT);
-    // Only style bare built-in scalars. Let the table renderer handle search
-    // highlighting, and leave serialized or already styled text alone.
+    // Only the current value and its metadata determine whether to color it.
+    // Let the table renderer handle search highlights and preserve typed output.
     let is_bare_scalar = |data: &PipelineData| match data {
-        PipelineData::Value(
-            Value::String {
-                preformatted: false,
-                ..
-            },
-            metadata,
-        ) => metadata
+        PipelineData::Value(Value::String { .. }, metadata) => metadata
             .as_ref()
             .is_none_or(|m| m.content_type.is_none() && m.search_highlight().is_none()),
         PipelineData::Value(
@@ -312,14 +306,14 @@ pub fn print_pipeline(
             | Value::Glob { .. }
             | Value::CellPath { .. }
             | Value::Closure { .. },
-            _,
-        ) => true,
+            metadata,
+        ) => metadata.as_ref().is_none_or(|m| m.content_type.is_none()),
         _ => false,
     };
     let bare_scalar = is_bare_scalar(&pipeline)
         && match hook {
             None => true,
-            Some(Value::String { val, .. }) => val.is_empty() || default_hook,
+            Some(Value::String { val, .. }) => val.trim().is_empty() || default_hook,
             Some(Value::Closure { val, .. }) => engine_state
                 .try_get_block(val.block_id)
                 .is_some_and(|block| block.is_empty()),
