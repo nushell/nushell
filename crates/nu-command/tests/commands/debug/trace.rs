@@ -125,3 +125,25 @@ fn checks_pipefail_on_earlier_externals(#[case] code: &str) -> Result {
         .run(format!("debug trace {{ {code} }}; 'continued'"))
         .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }
+
+#[test]
+#[deps(NU, TESTBIN_COCOCO)]
+fn keeps_the_output_of_an_external_before_another_statement() -> Result {
+    let code = "nu -n -c 'debug trace { ^cococo a }; print b' | complete";
+    let result: CompleteResult = test().run(code)?;
+    assert_eq!(result.stdout, "a\nb\n");
+    Ok(())
+}
+
+#[rstest]
+#[case::err("e>|", "err")]
+#[case::out_err("o+e>|", "out\nerr")]
+#[nu_test_support::test]
+#[deps(TESTBIN_ECHO_ENV_MIXED)]
+fn pipes_the_stderr_of_an_external(#[case] pipe: &str, #[case] expected: &str) -> Result {
+    let code = format!(
+        "$env.FOO = 'out'; $env.BAR = 'err'
+        debug trace {{ echo_env_mixed out-err FOO BAR }} {pipe} str trim"
+    );
+    test().run(code).expect_value_eq(expected)
+}
