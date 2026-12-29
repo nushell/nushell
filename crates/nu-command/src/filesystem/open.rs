@@ -326,7 +326,7 @@ impl Command for Open {
                 let err = IoError::new(
                     shell_error::io::ErrorKind::FileNotFound,
                     arg_span,
-                    cwd.join(raw_path),
+                    nu_path::expand_path_with(raw_path, &cwd, path.item.is_expand()),
                 );
                 return Err(err.into());
             }
