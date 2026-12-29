@@ -1015,15 +1015,19 @@ fn escape_cmd_argument(arg: &Spanned<OsString>) -> Result<Cow<'_, OsStr>, ShellE
 mod test {
     use super::*;
     use nu_test_support::{Result, prelude::*};
+    use rstest::rstest;
 
-    #[test]
-    fn rooted_glob_patterns() {
-        for pattern in ["/a/*", "~/*.txt", "~user/*.txt"] {
-            assert!(is_rooted(pattern), "{pattern}");
-        }
-        for pattern in ["a/*", "./*", "~*.txt", "~us?r/*.txt", "a/~/*"] {
-            assert!(!is_rooted(pattern), "{pattern}");
-        }
+    #[rstest]
+    #[case::absolute("/a/*", true)]
+    #[case::home("~/*.txt", true)]
+    #[case::user_home("~user/*.txt", true)]
+    #[case::relative("a/*", false)]
+    #[case::dot("./*", false)]
+    #[case::tilde_in_name("~*.txt", false)]
+    #[case::glob_in_user("~us?r/*.txt", false)]
+    #[case::tilde_inside("a/~/*", false)]
+    fn rooted_glob_patterns(#[case] pattern: &str, #[case] rooted: bool) {
+        assert_eq!(is_rooted(pattern), rooted);
     }
 
     #[test]
