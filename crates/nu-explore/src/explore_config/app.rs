@@ -885,6 +885,7 @@ impl App {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+    use rstest::rstest;
 
     #[test]
     fn editor_cursor_renders_at_display_width_on_multibyte_text() {
@@ -926,49 +927,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn type_widget_counts_unicode_scalar_chars_not_utf8_bytes() {
-        let cases = [
-            ("abc", "(3 chars)"),
-            ("é", "(1 chars)"),
-            ("中文", "(2 chars)"),
-            ("🦀", "(1 chars)"),
-        ];
+    #[rstest]
+    #[case::ascii("abc", "(3 chars)")]
+    #[case::two_byte("é", "(1 chars)")]
+    #[case::three_byte("中文", "(2 chars)")]
+    #[case::four_byte("🦀", "(1 chars)")]
+    fn type_widget_counts_unicode_scalar_chars_not_utf8_bytes(
+        #[case] value: &str,
+        #[case] expected: &str,
+    ) {
+        let mut app = App::new(
+            serde_json::json!({ "sample": value }),
+            None,
+            false,
+            None,
+            None,
+            Arc::new(EngineState::new()),
+            Arc::new(Stack::new()),
+        );
+        let (id, _) = app
+            .node_map
+            .iter()
+            .find(|(_, info)| info.value_type == ValueType::String)
+            .expect("string node should exist");
+        app.selected_identifier = id.clone();
 
-        for (value, expected) in cases {
-            let mut app = App::new(
-                serde_json::json!({ "sample": value }),
-                None,
-                false,
-                None,
-                None,
-                Arc::new(EngineState::new()),
-                Arc::new(Stack::new()),
-            );
-            let (id, _) = app
-                .node_map
-                .iter()
-                .find(|(_, info)| info.value_type == ValueType::String)
-                .expect("string node should exist");
-            app.selected_identifier = id.clone();
+        let backend = TestBackend::new(40, 3);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        terminal
+            .draw(|frame| app.draw_type_widget(frame, Rect::new(0, 0, 40, 3)))
+            .expect("draw type widget");
 
-            let backend = TestBackend::new(40, 3);
-            let mut terminal = Terminal::new(backend).expect("create test terminal");
-            terminal
-                .draw(|frame| app.draw_type_widget(frame, Rect::new(0, 0, 40, 3)))
-                .expect("draw type widget");
-
-            let rendered: String = terminal
-                .backend()
-                .buffer()
-                .content()
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect();
-            assert!(
-                rendered.contains(expected),
-                "expected type widget for {value:?} to contain {expected:?}, got {rendered:?}"
-            );
-        }
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            rendered.contains(expected),
+            "expected type widget for {value:?} to contain {expected:?}, got {rendered:?}"
+        );
     }
 }
