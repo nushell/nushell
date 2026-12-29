@@ -11,6 +11,7 @@ use nu_protocol::{
     shell_error::generic::GenericError,
 };
 
+use crate::script_args::unquote_data;
 use crate::util::{print_pipeline, report_parse_warnings};
 
 #[derive(Default)]
@@ -85,12 +86,8 @@ pub fn evaluate_commands(
             working_set.parse_warnings.clear();
             // The CLI parser has already escaped script arguments via `args_to_script`, so we must not
             // escape them again here or we would double-quote values like `"arg 2"`.
-            output = parse(
-                &mut working_set,
-                None,
-                format!("main {}", args.join(" ")).as_bytes(),
-                false,
-            );
+            let main_call = unquote_data(&mut working_set, format!("main {}", args.join(" ")));
+            output = parse(&mut working_set, None, main_call.as_bytes(), false);
             check_errors(&working_set);
         }
 

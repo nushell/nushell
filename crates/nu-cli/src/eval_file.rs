@@ -1,3 +1,4 @@
+use crate::script_args::unquote_data;
 use crate::util::{eval_parsed_block_source, eval_source, print_pipeline, report_parse_warnings};
 use log::{info, trace};
 use nu_engine::{eval_block, exit::kill_jobs_and_exit};
@@ -272,7 +273,7 @@ fn main_command_line(engine_state: &EngineState, script_name: &str, args: &[Stri
     // Parsing a call to a parser keyword runs its keyword parser, which can panic or report
     // errors for arguments that were meant for `main`.
     if is_parser_keyword(script_name.as_bytes()) {
-        return main_call;
+        return unquote_data(&mut StateWorkingSet::new(engine_state), main_call);
     }
 
     let script_call = format!("{script_name} {args}");
@@ -294,7 +295,8 @@ fn main_command_line(engine_state: &EngineState, script_name: &str, args: &[Stri
         None => false,
     };
 
-    if calls_script { script_call } else { main_call }
+    let call = if calls_script { script_call } else { main_call };
+    unquote_data(&mut working_set, call)
 }
 
 #[cfg(test)]
