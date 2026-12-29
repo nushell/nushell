@@ -157,6 +157,7 @@ fn ide_menu(name: &str, marker: &str) -> ParsedMenu {
         only_buffer_difference: Some(bool(false)),
         input_mode: Some(str("full_buffer")),
         output_mode: None,
+        preselect: None,
         style: rec(record! {
             "text" => str("green"),
             "selected_text" => rec(record! { "attr" => str("r") }),
@@ -192,6 +193,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(false)),
             input_mode: Some(str("full_buffer")),
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("columnar"),
@@ -210,6 +212,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("list"),
@@ -223,6 +226,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("description"),
@@ -436,12 +440,16 @@ pub fn default_keybindings() -> Vec<ParsedKeybinding> {
             until(vec![send("menupageprevious"), edit("undo")]),
         ),
         keybinding("help_menu", "none", "f1", send_menu("help_menu")),
-        // The examples of the command at the cursor, in place of the menu that is open.
+        // The rest of the preview, or the examples of the command at the cursor in place of the
+        // menu that is open.
         keybinding(
             "examples_menu",
             "alt",
             "down",
-            list(vec![send("esc"), send_menu("examples_menu")]),
+            until(vec![
+                send("menupreviewdown"),
+                list(vec![send("esc"), send_menu("examples_menu")]),
+            ]),
         ),
         // Close the menu if one is open, and open it again with what completion kept of the
         // line fetched again.

@@ -810,12 +810,27 @@ fn strict_call_errors(
     // of the words, or one that the declaration names, which the blocks left by then may declare.
     let named = (working_set.names_declared_within(frame))
         .filter_map(|name| std::str::from_utf8(name).ok()?.split(' ').next());
-    for head in words.iter().filter_map(|word| word.text).chain(named) {
-        if !sight.externs(head).is_empty() {
-            sight.aliases(head);
+    // Several subcommands can share a head. Keep its family once, including empty
+    // families that must not pick up a declaration in an outer scope later.
+    let mut names = sight.names.into_inner();
+    for head in words
+        .iter()
+        .filter_map(|word| word.text)
+        .chain(named)
+        .map(bare_head)
+    {
+        if !names.externs.contains_key(head) {
+            names
+                .externs
+                .insert(head.to_owned(), sight.scope.externs(head));
         }
     }
-    Err((frame, sight.names.into_inner()))
+    let unseen = names.externs.iter().filter_map(|(head, family)| {
+        (!family.is_empty() && !names.aliases.contains_key(head)).then_some(head.as_str())
+    });
+    let aliases = sight.scope.aliases_of(unseen);
+    names.aliases.extend(aliases);
+    Err((frame, names))
 }
 
 /// The declarations a call sees where it is written: each name it looks up means what it did
@@ -827,6 +842,7 @@ struct Sight<'a> {
 
 impl Sight<'_> {
     fn externs(&self, head: &str) -> Vec<DeclId> {
+        let head = bare_head(head);
         let externs = &mut self.names.borrow_mut().externs;
         (externs.entry(head.to_owned()))
             .or_insert_with(|| self.scope.externs(head))
@@ -863,6 +879,7 @@ impl Declarations for Sight<'_> {
     }
 
     fn aliases(&self, head: &str) -> Vec<RouteAlias> {
+        let head = bare_head(head);
         let aliases = &mut self.names.borrow_mut().aliases;
         (aliases.entry(head.to_owned()))
             .or_insert_with(|| self.scope.aliases(head))
@@ -1028,10 +1045,15 @@ fn is_legacy_completer_signature(sig: &nu_protocol::Signature) -> bool {
         && matches!(first.name.as_str(), "context" | "spans" | "line")
 }
 
+/// The command word `head` without the `^` that has it name a program.
+fn bare_head(head: &str) -> &str {
+    head.trim_start_matches('^')
+}
+
 /// Normalize a command head (stripping `^`, directory prefix, and `.exe` extension) so specs like
 /// `/usr/bin/sudo`, `sudo.exe`, or `^find` resolve to their declared family.
 pub fn head_stem(head: &str) -> &str {
-    let bare = head.trim_start_matches('^');
+    let bare = bare_head(head);
     std::path::Path::new(bare)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1062,12 +1084,54 @@ impl<'a> WorkingSetCatalog<'a> {
 
     /// The externs of the command `head`, or where it has none, of its stem.
     fn externs(&self, head: &str) -> Vec<DeclId> {
-        let bare = head.trim_start_matches('^');
+        let bare = bare_head(head);
         let mut family = self.0.extern_family(bare.as_bytes());
         if family.is_empty() {
             family = self.0.extern_family(head_stem(bare).as_bytes());
         }
         family.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// The aliases that name subcommands of each of `heads`, which are bare, in one pass over the
+    /// commands in scope.
+    fn aliases_of<'h>(
+        &self,
+        heads: impl IntoIterator<Item = &'h str>,
+    ) -> HashMap<String, Vec<RouteAlias>> {
+        let words = |name: &str| name.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let mut aliases: HashMap<_, _> = (heads.into_iter())
+            .map(|head| (head.to_owned(), Vec::new()))
+            .collect();
+        if aliases.is_empty() {
+            return aliases;
+        }
+        let mut seen = HashSet::new();
+        self.0.traverse_commands(|name, id| {
+            let name = String::from_utf8_lossy(name);
+            let mut heads = name.match_indices(' ').map(|(end, _)| &name[..end]);
+            let Some(head) = heads.find(|head| aliases.contains_key(*head)) else {
+                return;
+            };
+            if !seen.insert(name.to_string()) {
+                return;
+            }
+            // Only an alias that names a command and gives it nothing is another name of it.
+            let Some(alias) = self.0.get_decl(id).as_alias() else {
+                return;
+            };
+            let nu_protocol::ast::Expr::Call(call) = &alias.wrapped_call.expr else {
+                return;
+            };
+            if call.arguments.is_empty()
+                && let Some(of_head) = aliases.get_mut(head)
+            {
+                of_head.push(RouteAlias {
+                    name: words(&name),
+                    target: words(self.0.get_decl(call.decl_id).name()),
+                });
+            }
+        });
+        aliases
     }
 
     /// What those of `externs` that are parsed declare.
@@ -1093,28 +1157,8 @@ impl Declarations for WorkingSetCatalog<'_> {
     }
 
     fn aliases(&self, head: &str) -> Vec<RouteAlias> {
-        let prefix = format!("{} ", head.trim_start_matches('^'));
-        let words = |name: &str| name.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let (mut seen, mut out) = (HashSet::new(), Vec::new());
-        self.0.traverse_commands(|name, id| {
-            if !name.starts_with(prefix.as_bytes()) || !seen.insert(name.to_vec()) {
-                return;
-            }
-            // Only an alias that names a command and gives it nothing is another name of it.
-            let Some(alias) = self.0.get_decl(id).as_alias() else {
-                return;
-            };
-            let nu_protocol::ast::Expr::Call(call) = &alias.wrapped_call.expr else {
-                return;
-            };
-            if call.arguments.is_empty() {
-                let target = self.0.get_decl(call.decl_id).name();
-                out.push(RouteAlias {
-                    name: words(&String::from_utf8_lossy(name)),
-                    target: words(target),
-                });
-            }
-        });
-        out
+        (self.aliases_of([bare_head(head)]).into_values())
+            .next()
+            .unwrap_or_default()
     }
 }

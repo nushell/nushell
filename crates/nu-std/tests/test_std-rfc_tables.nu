@@ -68,6 +68,20 @@ def select-slice--out_of_bounds [] {
 }
 
 @test
+def select-slice--list_of_lists [] {
+  let output = [[1 2] [3 4]] | select slices 1
+  assert equal $output.index [1]
+  assert equal $output.item [[3 4]]
+}
+
+@test
+def reject-slice--list_of_lists [] {
+  let output = [[1 2] [3 4]] | reject slices 0
+  assert equal $output.index [1]
+  assert equal $output.item [[3 4]]
+}
+
+@test
 def reject-slice--single_index [] {
   assert equal (
     $test_table | reject slices 4
@@ -118,6 +132,20 @@ def select-col--slices_and_index [] {
   ) (
     $test_table | select col-a col-c col-e col-b
   )
+}
+
+@test
+def select-col--out_of_bounds [] {
+  assert equal (
+    $test_table | select column-slices 1_000
+  ) ($test_table | each { {} })
+}
+
+@test
+def select-col--out_of_bounds_record [] {
+  assert equal (
+    {a: 1, b: 2} | select column-slices 1_000
+  ) {}
 }
 
 @test
@@ -327,4 +355,10 @@ def aggregate_stats_without_grouping [] {
     }]
 
     assert equal $out $expected
+}
+
+@test
+def aggregate_empty_input [] {
+  assert equal ([] | aggregate col-a) []
+  assert equal ([] | group-by --to-table | aggregate items) []
 }

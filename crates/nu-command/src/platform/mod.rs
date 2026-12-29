@@ -13,6 +13,7 @@ mod term;
 mod ulimit;
 #[cfg(unix)]
 mod umask_;
+mod watch_time;
 mod whoami;
 
 pub use clear::Clear;
@@ -32,4 +33,5 @@ pub use term::{Term, TermQuery, TermSize};
 pub use ulimit::ULimit;
 #[cfg(unix)]
 pub use umask_::{UMask, get_umask};
+pub use watch_time::WatchTime;
 pub use whoami::Whoami;

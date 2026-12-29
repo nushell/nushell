@@ -108,8 +108,12 @@ fn send_github_request(
     signals: &Signals,
     span: Span,
 ) -> Result<http::Response<ureq::Body>, ShellError> {
-    let (response, _) =
-        send_request_no_body(build_github_request(agent, url, token), span, span, signals);
+    let (response, _) = send_request_no_body(
+        || Ok(build_github_request(agent, url, token)),
+        span,
+        span,
+        signals,
+    );
     response
 }
 

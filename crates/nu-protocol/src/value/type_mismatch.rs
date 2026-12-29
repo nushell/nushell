@@ -36,7 +36,8 @@ fn explain_children(value: &Value, ty: &Type, path: &str, lines: &mut Vec<String
     }
 }
 
-/// Pushes a line for each field of `cols` that `record` lacks or doesn't match.
+/// Pushes a line for each field of `cols` that `record` lacks or doesn't match. An optional field
+/// can be missing or `null`.
 fn explain_record(
     record: &Record,
     cols: &CollectionColumns<Type>,
@@ -46,6 +47,7 @@ fn explain_record(
     for (name, field_ty) in cols {
         let field_path = join_field(path, name);
         match record.get(name) {
+            None | Some(Value::Nothing { .. }) if cols.is_optional(name) => {}
             None => lines.push(format!("missing field `{field_path}: {field_ty}`")),
             Some(field) if !field.is_subtype_of(field_ty) => {
                 explain_value(field, field_ty, &field_path, "field", lines)

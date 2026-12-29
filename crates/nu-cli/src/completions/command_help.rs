@@ -44,7 +44,7 @@ pub(super) struct Examples {
 
 impl Examples {
     pub(super) fn summary(&self) -> String {
-        let count = count_examples(self.samples.len(), "");
+        let count = count_examples(self.samples.len());
         match &self.using {
             Some(using) => format!("{count} using {using}"),
             None => count,
@@ -64,13 +64,14 @@ impl Examples {
     }
 }
 
-fn count_examples(count: usize, more: &str) -> String {
+fn count_examples(count: usize) -> String {
     let noun = if count == 1 { "example" } else { "examples" };
-    format!("{count} {more}{noun}")
+    format!("{count} {noun}")
 }
 
-/// The preview of the command `decl_id`, given `input`: its examples, the first of them and how
-/// many more there are unless `mode` shows them all, and its description where that leaves room.
+/// The preview of the command `decl_id`, given `input`: its examples, then its description. Where
+/// `mode` folds them it is as high as the first few examples, and says how many there are to
+/// scroll through.
 pub(super) fn command(
     canvas: &Canvas,
     decl_id: DeclId,
@@ -85,34 +86,33 @@ pub(super) fn command(
     let line = input.unwrap_or_default();
     rank(canvas.engine_state, &mut examples, decl.name(), input, line);
 
-    let folded = mode == ExamplesMode::Folded;
     let mut out = PanelPreview::default();
+    // The first of them that are shown until the preview is scrolled, and the rows they take.
+    let (mut first, mut rows) = (0, 0);
     for (index, sample) in examples.iter().enumerate() {
-        let block = sample.draw(canvas)?;
-        let full = index == FOLDED_EXAMPLES || out.lines.len() + 1 + block.len() > FOLDED_ROWS;
-        if folded && index > 0 && full {
-            out.footer = Some(count_examples(examples.len() - index, "more "));
-            break;
+        add_block(&mut out.lines, sample.draw(canvas)?);
+        let fits = index < FOLDED_EXAMPLES && out.lines.len() <= FOLDED_ROWS;
+        if index == 0 || first == index && fits {
+            (first, rows) = (index + 1, out.lines.len());
         }
-        add_block(&mut out.lines, block);
         if out.lines.len() >= UNFOLDED_ROWS {
             break;
         }
     }
-    if !folded || out.is_empty() {
-        let text = prose(decl.description(), decl.extra_description());
-        let mut prose = wrap(&text, canvas.width, None);
-        if prose.len() > PROSE_ROWS {
-            prose.truncate(PROSE_ROWS - 1);
-            prose.push(canvas.quiet().paint("…").to_string());
-        }
-        add_block(&mut out.lines, prose);
+    let text = prose(decl.description(), decl.extra_description());
+    let mut prose = wrap(&text, canvas.width, None);
+    if prose.len() > PROSE_ROWS {
+        prose.truncate(PROSE_ROWS - 1);
+        prose.push(canvas.quiet().paint("…").to_string());
     }
-    out.lines.truncate(if folded {
-        FOLDED_ROWS + 2
-    } else {
-        UNFOLDED_ROWS
-    });
+    add_block(&mut out.lines, prose);
+    out.lines.truncate(UNFOLDED_ROWS);
+    if mode == ExamplesMode::Folded && first > 0 {
+        out = out.with_max_rows(rows.min(FOLDED_ROWS + 2));
+        if first < examples.len() {
+            out = out.with_footer(count_examples(examples.len()));
+        }
+    }
     Ok(out)
 }
 

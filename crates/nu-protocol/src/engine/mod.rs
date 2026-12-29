@@ -21,6 +21,7 @@ mod stack;
 mod stack_out_dest;
 mod state_delta;
 mod state_working_set;
+mod temp_files;
 mod variable;
 
 pub use bracket_table::BracketTable;
@@ -46,4 +47,5 @@ pub use stack::*;
 pub use stack_out_dest::*;
 pub use state_delta::*;
 pub use state_working_set::*;
+pub use temp_files::*;
 pub use variable::*;

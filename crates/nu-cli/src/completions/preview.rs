@@ -327,14 +327,19 @@ impl Canvas<'_> {
             )
         {
             let summary = examples.summary();
-            if out.is_empty() {
-                out.lines = examples.draw(self)?;
-            } else if mode == ExamplesMode::Shown {
+            // Below what is shown first, they are scrolled to unless they are to be shown too.
+            let alone = out.is_empty();
+            if !alone {
+                let rows = out.lines.len();
                 out.lines.push(self.rule(&summary));
-                out.lines.extend(examples.draw(self)?);
-                return Ok(out);
+                if mode == ExamplesMode::Folded {
+                    out = out.with_max_rows(rows);
+                }
             }
-            out.footer = Some(summary);
+            if alone || mode == ExamplesMode::Folded {
+                out = out.with_footer(summary);
+            }
+            out.lines.extend(examples.draw(self)?);
         }
         Ok(out)
     }
@@ -880,14 +885,19 @@ mod tests {
         .with_data(detail)
     }
 
-    /// What `item` shows on a canvas of 70 columns, without its colors, and its footer.
-    fn drawn(engine_state: &EngineState, stack: &Stack, item: &Suggestion) -> (String, String) {
+    /// The preview of `item` on a canvas of 70 columns.
+    fn previewed(engine_state: &EngineState, stack: &Stack, item: &Suggestion) -> PanelPreview {
         let canvas = Canvas {
             engine_state,
             stack,
             width: 70,
         };
-        let preview = canvas.preview(item).expect("a preview");
+        canvas.preview(item).expect("a preview")
+    }
+
+    /// What [`previewed`] shows, without its colors, and its footer.
+    fn drawn(engine_state: &EngineState, stack: &Stack, item: &Suggestion) -> (String, String) {
+        let preview = previewed(engine_state, stack, item);
         let lines = nu_utils::strip_ansi_string_unlikely(preview.lines.join("\n"));
         (lines, preview.footer.unwrap_or_default())
     }
@@ -1031,15 +1041,19 @@ mod tests {
         let drawn = |mode: &str| {
             let (engine_state, stack, _) =
                 test_engine(&format!("$env.config.completions.examples = '{mode}'"));
-            drawn(&engine_state, &stack, &command(&engine_state, "where"))
+            previewed(&engine_state, &stack, &command(&engine_state, "where"))
         };
-        let ((folded, more), (shown, no_more), (off, none)) =
-            (drawn("folded"), drawn("shown"), drawn("off"));
-        assert!(more.ends_with("more examples"), "{more}");
-        assert!(shown.starts_with(&folded) && shown.len() > folded.len());
-        let example = folded.lines().next().expect("an example");
-        assert!(!off.contains(example) && !off.is_empty(), "{off}");
-        assert_eq!((no_more, none), Default::default());
+        let [folded, shown, off] = ["folded", "shown", "off"].map(drawn);
+        // Folded, all that is shown otherwise is there to be scrolled to.
+        assert_eq!(folded.lines, shown.lines);
+        assert!(folded.max_rows.is_some_and(|rows| rows < shown.lines.len()));
+        let count = folded.footer.expect("how many there are");
+        assert!(count.ends_with(" examples"), "{count}");
+        assert!(shown.lines.ends_with(&off.lines) && shown.lines.len() > off.lines.len());
+        assert!(!off.is_empty());
+        for whole in [shown, off] {
+            assert_eq!((whole.max_rows, whole.footer), (None, None));
+        }
     }
 
     #[test]

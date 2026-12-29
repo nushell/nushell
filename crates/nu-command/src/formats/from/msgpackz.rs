@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 use super::msgpack::{Opts, read_msgpack};
 
@@ -49,6 +50,20 @@ impl Command for FromMsgpackz {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -57,7 +72,7 @@ impl Command for FromMsgpackz {
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let span = input.span().unwrap_or(call.head);
-        let objects = call.has_flag(engine_state, stack, "objects")?;
+        let objects = call_has_flag(call, stack, self, "objects")?;
         let opts = Opts {
             span,
             objects,

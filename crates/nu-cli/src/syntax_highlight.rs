@@ -543,6 +543,19 @@ fn style_parsed(
     let mut result = HighlightResult::default();
     result.text.buffer.reserve(segments.len() + 4);
     let marks = parsed.layout.matching(cursor);
+    let global_span_offset = parsed.global_span_offset;
+
+    // A redirect without a target keeps its own color, so no garbage shape marks it.
+    let line_span = Span::new(global_span_offset, global_span_offset + line.len());
+    result.found_garbage = parsed.errors.iter().find_map(|err| match err {
+        ParseError::Expected("redirection target", span) if line_span.contains_span(*span) => {
+            Some(Span::new(
+                span.start - global_span_offset,
+                span.end - global_span_offset,
+            ))
+        }
+        _ => None,
+    });
 
     for segment in segments {
         let (start, end) = (segment.range.start, segment.range.end);

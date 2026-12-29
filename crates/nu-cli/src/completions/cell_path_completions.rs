@@ -325,6 +325,10 @@ fn get_suggestions_by_type(ty: &Type, current_span: reedline::Span) -> Vec<Seman
             .map(|(name, ty)| member_suggestion(name, Some(ty.to_string()), Some(ty), current_span))
             .collect(),
         Type::List(inner) => get_suggestions_by_type(inner, current_span),
+        Type::OneOf(types) => types
+            .iter()
+            .flat_map(|ty| get_suggestions_by_type(ty, current_span))
+            .collect(),
         _ => vec![],
     }
 }

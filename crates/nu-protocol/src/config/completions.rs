@@ -62,7 +62,7 @@ impl UpdateFromValue for CompletionSort {
 /// How the examples of a command's help show in a preview.
 #[derive(Clone, Copy, Debug, Default, IntoValue, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExamplesMode {
-    /// The first few, and how many more there are.
+    /// The first few, and how many there are to scroll through.
     #[default]
     Folded,
     /// All of them, and the command's description.

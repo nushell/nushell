@@ -38,6 +38,10 @@ export-env {
 export def --env add [
     ...paths: string    # directory or directories to add to working list
     ] {
+        if ($paths | length) == 0 {
+            return
+        }
+
         mut abspaths = []
         for p in $paths {
             let exp = ($p | path expand)

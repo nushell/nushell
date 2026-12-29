@@ -50,6 +50,7 @@ pub(crate) fn executable_files(context: &Context) -> Arc<PathEntries> {
     let engine_state = context.working_set.permanent_state;
     let path = nu_engine::env::path_str(engine_state, &context.stack, Span::unknown());
     let dirs: Vec<PathBuf> = std::env::split_paths(&path.unwrap_or_default())
+        .map(nu_path::expand_tilde)
         .filter(|dir| seen.insert(dir.clone()))
         .collect();
     context.cache.path_entries(&dirs, context.trace.as_ref())

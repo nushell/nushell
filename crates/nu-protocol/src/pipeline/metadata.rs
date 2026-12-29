@@ -83,9 +83,22 @@ struct EntryKey {
 struct PathMetadataCacheInner {
     cwd: PathBuf,
     check_type_column: bool,
+    /// Whether the cached display names can be resolved relative to `cwd`.
+    ///
+    /// Short-name listings of other directories (`ls -s subdir`, `ls -Ds`) still
+    /// carry accurate per-entry metadata, but their bare basenames do not name
+    /// the entries under `cwd`; for those, the listing's full entry paths are kept
+    /// alongside the metadata so viewers can still style and link each row.
+    paths_resolvable_from_cwd: bool,
     hash_state: (RandomState, RandomState),
     full: AtomicBool,
     entries: Mutex<HashMap<EntryKey, PackedPathMeta, FxBuildHasher>>,
+    /// Full entry paths for names that do not resolve relative to `cwd`.
+    ///
+    /// `None` marks a display name that was inserted with two different full
+    /// paths, so viewers cannot tell which entry a row refers to and must not
+    /// use either path or the cached metadata.
+    unresolved_paths: Mutex<HashMap<EntryKey, Option<Arc<PathBuf>>, FxBuildHasher>>,
 }
 
 impl PathMetadataCacheInner {
@@ -112,13 +125,19 @@ impl PathMetadataCache {
     ///
     /// Set `check_type_column` to `true` for standard `ls` output and `false`
     /// when `"type"` carries MIME types (`ls -m`).
-    pub fn new(cwd: PathBuf, check_type_column: bool) -> Self {
+    ///
+    /// Set `paths_resolvable_from_cwd` to `false` for short-name listings of other
+    /// directories, where the cached metadata describes the listed entries but their
+    /// displayed basenames do not point to entries inside `cwd`.
+    pub fn new(cwd: PathBuf, check_type_column: bool, paths_resolvable_from_cwd: bool) -> Self {
         Self(Some(Arc::new(PathMetadataCacheInner {
             cwd,
             check_type_column,
+            paths_resolvable_from_cwd,
             hash_state: (RandomState::new(), RandomState::new()),
             full: AtomicBool::new(false),
             entries: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
+            unresolved_paths: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
         })))
     }
 
@@ -176,23 +195,47 @@ impl PathMetadataCache {
     }
 
     /// Inserts metadata for `display_name` if the cache is active and below capacity.
-    pub fn insert(&self, display_name: &str, meta: PackedPathMeta) {
+    ///
+    /// `full_path` is retained only for caches whose display names do not resolve
+    /// relative to `cwd`, allowing viewers to style and link short-name listings
+    /// of other directories without guessing from the bare basename.
+    pub fn insert(&self, display_name: &str, meta: PackedPathMeta, full_path: &Path) {
         let Some(inner) = &self.0 else {
             return;
         };
-        if inner.full.load(Ordering::Relaxed) {
+        if inner.paths_resolvable_from_cwd && inner.full.load(Ordering::Relaxed) {
             return;
         }
         let key = inner.key_for(display_name);
         let mut map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_CACHED_ENTRIES {
+        // Once the cache has been full it stays full: dropping an ambiguous
+        // entry must not free a slot for a name that was skipped earlier.
+        let at_capacity = inner.full.load(Ordering::Relaxed) || map.len() >= MAX_CACHED_ENTRIES;
+        if !inner.paths_resolvable_from_cwd {
+            let mut paths = inner
+                .unresolved_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match paths.get(&key) {
+                // The same short name came from a second directory: neither path
+                // identifies the row reliably, so drop both the path and metadata.
+                Some(Some(previous)) if previous.as_path() != full_path => {
+                    paths.insert(key, None);
+                    map.remove(&key);
+                    return;
+                }
+                Some(None) => return,
+                _ => {}
+            }
+            if !at_capacity {
+                paths.insert(key, Some(Arc::new(full_path.to_path_buf())));
+            }
+        }
+        if at_capacity {
             inner.full.store(true, Ordering::Relaxed);
             return;
         }
         map.insert(key, meta);
-        if map.len() >= MAX_CACHED_ENTRIES {
-            inner.full.store(true, Ordering::Relaxed);
-        }
     }
 
     /// Looks up cached metadata for `display_name`.
@@ -201,6 +244,22 @@ impl PathMetadataCache {
         let key = inner.key_for(display_name);
         let map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.get(&key).copied()
+    }
+
+    /// Looks up the full entry path stored for an unresolved display name.
+    ///
+    /// Returns `None` when the cache is inactive or the name resolves relative to
+    /// `cwd`, `Some(None)` when the name maps to multiple full paths, and
+    /// `Some(Some(path))` when it identifies a unique entry.
+    pub fn get_full_path(&self, display_name: &str) -> Option<Option<Arc<PathBuf>>> {
+        let inner = self.0.as_ref()?;
+        let key = inner.key_for(display_name);
+        inner
+            .unresolved_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
     }
 }
 
@@ -431,7 +490,7 @@ mod tests {
 
     #[test]
     fn path_metadata_cache_insert_get_and_expected_type_str() {
-        let cache = PathMetadataCache::new(PathBuf::from("/tmp/work"), true);
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp/work"), true, true);
         assert!(cache.is_active());
         assert!(cache.is_empty());
         assert_eq!(cache.cwd(), Some(Path::new("/tmp/work")));
@@ -443,8 +502,8 @@ mod tests {
             mode: 0o040755,
             has_multiple_links: false,
         };
-        cache.insert("Cargo.toml", file_meta);
-        cache.insert("src", dir_meta);
+        cache.insert("Cargo.toml", file_meta, Path::new("/tmp/work/Cargo.toml"));
+        cache.insert("src", dir_meta, Path::new("/tmp/work/src"));
 
         assert_eq!(cache.len(), 2);
         assert_eq!(cache.get("Cargo.toml"), Some(file_meta));
@@ -483,8 +542,43 @@ mod tests {
     }
 
     #[test]
+    fn path_metadata_cache_unresolved_names_store_metadata_and_reject_ambiguous_names() {
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp/work"), true, false);
+        assert!(cache.is_active());
+        assert!(cache.cwd().is_some());
+
+        let dir_meta = sample_meta(PathFileType::Dir);
+        cache.insert("subdir", dir_meta, Path::new("/tmp/other/subdir"));
+        assert_eq!(cache.get("subdir"), Some(dir_meta));
+        assert_eq!(
+            cache
+                .get_full_path("subdir")
+                .flatten()
+                .as_deref()
+                .map(PathBuf::as_path),
+            Some(Path::new("/tmp/other/subdir"))
+        );
+
+        // The same display name from a different path is ambiguous: neither the
+        // cached metadata nor either full path can identify a row reliably.
+        let file_meta = sample_meta(PathFileType::File);
+        cache.insert("subdir", file_meta, Path::new("/tmp/elsewhere/subdir"));
+        assert_eq!(cache.get("subdir"), None);
+        assert_eq!(cache.get_full_path("subdir"), Some(None));
+        cache.insert("subdir", file_meta, Path::new("/tmp/third/subdir"));
+        assert_eq!(cache.get("subdir"), None);
+        assert_eq!(cache.get_full_path("subdir"), Some(None));
+
+        let resolved = PathMetadataCache::new(PathBuf::from("/tmp/work"), true, true);
+        resolved.insert("a.txt", dir_meta, Path::new("/tmp/work/a.txt"));
+        assert!(resolved.get_full_path("a.txt").is_none());
+        let inactive = PathMetadataCache::default();
+        assert!(inactive.get_full_path("a.txt").is_none());
+    }
+
+    #[test]
     fn path_metadata_cache_cap_reserve_clamping_and_full_fast_reject() {
-        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true);
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true, true);
         // Huge reservation must clamp to MAX_CACHED_ENTRIES instead of OOMing.
         cache.reserve(usize::MAX);
         let inner = cache.0.as_ref().expect("active cache");
@@ -496,7 +590,8 @@ mod tests {
 
         let meta = sample_meta(PathFileType::File);
         for i in 0..(MAX_CACHED_ENTRIES + 128) {
-            cache.insert(&format!("entry_{i}"), meta);
+            let name = format!("entry_{i}");
+            cache.insert(&name, meta, Path::new(&name));
         }
 
         assert_eq!(cache.len(), MAX_CACHED_ENTRIES);
@@ -507,13 +602,36 @@ mod tests {
     }
 
     #[test]
+    fn path_metadata_cache_rejects_ambiguous_names_after_capacity() {
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp/work"), true, false);
+        let meta = sample_meta(PathFileType::File);
+        cache.insert("early", meta, Path::new("/tmp/first/early"));
+        for i in 0..MAX_CACHED_ENTRIES {
+            let name = format!("entry_{i}");
+            cache.insert(&name, meta, Path::new(&name));
+        }
+        assert_eq!(cache.len(), MAX_CACHED_ENTRIES);
+
+        // Even after the cache is full, seeing `early` from another directory must
+        // invalidate the cached path and metadata instead of keeping the first path.
+        cache.insert("early", meta, Path::new("/tmp/second/early"));
+        assert_eq!(cache.get("early"), None);
+        assert_eq!(cache.get_full_path("early"), Some(None));
+
+        // A name skipped while the cache was full is not cached afterwards either.
+        cache.insert("late", meta, Path::new("/tmp/third/late"));
+        assert_eq!(cache.get("late"), None);
+        assert_eq!(cache.get_full_path("late"), None);
+    }
+
+    #[test]
     fn path_metadata_cache_debug_is_concise() {
         let empty = PathMetadataCache::default();
         assert_eq!(format!("{empty:?}"), "PathMetadataCache(None)");
 
-        let cache = PathMetadataCache::new(PathBuf::from("/tmp/dir"), true);
-        cache.insert("a.txt", sample_meta(PathFileType::File));
-        cache.insert("b.txt", sample_meta(PathFileType::File));
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp/dir"), true, true);
+        cache.insert("a.txt", sample_meta(PathFileType::File), Path::new("a.txt"));
+        cache.insert("b.txt", sample_meta(PathFileType::File), Path::new("b.txt"));
         let dbg = format!("{cache:?}");
         assert!(dbg.contains("PathMetadataCache"));
         assert!(dbg.contains("entries: 2"));
@@ -522,8 +640,12 @@ mod tests {
 
     #[test]
     fn path_metadata_cache_partial_eq_transparency_and_serde_skip() {
-        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true);
-        cache.insert("foo.rs", sample_meta(PathFileType::File));
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true, true);
+        cache.insert(
+            "foo.rs",
+            sample_meta(PathFileType::File),
+            Path::new("foo.rs"),
+        );
 
         let with_cache = PipelineMetadata {
             path_columns: vec!["name".to_string()],
@@ -547,8 +669,8 @@ mod tests {
 
     #[test]
     fn pipeline_metadata_clears_cache_on_with_path_columns_and_for_collect() {
-        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true);
-        cache.insert("a.rs", sample_meta(PathFileType::File));
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true, true);
+        cache.insert("a.rs", sample_meta(PathFileType::File), Path::new("a.rs"));
 
         let meta = PipelineMetadata {
             path_columns: vec!["name".to_string()],

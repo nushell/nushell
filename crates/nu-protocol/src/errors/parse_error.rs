@@ -143,7 +143,7 @@ pub enum ParseError {
     #[error("Command output doesn't match {0}.")]
     #[diagnostic(code(nu::parser::output_type_mismatch))]
     OutputMismatch(
-        Type,
+        String,
         String,
         #[label("expected {0}, but command outputs {1}")] Span,
     ),
@@ -327,6 +327,13 @@ pub enum ParseError {
         )
     )]
     NameIsKeyword(String, String, #[label("'{0}' is a parser keyword")] Span),
+
+    #[error("Can't hide parser keyword `{0}`.")]
+    #[diagnostic(
+        code(nu::parser::cant_hide_keyword),
+        help("Parser keywords cannot be hidden so language constructs keep working.")
+    )]
+    CantHideKeyword(String, #[label("'{0}' is a parser keyword")] Span),
 
     #[error("Incorrect value")]
     #[diagnostic(code(nu::parser::incorrect_value), help("{2}"))]
@@ -1058,6 +1065,7 @@ impl ParseError {
             ParseError::AssignInPipeline(_, _, _, s) => *s,
             ParseError::NameIsBuiltinVar(_, s) => *s,
             ParseError::NameIsKeyword(_, _, s) => *s,
+            ParseError::CantHideKeyword(_, s) => *s,
             ParseError::CaptureOfMutableVar(s) => *s,
             ParseError::ColumnDefinedTwice(_, s, _) => *s,
             ParseError::IncorrectValue(_, s, _) => *s,

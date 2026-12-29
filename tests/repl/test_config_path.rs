@@ -3,7 +3,7 @@
 //! # Layers under test
 //!
 //! 1. **Pure history helpers** — [`HistoryConfig::file_path`] with an explicit
-//!    `config_home` (no process spawn).
+//!    `history_dir` (no process spawn).
 //! 2. **In-process engine** — [`NuTester`] with injected [`NushellConfigDirs`]
 //!    to verify `$nu` reflects resolved dirs (no `nu` binary).
 //! 3. **CLI / env subprocess** — real `nu` binary via playground / process when
@@ -106,7 +106,7 @@ fn history_path_empty_string_means_default() {
 
 /// `--config-home` must be honored for default history location (no env re-resolve).
 #[test]
-fn history_uses_injected_config_home_not_env() {
+fn history_uses_injected_history_dir_not_env() {
     let alt = PathBuf::from("/alt/config-home-only");
     let config = HistoryConfig {
         path: HistoryPath::Default,
@@ -116,7 +116,7 @@ fn history_uses_injected_config_home_not_env() {
     assert_eq!(
         config.file_path(&alt),
         Some(alt.join("history.txt")),
-        "history must use the session config_home, not re-read XDG/env"
+        "history must use the session history_dir, not re-read XDG/env"
     );
 }
 
@@ -133,6 +133,7 @@ fn nu_constant_reflects_resolved_config_dirs(playground: Playground) -> Result {
         env_file: ConfigPath::Default(home.join("env.nu")),
         data_home: home.join("data"),
         cache_home: home.join("cache"),
+        history_dir: home.clone(),
         home_dir: home.clone(),
         vendor_autoload_dirs: vec![home.join("vendor")],
         user_autoload_dirs: vec![home.join("autoload")],
@@ -189,6 +190,7 @@ fn nu_constant_config_file_override(playground: Playground) -> Result {
         env_file: ConfigPath::Default(home.join("env.nu")),
         data_home: home.join("data"),
         cache_home: home.join("cache"),
+        history_dir: home.clone(),
         home_dir: home,
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
@@ -213,7 +215,7 @@ fn nu_constant_config_file_override(playground: Playground) -> Result {
 }
 
 #[test]
-fn nu_constant_history_follows_config_home(playground: Playground) -> Result {
+fn nu_constant_history_follows_history_dir(playground: Playground) -> Result {
     let home = playground.path().join("nu-hist-config-home");
     fs::create_dir_all(&home)?;
 
@@ -223,6 +225,7 @@ fn nu_constant_history_follows_config_home(playground: Playground) -> Result {
         env_file: ConfigPath::Default(home.join("env.nu")),
         data_home: home.join("data"),
         cache_home: home.join("cache"),
+        history_dir: home.join("state"),
         home_dir: home.clone(),
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
@@ -240,7 +243,7 @@ fn nu_constant_history_follows_config_home(playground: Playground) -> Result {
     tester.engine_state.generate_nu_constant();
     let history_path: String = tester.run("$nu.history-path")?;
     assert!(
-        history_path.contains("nu-hist-config-home") && history_path.contains("history"),
+        PathBuf::from(&history_path).ends_with("nu-hist-config-home/state/history.txt"),
         "history-path={history_path}"
     );
     Ok(())
@@ -281,7 +284,7 @@ fn test_default_config_path() -> Result {
 
     tester
         .run("$nu.history-path")
-        .expect_value_eq(canonical(dirs.config_home.join("history.txt")))?;
+        .expect_value_eq(canonical(dirs.history_dir.join("history.txt")))?;
 
     tester
         .run("$nu.loginshell-path")
@@ -312,6 +315,7 @@ fn test_alternate_config_path() -> Result {
         env_file: ConfigPath::Override(env_path.clone()),
         data_home: cwd.join("data"),
         cache_home: cwd.join("cache"),
+        history_dir: cwd.join("test-home"),
         home_dir: cwd.to_path_buf(),
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
@@ -360,6 +364,7 @@ fn use_last_config_path() -> Result {
         env_file: ConfigPath::Override(env_path.clone()),
         data_home: cwd.join("data"),
         cache_home: cwd.join("cache"),
+        history_dir: cwd.join("test-home"),
         home_dir: cwd.to_path_buf(),
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
@@ -589,6 +594,7 @@ fn history_path_disabled_null(playground: Playground) -> Result {
         env_file: ConfigPath::Default(home.join("env.nu")),
         data_home: home.join("data"),
         cache_home: home.join("cache"),
+        history_dir: home.clone(),
         home_dir: home.clone(),
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
@@ -630,6 +636,7 @@ fn history_path_custom_string(playground: Playground) -> Result {
         env_file: ConfigPath::Default(home.join("env.nu")),
         data_home: home.join("data"),
         cache_home: home.join("cache"),
+        history_dir: home.clone(),
         home_dir: home.clone(),
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
@@ -683,6 +690,7 @@ fn config_home_cli_affects_default_config_dir(playground: Playground) -> Result 
         env_file: ConfigPath::Default(alt_home.join("env.nu")),
         data_home: alt_home.join("data"),
         cache_home: alt_home.join("cache"),
+        history_dir: alt_home.clone(),
         home_dir: alt_home.clone(),
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
@@ -708,37 +716,212 @@ fn config_home_cli_affects_default_config_dir(playground: Playground) -> Result 
     Ok(())
 }
 
+/// The history is in the state directory (#10100). The tests in `nu-config`'s
+/// `resolve.rs` cover `--config-home` and a history file in the config directory.
 #[test]
-fn config_home_cli_affects_history_path(playground: Playground) -> Result {
-    let alt_home = playground.path().join("alt-hist-home");
-    std::fs::create_dir_all(&alt_home)?;
+#[deps(NU)]
+fn history_path_uses_xdg_state_home(playground: Playground) -> Result {
+    let output = std::process::Command::new(NU.path())
+        .args(["--no-config-file", "--no-std-lib"])
+        .args(["--commands", "$nu.history-path"])
+        .env("XDG_CONFIG_HOME", playground.path().join("config"))
+        .env("XDG_STATE_HOME", playground.path().join("state"))
+        .output()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    assert!(path.ends_with("state/nushell/history.txt"), "{path:?}");
+    Ok(())
+}
 
-    let dirs = NushellConfigDirs {
-        config_home: alt_home.clone(),
-        config_file: ConfigPath::Default(alt_home.join("config.nu")),
-        env_file: ConfigPath::Default(alt_home.join("env.nu")),
-        data_home: alt_home.join("data"),
-        cache_home: alt_home.join("cache"),
-        home_dir: alt_home.clone(),
+// ─── Dynamic $nu.history-path updates (#12071) ────────────────────────────
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn history_path_updates_after_file_format_change_in_same_block(playground: Playground) -> Result {
+    let home = playground.path().join("nu-history-format-same-block");
+    fs::create_dir_all(&home)?;
+    let state = home.join("state");
+    fs::create_dir_all(&state)?;
+
+    let mut tester = test();
+    tester.engine_state.config_dirs = NushellConfigDirs {
+        config_home: home.clone(),
+        config_file: ConfigPath::Default(home.join("config.nu")),
+        env_file: ConfigPath::Default(home.join("env.nu")),
+        data_home: home.join("data"),
+        cache_home: home.join("cache"),
+        history_dir: state.clone(),
+        home_dir: home.clone(),
         vendor_autoload_dirs: vec![],
         user_autoload_dirs: vec![],
         #[cfg(feature = "plugin")]
-        plugin_file: ConfigPath::Default(alt_home.join("plugin.msgpackz")),
+        plugin_file: ConfigPath::Default(home.join("plugin.msgpackz")),
     };
+    tester.engine_state.generate_nu_constant();
+
+    let (before, after, from_record, from_def): (String, String, String, String) = tester.run(
+        r#"
+        let before = $nu.history-path
+        def read_hp [] { $nu.history-path }
+        $env.config.history.file_format = "sqlite"
+        let after = $nu.history-path
+        let from_record = ($nu | get history-path)
+        let from_def = (read_hp)
+        [$before, $after, $from_record, $from_def]
+        "#,
+    )?;
+
+    assert_eq!(PathBuf::from(&before), state.join("history.txt"));
+    let expected_sqlite = state.join("history.sqlite3");
+    assert_eq!(PathBuf::from(&after), expected_sqlite);
+    assert_eq!(PathBuf::from(&from_record), expected_sqlite);
+    assert_eq!(PathBuf::from(&from_def), expected_sqlite);
+
+    Ok(())
+}
+
+#[test]
+fn history_path_updates_after_path_changes_in_same_block(playground: Playground) -> Result {
+    let custom_dir = playground.path().join("custom-dir");
+    fs::create_dir_all(&custom_dir)?;
+    let custom_file = playground.path().join("custom_history.txt");
+    let scoped_file = playground.path().join("scoped_history.txt");
 
     let mut tester = test();
-    tester.engine_state.config_dirs = dirs;
-    #[cfg(feature = "plugin")]
-    {
-        tester.engine_state.plugin_path =
-            Some(tester.engine_state.config_dirs.plugin_file.to_path_buf());
-    }
-    tester.engine_state.generate_nu_constant();
-    let history_path: String = tester.run("$nu.history-path")?;
 
+    let script = format!(
+        r#"
+        let before = $nu.history-path
+        $env.config.history.path = r#'{custom_file}'#
+        let as_file = $nu.history-path
+        $env.config.history.path = r#'{custom_dir}'#
+        let as_dir = $nu.history-path
+        $env.config.history.path = null
+        let as_disabled = $nu.history-path
+        $env.config.history.path = ""
+        let as_default = $nu.history-path
+        let in_with_env = (with-env {{ config: {{ history: {{ path: r#'{scoped_file}'# }} }} }} {{ $nu.history-path }})
+        let after_with_env = $nu.history-path
+        [$before, $as_file, $as_dir, $as_disabled, $as_default, $in_with_env, $after_with_env]
+        "#,
+        custom_file = custom_file.display(),
+        custom_dir = custom_dir.display(),
+        scoped_file = scoped_file.display(),
+    );
+
+    let results: Vec<String> = tester.run(&script)?;
+    assert_eq!(PathBuf::from(&results[1]), custom_file);
+    assert_eq!(PathBuf::from(&results[2]), custom_dir.join("history.txt"));
+    assert_eq!(results[3], "");
+    assert_eq!(results[4], results[0]);
+    assert_eq!(PathBuf::from(&results[5]), scoped_file);
+    assert_eq!(results[6], results[0]);
+
+    Ok(())
+}
+
+#[test]
+fn history_path_updates_after_set_config_without_regenerating_nu(playground: Playground) -> Result {
+    let custom_file = playground.path().join("custom.sqlite3");
+
+    let mut tester = test();
+
+    // Update engine config without calling `generate_nu_constant()` again:
+    // both runtime and parse-time `const` reads must observe the new path.
+    tester.engine_state.set_config(Config {
+        history: HistoryConfig {
+            path: HistoryPath::Custom(custom_file.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+
+    tester
+        .run("$nu.history-path")
+        .expect_value_eq(custom_file.clone())?;
+    tester
+        .run("const hp = $nu.history-path; $hp")
+        .expect_value_eq(custom_file)?;
+
+    Ok(())
+}
+
+#[test]
+fn history_path_stays_unchanged_when_history_locked_after_startup(
+    playground: Playground,
+) -> Result {
+    let custom_file = playground.path().join("blocked.txt");
+
+    let mut tester = test();
+    tester.engine_state.history_locked_after_startup = true;
+
+    let script = format!(
+        "
+        let before = $nu.history-path
+        let failed = try {{ $env.config.history.path = r#'{}'#; false }} catch {{ true }}
+        [$failed, $before, $nu.history-path]
+        ",
+        custom_file.display()
+    );
+    let (failed, before, after): (bool, String, String) = tester.run(&script)?;
+    assert!(failed, "mutating history.path after startup must fail");
+    assert_eq!(after, before);
+
+    Ok(())
+}
+
+/// Regression test for #12071: changing `$env.config.history.file_format` in
+/// `config.nu` must immediately update `$nu.history-path` for subsequent
+/// expressions in `config.nu` and later startup files (`autoload/*.nu`).
+#[cfg(feature = "sqlite")]
+#[test]
+#[deps(NU)]
+fn config_nu_history_path_reflects_file_format_change(playground: Playground) -> Result {
+    let xdg_config = playground.path().join("xdg-config");
+    let xdg_state = playground.path().join("xdg-state");
+    let nu_config_dir = xdg_config.join("nushell");
+    let autoload_dir = nu_config_dir.join("autoload");
+    fs::create_dir_all(&autoload_dir)?;
+
+    fs::write(
+        nu_config_dir.join("config.nu"),
+        "$env.config.history.file_format = \"sqlite\"\n$env.HP_IN_CONFIG = $nu.history-path\n",
+    )?;
+
+    fs::write(
+        autoload_dir.join("check.nu"),
+        "const AUTOLOAD_HP = $nu.history-path\ndef autoload-hp [] { $AUTOLOAD_HP }\n",
+    )?;
+
+    let output = std::process::Command::new(NU.path())
+        .args([
+            "--no-std-lib",
+            "--login",
+            "--commands",
+            "[$env.HP_IN_CONFIG, (autoload-hp)] | to json --raw",
+        ])
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        history_path.contains("alt-hist-home") && history_path.contains("history"),
-        "history-path should live under config_home, got: {history_path}"
+        output.status.success(),
+        "nu failed: stdout={stdout} stderr={stderr}"
+    );
+
+    let values: Vec<String> =
+        serde_json::from_str(stdout.trim()).expect("valid json output from nu");
+    assert_eq!(values.len(), 2, "unexpected output: {values:?}");
+    assert!(
+        PathBuf::from(&values[0]).ends_with("xdg-state/nushell/history.sqlite3"),
+        "HP_IN_CONFIG={}",
+        values[0]
+    );
+    assert!(
+        PathBuf::from(&values[1]).ends_with("xdg-state/nushell/history.sqlite3"),
+        "autoload const HP={}",
+        values[1]
     );
 
     Ok(())
@@ -793,6 +976,35 @@ fn login_commands_load_autoload_scripts(playground: Playground) -> Result {
         "nu --login -c should load autoload scripts; stderr={stderr}"
     );
     assert_eq!(stdout.trim(), "loaded", "stderr={stderr}");
+    Ok(())
+}
+
+/// A config directory that can't be created must be named in the error (#15004).
+#[test]
+#[deps(NU)]
+fn config_dir_creation_error_names_directory(playground: Playground) -> Result {
+    use std::process::Command;
+
+    // A file where the parent directory should be makes creation fail on every platform.
+    let blocker = playground.path().join("blocker");
+    fs::write(&blocker, "")?;
+    let config_home = blocker.join("nushell");
+
+    let output = Command::new(NU.path())
+        .args(["--login", "--commands", "print ok"])
+        .env("XDG_CONFIG_HOME", &blocker)
+        .output()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout.trim(), "ok", "stderr={stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Failed to create config directory ({})",
+            config_home.display()
+        )),
+        "expected the directory in the error, stderr={stderr}"
+    );
     Ok(())
 }
 

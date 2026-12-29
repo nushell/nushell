@@ -21,7 +21,7 @@ impl FilesizeConfig {
             .unit(self.unit)
             .show_unit(self.show_unit)
             .precision(self.precision)
-            .locale(get_system_locale()) // TODO: cache this somewhere or pass in as argument
+            .locale(get_system_locale())
     }
 
     pub fn format(&self, filesize: Filesize) -> FormattedFilesize {
