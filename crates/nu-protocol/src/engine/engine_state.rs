@@ -1191,7 +1191,7 @@ impl EngineState {
         self.config = conf;
 
         if history_path_changed {
-            self.update_nu_history_path();
+            self.generate_nu_constant();
         }
     }
 
@@ -1258,19 +1258,6 @@ impl EngineState {
             val.to_mut().insert("history-path", history_path);
         }
         Some(nu)
-    }
-
-    fn update_nu_history_path(&mut self) {
-        let Some(Value::Record { internal_span, .. }) = self.get_constant(NU_VARIABLE_ID) else {
-            return;
-        };
-        let span = *internal_span;
-        let history_path = create_history_path_value(self, None, &self.config.history, span);
-        if let Some(Value::Record { val, .. }) =
-            &mut Arc::make_mut(&mut self.vars)[NU_VARIABLE_ID.get()].const_val
-        {
-            val.to_mut().insert("history-path", history_path);
-        }
     }
 
     pub fn generate_nu_constant(&mut self) {

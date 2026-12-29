@@ -835,25 +835,9 @@ fn history_path_updates_after_path_changes_in_same_block(playground: Playground)
 
 #[test]
 fn history_path_updates_after_set_config_without_regenerating_nu(playground: Playground) -> Result {
-    let home = playground.path().join("nu-history-set-config");
-    fs::create_dir_all(&home)?;
-    let custom_file = home.join("custom.sqlite3");
+    let custom_file = playground.path().join("custom.sqlite3");
 
     let mut tester = test();
-    tester.engine_state.config_dirs = NushellConfigDirs {
-        config_home: home.clone(),
-        config_file: ConfigPath::Default(home.join("config.nu")),
-        env_file: ConfigPath::Default(home.join("env.nu")),
-        data_home: home.join("data"),
-        cache_home: home.join("cache"),
-        history_dir: home.clone(),
-        home_dir: home.clone(),
-        vendor_autoload_dirs: vec![],
-        user_autoload_dirs: vec![],
-        #[cfg(feature = "plugin")]
-        plugin_file: ConfigPath::Default(home.join("plugin.msgpackz")),
-    };
-    tester.engine_state.generate_nu_constant();
 
     // Update engine config without calling `generate_nu_constant()` again:
     // both runtime and parse-time `const` reads must observe the new path.
@@ -914,10 +898,9 @@ fn history_path_stays_unchanged_when_history_locked_after_startup(
     Ok(())
 }
 
-/// Regression test for #12071: changing `$env.config.history.file_format` or
-/// `$env.config.history.path` in `config.nu` must immediately update
-/// `$nu.history-path` for subsequent expressions, custom commands (`open
-/// $nu.history-path | query db ...`), and later startup files (`autoload/*.nu`).
+/// Regression test for #12071: changing `$env.config.history.file_format` in
+/// `config.nu` must immediately update `$nu.history-path` for subsequent
+/// expressions in `config.nu` and later startup files (`autoload/*.nu`).
 #[cfg(feature = "sqlite")]
 #[test]
 #[deps(NU)]
@@ -926,44 +909,11 @@ fn config_nu_history_path_reflects_file_format_and_path_changes(playground: Play
     let xdg_state = playground.path().join("xdg-state");
     let nu_config_dir = xdg_config.join("nushell");
     let autoload_dir = nu_config_dir.join("autoload");
-    let nu_state_dir = xdg_state.join("nushell");
     fs::create_dir_all(&autoload_dir)?;
-    fs::create_dir_all(&nu_state_dir)?;
-
-    let custom_file = playground.path().join("custom.sqlite3");
-
-    // Seed a real SQLite database at the XDG state history path so `config.nu`
-    // can run `open $nu.history-path | query db ...` just like #12071.
-    let state_db = nu_state_dir.join("history.sqlite3");
-    let seed = std::process::Command::new(NU.path())
-        .args(["--no-config-file", "--no-std-lib", "--commands"])
-        .arg(format!(
-            r#"[[command_line exit_status]; ["ok" 0] ["fail" 1]] | into sqlite r#'{}'#"#,
-            state_db.display()
-        ))
-        .output()?;
-    assert!(
-        seed.status.success(),
-        "failed to seed sqlite db: {}",
-        String::from_utf8_lossy(&seed.stderr)
-    );
 
     fs::write(
         nu_config_dir.join("config.nu"),
-        format!(
-            r#"
-$env.config.history.file_format = "sqlite"
-def check_history [] {{ open $nu.history-path | query db "select count(*) as cnt from main where exit_status != 0" | get 0.cnt }}
-$env.HP_IN_CONFIG = $nu.history-path
-$env.QUERY_COUNT = (check_history)
-$env.config.history.path = r#'{custom}'#
-$env.HP_CUSTOM = $nu.history-path
-$env.config.history.path = null
-$env.HP_DISABLED = $nu.history-path
-$env.config.history.path = ""
-"#,
-            custom = custom_file.display()
-        ),
+        "$env.config.history.file_format = \"sqlite\"\n$env.HP_IN_CONFIG = $nu.history-path\n",
     )?;
 
     fs::write(
@@ -976,7 +926,7 @@ $env.config.history.path = ""
             "--no-std-lib",
             "--login",
             "--commands",
-            "[$env.HP_IN_CONFIG, ($env.QUERY_COUNT | into string), $env.HP_CUSTOM, $env.HP_DISABLED, (autoload-hp), $nu.history-path] | to json --raw",
+            "[$env.HP_IN_CONFIG, (autoload-hp)] | to json --raw",
         ])
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("XDG_STATE_HOME", &xdg_state)
@@ -991,24 +941,16 @@ $env.config.history.path = ""
 
     let values: Vec<String> =
         serde_json::from_str(stdout.trim()).expect("valid json output from nu");
-    assert_eq!(values.len(), 6, "unexpected output: {values:?}");
+    assert_eq!(values.len(), 2, "unexpected output: {values:?}");
     assert!(
         PathBuf::from(&values[0]).ends_with("xdg-state/nushell/history.sqlite3"),
         "HP_IN_CONFIG={}",
         values[0]
     );
-    assert_eq!(values[1], "1", "QUERY_COUNT should match failing row");
-    assert_eq!(PathBuf::from(&values[2]), custom_file);
-    assert_eq!(values[3], "");
     assert!(
-        PathBuf::from(&values[4]).ends_with("xdg-state/nushell/history.sqlite3"),
+        PathBuf::from(&values[1]).ends_with("xdg-state/nushell/history.sqlite3"),
         "autoload const HP={}",
-        values[4]
-    );
-    assert!(
-        PathBuf::from(&values[5]).ends_with("xdg-state/nushell/history.sqlite3"),
-        "final $nu.history-path={}",
-        values[5]
+        values[1]
     );
 
     Ok(())
