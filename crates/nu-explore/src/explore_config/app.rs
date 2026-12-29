@@ -561,7 +561,7 @@ impl App {
                         if let Some(Value::String(s)) =
                             get_value_at_path(&self.json_data, &node_info.path)
                         {
-                            format!(" ({} chars)", s.len())
+                            format!(" ({} chars)", s.chars().count())
                         } else {
                             String::new()
                         }
@@ -923,6 +923,52 @@ mod tests {
                 .draw(|frame| app.draw_editor_widget(frame, Rect::new(0, 0, 40, 10)))
                 .expect("draw editor widget");
             terminal.backend_mut().assert_cursor_position(expected);
+        }
+    }
+
+    #[test]
+    fn type_widget_counts_unicode_scalar_chars_not_utf8_bytes() {
+        let cases = [
+            ("abc", "(3 chars)"),
+            ("é", "(1 chars)"),
+            ("中文", "(2 chars)"),
+            ("🦀", "(1 chars)"),
+        ];
+
+        for (value, expected) in cases {
+            let mut app = App::new(
+                serde_json::json!({ "sample": value }),
+                None,
+                false,
+                None,
+                None,
+                Arc::new(EngineState::new()),
+                Arc::new(Stack::new()),
+            );
+            let (id, _) = app
+                .node_map
+                .iter()
+                .find(|(_, info)| info.value_type == ValueType::String)
+                .expect("string node should exist");
+            app.selected_identifier = id.clone();
+
+            let backend = TestBackend::new(40, 3);
+            let mut terminal = Terminal::new(backend).expect("create test terminal");
+            terminal
+                .draw(|frame| app.draw_type_widget(frame, Rect::new(0, 0, 40, 3)))
+                .expect("draw type widget");
+
+            let rendered: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(
+                rendered.contains(expected),
+                "expected type widget for {value:?} to contain {expected:?}, got {rendered:?}"
+            );
         }
     }
 }
