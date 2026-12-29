@@ -153,7 +153,7 @@ The flags --stats, --show, --diff, --explain, --hotspot and --html each return a
                 // Without a view the stream can be shortened as it arrives.
                 None => {
                     return Ok(PipelineData::byte_stream(
-                        minify_stream(stream, options),
+                        minify_stream(stream, options).with_format_hint(true),
                         metadata,
                     ));
                 }
@@ -181,14 +181,16 @@ The flags --stats, --show, --diff, --explain, --hotspot and --html each return a
                             span: head,
                         }
                     })?;
-                    Value::string(output, head)
+                    Value::preformatted_string(output, head)
                 } else {
                     Value::binary(minified.output, head)
                 };
                 return Ok(value.into_pipeline_data_with_metadata(metadata));
             }
             Some(View::Show) => {
-                return Ok(Value::string(show(&minified.output), head).into_pipeline_data());
+                return Ok(
+                    Value::preformatted_string(show(&minified.output), head).into_pipeline_data()
+                );
             }
             Some(View::Report(view)) => view,
         };
@@ -225,7 +227,7 @@ The flags --stats, --show, --diff, --explain, --hotspot and --html each return a
                     width: None,
                     height: None,
                 };
-                Value::string(ansiopt::report::html::html(&report, &settings), head)
+                Value::preformatted_string(ansiopt::report::html::html(&report, &settings), head)
             }
         };
         Ok(value.into_pipeline_data())

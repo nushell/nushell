@@ -493,6 +493,14 @@ impl<'a> CmdInput<'a> {
 }
 
 fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
+    // An alias can call table as an intermediate step on the same stack.
+    // Only count a renderer from the default display hook itself.
+    let files = input.engine_state.get_file_contents();
+    let index = files.partition_point(|file| file.covered_span.end <= input.call.head.start);
+    input.stack.table_called = files.get(index).is_some_and(|file| {
+        file.covered_span.contains_span(input.call.head)
+            && file.content.as_ref() == nu_protocol::Hooks::DEFAULT_DISPLAY_OUTPUT.as_bytes()
+    });
     let span = input.data.span().unwrap_or(input.call.head);
     match input.data {
         // Binary streams should behave as if they really are `binary` data, and printed as hex
@@ -659,6 +667,7 @@ fn pretty_hex_stream(
             }
         },
     )
+    .with_format_hint(true)
 }
 
 fn handle_record(
@@ -676,7 +685,7 @@ fn handle_record(
             input.stack,
             input.cfg.use_ansi_coloring,
         );
-        let value = Value::string(value, span);
+        let value = Value::preformatted_string(value, span);
         return Ok(value.into_pipeline_data());
     };
 
@@ -725,7 +734,7 @@ fn handle_record(
         None => report_unsuccessful_output(input.engine_state.signals(), input.cfg.width),
     };
 
-    let val = Value::string(result, span);
+    let val = Value::preformatted_string(result, span);
     let data = val.into_pipeline_data();
 
     Ok(data)
@@ -931,7 +940,10 @@ fn handle_row_stream(
         Signals::empty(),
         ByteStreamType::String,
     );
-    Ok(PipelineData::byte_stream(stream, None))
+    Ok(PipelineData::byte_stream(
+        stream.with_format_hint(true),
+        None,
+    ))
 }
 
 struct PagingTableCreator {

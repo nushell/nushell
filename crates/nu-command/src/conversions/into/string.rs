@@ -327,7 +327,7 @@ fn action(input: &Value, args: &Arguments, span: Span) -> Value {
         Value::Date { val, .. } => {
             Value::string(val.format("%c").unwrap_or_else(|_| val.to_rfc3339()), span)
         }
-        Value::String { val, .. } => Value::string(val, span),
+        Value::String { .. } => input.clone().with_span(span),
         Value::Glob { val, .. } => Value::string(val, span),
         Value::CellPath { val, .. } => Value::string(val.to_string(), span),
         Value::Filesize { val, .. } => {

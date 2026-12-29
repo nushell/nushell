@@ -131,11 +131,13 @@ use it in your pipeline."
 
         if let PipelineData::ByteStream(stream, metadata) = input {
             let type_ = stream.type_();
+            let preformatted = stream.is_preformatted();
 
             let info = StreamInfo {
                 span,
                 signals: engine_state.signals().clone(),
                 type_,
+                preformatted,
                 metadata: metadata.clone(),
             };
 
@@ -150,7 +152,8 @@ use it in your pipeline."
                     let tee = IoTee::new(read, tee_thread);
 
                     Ok(PipelineData::byte_stream(
-                        ByteStream::read(tee, span, engine_state.signals().clone(), type_),
+                        ByteStream::read(tee, span, engine_state.signals().clone(), type_)
+                            .with_format_hint(preformatted),
                         metadata,
                     ))
                 }
@@ -164,7 +167,8 @@ use it in your pipeline."
                     let tee = IoTee::new(file, tee_thread);
 
                     Ok(PipelineData::byte_stream(
-                        ByteStream::read(tee, span, engine_state.signals().clone(), type_),
+                        ByteStream::read(tee, span, engine_state.signals().clone(), type_)
+                            .with_format_hint(preformatted),
                         metadata,
                     ))
                 }
@@ -261,7 +265,7 @@ use it in your pipeline."
 
                     if child.stdout.is_some() || child.stderr.is_some() {
                         Ok(PipelineData::byte_stream(
-                            ByteStream::child(*child, span),
+                            ByteStream::child(*child, span).with_format_hint(preformatted),
                             metadata,
                         ))
                     } else {
@@ -498,7 +502,8 @@ fn spawn_tee(
         .spawn(move || {
             let _running = running;
             // We use Signals::empty() here because we assume there already is a Signals on the other side
-            let stream = ByteStream::from_iter(receiver, info.span, Signals::empty(), info.type_);
+            let stream = ByteStream::from_iter(receiver, info.span, Signals::empty(), info.type_)
+                .with_format_hint(info.preformatted);
             eval_block(PipelineData::byte_stream(stream, info.metadata))
         })
         .map_err(|err| {
@@ -513,6 +518,7 @@ struct StreamInfo {
     span: Span,
     signals: Signals,
     type_: ByteStreamType,
+    preformatted: bool,
     metadata: Option<PipelineMetadata>,
 }
 

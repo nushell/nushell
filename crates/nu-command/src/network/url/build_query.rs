@@ -80,7 +80,7 @@ impl Command for UrlBuildQuery {
                 input_span: other.span(),
             }),
         };
-        Ok(Value::string(output?, head).into_pipeline_data())
+        Ok(Value::preformatted_string(output?, head).into_pipeline_data())
     }
 }
 

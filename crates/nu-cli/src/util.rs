@@ -2,10 +2,11 @@
 
 use crate::last_result::maybe_store_last_result;
 use nu_cmd_base::hook::eval_hook;
+use nu_color_config::StyleComputer;
 use nu_engine::{eval_block, eval_block_with_early_return, exit::kill_jobs_and_exit};
 use nu_parser::{Token, TokenContents, lex, parse, unescape_unquote_string};
 use nu_protocol::{
-    PipelineData, ShellError, Span, Type, Value,
+    Hooks, PipelineData, ShellError, Span, Type, Value,
     ast::Block,
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet, env_var_eq},
@@ -19,6 +20,7 @@ use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
 use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
 use std::{
+    borrow::Cow,
     ffi::{OsStr, OsString},
     io::IsTerminal,
     path::Path,
@@ -284,15 +286,100 @@ pub fn print_pipeline(
         return pipeline.print_raw(engine_state, no_newline, to_stderr);
     }
 
-    if let Some(hook) = stack.get_config(engine_state).hooks.display_output.clone() {
-        let pipeline = eval_hook(
+    let config = stack.get_config(engine_state);
+    let hook = config.hooks.display_output.as_ref();
+    let default_hook =
+        matches!(hook, Some(Value::String { val, .. }) if val == Hooks::DEFAULT_DISPLAY_OUTPUT);
+    // Only style bare built-in scalars. Let the table renderer handle search
+    // highlighting, and leave serialized or already styled text alone.
+    let is_bare_scalar = |data: &PipelineData| match data {
+        PipelineData::Value(
+            Value::String {
+                preformatted: false,
+                ..
+            },
+            metadata,
+        ) => metadata
+            .as_ref()
+            .is_none_or(|m| m.content_type.is_none() && m.search_highlight().is_none()),
+        PipelineData::Value(
+            Value::Bool { .. }
+            | Value::Int { .. }
+            | Value::Float { .. }
+            | Value::Filesize { .. }
+            | Value::Duration { .. }
+            | Value::Date { .. }
+            | Value::Glob { .. }
+            | Value::CellPath { .. }
+            | Value::Closure { .. },
+            _,
+        ) => true,
+        _ => false,
+    };
+    let bare_scalar = is_bare_scalar(&pipeline)
+        && match hook {
+            None => true,
+            Some(Value::String { val, .. }) => val.is_empty() || default_hook,
+            Some(Value::Closure { val, .. }) => engine_state
+                .try_get_block(val.block_id)
+                .is_some_and(|block| block.is_empty()),
+            _ => false,
+        };
+
+    // Either table command in the default hook can be shadowed. Calls
+    // inside a user-defined renderer run on a different stack.
+    stack.table_called = false;
+    let mut pipeline = if let Some(hook) = hook {
+        eval_hook(
             engine_state,
             stack,
             Some(pipeline),
             &[],
-            &hook,
+            hook,
             "display_output",
-        )?;
+        )?
+    } else {
+        // Like eval_hook, pick up pending changes to FORCE_COLOR and NO_COLOR
+        // before deciding how to display a scalar.
+        if bare_scalar {
+            engine_state.merge_env(stack)?;
+        }
+        pipeline
+    };
+
+    let color_scalar = bare_scalar
+        && (!default_hook || (stack.table_called && is_bare_scalar(&pipeline)))
+        && engine_state
+            .get_config()
+            .use_ansi_coloring
+            .get_for_with_stack(
+                engine_state,
+                Some(stack),
+                if to_stderr {
+                    std::io::stderr().is_terminal()
+                } else {
+                    std::io::stdout().is_terminal()
+                },
+            );
+    if color_scalar && let PipelineData::Value(value, _) = &mut pipeline {
+        // Match the raw printer's date and float formats. A custom format can
+        // already include ANSI, in which case no color closure should run.
+        let text = match &*value {
+            Value::String { val, .. } => Cow::Borrowed(val.as_str()),
+            _ => Cow::Owned(value.to_expanded_string("\n", engine_state.get_config())),
+        };
+        if !text.is_empty() && !text.contains('\x1b') {
+            let style = StyleComputer::from_config(engine_state, stack)
+                .compute(&value.get_type_shallow().get_non_specified_string(), value);
+            if !style.is_plain() && style != nu_ansi_term::Color::Default.normal() {
+                *value = Value::string(style.paint(text).to_string(), value.span());
+            }
+        }
+    }
+
+    // A styled scalar is ready to print. Sending it through table again would
+    // apply any remaining search metadata to the ANSI string.
+    if hook.is_some() || color_scalar {
         pipeline.print_raw(engine_state, no_newline, to_stderr)
     } else {
         // if display_output isn't set, we should still prefer to print with some formatting

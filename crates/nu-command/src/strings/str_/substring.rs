@@ -72,7 +72,7 @@ impl Command for StrSubstring {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let range: IntRange = call.req(engine_state, stack, 0)?;
 
@@ -83,13 +83,12 @@ impl Command for StrSubstring {
             cell_paths,
             graphemes: grapheme_flags(engine_state, stack, call)?,
         };
-        operate(action, args, input, call.head, engine_state.signals()).map(|mut pipeline| {
-            if let Some(metadata) = pipeline.metadata_mut() {
-                // a substring of text/json is not necessarily text/json itself
-                metadata.content_type = None;
-            }
-            pipeline
-        })
+        // A substring need not have the original format. Clear it before
+        // producing the new string so it doesn't inherit the display hint.
+        if let Some(metadata) = input.metadata_mut() {
+            metadata.content_type = None;
+        }
+        operate(action, args, input, call.head, engine_state.signals())
     }
 
     fn run_const(
@@ -97,7 +96,7 @@ impl Command for StrSubstring {
         working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let range: IntRange = call.req_const(stack, 0)?;
 
@@ -108,6 +107,9 @@ impl Command for StrSubstring {
             cell_paths,
             graphemes: grapheme_flags_const(working_set, stack, call)?,
         };
+        if let Some(metadata) = input.metadata_mut() {
+            metadata.content_type = None;
+        }
         operate(
             action,
             args,
@@ -115,13 +117,6 @@ impl Command for StrSubstring {
             call.head,
             working_set.permanent().signals(),
         )
-        .map(|mut pipeline| {
-            if let Some(metadata) = pipeline.metadata_mut() {
-                // a substring of text/json is not necessarily text/json itself
-                metadata.content_type = None;
-            }
-            pipeline
-        })
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

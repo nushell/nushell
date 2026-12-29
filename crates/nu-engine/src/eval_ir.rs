@@ -1894,10 +1894,18 @@ fn append_in_place(lhs: &mut Value, op: &Operator, rhs: Value, span: Span) -> Re
             }
         }
         (
-            Value::String { val: lhs, .. },
+            Value::String {
+                val: lhs,
+                preformatted,
+                ..
+            },
             Operator::Math(Math::Add | Math::Concatenate),
             Value::String { val: rhs, .. },
-        ) => lhs.push_str(&rhs),
+        ) => {
+            // Concatenation produces a new string even when reusing the buffer.
+            *preformatted = false;
+            lhs.push_str(&rhs);
+        }
         (
             Value::Binary { val: lhs, .. },
             Operator::Math(Math::Concatenate),

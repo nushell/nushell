@@ -190,6 +190,10 @@ pub struct Stack {
     /// sets the code to 0 after the line only when nothing set it. A callee stack starts without
     /// it and hands it back to its caller along with its environment.
     pub last_exit_code_written: bool,
+    /// Whether the built-in table renderer ran on this stack during display.
+    /// A custom renderer uses its own stack, even if it calls table itself.
+    #[doc(hidden)]
+    pub table_called: bool,
     /// Active block-local scope bindings (commands/modules), outer → inner.
     ///
     /// Pushed when evaluating a whole block via `eval_ir_block` (closures, custom commands).
@@ -237,6 +241,7 @@ impl Stack {
             out_dest: StackOutDest::new(),
             suppress_stdin: false,
             last_exit_code_written: false,
+            table_called: false,
             active_scope_bindings: vec![],
             ir_scope_regions: vec![],
             ir_instruction_index: None,
@@ -265,6 +270,7 @@ impl Stack {
             out_dest: parent.out_dest.clone(),
             suppress_stdin: parent.suppress_stdin,
             last_exit_code_written: false,
+            table_called: false,
             // Child inherits outer block bindings so nested `scope` still sees them.
             active_scope_bindings: parent.active_scope_bindings.clone(),
             // Nested IR evaluation installs its own regions/pc.
@@ -889,6 +895,7 @@ impl Stack {
             out_dest: self.out_dest.clone(),
             suppress_stdin: self.suppress_stdin,
             last_exit_code_written: false,
+            table_called: false,
             // Inherit caller block bindings so nested closures still see outer local defs.
             active_scope_bindings: self.active_scope_bindings.clone(),
             ir_scope_regions: vec![],
@@ -936,6 +943,7 @@ impl Stack {
             out_dest: StackOutDest::new(),
             suppress_stdin: self.suppress_stdin,
             last_exit_code_written: false,
+            table_called: false,
             active_scope_bindings: Vec::new(),
             ir_scope_regions: Vec::new(),
             ir_instruction_index: None,
@@ -992,6 +1000,7 @@ impl Stack {
             out_dest: self.out_dest.clone(),
             suppress_stdin: self.suppress_stdin,
             last_exit_code_written: false,
+            table_called: false,
             // Inherit caller block bindings so nested closures still see outer local defs.
             active_scope_bindings: self.active_scope_bindings.clone(),
             ir_scope_regions: vec![],

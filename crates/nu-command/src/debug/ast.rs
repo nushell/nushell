@@ -198,7 +198,7 @@ impl Command for Ast {
                     "{}".to_string()
                 };
 
-                Ok(Value::string(json_string, pipeline.span).into_pipeline_data())
+                Ok(Value::preformatted_string(json_string, pipeline.span).into_pipeline_data())
             } else {
                 let span = pipeline.span;
                 let int_or_null = |n: Option<usize>| {
@@ -284,8 +284,8 @@ impl Command for Ast {
                 // Create a new output record, merging the block and error
                 let output_record = Value::record(
                     record! {
-                        "block" => Value::string(block_json, *block_span),
-                        "error" => Value::string(error_json, Span::test_data()),
+                        "block" => Value::preformatted_string(block_json, *block_span),
+                        "error" => Value::preformatted_string(error_json, Span::test_data()),
                     },
                     pipeline.span,
                 );

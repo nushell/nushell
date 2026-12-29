@@ -91,7 +91,8 @@ single-quoted, or double-quoted with escapes when it holds a `'` or a line break
             text.push('\n');
         }
 
-        Ok(Value::string(text, head)
+        // Keep .env text literal without setting an HTTP content type.
+        Ok(Value::preformatted_string(text, head)
             .into_pipeline_data_with_metadata(metadata.map(|md| md.with_content_type(None))))
     }
 
@@ -161,6 +162,7 @@ fn push_value(text: &mut String, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn examples_work_as_expected() -> nu_test_support::Result {
@@ -171,6 +173,13 @@ mod tests {
         let mut text = String::new();
         push_value(&mut text, value);
         text
+    }
+
+    #[nu_test_support::test]
+    fn dotenv_display_does_not_add_public_metadata() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("{PORT: 8080} | to dotenv | metadata | columns")
+            .expect_value_eq(vec!["span"])
     }
 
     #[test]

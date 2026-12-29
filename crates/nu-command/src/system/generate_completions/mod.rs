@@ -315,7 +315,7 @@ completed only by the external completer or, for a cobra tool, by the tool."
                 .as_ref()
                 .is_some_and(|runner| completes_itself(runner, &words, &specs));
             let module = spec::render(tool, &origins, &specs, cobra, tool_help);
-            return Ok(Value::string(module, head).into_pipeline_data());
+            return Ok(Value::preformatted_string(module, head).into_pipeline_data());
         }
 
         let tried = match (&piped, selection) {
