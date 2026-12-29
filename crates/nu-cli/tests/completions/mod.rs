@@ -3152,7 +3152,7 @@ fn command_with_filecompletion(#[case] command: &str) {
     let suggestions = completer.complete_blocking(&target_dir, target_dir.len());
 
     #[cfg(windows)]
-    let expected_paths: Vec<_> = vec![
+    let mut expected = vec![
         "another\\",
         "custom_completion.nu",
         "directory_completion\\",
@@ -3164,7 +3164,7 @@ fn command_with_filecompletion(#[case] command: &str) {
         ".hidden_folder\\",
     ];
     #[cfg(not(windows))]
-    let expected_paths: Vec<_> = vec![
+    let mut expected = vec![
         "another/",
         "custom_completion.nu",
         "directory_completion/",
@@ -3176,7 +3176,11 @@ fn command_with_filecompletion(#[case] command: &str) {
         ".hidden_folder/",
     ];
 
-    match_suggestions(&expected_paths, &suggestions);
+    // A subcommand can be offered alongside paths until a filename narrows the list.
+    if command == "watch" {
+        expected.push("watch time");
+    }
+    match_suggestions(&expected, &suggestions);
 
     let target_dir = format!("{command} custom_completion.");
     let suggestions = completer.complete_blocking(&target_dir, target_dir.len());
