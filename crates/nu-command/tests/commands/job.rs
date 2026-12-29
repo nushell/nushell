@@ -11,7 +11,7 @@ mod unfreeze {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
     use nu_protocol::{
-        JobId, Span,
+        JobId, Signals, Span,
         engine::Jobs,
         process::{ChildProcess, PostWaitCallback},
     };
@@ -19,7 +19,7 @@ mod unfreeze {
     use nu_test_support::tester::NuTester;
     use std::{
         process::{ChildStdin, Command, Stdio},
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, mpsc},
     };
 
     // Use the real waiter, including in tests: the command must never reap.
@@ -33,25 +33,6 @@ mod unfreeze {
         fn new(tester: &mut NuTester, freezes: usize) -> Result<Self> {
             let script = "kill -STOP $$;".repeat(freezes);
             Ok(Self::group(tester, &[&script], 0)?.remove(0).0)
-        }
-
-        // A killed external stays in the job table until its waiter reaps it.
-        fn wait_until_reaped(&self) {
-            let jobs = self.jobs.lock().unwrap();
-            let changed = jobs.job_removed();
-            let (jobs, timeout) = changed
-                .wait_timeout_while(jobs, Duration::from_secs(5), |jobs| {
-                    jobs.lookup(self.id).is_some()
-                })
-                .unwrap();
-            let lost_wait = jobs.lost_wait(self.id);
-            drop(jobs);
-            assert!(
-                !timeout.timed_out(),
-                "timed out waiting for job {:?}",
-                self.id
-            );
-            assert!(!lost_wait, "lost the waiter for job {:?}", self.id);
         }
 
         fn group(
@@ -308,6 +289,29 @@ mod unfreeze {
         Ok(())
     }
 
+    // Interrupt only this wait if the killed external is never reaped.
+    fn wait_for_killed_job(tester: &mut NuTester, command: &str) -> Result {
+        let previous = tester.engine_state.signals().clone();
+        let signals = Signals::new(Arc::default());
+        tester.engine_state.set_signals(signals.clone());
+        let result = std::thread::scope(|scope| {
+            // Dropping the sender when the command returns cancels the timer.
+            let (_done, timer) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                if let Err(mpsc::RecvTimeoutError::Timeout) =
+                    timer.recv_timeout(Duration::from_secs(5))
+                {
+                    signals.trigger();
+                }
+            });
+            tester.run(command)
+        });
+        let timed_out = tester.engine_state.signals().interrupted();
+        tester.engine_state.set_signals(previous);
+        assert!(!timed_out, "timed out running {command}");
+        result
+    }
+
     #[rstest]
     #[case(true)]
     #[case(false)]
@@ -317,7 +321,7 @@ mod unfreeze {
         let mut tester = test();
         let _first = FrozenProcess::new(&mut tester, 1)?;
         let _second = FrozenProcess::new(&mut tester, 1)?;
-        let third = FrozenProcess::new(&mut tester, 1)?;
+        let _third = FrozenProcess::new(&mut tester, 1)?;
 
         if kill_latest {
             tester.run::<()>("job kill 3")?;
@@ -330,7 +334,7 @@ mod unfreeze {
 
         tester.run::<()>("job unfreeze")?;
         if kill_latest {
-            third.wait_until_reaped();
+            wait_for_killed_job(&mut tester, "job wait 3")?;
         }
         tester.run("job list | get id").expect_value_eq([1])?;
         tester.run::<()>("job unfreeze")?;
@@ -365,12 +369,13 @@ mod unfreeze {
     fn skips_removed_older_jobs_and_thread_jobs() -> Result {
         let mut tester = test();
         let _first = FrozenProcess::new(&mut tester, 1)?;
-        let second = FrozenProcess::new(&mut tester, 1)?;
+        let _second = FrozenProcess::new(&mut tester, 1)?;
         let _third = FrozenProcess::new(&mut tester, 1)?;
 
-        tester.run::<()>("job kill 2; let background = job spawn { job recv }")?;
+        // Bound the receiver's lifetime if the test exits before killing it.
+        tester.run::<()>("job kill 2; let background = job spawn { job recv --timeout 30sec }")?;
         tester.run::<()>("job unfreeze")?;
-        second.wait_until_reaped();
+        wait_for_killed_job(&mut tester, "job wait 2")?;
         tester
             .run("job list | get id | sort")
             .expect_value_eq([1, 4])?;
