@@ -159,37 +159,14 @@ impl Table {
             })?;
 
         if table_count == 0 {
-            if first_row_null {
-                let _ = nu_protocol::write_all_and_flush(
-                    "Warning: The first row contains a null value, which has an \
-unknown SQL type. Null values will be assumed to be TEXT columns. \
-If this is undesirable, you can create the table first with your desired schema.\n",
-                    &mut engine_state.job_output_writer(std::io::stderr()),
-                    "stderr",
-                    Some(self.span),
-                    engine_state.signals(),
-                );
-            }
-
-            // create a string for sql table creation
-            let create_statement = format!(
-                "CREATE TABLE {} ({})",
-                quote_sqlite_identifier(&self.table_name),
-                columns
-                    .into_iter()
-                    .map(|(col_name, sql_type)| format!("{col_name} {sql_type}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-
-            // execute the statement
-            self.conn.execute(&create_statement, []).map_err(|err| {
-                ShellError::Generic(GenericError::new(
-                    "Failed to create table",
-                    err.to_string(),
-                    self.span,
-                ))
-            })?;
+            create_table(
+                engine_state,
+                &self.conn,
+                self.name(),
+                columns,
+                first_row_null,
+                self.span,
+            )?;
         }
 
         self.conn.transaction().map_err(|err| {
@@ -200,6 +177,88 @@ If this is undesirable, you can create the table first with your desired schema.
             ))
         })
     }
+}
+
+/// Infer the schema from the first record only when SQLite cannot resolve the table.
+pub(crate) fn create_table_if_missing(
+    engine_state: &EngineState,
+    conn: &rusqlite::Connection,
+    table_name: &str,
+    record: &Record,
+    span: Span,
+) -> Result<(), ShellError> {
+    if record.is_empty() {
+        return Err(ShellError::Generic(GenericError::new(
+            "Failed to create table",
+            "Cannot create table without columns",
+            span,
+        )));
+    }
+
+    // An unqualified INSERT can also resolve to a temporary table or writable view.
+    let exists = conn
+        .prepare(&format!(
+            "PRAGMA table_list({})",
+            quote_sqlite_identifier(table_name)
+        ))
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(|err| {
+            ShellError::Generic(GenericError::new(
+                "Failed to check for table",
+                err.to_string(),
+                span,
+            ))
+        })?;
+    if exists {
+        return Ok(());
+    }
+
+    create_table(
+        engine_state,
+        conn,
+        table_name,
+        get_columns_with_sqlite_types(record, span)?,
+        record.values().any(Value::is_nothing),
+        span,
+    )
+}
+
+fn create_table(
+    engine_state: &EngineState,
+    conn: &rusqlite::Connection,
+    table_name: &str,
+    columns: Vec<(String, &'static str)>,
+    first_row_null: bool,
+    span: Span,
+) -> Result<(), ShellError> {
+    if first_row_null {
+        let _ = nu_protocol::write_all_and_flush(
+            "Warning: The first row contains a null value, which has an \
+unknown SQL type. Null values will be assumed to be TEXT columns. \
+If this is undesirable, you can create the table first with your desired schema.\n",
+            &mut engine_state.job_output_writer(std::io::stderr()),
+            "stderr",
+            Some(span),
+            engine_state.signals(),
+        );
+    }
+
+    let create_statement = format!(
+        "CREATE TABLE {} ({})",
+        quote_sqlite_identifier(table_name),
+        columns
+            .into_iter()
+            .map(|(col_name, sql_type)| format!("{col_name} {sql_type}"))
+            .join(", ")
+    );
+    conn.execute(&create_statement, []).map_err(|err| {
+        ShellError::Generic(GenericError::new(
+            "Failed to create table",
+            err.to_string(),
+            span,
+        ))
+    })?;
+    Ok(())
 }
 
 fn operate(

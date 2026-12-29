@@ -3,6 +3,7 @@ mod query_plan;
 mod values;
 
 use commands::add_commands_decls;
+pub(crate) use commands::create_table_if_missing;
 use nu_protocol::engine::StateWorkingSet;
 pub use query_plan::QueryPlan;
 pub use values::{

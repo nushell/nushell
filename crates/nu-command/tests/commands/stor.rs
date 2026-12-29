@@ -1,6 +1,86 @@
 use nu_test_support::prelude::*;
 
 #[test]
+fn stor_insert_create_infers_columns_from_the_first_row() -> Result {
+    let code = "
+        [[id title active]; [1 'one' true] [2 'two' false]]
+        | each { $in }
+        | stor insert --create -t stor_inferred
+        | query db 'PRAGMA table_info(stor_inferred)'
+        | each { |col| [$col.name $col.type] }
+        | flatten
+    ";
+    test()
+        .run(code)
+        .expect_value_eq(vec!["id", "INTEGER", "title", "TEXT", "active", "BOOLEAN"])
+}
+
+#[test]
+fn stor_insert_create_appends_without_replacing_a_table() -> Result {
+    let code = r#"
+        let table_name = 'insert-"quoted"'
+        { 'a"b': 1, payload: { n: 2 } } | stor insert --create -t $table_name | ignore
+        stor insert --create -t ($table_name | str upcase) -d { 'a"b': 3, payload: { n: 4 } }
+        | query db 'SELECT "a""b" FROM "insert-""quoted""" ORDER BY "a""b"'
+        | get 'a"b'
+    "#;
+    test().run(code).expect_value_eq(vec![1, 3])
+}
+
+// Run the transaction in its own process so it can't affect other stor tests.
+#[test]
+#[deps(NU)]
+fn stor_insert_create_reuses_an_existing_temp_table_in_a_transaction() -> Result {
+    let code = r#"nu -n -c '
+        # A table called pragma_table_list must not shadow the schema lookup.
+        {x: 1} | stor insert --create -t pragma_table_list | ignore
+        stor open | query db "CREATE TEMP TABLE existing (payload TEXT)"
+        stor open | query db "BEGIN"
+        {payload: (1..3)} | stor insert --create -t existing
+        stor open | query db "COMMIT"
+        let rows = (stor open | query db "SELECT * FROM temp.existing")
+        let created = (stor open | query db "SELECT * FROM sqlite_master WHERE name = ?1" -p [existing])
+        [($rows | length) ($created | length)] | to json -r
+    ' | from json"#;
+    test().run(code).expect_value_eq([1, 0])
+}
+
+#[test]
+#[deps(NU)]
+fn stor_insert_create_can_read_from_stor_in_nested_values() -> Result {
+    let code = r#"nu -n -c '
+        {x: 3} | stor insert --create -t data | ignore
+        {snapshot: {db: (stor open), rows: (stor open).data}}
+        | stor insert --create -t snapshots
+        | query db "SELECT json(snapshot) AS snapshot FROM snapshots"
+        | get 0.snapshot
+    ' | from json | [$in.db.data.0.x $in.rows.0.x]"#;
+    test().run(code).expect_value_eq([3, 3])
+}
+
+#[test]
+fn stor_insert_create_preserves_writable_views() -> Result {
+    let code = "
+        stor create -t stor_view_rows -c {x: int} | ignore
+        stor open | query db 'CREATE VIEW stor_target AS SELECT * FROM stor_view_rows'
+        stor open | query db 'CREATE TRIGGER stor_view_insert INSTEAD OF INSERT ON stor_target
+            BEGIN INSERT INTO stor_view_rows VALUES (new.x); END'
+        {x: 5} | stor insert --create -t stor_target
+        | query db 'SELECT x FROM stor_view_rows'
+        | get 0.x
+    ";
+    test().run(code).expect_value_eq(5)
+}
+
+#[test]
+fn stor_insert_without_create_still_requires_a_table() -> Result {
+    test()
+        .run("{id: 1} | stor insert -t missing_stor_insert_table")
+        .expect_shell_error()?;
+    Ok(())
+}
+
+#[test]
 fn stor_insert() -> Result {
     let code = r#"
         stor create --table-name stor_insert_table --columns { id: int, value: str };
