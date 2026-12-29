@@ -69,7 +69,8 @@ pub struct ItemProgress {
     guard: Mutex<Option<StatusLineGuard>>,
 }
 
-/// Draws a bar on stderr, unless it is hidden.
+/// Draws a bar on stderr, unless it is hidden. The bar is always on one line: what doesn't fit is
+/// cut off, so that no line above it gets cleared.
 #[derive(Debug, Default, Clone)]
 struct BarTerminal(Arc<Mutex<BarTerminalState>>);
 
@@ -111,15 +112,15 @@ impl StatusLine for BarTerminal {
 
 impl TermLike for BarTerminal {
     fn width(&self) -> u16 {
-        nu_utils::terminal_size().map_or(80, |(columns, _)| columns)
+        nu_utils::terminal_size().map_or(80, |(columns, _)| columns.min(80))
     }
 
-    fn move_cursor_up(&self, n: usize) -> io::Result<()> {
-        self.move_cursor(n, 'A')
+    fn move_cursor_up(&self, _n: usize) -> io::Result<()> {
+        Ok(())
     }
 
-    fn move_cursor_down(&self, n: usize) -> io::Result<()> {
-        self.move_cursor(n, 'B')
+    fn move_cursor_down(&self, _n: usize) -> io::Result<()> {
+        Ok(())
     }
 
     fn move_cursor_right(&self, n: usize) -> io::Result<()> {
@@ -131,8 +132,7 @@ impl TermLike for BarTerminal {
     }
 
     fn write_line(&self, s: &str) -> io::Result<()> {
-        self.write(s)?;
-        self.write("\r\n")
+        self.write(s)
     }
 
     fn write_str(&self, s: &str) -> io::Result<()> {
@@ -150,7 +150,8 @@ impl TermLike for BarTerminal {
             return Ok(());
         }
         state.is_drawn = true;
-        io::stderr().write_all(pending.as_bytes())
+        // Without automatic line breaks
+        io::stderr().write_all(format!("\x1b[?7l{pending}\x1b[?7h").as_bytes())
     }
 }
 
@@ -191,7 +192,7 @@ impl ItemProgress {
         let bar = ProgressBar::with_draw_target(total, target);
         let template = match total {
             Some(_) => {
-                "{spinner:.green} [{elapsed_precise}] [{bar:30.cyan/blue}] {pos}/{len} ({eta})"
+                "{spinner:.green} [{elapsed_precise}] [{wide_bar:.cyan/blue}] {pos}/{len} ({eta})"
             }
             None => "{spinner:.green} [{elapsed_precise}] {pos}",
         };
