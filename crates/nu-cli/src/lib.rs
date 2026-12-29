@@ -13,7 +13,6 @@ mod prompt;
 mod prompt_update;
 mod reedline_config;
 mod repl;
-mod script_args;
 mod signature_help;
 mod startup_context;
 mod status_line;

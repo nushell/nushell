@@ -1,8 +1,7 @@
-use crate::script_args::unquote_data;
 use crate::util::{eval_parsed_block_source, eval_source, print_pipeline, report_parse_warnings};
 use log::{info, trace};
 use nu_engine::{eval_block, exit::kill_jobs_and_exit};
-use nu_parser::{is_parser_keyword, parse};
+use nu_parser::{is_parser_keyword, parse, unquote_data};
 use nu_path::absolute_with;
 use nu_protocol::{
     PipelineData, ShellError, Span, Value,

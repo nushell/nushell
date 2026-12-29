@@ -1,6 +1,6 @@
 use log::info;
 use nu_engine::{eval_block, exit::kill_jobs_and_exit};
-use nu_parser::{find_main_block_id_in_script, parse};
+use nu_parser::{find_main_block_id_in_script, parse, unquote_data};
 use nu_protocol::{
     PipelineData, ShellError, Spanned, Value,
     debugger::WithoutDebug,
@@ -11,7 +11,6 @@ use nu_protocol::{
     shell_error::generic::GenericError,
 };
 
-use crate::script_args::unquote_data;
 use crate::util::{print_pipeline, report_parse_warnings};
 
 #[derive(Default)]
