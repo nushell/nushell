@@ -2763,6 +2763,7 @@ pub fn find_longest_decl_with_prefix(
     // outer one. Keep the longest external candidate as a fallback when no
     // internal command matches.
     let mut extern_fallback: Option<(usize, DeclId, usize, Vec<u8>)> = None;
+    let warning_count = working_set.parse_warnings.len();
     let maybe_decl_id = loop {
         // Once an extern matched, don't fall back to the importer for shorter
         // names: that lookup warns, and its ranks don't follow lookup order.
@@ -2787,6 +2788,10 @@ pub fn find_longest_decl_with_prefix(
                     .as_ref()
                     .is_some_and(|(_, _, extern_rank, _)| rank > *extern_rank);
                 if !shadowed_by_extern {
+                    // The extern lost, so drop the importer warning its lookup gave.
+                    if extern_fallback.is_some() {
+                        working_set.parse_warnings.truncate(warning_count);
+                    }
                     break Some(decl_id);
                 }
             }

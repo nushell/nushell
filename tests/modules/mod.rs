@@ -2275,6 +2275,20 @@ fn module_file_scope_extern_example_ignores_importer_command(playground: Playgro
 
 #[test]
 #[deps(NU)]
+fn module_file_scope_builtin_beats_importer_extern_without_warning(
+    playground: Playground,
+) -> Result {
+    playground.file("bmod.nu", "export def go [] { print sub }\n")?;
+    check_module_scope(
+        &playground,
+        r#"extern "print sub" []; use bmod.nu; bmod go"#,
+        "sub",
+        None,
+    )
+}
+
+#[test]
+#[deps(NU)]
 fn module_file_scope_type_alias(playground: Playground) -> Result {
     playground.file("ty.nu", "export def go [x: myint] { $x + 1 }")?;
     check_module_scope(
