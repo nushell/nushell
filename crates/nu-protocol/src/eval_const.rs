@@ -3,7 +3,8 @@
 //! This enables you to assign `const`-constants and execute parse-time code dependent on this.
 //! e.g. `source $my_const`
 use crate::{
-    ENV_VARIABLE_ID, HistoryPath, IntoValue, PipelineData, Range, Record, ShellError, Span, Value,
+    ENV_VARIABLE_ID, HistoryConfig, IntoValue, PipelineData, Range, Record, ShellError, Span,
+    Value,
     ast::{
         self, Bits, Block, Boolean, Call, Comparison, Expr, Expression, ListItem, Math, Operator,
         RecordItem, eval_operator,
@@ -23,22 +24,44 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn canonicalize_nu_path(engine_state: &EngineState, stack: Option<&Stack>, path: &Path) -> PathBuf {
+    let cwd = engine_state.cwd_as_string(stack).unwrap_or_default();
+
+    if path.exists() {
+        match nu_path::canonicalize_with(path, cwd) {
+            Ok(canon_path) => canon_path,
+            Err(_) => path.to_owned(),
+        }
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Compute the value for `$nu.history-path` from a [`HistoryConfig`].
+///
+/// Uses [`HistoryConfig::file_path`] so `$nu.history-path` always matches the file
+/// reedline and history commands open.
+pub(crate) fn create_history_path_value(
+    engine_state: &EngineState,
+    stack: Option<&Stack>,
+    history: &HistoryConfig,
+    span: Span,
+) -> Value {
+    match history.file_path(&engine_state.config_dirs.history_dir) {
+        None => Value::string("", span),
+        Some(path) => {
+            let canon_hist_path = canonicalize_nu_path(engine_state, stack, &path);
+            Value::string(canon_hist_path.to_string_lossy(), span)
+        }
+    }
+}
+
 /// Create a Value for `$nu`.
 // Note: When adding new constants to $nu, please update the doc at https://nushell.sh/book/special_variables.html
 // or at least add a TODO/reminder issue in nushell.github.io so we don't lose track of it.
 pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Value {
-    fn canonicalize_path(engine_state: &EngineState, path: &Path) -> PathBuf {
-        let cwd = engine_state.cwd_as_string(None).unwrap_or_default();
-
-        if path.exists() {
-            match nu_path::canonicalize_with(path, cwd) {
-                Ok(canon_path) => canon_path,
-                Err(_) => path.to_owned(),
-            }
-        } else {
-            path.to_owned()
-        }
-    }
+    let canonicalize_path =
+        |engine_state: &EngineState, path: &Path| canonicalize_nu_path(engine_state, None, path);
 
     let mut record = Record::new();
 
@@ -70,33 +93,7 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
 
     record.push(
         "history-path",
-        match &engine_state.config.history.path {
-            HistoryPath::Disabled => Value::string("", span),
-            HistoryPath::Custom(custom_path) => {
-                let effective_path = if custom_path.is_dir() {
-                    custom_path.join(engine_state.config.history.file_format.default_file_name())
-                } else {
-                    custom_path.clone()
-                };
-                let canon_hist_path = canonicalize_path(engine_state, &effective_path);
-                Value::string(canon_hist_path.to_string_lossy(), span)
-            }
-            HistoryPath::Default => {
-                // Use the same resolution path as history backends so `$nu.history-path`
-                // always matches the file reedline opens.
-                let history_dir = &engine_state.config_dirs.history_dir;
-                let hist_path = engine_state
-                    .config
-                    .history
-                    .file_path(history_dir)
-                    .unwrap_or_else(|| {
-                        history_dir
-                            .join(engine_state.config.history.file_format.default_file_name())
-                    });
-                let canon_hist_path = canonicalize_path(engine_state, &hist_path);
-                Value::string(canon_hist_path.to_string_lossy(), span)
-            }
-        },
+        create_history_path_value(engine_state, None, &engine_state.config.history, span),
     );
 
     record.push(

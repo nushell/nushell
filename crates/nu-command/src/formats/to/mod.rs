@@ -2,6 +2,8 @@ mod command;
 mod csv;
 mod delimited;
 mod dotenv;
+#[cfg(feature = "os")]
+mod file;
 mod json;
 mod kdl;
 mod md;
@@ -20,6 +22,8 @@ pub use self::csv::ToCsv;
 pub use self::toml::ToToml;
 pub use command::To;
 pub use dotenv::ToDotenv;
+#[cfg(feature = "os")]
+pub use file::ToFile;
 pub use json::ToJson;
 pub use kdl::ToKdl;
 pub use md::ToMd;
