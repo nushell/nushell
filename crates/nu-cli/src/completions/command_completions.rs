@@ -80,25 +80,20 @@ pub(crate) fn is_executable_command(path: impl AsRef<std::path::Path>) -> bool {
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1")))
 }
 
-fn builtins(probe: &mut NuMatcher, context: &Context) -> Vec<SemanticSuggestion> {
-    let working_set = context.working_set;
-    let span = to_reedline_span(context.span, context.offset);
-    let mut seen_names: HashSet<&str> = HashSet::new();
-
+/// The `%` sigil can name a built-in even when a custom command or alias shadows it.
+/// Use the same declarations for ordinary suggestions and missing-space repairs.
+fn builtins<'a>(working_set: &'a StateWorkingSet<'_>) -> impl Iterator<Item = (&'a str, DeclId)> {
+    let mut seen = HashSet::new();
     (0..working_set.num_decls())
         .rev()
         .map(DeclId::new)
-        .map(|declaration_id| (declaration_id, working_set.get_decl(declaration_id)))
-        .filter(|(_, command)| {
-            command.signature().category != Category::Removed
-                && command.command_type() == CommandType::Builtin
-                && seen_names.insert(command.name())
-                && probe.matches(command.name())
+        .filter_map(move |id| {
+            let command = working_set.get_decl(id);
+            (command.command_type() == CommandType::Builtin
+                && command.signature().category != Category::Removed
+                && seen.insert(command.name()))
+            .then_some((command.name(), id))
         })
-        .map(|(declaration_id, command)| {
-            declared(command.name().to_owned(), working_set, declaration_id, span)
-        })
-        .collect()
 }
 
 fn extends(name: &str, parent: &str, case_sensitive: bool) -> bool {
@@ -399,10 +394,16 @@ pub(crate) fn commands(
 
     let internals = match scope {
         CommandScope::ExternalsOnly => Vec::new(),
-        CommandScope::BuiltinsOnly => builtins(&mut probe, context)
-            .into_iter()
-            .map(|b| (b.suggestion.value.clone(), b))
-            .collect(),
+        CommandScope::BuiltinsOnly => {
+            let span = to_reedline_span(context.span, context.offset);
+            builtins(context.working_set)
+                .filter(|(name, _)| probe.matches(name))
+                .map(|(name, id)| {
+                    let item = declared(name.to_owned(), context.working_set, id, span);
+                    (name.to_owned(), item)
+                })
+                .collect()
+        }
         CommandScope::All | CommandScope::InternalsOnly => {
             visible_internals(&mut probe, context, quoted, parents)
         }
@@ -445,28 +446,35 @@ fn run_on(context: &Context, scope: CommandScope) -> Option<SemanticSuggestion> 
     let last = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
     let files = executable_files(context);
     // A name can be both of a command and of the program it wraps: a sigil says which is meant.
-    let named = |name: &str, wanted: &dyn Fn(&SuggestionKind) -> bool| {
-        let declared = context.working_set.find_decl(name.as_bytes()).map(|id| {
+    let named = |name: &str, scope: CommandScope| {
+        if let Some(id) = context.working_set.find_decl(name.as_bytes()) {
             let command_type = context.working_set.get_decl(id).command_type();
-            SuggestionKind::Command(command_type, Some(id))
-        });
-        declared.filter(wanted).or_else(|| {
-            (files.iter())
-                .any(|(file, _)| file == name || run_name(file) == name)
-                .then_some(SuggestionKind::Command(CommandType::External, None))
-                .filter(wanted)
-        })
+            if scope.names(&command_type, true) {
+                return Some(SuggestionKind::Command(command_type, Some(id)));
+            }
+        }
+        (scope.externals()
+            && files
+                .iter()
+                .any(|(file, _)| file == name || run_name(file) == name))
+        .then_some(SuggestionKind::Command(CommandType::External, None))
     };
-    if named(&typed, &|_| true).is_some() {
+    if named(&typed, CommandScope::All).is_some() {
         return None;
     }
     let from = last + typed.get(last..)?.char_indices().nth(2)?.0;
-    let mut ends = typed[from..].char_indices().rev().map(|(at, _)| from + at);
-    let of_scope = |kind: &SuggestionKind| match kind {
-        SuggestionKind::Command(of, declared) => scope.names(of, declared.is_some()),
-        _ => false,
+    let (at, kind) = if scope == CommandScope::BuiltinsOnly {
+        let (name, id) = builtins(context.working_set)
+            .filter(|(name, _)| name.len() >= from && typed.starts_with(name))
+            .max_by_key(|(name, _)| name.len())?;
+        (
+            name.len(),
+            SuggestionKind::Command(CommandType::Builtin, Some(id)),
+        )
+    } else {
+        let mut ends = typed[from..].char_indices().rev().map(|(at, _)| from + at);
+        ends.find_map(|at| Some((at, named(&typed[..at], scope)?)))?
     };
-    let (at, kind) = ends.find_map(|at| Some((at, named(&typed[..at], &of_scope)?)))?;
     let (name, rest) = typed.split_at(at);
     super::taking::space_between(&context.offer("", kind), name, rest, &typed)
 }
