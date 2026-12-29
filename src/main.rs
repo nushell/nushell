@@ -173,12 +173,6 @@ fn main() -> Result<()> {
         report_shell_error(None, &engine_state, &err.into());
         std::process::exit(1)
     });
-    #[cfg(target_os = "linux")]
-    let system_locale = if parsed.nu.login_shell.is_some() {
-        locale::system_locale()
-    } else {
-        Vec::new()
-    };
     let mut run_mode = parsed.run_mode();
     // Read this before Nu starts to handle Ctrl+C, so that Ctrl+C can end a wait for the input.
     if run_mode.is_repl() && parsed.nu.runs_stdin() {
@@ -466,10 +460,12 @@ fn main() -> Result<()> {
     start_time = nu_utils::time::Instant::now();
     // First, set up env vars as strings only
     gather_parent_env_vars(&mut engine_state, init_cwd.as_ref());
-    // A later line of the file replaces an earlier one.
     #[cfg(target_os = "linux")]
-    for (name, value) in system_locale {
-        engine_state.add_env_var(name.to_string(), Value::string(value, Span::unknown()));
+    if engine_state.is_login {
+        // A later line of the file replaces an earlier one.
+        for (name, value) in locale::system_locale() {
+            engine_state.add_env_var(name.to_string(), Value::string(value, Span::unknown()));
+        }
     }
     perf!("gather env vars", start_time, use_color);
 
