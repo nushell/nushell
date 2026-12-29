@@ -123,12 +123,12 @@ impl TermLike for BarTerminal {
         Ok(())
     }
 
-    fn move_cursor_right(&self, n: usize) -> io::Result<()> {
-        self.move_cursor(n, 'C')
+    fn move_cursor_right(&self, _n: usize) -> io::Result<()> {
+        Ok(())
     }
 
-    fn move_cursor_left(&self, n: usize) -> io::Result<()> {
-        self.move_cursor(n, 'D')
+    fn move_cursor_left(&self, _n: usize) -> io::Result<()> {
+        Ok(())
     }
 
     fn write_line(&self, s: &str) -> io::Result<()> {
@@ -152,15 +152,6 @@ impl TermLike for BarTerminal {
         state.is_drawn = true;
         // Without automatic line breaks
         io::stderr().write_all(format!("\x1b[?7l{pending}\x1b[?7h").as_bytes())
-    }
-}
-
-impl BarTerminal {
-    fn move_cursor(&self, n: usize, direction: char) -> io::Result<()> {
-        if n > 0 {
-            self.write(&format!("\x1b[{n}{direction}"))?;
-        }
-        Ok(())
     }
 }
 
