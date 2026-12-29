@@ -200,7 +200,8 @@ impl Command for Open {
                             engine_state.signals().clone(),
                         )?
                     {
-                        return Ok(db.into_value(call.head).into_pipeline_data());
+                        output.push(db.into_value(call.head).into_pipeline_data());
+                        continue;
                     }
 
                     // No content_type by default - Is added later if no converter is found

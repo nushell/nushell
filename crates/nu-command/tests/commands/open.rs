@@ -906,3 +906,16 @@ fn open_follows_sqlite_symlink(playground: Playground) -> Result {
         .run("open linked.db | describe")
         .expect_value_eq("SQLiteDatabase")
 }
+
+#[cfg(feature = "sqlite")]
+#[rstest]
+#[case::two_sqlite_files("open sample.db sample.db | length", 2)]
+#[case::two_sqlite_files_first_columns("open sample.db sample.db | get 0 | columns | length", 3)]
+#[case::sqlite_then_toml("open sample.db cargo_sample.toml | length", 2)]
+#[case::toml_then_sqlite("open cargo_sample.toml sample.db | length", 2)]
+fn open_multiple_paths_including_sqlite(#[case] command: &str, #[case] expected: i64) -> Result {
+    test()
+        .cwd("tests/fixtures/formats")
+        .run(command)
+        .expect_value_eq(expected)
+}
