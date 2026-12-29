@@ -1,6 +1,7 @@
-use indexmap::IndexMap;
+use super::delimited::dedupe_headers;
 use itertools::Either;
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -37,7 +38,9 @@ impl Command for FromSsv {
     }
 
     fn extra_description(&self) -> &str {
-        "Rows are streamed as they arrive. With both --aligned-columns and --noheaders, all rows are needed to determine column positions."
+        "Rows are streamed as they arrive. With both --aligned-columns and --noheaders, all rows are needed to determine column positions.
+
+Repeated column names get a `_N` suffix (`name`, `name_1`, ...)."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -88,6 +91,20 @@ a    b     c' | from ssv --aligned-columns",
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -95,12 +112,11 @@ a    b     c' | from ssv --aligned-columns",
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        from_ssv(engine_state, stack, call, input)
+        from_ssv(self, engine_state, stack, call, input)
     }
 }
 
-// Preserve insertion order and the last value of a repeated column name.
-type Row = IndexMap<String, String>;
+type Row = Vec<(String, String)>;
 
 enum Columns {
     Numbered,
@@ -211,11 +227,11 @@ fn parse_ssv(
         (Either::Right(lines), Columns::Numbered)
     } else {
         let header = lines.next().transpose()?.unwrap_or_default();
-        let names = fields(&header, &separator).map(str::to_owned);
+        let names = dedupe_headers(fields(&header, &separator).map(str::to_owned).collect());
         let columns = if aligned_columns {
-            Columns::Aligned(names.zip(find_indices(&header)).collect())
+            Columns::Aligned(names.into_iter().zip(find_indices(&header)).collect())
         } else {
-            Columns::Named(names.collect())
+            Columns::Named(names)
         };
         (Either::Right(lines), columns)
     };
@@ -224,6 +240,7 @@ fn parse_ssv(
 }
 
 fn from_ssv(
+    cmd: &dyn Command,
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
@@ -231,8 +248,8 @@ fn from_ssv(
 ) -> Result<PipelineData, ShellError> {
     let name = call.head;
 
-    let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
-    let aligned_columns = call.has_flag(engine_state, stack, "aligned-columns")?;
+    let noheaders = call_has_flag(call, stack, cmd, "noheaders")?;
+    let aligned_columns = call_has_flag(call, stack, cmd, "aligned-columns")?;
     let minimum_spaces: Option<Spanned<usize>> =
         call.get_flag(engine_state, stack, "minimum-spaces")?;
 
@@ -347,6 +364,24 @@ mod tests {
     fn aligned_columns_leading_tab() {
         let result = string_to_table("a   b\n\tx  y", false, true, 2);
         assert_eq!(result, vec![vec![owned("a", "x"), owned("b", "y")]]);
+    }
+
+    #[test]
+    fn repeated_headers_keep_every_column() {
+        let input = "a  b  a  a_1\n1  2  3  4";
+        for aligned_columns in [false, true] {
+            let result = string_to_table(input, false, aligned_columns, 2);
+            assert_eq!(
+                result,
+                vec![vec![
+                    owned("a", "1"),
+                    owned("b", "2"),
+                    owned("a_2", "3"),
+                    owned("a_1", "4")
+                ]],
+                "aligned_columns: {aligned_columns}"
+            );
+        }
     }
 
     #[test]

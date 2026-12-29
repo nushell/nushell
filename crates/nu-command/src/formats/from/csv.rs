@@ -4,7 +4,7 @@ use super::delimited::{
 };
 use crate::formats::to::ascii_char_flag;
 use nu_engine::command_prelude::*;
-use nu_protocol::DeprecationEntry;
+use nu_protocol::{DeprecationEntry, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct FromCsv;
@@ -80,6 +80,20 @@ impl Command for FromCsv {
         no_infer_deprecation()
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -87,7 +101,7 @@ impl Command for FromCsv {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        from_csv(engine_state, stack, call, input)
+        from_csv(self, engine_state, stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -174,6 +188,7 @@ impl Command for FromCsv {
 }
 
 fn from_csv(
+    cmd: &dyn Command,
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
@@ -212,9 +227,9 @@ fn from_csv(
     let quote = ascii_byte_flag(engine_state, stack, call, "quote")?.unwrap_or(b'"');
     let escape = ascii_byte_flag(engine_state, stack, call, "escape")?;
 
-    let infer = infer_from_flags(engine_state, stack, call)?;
-    let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
-    let flexible = call.has_flag(engine_state, stack, "flexible")?;
+    let infer = infer_from_flags(cmd, stack, call)?;
+    let noheaders = call_has_flag(call, stack, cmd, "noheaders")?;
+    let flexible = call_has_flag(call, stack, cmd, "flexible")?;
     let trim = trim_from_str(call.get_flag(engine_state, stack, "trim")?)?;
 
     let config = DelimitedReaderConfig {

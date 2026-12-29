@@ -76,6 +76,13 @@ For details, check:
                 result: Some(Value::test_int(3)),
             },
             Example {
+                description: "Mark a record field that can be left out with `?`.",
+                example: "type User = record<name: string, email?: string>
+    def contact [user: User] { $user.email? | default 'no email' }
+    contact {name: Ada}",
+                result: Some(Value::test_string("no email")),
+            },
+            Example {
                 description: "Give a parameter of an aliased type a completer.",
                 example: "type Color = string
     def paint [color: Color@[red green blue]] { $\"painting it ($color)\" }

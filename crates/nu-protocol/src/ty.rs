@@ -47,12 +47,8 @@ fn follow_cell_path_recursive<'a>(
     match (current.as_ref(), first) {
         (Type::Record(_), PathMember::String { val, .. }) => {
             let next = match current {
-                Cow::Borrowed(Type::Record(f)) => {
-                    Cow::Borrowed(&f.iter().find(|(name, _)| name == val)?.1)
-                }
-                Cow::Owned(Type::Record(f)) => {
-                    Cow::Owned(f.into_iter().find(|(name, _)| name == val)?.1)
-                }
+                Cow::Borrowed(Type::Record(f)) => f.field_type(val)?,
+                Cow::Owned(Type::Record(f)) => Cow::Owned(f.field_type(val)?.into_owned()),
                 _ => unreachable!(),
             };
             follow_cell_path_recursive(next, path_members)
@@ -65,8 +61,7 @@ fn follow_cell_path_recursive<'a>(
 
         // Table to List (String)
         (Type::Table(columns), PathMember::String { val, .. }) => {
-            let (_, sub_type) = columns.iter().find(|(name, _)| name == val)?;
-            let list_type = Type::List(Box::new(sub_type.clone()));
+            let list_type = Type::list(columns.field_type(val)?.into_owned());
             follow_cell_path_recursive(Cow::Owned(list_type), path_members)
         }
 
@@ -104,6 +99,23 @@ fn follow_cell_path_recursive<'a>(
             } else {
                 inner_ty.map(|inner_ty| Cow::Owned(Type::List(Box::new(inner_ty.into_owned()))))
             }
+        }
+
+        // The path in each member, such as the record in an optional field. If one member's
+        // type doesn't say what the path gives, such as `list<any>`, the result is unknown.
+        (Type::OneOf(types), _) => {
+            let rest: Vec<_> = std::iter::once(first).chain(path_members).collect();
+            let found = types
+                .iter()
+                // `null.foo` fails at runtime and `null.foo?` is `null`
+                .filter(|ty| first.is_optional() || **ty != Type::Nothing)
+                .map(|ty| match ty {
+                    Type::Nothing => Some(Type::Nothing),
+                    ty => follow_cell_path_recursive(Cow::Borrowed(ty), &mut rest.iter().copied())
+                        .map(Cow::into_owned),
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Type::supertype_of(found).map(Cow::Owned)
         }
 
         _ => None,

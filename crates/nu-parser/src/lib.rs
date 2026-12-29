@@ -26,6 +26,7 @@ mod parse_signatures;
 mod parse_source;
 mod parse_type_alias;
 mod parser;
+mod script_args;
 mod type_check;
 
 pub use deparse::escape_for_script_arg;
@@ -49,4 +50,5 @@ pub use parser::{
     parse_external_call, parse_fresh, parse_shorter_head_reading, parse_unit_value, trim_quotes,
     trim_quotes_str, unescape_unquote_string,
 };
+pub use script_args::unquote_data;
 pub use type_check::math_result_type;

@@ -19,6 +19,20 @@ impl Command for FromXlsx {
         "Parse binary Excel(.xlsx) data and create table."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -39,7 +53,7 @@ impl Command for FromXlsx {
         })?;
         let sheets = Sheets::Xlsx(xlsx);
 
-        from_sheets(sheets, input_span, engine_state, stack, call)
+        from_sheets(self, sheets, input_span, engine_state, stack, call)
             .map(|pd| pd.set_metadata(metadata))
     }
 

@@ -47,6 +47,12 @@ brew install nushell
 winget install nushell
 ```
 
+With Nix flakes enabled, run `nix run github:nushell/nushell`. See the
+[Nix guide][nu-nix] for development shells, overlays, and building Nu with
+selected plugins using Naersk.
+
+[nu-nix]: scripts/nix/README.md
+
 To use `Nu` in GitHub Action, check [setup-nu](https://github.com/marketplace/actions/setup-nu) for more detail.
 
 Detailed installation instructions can be found in the [installation chapter of the book](https://www.nushell.sh/book/installation.html). Nu is available via many package managers:

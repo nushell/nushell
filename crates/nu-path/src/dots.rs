@@ -111,15 +111,15 @@ pub fn expand_dots(path: impl AsRef<Path>) -> PathBuf {
 pub fn expand_ndots_safe(path: impl AsRef<Path>) -> PathBuf {
     let string = path.as_ref().to_string_lossy();
 
-    // Don't use it if it contains ://, because that looks like a URL scheme and the path normalization
-    // will mess with that.
+    // Don't use it if it contains //, because that looks like a URL (https://) or a Bazel target
+    // (//foo/...), and the path normalization will mess with that.
     // Don't use it if it starts with `./`, as to not break golang wildcard syntax
     // (since generally you're probably not using `./` with ndots)
     // Otherwise use it only if some component consists solely of at least `...`. A mere substring
     // such as `origin/main...` is not an n-dots component, and normalizing it would needlessly
     // rewrite the separators (e.g. to backslashes on Windows). Splitting with `components()` keeps
     // this check in line with how `expand_ndots` tokenizes the path.
-    if !string.contains("://")
+    if !string.contains("//")
         && !string.starts_with("./")
         && path
             .as_ref()
@@ -234,6 +234,26 @@ mod test_expand_ndots {
         // `...` only counts as n-dots when it is a whole path component (#16858)
         assert_path_eq!(expand_ndots_safe("origin/main..."), "origin/main...");
         assert_path_eq!(expand_ndots_safe("a.../b"), "a.../b");
+        let expected = if cfg!(windows) {
+            r"\a\..\.."
+        } else {
+            "/a/../.."
+        };
+        assert_path_eq!(expand_ndots_safe("/a/..."), expected);
+    }
+
+    // The strings are compared, since `//` and `/` are the same in a path.
+    #[test]
+    fn string_with_two_slashes_is_unchanged() {
+        for text in [
+            "//...",
+            "//foo/...",
+            "-//foo/...",
+            "@repo//...",
+            "https://x.org/...",
+        ] {
+            assert_eq!(expand_ndots_safe(text).as_os_str(), text);
+        }
         // a non-ndots path is returned as is, so the doubled slash survives
         assert_path_eq!(expand_ndots_safe("origin//main..."), "origin//main...");
     }

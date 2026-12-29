@@ -126,12 +126,13 @@ impl TuiWidget for SelectWidget {
         let row = y.checked_sub(area.y).and_then(|y| y.checked_sub(1));
         match state.as_list_mut() {
             Some(list) => {
-                let (mut effects, hit) = list_click(id, list, row.map(usize::from), &rows, page);
+                let (effects, hit) = list_click(id, list, row.map(usize::from), &rows, page);
                 // Only a click on an item toggles it, not one on the border
-                // or the empty space below the items.
+                // or the empty space below the items. Toggling the check
+                // does not change the highlighted row, so list_click's
+                // effects are all a click needs.
                 if self.multi && hit {
                     list.toggle(list.highlight);
-                    effects.push(Effect::Selected(id.to_string()));
                 }
                 effects
             }

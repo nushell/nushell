@@ -48,6 +48,7 @@ fn table_cells_and_into_string_dont_show_the_zone() -> Result {
 #[case::yaml("to yaml")]
 #[case::toml("{d: $in} | to toml")]
 #[case::msgpack("to msgpack")]
+#[case::ods("{d: $in} | to ods")]
 #[case::kdl("{d: $in} | to kdl")]
 #[case::html("[$in] | to html")]
 #[case::into_string("into string")]

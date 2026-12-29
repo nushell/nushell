@@ -31,7 +31,7 @@ impl Command for Open {
     }
 
     fn extra_description(&self) -> &str {
-        "Support to automatically parse files with an extension `.xyz` can be provided by a `from xyz` command in scope. Files named like `.env`, `.env.local` or `prod.env` are parsed with `from dotenv` when they hold text."
+        "Define a top-level command like `from filename nix.conf` to match an exact file name, including case, before checking extensions. When SQLite support is enabled, `open` recognizes SQLite databases before checking any converter. A `from xyz` command handles files with the extension `.xyz`. Files named like `.env`, `.env.local` or `prod.env` are parsed with `from dotenv` when they hold text."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -116,7 +116,7 @@ impl Command for Open {
             let raw_path = path.item.to_string();
             let matches: Box<dyn Iterator<Item = Result<PathBuf, ShellError>> + Send> =
                 if is_windows_device_or_pipe_path(Path::new(&raw_path)) {
-                    Box::new(std::iter::once(Ok(PathBuf::from(raw_path))))
+                    Box::new(std::iter::once(Ok(PathBuf::from(&raw_path))))
                 } else {
                     nu_engine::glob_from(
                         &path,
@@ -135,8 +135,10 @@ impl Command for Open {
                     })?
                     .1
                 };
+            let mut found = false;
             for path in matches {
                 let path = path?;
+                found = true;
                 let path = Path::new(&path);
 
                 if permission_denied(path) {
@@ -215,12 +217,15 @@ impl Command for Open {
                     let exts_opt: Option<Vec<String>> = if raw {
                         None
                     } else {
-                        let path_str = path
-                            .file_name()
-                            .unwrap_or(std::ffi::OsStr::new(path))
-                            .to_string_lossy()
-                            .to_lowercase();
+                        let filename = path.file_name().unwrap_or(std::ffi::OsStr::new(path));
+                        let path_str = filename.to_string_lossy().to_lowercase();
                         let mut exts = extract_extensions(path_str.as_str());
+                        // Reserve `from filename ...` for exact names, even if a compound
+                        // extension happens to start with "filename ".
+                        exts.retain(|ext| !ext.starts_with("filename "));
+                        if let Some(name) = filename.to_str() {
+                            exts.insert(0, format!("filename {name}"));
+                        }
                         // `.env` has no extension, and `.env.local`'s doesn't name a format.
                         if is_dotenv_file(&path_str) {
                             exts.push("dotenv".into());
@@ -319,6 +324,16 @@ impl Command for Open {
                     }
                 }
             }
+
+            // Without a pattern, a missing file is an error above already.
+            if !found {
+                let err = IoError::new(
+                    shell_error::io::ErrorKind::FileNotFound,
+                    arg_span,
+                    nu_path::expand_path_with(raw_path, &cwd, path.item.is_expand()),
+                );
+                return Err(err.into());
+            }
         }
 
         if output.is_empty() {
@@ -373,6 +388,11 @@ impl Command for Open {
                 result: None,
             },
             Example {
+                description: "Parse a file by its full name, without affecting other files with the same extension.",
+                example: r#"def "from filename app.conf" [] { from toml }; open app.conf"#,
+                result: None,
+            },
+            Example {
                 description: "Open a file, as raw bytes.",
                 example: "open myfile.json --raw",
                 result: None,
@@ -406,6 +426,7 @@ impl Command for Open {
                 description: "Show the extensions for which the `open` command will automatically parse.",
                 example: r#"scope commands
     | where name starts-with "from "
+    | where name not-starts-with "from filename "
     | insert extension { get name | str replace -r "^from " "" | $"*.($in)" }
     | select extension name
     | rename extension command

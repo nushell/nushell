@@ -1587,12 +1587,35 @@ impl ShellError {
         Some(Spanned { item, span })
     }
 
+    /// Whether this error comes from writing to something that nobody reads anymore.
+    pub fn is_broken_pipe(&self) -> bool {
+        match self {
+            Self::Io(err) => matches!(
+                err.kind,
+                io::ErrorKind::Std(std::io::ErrorKind::BrokenPipe, ..)
+            ),
+            Self::EvalBlockWithInput(err) => err.error.is_broken_pipe(),
+            Self::ChainedError(err) => err.sources.first().is_some_and(Self::is_broken_pipe),
+            _ => false,
+        }
+    }
+
     /// Whether this error comes from an interrupt: ctrl-c, or an external process ended by a
     /// signal.
     pub fn is_interrupt(&self) -> bool {
         #[cfg(unix)]
         if matches!(self, Self::TerminatedBySignal { .. }) {
             return true;
+        }
+        matches!(self, Self::Interrupted { .. })
+    }
+
+    /// Whether this error comes from ctrl-c: nushell's own interrupt, or an external process ended
+    /// by SIGINT. Unlike [`Self::is_interrupt`], other signals, such as a crash, don't count.
+    pub fn is_ctrl_c(&self) -> bool {
+        #[cfg(unix)]
+        if let Self::TerminatedBySignal { signal, .. } = self {
+            return *signal == nix::libc::SIGINT;
         }
         matches!(self, Self::Interrupted { .. })
     }

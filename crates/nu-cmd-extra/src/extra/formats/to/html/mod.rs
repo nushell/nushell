@@ -1,7 +1,7 @@
 use fancy_regex::Regex;
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
-use nu_protocol::{Config, DataSource, PipelineMetadata};
+use nu_protocol::{Config, DataSource, PipelineMetadata, engine::named_flags::call_has_flag};
 use nu_utils::IgnoreCaseExt;
 use std::{collections::HashMap, fmt::Write};
 use theme::HtmlTheme;
@@ -118,6 +118,20 @@ impl Command for ToHtml {
         "Screenshots of the themes can be browsed here: https://github.com/mbadolato/iTerm2-Color-Schemes."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -125,7 +139,7 @@ impl Command for ToHtml {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        to_html(input, call, engine_state, stack)
+        to_html(self, input, call, engine_state, stack)
     }
 }
 
@@ -202,18 +216,19 @@ fn convert_html_theme_to_hash_map(
 }
 
 fn to_html(
+    cmd: &dyn Command,
     input: PipelineData,
     call: &Call,
     engine_state: &EngineState,
     stack: &mut Stack,
 ) -> Result<PipelineData, ShellError> {
     let head = call.head;
-    let html_color = call.has_flag(engine_state, stack, "html-color")?;
-    let no_color = call.has_flag(engine_state, stack, "no-color")?;
-    let dark = call.has_flag(engine_state, stack, "dark")?;
-    let partial = call.has_flag(engine_state, stack, "partial")?;
-    let list = call.has_flag(engine_state, stack, "list")?;
-    let raw = call.has_flag(engine_state, stack, "raw")?;
+    let html_color = call_has_flag(call, stack, cmd, "html-color")?;
+    let no_color = call_has_flag(call, stack, cmd, "no-color")?;
+    let dark = call_has_flag(call, stack, cmd, "dark")?;
+    let partial = call_has_flag(call, stack, cmd, "partial")?;
+    let list = call_has_flag(call, stack, cmd, "list")?;
+    let raw = call_has_flag(call, stack, cmd, "raw")?;
     let theme: Option<Spanned<String>> = call.get_flag(engine_state, stack, "theme")?;
     let config = &stack.get_config(engine_state);
 

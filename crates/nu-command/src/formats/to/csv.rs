@@ -1,5 +1,6 @@
 use crate::formats::to::delimited::to_delimited_data;
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 use super::delimited::{ToDelimitedDataArgs, parse_single_char_flag};
 
@@ -93,6 +94,20 @@ impl Command for ToCsv {
         "Convert table into .csv text ."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -101,7 +116,7 @@ impl Command for ToCsv {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
+        let noheaders = call_has_flag(call, stack, self, "noheaders")?;
         let separator: Option<Spanned<String>> = call.get_flag(engine_state, stack, "separator")?;
         let quote = call
             .get_flag(engine_state, stack, "quote")?

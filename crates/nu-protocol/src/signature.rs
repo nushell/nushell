@@ -1051,6 +1051,24 @@ impl Signature {
         self
     }
 
+    /// Show each optional keyword with its own argument in help and LSP output.
+    /// The parser needs all the alternatives because, for example, `finally`
+    /// can appear with or without `catch` in `try`.
+    pub fn for_help(mut self, command_type: CommandType) -> Self {
+        if command_type == CommandType::Keyword {
+            for positional in &mut self.optional_positional {
+                if let SyntaxShape::OneOf(choices) = &positional.shape
+                    && let Some(choice) = choices.iter().find(|choice| {
+                        matches!(choice, SyntaxShape::Keyword(kw, _) if kw == positional.name.as_bytes())
+                    })
+                {
+                    positional.shape = choice.clone();
+                }
+            }
+        }
+        self
+    }
+
     /// A string rendering of the command signature
     ///
     /// If the command has flags, all of them will be shown together as

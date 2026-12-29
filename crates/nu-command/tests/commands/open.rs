@@ -35,6 +35,23 @@ fn parses_file_with_uppercase_extension(playground: Playground) -> Result {
 }
 
 #[test]
+fn filename_converter_precedes_extensions(playground: Playground) -> Result {
+    playground.file("fstab", "first")?;
+    playground.file("service.conf", "second")?;
+    playground.file("other.filename service.conf", "THIRD")?;
+    let code = r#"
+        def "from filename fstab" [] { str uppercase }
+        def "from filename service.conf" [] { str uppercase }
+        def "from conf" [] { str lowercase }
+        [(open fstab) (open service.conf) (open 'other.filename service.conf') (open -r service.conf)]
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["FIRST", "SECOND", "third", "second"])
+}
+
+#[test]
 fn parses_file_with_tar_gz_extension(playground: Playground) -> Result {
     playground.file("file.tar.gz", "this is a tar.gz file")?;
 
@@ -382,6 +399,22 @@ fn error_if_file_not_found() -> Result {
             .expect("error should include path")
             .ends_with(dir.join("i_dont_exist.txt"))
     );
+    Ok(())
+}
+
+#[rstest]
+#[case::pattern("open nope*.json")]
+#[case::brackets_in_the_name("open 'nope[1].json'")]
+#[case::variable("let file = 'nope[1].json'; open $file")]
+#[case::raw("open --raw nope*.json")]
+#[case::after_a_file("open sample.url nope*.json")]
+#[nu_test_support::test]
+fn error_if_nothing_matches(#[case] code: &str) -> Result {
+    let err = test()
+        .cwd("tests/fixtures/formats")
+        .run(code)
+        .expect_io_error()?;
+    assert_eq!(err.kind, shell_error::io::ErrorKind::FileNotFound);
     Ok(())
 }
 

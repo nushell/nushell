@@ -15,13 +15,14 @@
 //! nest too, so it neither records nor jumps.
 
 use crate::lex::{
-    LexMode, LexState, NoBrackets, RecordBrackets, Token, lex_in_mode, lex_n_tokens_with, lex_with,
+    Brackets, LexMode, LexState, NoBrackets, RecordBrackets, Token, lex_in_mode, lex_n_tokens_with,
+    lex_with,
 };
 use nu_protocol::{
     ParseError, Span,
     engine::{BracketTable, StateWorkingSet},
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// The sizes of files that get a bracket table; other files are lexed by scanning every group.
 /// Below the minimum, recording and looking up a table costs more than the
@@ -224,6 +225,66 @@ pub(crate) fn find_bracket_table<'a>(
         .iter()
         .rev()
         .find(|table| table.covered_span.contains_span(span))
+}
+
+/// Fast O(1) check when a [`BracketTable`] is available for whether `span` is a single
+/// `{ ... }` group with nothing glued before `{` or after `}`.
+pub(crate) fn is_known_single_brace_group(working_set: &StateWorkingSet, span: Span) -> bool {
+    let input = working_set.get_span_contents(span);
+    input.starts_with(b"{")
+        && input.ends_with(b"}")
+        && span.end > span.start + 1
+        && find_bracket_table(working_set, span)
+            .is_some_and(|table| table.close_of(span.start) == Some(span.end - 1))
+}
+
+/// Collects top-level `{ ... }` spans by scanning the token once and keeping only maximal
+/// `{ ... }` pairs not nested inside any outer delimiter.
+#[derive(Clone, Copy)]
+struct ScanTopLevelBraces<'a> {
+    input: &'a [u8],
+    span: Span,
+    braces: &'a RefCell<Vec<Span>>,
+}
+
+impl Brackets for ScanTopLevelBraces<'_> {
+    #[inline]
+    fn record(self, open: usize, close: usize) {
+        let mut braces = self.braces.borrow_mut();
+        while braces.last().is_some_and(|last| last.start > open) {
+            braces.pop();
+        }
+        if close < self.span.end
+            && let Some(rel) = open.checked_sub(self.span.start)
+            && self.input.get(rel) == Some(&b'{')
+        {
+            braces.push(Span::new(open, close + 1));
+        }
+    }
+}
+
+/// Return the top-level balanced `{ ... }` spans inside a single token `span`, in source order.
+///
+/// Braces inside quotes, raw strings, comments, `(...)`, `[...]`, or nested `{...}` are ignored.
+/// Returns an empty `Vec` if `span` contains any lex error (such as an unclosed delimiter or
+/// quote), so missing-space heuristics never mask genuine syntax or REPL-continuation errors.
+pub(crate) fn top_level_braces(working_set: &StateWorkingSet, span: Span) -> Vec<Span> {
+    let input = working_set.get_span_contents(span);
+    if !input.contains(&b'{') {
+        return Vec::new();
+    }
+
+    let braces = RefCell::new(Vec::new());
+    let collector = ScanTopLevelBraces {
+        input,
+        span,
+        braces: &braces,
+    };
+    let (_, err) = lex_with(input, span.start, &[], &[], false, collector);
+    if err.is_some() {
+        return Vec::new();
+    }
+    braces.into_inner()
 }
 
 #[cfg(test)]
@@ -503,5 +564,33 @@ mod tests {
             tokens.first().map(|token| token.span),
             Some(Span::new(two_span.start + BOM.len(), two_span.end))
         );
+    }
+
+    #[test]
+    fn top_level_braces_finds_top_level_groups() {
+        let cases: &[(&str, &[&str])] = &[
+            (r#"true{ "t" }else{ "f" }"#, &[r#"{ "t" }"#, r#"{ "f" }"#]),
+            (r#"{a: true}.a{ "t" }"#, &["{a: true}", r#"{ "t" }"#]),
+            (r#"({a: 1}){ "t" }"#, &[r#"{ "t" }"#]),
+            (r#"[{a: 1} {b: 2}]{ "t" }"#, &[r#"{ "t" }"#]),
+            (r#"$"({1})"{ "t" }"#, &[r#"{ "t" }"#]),
+            (r#"r#'{'#{ "t" }"#, &[r#"{ "t" }"#]),
+            ("{ { 1 } }", &["{ { 1 } }"]),
+            ("({a: 1})", &[]),
+            ("true{ 1", &[]),
+            ("(a{ 1 }", &[]),
+        ];
+
+        for &(sample, expected) in cases {
+            let engine = nu_protocol::engine::EngineState::new();
+            let mut working_set = StateWorkingSet::new(&engine);
+            let file = working_set.add_file("sample.nu", sample.as_bytes());
+            let span = working_set.get_span_for_file(file);
+            let slices: Vec<&str> = top_level_braces(&working_set, span)
+                .into_iter()
+                .map(|s| std::str::from_utf8(working_set.get_span_contents(s)).expect("utf8"))
+                .collect();
+            assert_eq!(slices, expected, "top_level_braces failed for `{sample}`");
+        }
     }
 }

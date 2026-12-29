@@ -121,3 +121,26 @@ fn null_field_is_removed_from_an_opened_file(playground: Playground) -> Result {
         .run("open a.toml | update b null | to toml")
         .expect_value_eq("# kept\na = 1\n")
 }
+
+#[test]
+fn const_to_and_from_toml() -> Result {
+    test()
+        .run("const text = {a: 1, b: [2, 3]} | to toml; const data = $text | from toml; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_to_toml_serializes_closure_source() -> Result {
+    test()
+        .run("const text = attr structured [-x] { from json } | to toml --serialize; $text | from toml | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[rstest]
+#[case::invalid_toml("const x = 'a = ' | from toml; 'unused'")]
+#[case::null_in_list("const x = {a: [1 null 2]} | to toml; 'unused'")]
+fn const_toml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

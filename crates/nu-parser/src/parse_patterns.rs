@@ -1,5 +1,7 @@
 #![allow(clippy::byte_char_slices)]
 
+use std::borrow::Cow;
+
 use crate::{
     TokenContents,
     lex_once::lex_span,
@@ -263,7 +265,9 @@ pub(crate) fn visit_binding_types(
                     continue;
                 }
                 let field_ty = match ty {
-                    Type::Record(columns) => columns.get(name).cloned().unwrap_or(Type::Any),
+                    Type::Record(columns) => {
+                        columns.field_type(name).map_or(Type::Any, Cow::into_owned)
+                    }
                     _ => Type::Any,
                 };
                 visit_binding_types(field, &field_ty, f);
