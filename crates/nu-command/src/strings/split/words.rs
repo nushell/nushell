@@ -1,6 +1,8 @@
+use super::TextReader;
 use crate::{grapheme_flags, grapheme_flags_const};
 use fancy_regex::Regex;
 use nu_engine::command_prelude::*;
+use nu_protocol::ListStream;
 use std::sync::LazyLock;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -188,6 +190,22 @@ fn split_words(
         }
     }
 
+    if let PipelineData::ByteStream(stream, metadata) = input {
+        let src_span = stream.span();
+        let iter = StreamWords {
+            reader: TextReader::new(stream, span),
+            pending_text: String::new(),
+            words: Vec::new().into_iter(),
+            word_length: args.word_length,
+            graphemes: args.graphemes,
+            done: false,
+        };
+        return Ok(PipelineData::list_stream(
+            ListStream::new(iter, src_span, engine_state.signals().clone()),
+            metadata,
+        ));
+    }
+
     input.map(
         move |x| split_words_helper(&x, args.word_length, span, args.graphemes),
         engine_state.signals(),
@@ -200,6 +218,90 @@ fn split_words(
 static NON_WORD_CHARS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}\']").expect("regular expression error"));
 
+/// Splits a byte stream into words without collecting it first.
+struct StreamWords {
+    reader: TextReader,
+    /// The start of a word that the next chunk may continue.
+    pending_text: String,
+    /// Words from the last chunk that weren't returned yet.
+    words: std::vec::IntoIter<Value>,
+    word_length: Option<usize>,
+    graphemes: bool,
+    done: bool,
+}
+
+impl StreamWords {
+    fn read_words(&mut self) -> Result<(), Value> {
+        let searched = self.pending_text.len();
+        self.done = !self.reader.read_into(&mut self.pending_text)?;
+
+        // Text up to the last separator can't change anymore. The text before `searched` has none.
+        let ready_end = if self.done {
+            self.pending_text.len()
+        } else {
+            let new_text = &self.pending_text[searched..];
+            new_text
+                .char_indices()
+                .rev()
+                .map(|(idx, ch)| idx..idx + ch.len_utf8())
+                .find(|range| {
+                    NON_WORD_CHARS
+                        .is_match(&new_text[range.clone()])
+                        .unwrap_or(false)
+                })
+                .map_or(0, |range| searched + range.end)
+        };
+        self.words = words(
+            &self.pending_text[..ready_end],
+            self.word_length,
+            self.graphemes,
+            self.reader.src_span,
+        )
+        .into_iter();
+        self.pending_text.drain(..ready_end);
+        Ok(())
+    }
+}
+
+impl Iterator for StreamWords {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(word) = self.words.next() {
+                return Some(word);
+            }
+            if self.done {
+                return None;
+            }
+            if let Err(err) = self.read_words() {
+                self.done = true;
+                return Some(err);
+            }
+        }
+    }
+}
+
+/// Returns the words in `text` that are at least `word_length` bytes or graphemes long.
+fn words(text: &str, word_length: Option<usize>, graphemes: bool, span: Span) -> Vec<Value> {
+    NON_WORD_CHARS
+        .replace_all(text, " ")
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .filter(|word| {
+            word_length.is_none_or(|min| {
+                let len = if graphemes {
+                    word.graphemes(true).count()
+                } else {
+                    word.len()
+                };
+                len >= min
+            })
+        })
+        .map(|word| Value::string(word, span))
+        .collect()
+}
+
 fn split_words_helper(v: &Value, word_length: Option<usize>, span: Span, graphemes: bool) -> Value {
     let v_span = v.span();
 
@@ -208,35 +310,7 @@ fn split_words_helper(v: &Value, word_length: Option<usize>, span: Span, graphem
         v => {
             let v_span = v.span();
             if let Ok(s) = v.as_str() {
-                // let splits = s.unicode_words();
-                // let words = trim_to_words(s);
-                // let words: Vec<&str> = s.split_whitespace().collect();
-
-                let replaced_string = NON_WORD_CHARS.replace_all(s, " ").to_string();
-                let words = replaced_string
-                    .split(' ')
-                    .filter_map(|s| {
-                        if s.trim() != "" {
-                            if let Some(len) = word_length {
-                                if if graphemes {
-                                    s.graphemes(true).count()
-                                } else {
-                                    s.len()
-                                } >= len
-                                {
-                                    Some(Value::string(s, v_span))
-                                } else {
-                                    None
-                                }
-                            } else {
-                                Some(Value::string(s, v_span))
-                            }
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<Value>>();
-                Value::list(words, v_span)
+                Value::list(words(s, word_length, graphemes, v_span), v_span)
             } else {
                 Value::error(
                     ShellError::OnlySupportsThisInputType {
@@ -416,7 +490,10 @@ fn split_words_helper(v: &Value, word_length: Option<usize>, span: Span, graphem
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::strings::str_::ChunkedReader;
+    use nu_protocol::{ByteStream, ByteStreamType, Signals};
     use nu_test_support::prelude::{Result, *};
+    use std::io::Read;
 
     #[test]
     fn test_incompat_flags() -> Result {
@@ -448,5 +525,84 @@ mod test {
         test()
             .run(r#"echo "a1 b2 c3" | split words"#)
             .expect_value_eq(["a1", "b2", "c3"])
+    }
+    fn stream(reader: impl std::io::Read + Send + 'static) -> PipelineData {
+        let stream = ByteStream::read(
+            reader,
+            Span::test_data(),
+            Signals::empty(),
+            ByteStreamType::Unknown,
+        );
+        PipelineData::byte_stream(stream, None)
+    }
+
+    #[test]
+    fn stream_matches_string_across_chunk_sizes() -> Result {
+        let samples = [
+            "",
+            "hello",
+            "  a-b c1\r\nit's ok\n",
+            "ほげ ふが、ぴよ",
+            "e\u{301}a \u{1112}\u{1161}\u{11ab} 👋🏽x",
+        ];
+        for code in [
+            "split words",
+            "split words -l 2",
+            "split words -g -l 2",
+            "split words -b -l 4",
+        ] {
+            for sample in samples {
+                let expected: Value = test().run_with_data(code, sample)?;
+                for chunk_size in [1, 2, 3, 7, 64] {
+                    let reader = ChunkedReader {
+                        data: sample.as_bytes().to_vec(),
+                        pos: 0,
+                        chunk_size,
+                    };
+                    let actual = test()
+                        .run_raw_with_data(code, stream(reader))?
+                        .body
+                        .into_value(Span::test_data())?;
+                    assert_eq!(
+                        actual, expected,
+                        "{code}, {sample:?}, chunk size {chunk_size}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stream_returns_words_before_the_end() -> Result {
+        // Reading past the first words fails, so collecting the stream first would too.
+        let reader = "a b c".as_bytes().chain(FailingReader);
+        let words = test()
+            .run_raw_with_data("split words | first 2", stream(reader))?
+            .body
+            .into_value(Span::test_data())?;
+        assert_eq!(
+            words,
+            Value::test_list(vec![Value::test_string("a"), Value::test_string("b")])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stream_non_utf8() -> Result {
+        let err = test()
+            .run_raw_with_data("split words", stream(b"a b \xff c".as_slice()))
+            .and_then(|data| Ok(data.body.into_value(Span::test_data())?))
+            .expect_shell_error()?;
+        assert!(matches!(err, ShellError::OnlySupportsThisInputType { .. }));
+        Ok(())
+    }
+
+    struct FailingReader;
+
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("read too far"))
+        }
     }
 }

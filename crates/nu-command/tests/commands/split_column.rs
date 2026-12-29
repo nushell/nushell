@@ -1,6 +1,49 @@
-use nu_protocol::record;
+use nu_protocol::{ByteStream, ByteStreamType, PipelineData, Signals, Span, record};
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
+
+#[test]
+fn split_column_across_stream_chunks() -> Result {
+    let span = Span::test_data();
+    let input = ByteStream::from_iter(
+        ["first:", ":::sec", "ond\r\n", "\n"],
+        span,
+        Signals::empty(),
+        ByteStreamType::String,
+    );
+    let row = test()
+        .run_raw_with_data(
+            "split column -c '::' a b | first",
+            PipelineData::byte_stream(input, None),
+        )?
+        .body
+        .into_value(span)?;
+    assert_eq!(
+        row,
+        Value::test_record(record! {
+            "a" => Value::test_string("first"),
+            "b" => Value::test_string("second"),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn split_column_stream_non_utf8_after_named_column() -> Result {
+    let span = Span::test_data();
+    let input = ByteStream::from_iter(
+        [b"a,".as_slice(), b"\xff,", b"c"],
+        span,
+        Signals::empty(),
+        ByteStreamType::String,
+    );
+    let err = test()
+        .run_raw_with_data("split column , x", PipelineData::byte_stream(input, None))
+        .and_then(|data| Ok(data.body.into_value(span)?))
+        .expect_shell_error()?;
+    assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
+    Ok(())
+}
 
 #[test]
 fn split_column(playground: Playground) -> Result {

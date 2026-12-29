@@ -64,6 +64,22 @@ fn a_list_menu_row_is_picked_by_its_number_pty() {
     }
 }
 
+/// A description menu does not ask for values during the opening probe.
+/// Exercise the whole key binding, paint and acceptance path.
+#[test]
+fn description_menu_shows_and_accepts_examples_pty() {
+    let mut child = spawn_pty_test(TEST_FILTER, CHILD_SCENARIO, "examples_menu:ls | sort-by ");
+    child.wait_for("> ls | sort-by ", Then::Paint);
+    child.write_keys(b"\x1b[1;3B"); // Alt+Down
+    child.wait_for("SORT-BY MODIFIED", Then::Paint);
+    child.write_keys(b"\r\r");
+    child.wait_for(
+        "__ROW_SELECTOR_RESULT__ls | sort-by modified\r",
+        Then::Nothing,
+    );
+    child.wait_success();
+}
+
 fn run_child(scenario: &str) {
     let (name, line) = scenario.split_once(':').expect("a menu and a line");
     let mut engine_state =
@@ -77,14 +93,17 @@ fn run_child(scenario: &str) {
     assert!(working_set.parse_errors.is_empty());
     let delta = working_set.render();
     engine_state.merge_delta(delta).expect("the source merges");
+    let examples = name == "examples_menu";
+    let layout = if examples { "description" } else { "list" };
     let menu = ParsedMenu {
         name: Value::test_string(name),
         marker: Value::test_string("| "),
         only_buffer_difference: Some(Value::test_bool(name == "fruit_menu")),
         input_mode: None,
         output_mode: None,
+        preselect: None,
         style: Value::test_nothing(),
-        r#type: Value::test_record(record! { "layout" => Value::test_string("list") }),
+        r#type: Value::test_record(record! { "layout" => Value::test_string(layout) }),
         source: (name == "fruit_menu").then(|| Closure {
             block_id,
             captures: Vec::new(),
@@ -99,14 +118,14 @@ fn run_child(scenario: &str) {
     config.completions.background = false;
     let config = Arc::new(config);
     let mut keybindings = default_emacs_keybindings();
-    keybindings.add_binding(
-        KeyModifiers::NONE,
-        KeyCode::Tab,
-        ReedlineEvent::Menu(name.into()),
-    );
+    let (modifiers, key) = if examples {
+        (KeyModifiers::ALT, KeyCode::Down)
+    } else {
+        (KeyModifiers::NONE, KeyCode::Tab)
+    };
+    keybindings.add_binding(modifiers, key, ReedlineEvent::Menu(name.into()));
     let editor = reedline::Reedline::create()
         .with_edit_mode(Box::new(Emacs::new(keybindings)))
-        .with_frame_painter(true)
         .with_ansi_colors(false);
     let mut stack = Stack::new();
     stack.config = Some(Arc::clone(&config));

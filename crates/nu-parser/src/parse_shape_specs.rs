@@ -167,9 +167,7 @@ fn resolve_shape_inner(
     seen: &mut HashSet<TypeAliasId>,
 ) -> SyntaxShape {
     let map_cols = |cols: &CollectionColumns<SyntaxShape>, seen: &mut HashSet<TypeAliasId>| {
-        cols.iter()
-            .map(|(k, s)| (k.clone(), resolve_shape_inner(working_set, s, seen)))
-            .collect()
+        cols.map(|shape| resolve_shape_inner(working_set, shape, seen))
     };
     let map_vec = |shapes: &[SyntaxShape], seen: &mut HashSet<TypeAliasId>| {
         shapes
@@ -974,14 +972,24 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
     /// a type is of any.
     fn parse_columns(&mut self, end: usize, place: Place) -> CollectionColumns<SyntaxShape> {
         let mut columns = vec![];
+        let mut optional = vec![];
         loop {
             self.skip_trivia();
             if self.pos >= end {
                 break;
             }
-            let Some(key) = self.read_key(end) else {
+            // Only a question mark outside quotes makes a field optional.
+            let quoted = self.quoted().is_some();
+            let Some(mut key) = self.read_key(end) else {
                 break;
             };
+            if quoted && self.pos < end && self.peek() == Some(b'?') {
+                self.pos += 1;
+                optional.push(key.item.clone());
+            } else if !quoted && key.item.len() > 1 && key.item.ends_with('?') {
+                key.item.to_mut().pop();
+                optional.push(key.item.clone());
+            }
             let key_end = self.pos;
             self.skip_whitespace();
             let typed = self.pos < end && self.peek() == Some(b':');
@@ -1005,7 +1013,8 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
             };
             columns.push((key.item.into_owned(), shape));
         }
-        columns.into()
+        CollectionColumns::from(columns)
+            .with_optional(|name| optional.iter().any(|key| key == name))
     }
 
     // --- `@source` parsing ---

@@ -2833,6 +2833,8 @@ impl PartialOrd for Value {
                 Value::Custom { .. } => Some(Ordering::Less),
                 Value::Nothing { .. } => Some(Ordering::Less),
             },
+            // Null sorts last, as for the other types.
+            (Value::Custom { .. }, Value::Nothing { .. }) => Some(Ordering::Less),
             (Value::Custom { val: lhs, .. }, rhs) => lhs.partial_cmp(rhs),
             (Value::Nothing { .. }, rhs) => match rhs {
                 Value::Bool { .. } => Some(Ordering::Greater),

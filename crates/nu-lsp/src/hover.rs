@@ -26,7 +26,7 @@ impl LanguageServer {
         }
         // Usage
         description.push_str("\n---\n### Usage \n```nu\n");
-        let signature = decl.signature();
+        let signature = decl.signature().for_help(decl.command_type());
         description.push_str(&get_signature_label(&signature, true));
         description.push_str("\n```\n");
 

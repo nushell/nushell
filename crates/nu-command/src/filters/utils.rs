@@ -2,10 +2,13 @@ use itertools::Itertools;
 use nu_engine::{CallExt, ClosureEval};
 use nu_protocol::{
     FloatRange, IntRange, IntoPipelineData, PipelineData, Range, ShellError, Signals, Span, Value,
+    ast::CellPath,
     engine::{Call, Closure, EngineState, Stack},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
-use std::ops::Bound;
+#[cfg(feature = "os")]
+use nu_protocol::{PipelineExecutionData, process::check_exit_status_future};
+use std::{collections::HashSet, ops::Bound};
 
 /// Wraps an error a closure raised while running on one input value, so the error reports as
 /// itself with a `source value` label at `span`, the input value's span.
@@ -17,6 +20,26 @@ pub fn wrap_error_with_input(error: ShellError, input_is_error: bool, span: Span
         return error;
     }
     EvalBlockWithInputError::wrap(error, span, EvalBlockWithInputError::SOURCE_VALUE)
+}
+
+/// Iterates over `output`. If an external produces it and fails, its error is the last item.
+///
+/// Iterating over [`PipelineData`] directly ignores such a failure.
+pub fn into_iter_with_exit_status_error(
+    output: PipelineData,
+    head: Span,
+) -> impl Iterator<Item = Value> + use<> {
+    #[cfg(feature = "os")]
+    {
+        let PipelineExecutionData { body, exit, .. } = output.into();
+        // Read the output before waiting for the exit status. An external that fills a pipe
+        // nobody reads never exits.
+        let error = std::iter::once_with(|| check_exit_status_future(exit).err()).flatten();
+        body.into_iter()
+            .chain(error.map(move |error| Value::error(error, head)))
+    }
+    #[cfg(not(feature = "os"))]
+    output.into_iter()
 }
 
 /// Like [`Iterator::skip`], but an item that holds an error is kept, since skipping it would lose
@@ -352,4 +375,24 @@ pub fn boolean_fold(
     }
 
     Ok(Value::bool(!accumulator, head).into_pipeline_data())
+}
+
+/// A cell path made case-insensitive with [`CellPath::make_insensitive`], so `a` and `a!`
+/// hash and compare equal, like [`CellPath::eq_ignore_casing`].
+#[derive(PartialEq, Hash)]
+pub(crate) struct CellPathKey(CellPath);
+
+impl Eq for CellPathKey {}
+
+/// Pushes `column` onto `out` unless an equal path, ignoring casing, is already there.
+pub(crate) fn push_unique_cell_path(
+    out: &mut Vec<CellPath>,
+    seen: &mut HashSet<CellPathKey>,
+    column: CellPath,
+) {
+    let mut key = column.clone();
+    key.make_insensitive();
+    if seen.insert(CellPathKey(key)) {
+        out.push(column);
+    }
 }

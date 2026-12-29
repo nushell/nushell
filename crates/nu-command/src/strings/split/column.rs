@@ -1,3 +1,4 @@
+use super::stream_fields;
 use fancy_regex::{Regex, escape};
 use nu_engine::command_prelude::*;
 use std::collections::HashMap;
@@ -215,6 +216,40 @@ fn split_column(
 ) -> Result<PipelineData, ShellError> {
     check_duplicate_columns(&args.rest)?;
     let name_span = call.head;
+    let input = match input {
+        PipelineData::ByteStream(stream, metadata)
+            if !args.has_regex && !(args.split_from_right && args.max_split.is_some()) =>
+        {
+            let src = stream.span();
+            let names = args.rest;
+            let keep = (!names.is_empty()).then_some(names.len());
+            let fields = stream_fields(
+                stream,
+                &args.separator.item,
+                args.max_split,
+                args.collapse_empty,
+                keep,
+            )?;
+            let row = if let Some(fields) = fields {
+                let mut record = Record::new();
+                for (i, field) in fields.enumerate() {
+                    let name = names
+                        .get(i)
+                        .map_or_else(|| format!("column{i}"), |n| n.item.clone());
+                    record.push(name, Value::string(field, name_span));
+                }
+                Value::record(record, name_span)
+            } else {
+                non_string_error(Type::Binary, src, name_span)
+            };
+            return Ok(std::iter::once(row).into_pipeline_data_with_metadata(
+                src,
+                engine_state.signals().clone(),
+                metadata,
+            ));
+        }
+        input => input,
+    };
     let pattern = if args.has_regex {
         std::borrow::Cow::Borrowed(args.separator.item.as_str())
     } else {
@@ -272,44 +307,41 @@ fn split_column_helper(
                 .filter(|x| !(collapse_empty && x.is_empty()))
                 .collect(),
         };
-        let positional: Vec<_> = rest.iter().map(|f| f.item.clone()).collect();
-
         // If they didn't provide column names, make up our own
-        let mut record = Record::new();
-        if positional.is_empty() {
-            let mut gen_columns = vec![];
-            for i in 0..split_result.len() {
-                gen_columns.push(format!("column{}", i));
+        let record = if rest.is_empty() {
+            let mut record = Record::with_capacity(split_result.len());
+            for (i, &k) in split_result.iter().enumerate() {
+                record.push(format!("column{i}"), Value::string(k, head));
             }
-
-            for (&k, v) in split_result.iter().zip(&gen_columns) {
-                record.push(v, Value::string(k, head));
-            }
+            record
         } else {
-            for (&k, v) in split_result.iter().zip(&positional) {
-                record.push(v, Value::string(k, head));
+            let mut record = Record::with_capacity(split_result.len().min(rest.len()));
+            for (&k, v) in split_result.iter().zip(rest) {
+                record.push(v.item.clone(), Value::string(k, head));
             }
-        }
+            record
+        };
         vec![Value::record(record, head)]
     } else {
         match v {
             Value::Error { error, .. } => {
                 vec![Value::error(*error.clone(), head)]
             }
-            v => {
-                let span = v.span();
-                vec![Value::error(
-                    ShellError::OnlySupportsThisInputType {
-                        exp_input_type: "string".into(),
-                        wrong_type: v.get_type().to_string(),
-                        dst_span: head,
-                        src_span: span,
-                    },
-                    span,
-                )]
-            }
+            v => vec![non_string_error(v.get_type(), v.span(), head)],
         }
     }
+}
+
+fn non_string_error(ty: Type, span: Span, head: Span) -> Value {
+    Value::error(
+        ShellError::OnlySupportsThisInputType {
+            exp_input_type: "string".into(),
+            wrong_type: ty.to_string(),
+            dst_span: head,
+            src_span: span,
+        },
+        span,
+    )
 }
 
 /// Reject repeated column names, pointing at both uses.

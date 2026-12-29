@@ -114,7 +114,11 @@ only unwrap the outer list, and leave the variable's contents untouched."
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let other: Value = call.req(engine_state, stack, 0)?;
-        let metadata = input.take_metadata();
+        let mut metadata = input.take_metadata();
+        // The input's cached paths only describe its own rows, not the prepended ones.
+        if let Some(metadata) = &mut metadata {
+            metadata.path_metadata_cache.clear();
+        }
 
         Ok(other
             .into_pipeline_data()

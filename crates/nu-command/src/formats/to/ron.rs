@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 use ron::Value as RonValue;
 
 #[derive(Clone)]
@@ -21,14 +22,28 @@ impl Command for ToRon {
         Records are serialized as RON maps."
     }
 
-    fn run(
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
         &self,
-        engine_state: &EngineState,
+        working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let raw = call.has_flag(engine_state, stack, "raw")?;
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
+    fn run(
+        &self,
+        _engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let raw = call_has_flag(call, stack, self, "raw")?;
         let mut input = input;
         let metadata = input
             .take_metadata()

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 struct Arguments {
     append: Vec<Spanned<String>>,
+    separator: Option<String>,
 }
 
 impl PathSubcommandArguments for Arguments {}
@@ -29,6 +30,12 @@ impl Command for PathJoin {
                 (Type::record(), Type::String),
                 (Type::table(), Type::List(Box::new(Type::String))),
             ])
+            .named(
+                "separator",
+                SyntaxShape::String,
+                "Replace all platform path separators in the joined path with this string.",
+                Some('s'),
+            )
             .rest(
                 "append",
                 SyntaxShape::String,
@@ -59,6 +66,7 @@ the output of 'path parse' and 'path split' subcommands."
     ) -> Result<PipelineData, ShellError> {
         let args = Arguments {
             append: call.rest(engine_state, stack, 0)?,
+            separator: call.get_flag(engine_state, stack, "separator")?,
         };
 
         run(call, &args, input)
@@ -73,6 +81,7 @@ the output of 'path parse' and 'path split' subcommands."
     ) -> Result<PipelineData, ShellError> {
         let args = Arguments {
             append: call.rest_const(stack, 0)?,
+            separator: call.get_flag_const(stack, "separator")?,
         };
 
         run(call, &args, input)
@@ -105,6 +114,11 @@ the output of 'path parse' and 'path split' subcommands."
                 description: "Join a list of parts into a path.",
                 example: r"[ 'C:' '\' 'Users' 'viking' 'spam.txt' ] | path join",
                 result: Some(Value::test_string(r"C:\Users\viking\spam.txt")),
+            },
+            Example {
+                description: "Join a Windows path using forward slashes.",
+                example: r"'C:\Users\viking' | path split | path join --separator '/'",
+                result: Some(Value::test_string("C:/Users/viking")),
             },
             Example {
                 description: "Join a structured path into a path.",
@@ -149,6 +163,11 @@ the output of 'path parse' and 'path split' subcommands."
                 description: "Join a list of parts into a path.",
                 example: "[ '/' 'home' 'viking' 'spam.txt' ] | path join",
                 result: Some(Value::test_string("/home/viking/spam.txt")),
+            },
+            Example {
+                description: "Join path parts using backslashes.",
+                example: r"[home viking spam.txt] | path join --separator '\'",
+                result: Some(Value::test_string(r"home\viking\spam.txt")),
             },
             Example {
                 description: "Join a structured path into a path.",
@@ -201,7 +220,11 @@ fn join_single(path: &Path, head: Span, args: &Arguments) -> Value {
         result.push(&path_to_append.item)
     }
 
-    Value::string(result.to_string_lossy(), head)
+    let path = result.to_string_lossy();
+    match &args.separator {
+        Some(separator) => Value::string(path.replace(std::path::is_separator, separator), head),
+        None => Value::string(path, head),
+    }
 }
 
 fn join_list(
