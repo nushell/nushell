@@ -24,7 +24,7 @@ static PTY_LOCK: Mutex<()> = Mutex::new(());
 
 // Put a controlling terminal on stdin and capture stdout/stderr on a socket
 // so terminal echo cannot satisfy assertions.
-fn with_nu<T>(
+pub(in crate::shell) fn with_nu<T>(
     args: &[&str],
     run: impl FnOnce(&mut File, &mut UnixStream) -> io::Result<T>,
 ) -> io::Result<T> {

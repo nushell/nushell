@@ -125,7 +125,7 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
 
     // now get process info again, build up results
     let mut user_names = UserNames::default();
-    let mut tty_names = long.then(TtyNames::load);
+    let devices = long.then(char_devices);
     base_procs
         .into_iter()
         .filter_map(|(pid, prev_sample, prev_time)| {
@@ -187,7 +187,9 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
                 start_time: stat.starttime().get().ok().map(SystemTime::from),
                 process_group_id: Some(stat.pgrp),
                 session_id: Some(stat.session.into()),
-                tty: tty_names.as_mut().and_then(|ttys| ttys.get(stat.tty_nr)),
+                tty: devices
+                    .as_ref()
+                    .and_then(|devices| tty_name(&stat, devices)),
                 // The kernel's scheduling priority
                 priority: Some(stat.priority),
                 nice: Some(stat.nice),
@@ -202,171 +204,29 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
         .collect()
 }
 
-/// One entry from `/proc/tty/drivers`, mapping a major/minor range to a device path prefix.
-#[derive(Debug, PartialEq, Eq)]
-struct TtyDriver {
-    prefix: String,
-    major: u32,
-    minor_start: u32,
-    minor_end: u32,
-}
-
-/// Resolves `/proc/<pid>/stat` `tty_nr` values to device names (such as `pts/0` or `tty1`),
-/// caching each `tty_nr` for the duration of one `collect_proc` call.
-struct TtyNames {
-    drivers: Vec<TtyDriver>,
-    cache: HashMap<i32, Option<String>>,
-}
-
-impl TtyNames {
-    fn load() -> Self {
-        let drivers = fs::read_to_string("/proc/tty/drivers")
-            .map(|contents| parse_tty_drivers(&contents))
-            .unwrap_or_default();
-        Self {
-            drivers,
-            cache: HashMap::new(),
-        }
-    }
-
-    fn get(&mut self, tty_nr: i32) -> Option<String> {
-        if tty_nr == 0 {
-            return None;
-        }
-        self.cache
-            .entry(tty_nr)
-            .or_insert_with(|| {
-                let (major, minor) = decode_rdev(u64::from(tty_nr as u32));
-                resolve_tty_with(major, minor, &self.drivers, |path| {
-                    matches_char_device(path, major, minor)
-                })
-            })
-            .clone()
-    }
-}
-
-/// Decodes a Linux `dev_t` (both 64-bit `st_rdev` and zero-extended 32-bit `tty_nr`) into
-/// `(major, minor)` device numbers.
-fn decode_rdev(dev: u64) -> (u32, u32) {
-    let major = (((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0x0000_0fff)) as u32;
-    let minor = (((dev >> 12) & 0xffff_ff00) | (dev & 0x0000_00ff)) as u32;
-    (major, minor)
-}
-
-/// Parses `/proc/tty/drivers` lines of the form:
-/// `<driver_name> <dev_prefix> <major> <minor[-minor]> <type>`.
-fn parse_tty_drivers(contents: &str) -> Vec<TtyDriver> {
-    contents
-        .lines()
-        .filter_map(|line| {
-            // Parse from the right so driver names containing spaces still parse cleanly.
-            let mut fields = line.split_whitespace().rev();
-            let _kind = fields.next()?;
-            let range = fields.next()?;
-            let major = fields.next()?.parse::<u32>().ok()?;
-            let prefix = fields.next()?;
-            // Ensure there is a driver name field before the prefix.
-            fields.next()?;
-
-            let prefix = prefix.trim_end_matches("%d").trim_end_matches('/');
-            if !prefix.starts_with('/') {
-                return None;
-            }
-
-            let (minor_start, minor_end) = match range.split_once('-') {
-                Some((start, end)) => (start.parse::<u32>().ok()?, end.parse::<u32>().ok()?),
-                None => {
-                    let minor = range.parse::<u32>().ok()?;
-                    (minor, minor)
-                }
-            };
-
-            Some(TtyDriver {
-                prefix: prefix.to_string(),
-                major,
-                minor_start,
-                minor_end,
-            })
+/// Names of the character devices in `/dev` by device number.
+fn char_devices() -> HashMap<u64, String> {
+    fs::read_dir("/dev")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            meta.file_type()
+                .is_char_device()
+                .then(|| (meta.rdev(), name))
         })
         .collect()
 }
 
-/// Returns true when `path` exists as a character device with the given `(major, minor)`.
-fn matches_char_device(path: &str, major: u32, minor: u32) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    meta.file_type().is_char_device() && decode_rdev(meta.rdev()) == (major, minor)
-}
-
-fn strip_dev_prefix(path: &str) -> String {
-    path.strip_prefix("/dev/")
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(path)
-        .to_string()
-}
-
-/// Fallback candidate path for standard Linux TTY major numbers when `/proc/tty/drivers` is
-/// unavailable or lists a legacy devfs path (such as `/dev/vc/0` instead of `/dev/tty0`).
-fn well_known_tty_path(major: u32, minor: u32) -> Option<String> {
-    match major {
-        4 if minor < 64 => Some(format!("/dev/tty{minor}")),
-        4 => Some(format!("/dev/ttyS{}", minor - 64)),
-        5 if minor == 0 => Some("/dev/tty".to_string()),
-        5 if minor == 1 => Some("/dev/console".to_string()),
-        136..=143 => {
-            let pty = ((major - 136) * 256).checked_add(minor)?;
-            Some(format!("/dev/pts/{pty}"))
-        }
-        _ => None,
+/// Name of the controlling terminal relative to `/dev/`, such as `pts/0` or `tty1`.
+fn tty_name(stat: &Stat, devices: &HashMap<u64, String>) -> Option<String> {
+    match stat.tty_nr() {
+        // Named after its number. One from a container has no node in our `/dev/pts`.
+        (136, minor) => Some(format!("pts/{minor}")),
+        _ => devices.get(&u64::from(stat.tty_nr as u32)).cloned(),
     }
-}
-
-/// Resolves `(major, minor)` to a TTY name relative to `/dev/` using `drivers` and a device
-/// verification predicate.
-fn resolve_tty_with(
-    major: u32,
-    minor: u32,
-    drivers: &[TtyDriver],
-    matches_device: impl Fn(&str) -> bool,
-) -> Option<String> {
-    for driver in drivers {
-        if driver.major != major || !(driver.minor_start..=driver.minor_end).contains(&minor) {
-            continue;
-        }
-
-        let offset = minor - driver.minor_start;
-        // Try `offset` first (`pts/0`, `ttyS0`, `hvc0`), then raw `minor` when they differ
-        // (`tty1`..`tty63` where `minor_start` is 1), and finally the bare prefix (`console`,
-        // `tty`, `vc/0`).
-        let indices: &[u32] = if offset == minor {
-            &[offset]
-        } else {
-            &[offset, minor]
-        };
-        for &idx in indices {
-            let nested = format!("{}/{idx}", driver.prefix);
-            if matches_device(&nested) {
-                return Some(strip_dev_prefix(&nested));
-            }
-            let flat = format!("{}{idx}", driver.prefix);
-            if matches_device(&flat) {
-                return Some(strip_dev_prefix(&flat));
-            }
-        }
-
-        if matches_device(&driver.prefix) {
-            return Some(strip_dev_prefix(&driver.prefix));
-        }
-    }
-
-    if let Some(candidate) = well_known_tty_path(major, minor)
-        && matches_device(&candidate)
-    {
-        return Some(strip_dev_prefix(&candidate));
-    }
-
-    None
 }
 
 /// Returns the file name of the first path (argv[0], then the executable) whose first 15 bytes
@@ -402,348 +262,13 @@ fn process_status(state: char) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        COMM_MAX_LEN, TtyDriver, TtyNames, decode_rdev, parse_tty_drivers, resolve_tty_with,
-        untruncated_name,
-    };
+    use super::{COMM_MAX_LEN, char_devices, untruncated_name};
     use std::path::Path;
 
-    const SAMPLE_TTY_DRIVERS: &str = "\
-/dev/tty             /dev/tty        5       0 system:/dev/tty
-/dev/console         /dev/console    5       1 system:console
-/dev/ptmx            /dev/ptmx       5       2 system
-/dev/vc/0            /dev/vc/0       4       0 system:vtmaster
-hvc                  /dev/hvc      229 0-7 system
-serial               /dev/ttyS       4      64 serial
-pty_slave            /dev/pts      136 0-1048575 pty:slave
-pty_master           /dev/ptm      128 0-1048575 pty:master
-unknown              /dev/tty        4 1-63 console
-";
-
     #[test]
-    fn decode_rdev_extracts_major_and_minor() {
-        // 32-bit `tty_nr` values from `/proc/<pid>/stat` (Linux `new_encode_dev`).
-        assert_eq!(decode_rdev(0), (0, 0));
-        assert_eq!(decode_rdev(u64::from(34816_i32 as u32)), (136, 0)); // pts/0
-        assert_eq!(decode_rdev(u64::from(34821_i32 as u32)), (136, 5)); // pts/5
-        assert_eq!(decode_rdev(u64::from(1025_i32 as u32)), (4, 1)); // tty1
-        assert_eq!(decode_rdev(u64::from(1088_i32 as u32)), (4, 64)); // ttyS0
-        assert_eq!(decode_rdev(u64::from(1281_i32 as u32)), (5, 1)); // console
-        assert_eq!(decode_rdev(u64::from(58624_i32 as u32)), (229, 0)); // hvc0
-
-        // High minor numbers occupy bits 20..32 (including bit 31, so `tty_nr` is negative as i32).
-        let encoded_256: u32 = (136 << 8) | (256 << 12);
-        assert_eq!(decode_rdev(u64::from(encoded_256)), (136, 256));
-        let encoded_high_minor: i32 = ((136_u32 << 8) | (0x80000_u32 << 12)) as i32;
-        assert!(encoded_high_minor < 0);
-        assert_eq!(
-            decode_rdev(u64::from(encoded_high_minor as u32)),
-            (136, 0x80000)
-        );
-
-        // Cross-check against libc's `major`/`minor` including 64-bit `dev_t` values.
-        #[cfg(target_os = "linux")]
-        for (major, minor) in [
-            (0_u32, 0_u32),
-            (4, 1),
-            (4, 64),
-            (5, 1),
-            (136, 0),
-            (136, 300),
-            (136, 524_288),
-            (4095, 1_048_575),
-            (5000, 2_000_000),
-        ] {
-            let dev = libc::makedev(major, minor);
-            assert_eq!(
-                decode_rdev(dev),
-                (libc::major(dev), libc::minor(dev)),
-                "mismatch for ({major}, {minor})"
-            );
-        }
-    }
-
-    #[test]
-    fn parse_tty_drivers_handles_standard_and_edge_cases() {
-        let input = format!(
-            "{SAMPLE_TTY_DRIVERS}\
-             legacy_devfs         /dev/tts/%d     4 64-95 serial\n\
-             custom tty driver    /dev/ttyX     240 0-3 serial\n\
-             \n\
-             malformed line\n\
-             no_slash             dev/ttyY      241 0-1 serial\n\
-             bad_major            /dev/ttyZ     abc 0-1 serial\n"
-        );
-        let drivers = parse_tty_drivers(&input);
-
-        assert_eq!(
-            drivers,
-            vec![
-                TtyDriver {
-                    prefix: "/dev/tty".into(),
-                    major: 5,
-                    minor_start: 0,
-                    minor_end: 0,
-                },
-                TtyDriver {
-                    prefix: "/dev/console".into(),
-                    major: 5,
-                    minor_start: 1,
-                    minor_end: 1,
-                },
-                TtyDriver {
-                    prefix: "/dev/ptmx".into(),
-                    major: 5,
-                    minor_start: 2,
-                    minor_end: 2,
-                },
-                TtyDriver {
-                    prefix: "/dev/vc/0".into(),
-                    major: 4,
-                    minor_start: 0,
-                    minor_end: 0,
-                },
-                TtyDriver {
-                    prefix: "/dev/hvc".into(),
-                    major: 229,
-                    minor_start: 0,
-                    minor_end: 7,
-                },
-                TtyDriver {
-                    prefix: "/dev/ttyS".into(),
-                    major: 4,
-                    minor_start: 64,
-                    minor_end: 64,
-                },
-                TtyDriver {
-                    prefix: "/dev/pts".into(),
-                    major: 136,
-                    minor_start: 0,
-                    minor_end: 1_048_575,
-                },
-                TtyDriver {
-                    prefix: "/dev/ptm".into(),
-                    major: 128,
-                    minor_start: 0,
-                    minor_end: 1_048_575,
-                },
-                TtyDriver {
-                    prefix: "/dev/tty".into(),
-                    major: 4,
-                    minor_start: 1,
-                    minor_end: 63,
-                },
-                TtyDriver {
-                    prefix: "/dev/tts".into(),
-                    major: 4,
-                    minor_start: 64,
-                    minor_end: 95,
-                },
-                TtyDriver {
-                    prefix: "/dev/ttyX".into(),
-                    major: 240,
-                    minor_start: 0,
-                    minor_end: 3,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn resolve_tty_matches_drivers_and_fallbacks() {
-        let drivers = parse_tty_drivers(SAMPLE_TTY_DRIVERS);
-
-        // Simulated `/dev` device table: path -> (major, minor).
-        let devices: &[(&str, (u32, u32))] = &[
-            ("/dev/tty", (5, 0)),
-            ("/dev/console", (5, 1)),
-            ("/dev/tty0", (4, 0)),
-            ("/dev/tty1", (4, 1)),
-            ("/dev/tty2", (4, 2)),
-            ("/dev/ttyS0", (4, 64)),
-            ("/dev/hvc0", (229, 0)),
-            ("/dev/pts/0", (136, 0)),
-            ("/dev/pts/42", (136, 42)),
-            ("/dev/pts/300", (136, 300)),
-            ("/dev/pts/261", (137, 5)),
-        ];
-        let matcher = |major: u32, minor: u32| {
-            move |path: &str| {
-                devices
-                    .iter()
-                    .any(|(dev_path, dev_num)| *dev_path == path && *dev_num == (major, minor))
-            }
-        };
-
-        // Pseudo-terminals.
-        assert_eq!(
-            resolve_tty_with(136, 0, &drivers, matcher(136, 0)).as_deref(),
-            Some("pts/0")
-        );
-        assert_eq!(
-            resolve_tty_with(136, 42, &drivers, matcher(136, 42)).as_deref(),
-            Some("pts/42")
-        );
-        assert_eq!(
-            resolve_tty_with(136, 300, &drivers, matcher(136, 300)).as_deref(),
-            Some("pts/300")
-        );
-
-        // Virtual consoles: `unknown /dev/tty 4 1-63` must resolve (4, 1) to `tty1`, not `tty0`.
-        assert_eq!(
-            resolve_tty_with(4, 1, &drivers, matcher(4, 1)).as_deref(),
-            Some("tty1")
-        );
-        assert_eq!(
-            resolve_tty_with(4, 2, &drivers, matcher(4, 2)).as_deref(),
-            Some("tty2")
-        );
-
-        // Single-minor serial driver `serial /dev/ttyS 4 64` still resolves to `ttyS0`.
-        assert_eq!(
-            resolve_tty_with(4, 64, &drivers, matcher(4, 64)).as_deref(),
-            Some("ttyS0")
-        );
-
-        // Hypervisor console, system console, and /dev/tty.
-        assert_eq!(
-            resolve_tty_with(229, 0, &drivers, matcher(229, 0)).as_deref(),
-            Some("hvc0")
-        );
-        assert_eq!(
-            resolve_tty_with(5, 1, &drivers, matcher(5, 1)).as_deref(),
-            Some("console")
-        );
-        assert_eq!(
-            resolve_tty_with(5, 0, &drivers, matcher(5, 0)).as_deref(),
-            Some("tty")
-        );
-
-        // `/dev/vc/0` doesn't exist, so well-known fallback resolves `(4, 0)` to `tty0`.
-        assert_eq!(
-            resolve_tty_with(4, 0, &drivers, matcher(4, 0)).as_deref(),
-            Some("tty0")
-        );
-
-        // Well-known fallback also works when `/proc/tty/drivers` is unavailable.
-        assert_eq!(
-            resolve_tty_with(136, 0, &[], matcher(136, 0)).as_deref(),
-            Some("pts/0")
-        );
-        assert_eq!(
-            resolve_tty_with(137, 5, &[], matcher(137, 5)).as_deref(),
-            Some("pts/261")
-        );
-        assert_eq!(
-            resolve_tty_with(4, 1, &[], matcher(4, 1)).as_deref(),
-            Some("tty1")
-        );
-        assert_eq!(
-            resolve_tty_with(4, 64, &[], matcher(4, 64)).as_deref(),
-            Some("ttyS0")
-        );
-        assert_eq!(
-            resolve_tty_with(5, 1, &[], matcher(5, 1)).as_deref(),
-            Some("console")
-        );
-
-        // Missing device node returns `None`.
-        assert_eq!(resolve_tty_with(136, 99, &drivers, matcher(136, 99)), None);
-
-        // `tty_nr == 0` always returns `None`.
-        let mut names = TtyNames {
-            drivers,
-            cache: std::collections::HashMap::new(),
-        };
-        assert_eq!(names.get(0), None);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn collect_proc_reports_controlling_tty() {
-        use super::collect_proc;
-        use nix::{
-            errno::Errno,
-            fcntl::{FcntlArg::F_SETFD, FdFlag, fcntl},
-            pty::openpty,
-            unistd::setsid,
-        };
-        use std::{
-            fs,
-            os::{fd::AsRawFd, unix::process::CommandExt},
-            process::{Command, Stdio},
-            time::Duration,
-        };
-
-        let pty = openpty(None, None).expect("openpty should succeed");
-        for fd in [&pty.master, &pty.slave] {
-            fcntl(fd, F_SETFD(FdFlag::FD_CLOEXEC)).expect("set FD_CLOEXEC");
-        }
-        let slave_path = fs::read_link(format!("/proc/self/fd/{}", pty.slave.as_raw_fd()))
-            .expect("readlink slave pty fd");
-        let slave_path = slave_path.to_string_lossy();
-        let expected_tty = slave_path.strip_prefix("/dev/").unwrap_or(&slave_path);
-
-        let mut with_tty_cmd = Command::new("cat");
-        with_tty_cmd
-            .stdin(pty.slave)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: only create a new session and acquire the controlling terminal before exec.
-        unsafe {
-            with_tty_cmd.pre_exec(|| {
-                setsid()?;
-                Errno::result(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
-                Ok(())
-            });
-        }
-        let mut with_tty = with_tty_cmd.spawn().expect("spawn cat with tty");
-        drop(with_tty_cmd);
-
-        let mut without_tty_cmd = Command::new("cat");
-        without_tty_cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: only detach from any controlling terminal in a new session before exec.
-        unsafe {
-            without_tty_cmd.pre_exec(|| {
-                setsid()?;
-                Ok(())
-            });
-        }
-        let mut without_tty = without_tty_cmd.spawn().expect("spawn cat without tty");
-
-        let long_procs = collect_proc(Duration::ZERO, true);
-        let short_procs = collect_proc(Duration::ZERO, false);
-
-        let with_tty_pid = with_tty.id() as i32;
-        let without_tty_pid = without_tty.id() as i32;
-
-        // Clean up children and PTY before asserting so failures don't leak processes.
-        let _ = with_tty.kill();
-        let _ = with_tty.wait();
-        let _ = without_tty.kill();
-        let _ = without_tty.wait();
-        drop(pty.master);
-
-        let with_tty_long = long_procs
-            .iter()
-            .find(|p| p.pid() == with_tty_pid)
-            .expect("child with tty should appear in long listing");
-        assert_eq!(with_tty_long.tty(), Some(expected_tty));
-
-        let with_tty_short = short_procs
-            .iter()
-            .find(|p| p.pid() == with_tty_pid)
-            .expect("child with tty should appear in short listing");
-        assert_eq!(with_tty_short.tty(), None);
-
-        let without_tty_long = long_procs
-            .iter()
-            .find(|p| p.pid() == without_tty_pid)
-            .expect("child without tty should appear in long listing");
-        assert_eq!(without_tty_long.tty(), None);
+    fn char_devices_are_keyed_by_device_number() {
+        // `/dev/null` is always major 1, minor 3.
+        assert_eq!(char_devices().get(&0x103).map(String::as_str), Some("null"));
     }
 
     #[test]
