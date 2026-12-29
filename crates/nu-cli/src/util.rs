@@ -364,6 +364,7 @@ pub fn end_if_stdout_is_closed(engine_state: &EngineState, err: &ShellError) {
     // An interactive Nu has to give the terminal back first.
     if !engine_state.is_interactive && err.is_broken_pipe() && nu_system::stdout_is_closed_pipe() {
         nu_engine::exit::kill_all_jobs(&engine_state.jobs);
+        engine_state.temp_files.delete_all();
         nu_system::end_by_sigpipe();
     }
     #[cfg(not(unix))]
