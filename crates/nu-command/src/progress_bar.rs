@@ -112,7 +112,11 @@ impl StatusLine for BarTerminal {
 
 impl TermLike for BarTerminal {
     fn width(&self) -> u16 {
-        nu_utils::terminal_size().map_or(80, |(columns, _)| columns.min(80))
+        // A terminal without a size has 0 columns, and indicatif panics drawing into those.
+        match nu_utils::terminal_size() {
+            Ok((columns, _)) if columns > 0 => columns.min(80),
+            _ => 80,
+        }
     }
 
     fn move_cursor_up(&self, _n: usize) -> io::Result<()> {
