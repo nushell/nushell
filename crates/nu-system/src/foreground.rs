@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn busy_or_closed_anchor_does_not_replace_the_group() {
-        let state = ForegroundState::new();
+        let state = Arc::new(ForegroundState::new());
         let anchor = Arc::new(Mutex::new(true));
         {
             let mut inner = state.inner.lock().unwrap();
@@ -1101,7 +1101,12 @@ mod tests {
             state.release(false);
             let inner = state.inner.lock().unwrap();
             assert_eq!((inner.pgrp, inner.count), (42, 1));
+            assert!(inner.resuming);
         };
+        assert!(matches!(
+            ForegroundChild::spawn(Command::new("true"), false, true, &state),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock
+        ));
         let mut reservation = anchor.lock().unwrap();
         rejected();
         *reservation = false;
@@ -1133,7 +1138,14 @@ mod tests {
             assert_eq!((inner.count, inner.pgrp, selected.pid()), (1, 42, 43));
             assert!(inner.resuming && inner.anchor.is_none());
             drop(inner);
-            assert!(ForegroundGuard::new(44, &check).is_err());
+            assert!(matches!(
+                ForegroundGuard::new(44, &check),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock
+            ));
+            let inner = check.inner.try_lock().unwrap();
+            assert_eq!((inner.pgrp, inner.count), (42, 1));
+            assert!(inner.resuming);
+            drop(inner);
             tx.send(()).unwrap();
             Ok(())
         });
@@ -1142,28 +1154,6 @@ mod tests {
         state.release(false);
         rx.try_recv().unwrap();
         assert_eq!(state.pgrp(), 0);
-    }
-
-    #[test]
-    fn rejected_join_does_not_replace_a_resumed_group() {
-        let state = Arc::new(ForegroundState::new());
-        {
-            let mut inner = state.inner.lock().unwrap();
-            inner.pgrp = 42;
-            inner.count = 1;
-            inner.resuming = true;
-        }
-        assert!(matches!(
-            ForegroundChild::spawn(Command::new("true"), false, true, &state),
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock
-        ));
-        assert!(matches!(
-            ForegroundGuard::new(43, &state),
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock
-        ));
-        let inner = state.inner.lock().unwrap();
-        assert_eq!((inner.pgrp, inner.count), (42, 1));
-        assert!(inner.resuming);
     }
 
     #[test]
