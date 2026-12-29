@@ -43,10 +43,11 @@ fn ignore_error(err: ShellError, engine_state: &EngineState) -> Result<PipelineD
 /// Drain a non-piped stream inside `do --ignore-errors` (like `try`'s `DrainIfEnd`), catching
 /// any error or Ctrl-C and resetting the interrupt signal.
 ///
-/// When `reset_if_interrupted` is set (for `ListStream` and `ByteStreamSource::Read`), also
-/// handle an interrupt flag left set after the stream ended cleanly at EOF (e.g. `InterruptIter`
-/// stopping with `None` without yielding a `Value::Error`). Child streams skip that check so
-/// signals are only reset when the child itself or its stdin feed was actually interrupted.
+/// When `reset_if_interrupted` is set (for `ListStream`, `ByteStreamSource::Read`, and
+/// `ByteStreamSource::File`), also handle an interrupt flag left set after the stream ended
+/// cleanly (e.g. `InterruptIter`, `Chunks`/`Lines`, or `ByteStream::drain` on a file returning
+/// `Ok` without yielding an error). Child streams skip that check so signals are only reset when
+/// the child itself or its stdin feed was actually interrupted.
 fn drain_ignored_stream(
     data: PipelineData,
     engine_state: &EngineState,
@@ -300,7 +301,10 @@ impl Command for Do {
                 // ignored regardless of where the stream is consumed. Only reset the engine's
                 // interrupt signal when `do -i` drains the stream itself; if a downstream command
                 // reads it, Ctrl-C must still stop that command and the script (matching `try`).
-                let is_read = matches!(stream.source(), ByteStreamSource::Read(_));
+                let is_non_child = matches!(
+                    stream.source(),
+                    ByteStreamSource::Read(_) | ByteStreamSource::File(_)
+                );
                 #[cfg(feature = "os")]
                 if let ByteStreamSource::Child(child) = stream.source_mut() {
                     child.ignore_stdin_errors();
@@ -309,14 +313,14 @@ impl Command for Do {
                         child.reset_signals_on_interrupt(engine_state.signals().clone());
                     }
                 }
-                if is_read {
+                if matches!(stream.source(), ByteStreamSource::Read(_)) {
                     stream = ending_at_read_error(stream);
                 }
                 let data = PipelineData::byte_stream(stream, metadata);
                 if is_piped {
                     Ok(data)
                 } else {
-                    drain_ignored_stream(data, engine_state, caller_stack, head, is_read)
+                    drain_ignored_stream(data, engine_state, caller_stack, head, is_non_child)
                 }
             }
             // `exit` isn't an error, so `--ignore-errors` doesn't apply to it.
