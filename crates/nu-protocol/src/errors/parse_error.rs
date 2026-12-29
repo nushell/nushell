@@ -143,7 +143,7 @@ pub enum ParseError {
     #[error("Command output doesn't match {0}.")]
     #[diagnostic(code(nu::parser::output_type_mismatch))]
     OutputMismatch(
-        Type,
+        String,
         String,
         #[label("expected {0}, but command outputs {1}")] Span,
     ),
