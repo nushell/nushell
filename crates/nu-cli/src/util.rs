@@ -357,6 +357,18 @@ pub(crate) fn set_last_exit_code_after_source(stack: &mut Stack, failed: bool) {
     }
 }
 
+/// End Nu without an error message if `err` comes from writing to a stdout that nobody reads
+/// anymore, as in `nu script.nu | head -1`. Most programs end that way, by SIGPIPE.
+pub fn end_if_stdout_is_closed(engine_state: &EngineState, err: &ShellError) {
+    #[cfg(unix)]
+    if !engine_state.is_repl && err.is_broken_pipe() && nu_system::stdout_is_closed_pipe() {
+        nu_engine::exit::kill_all_jobs(&engine_state.jobs);
+        nu_system::end_by_sigpipe();
+    }
+    #[cfg(not(unix))]
+    let _ = (engine_state, err);
+}
+
 fn map_eval_error_to_exit_code(
     engine_state: &EngineState,
     stack: &mut Stack,
@@ -365,6 +377,7 @@ fn map_eval_error_to_exit_code(
     if let ShellError::Exit { code, .. } = &err {
         kill_jobs_and_exit(engine_state, *code)
     }
+    end_if_stdout_is_closed(engine_state, &err);
     report_shell_error(Some(stack), engine_state, &err);
     let code = err.exit_code();
     stack.set_last_error(&err);
