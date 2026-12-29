@@ -1,3 +1,5 @@
+use crate::progress_bar::{ItemProgress, ProgressIter};
+
 use super::utils::{into_iter_with_exit_status_error, wrap_error_with_input};
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{PipelineExecutionData, engine::Closure};
@@ -40,7 +42,14 @@ external commands) will be treated as though it was a list of chunks of the stre
 where the size of the chunks are determined arbitrarily. Empty pipelines and null 
 values are both returned unchanged from 'each' without calling the provided closure. 
 Ranges and custom values which can be iterated will be treated as lists of the values 
-they represent."#
+they represent.
+
+With `--progress`, a bar in the terminal shows how many items are done. For a list or a range, it
+also shows the total and the time left. A stream, such as the output of `ls`, has no known length,
+so `collect` it first for that.
+
+What the closure prints goes above the bar. An external command that writes to the terminal itself
+draws over it, so pipe or redirect its output, for example into `ignore`."#
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -68,6 +77,7 @@ they represent."#
                 "Combine outputs into a single stream instead of collecting them to separate values.",
                 Some('f'),
             )
+            .switch("progress", "Enable progress bar.", Some('p'))
             .allow_variants_without_examples(true)
             .category(Category::Filters)
     }
@@ -130,6 +140,11 @@ they represent."#
                 result: None,
             },
             Example {
+                description: "Show how far a slow loop is.",
+                example: "ls *.png | collect | each --progress {|f| ^optipng $f.name | complete }",
+                result: None,
+            },
+            Example {
                 description: "Scan through multiple files without pause.",
                 example: "\
                     ls *.txt \
@@ -173,6 +188,9 @@ they represent."#
         let closure: Closure = call.req(engine_state, stack, 0)?;
         let keep_empty = call.has_flag(engine_state, stack, "keep-empty")?;
         let flatten = call.has_flag(engine_state, stack, "flatten")?;
+        let progress = call.has_flag(engine_state, stack, "progress")?;
+        let progress =
+            |input: &PipelineData| progress.then(|| ItemProgress::new(engine_state, input));
 
         // The closure makes new values, which nobody searched.
         if let Some(metadata) = input.metadata_mut() {
@@ -199,15 +217,15 @@ they represent."#
             | PipelineData::ListStream(..) => {
                 let metadata = input.take_metadata();
                 let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
+                let progress = progress(&input);
+                let input = ProgressIter::new(input.into_iter(), progress);
 
                 let out = if flatten {
                     input
-                        .into_iter()
                         .flat_map(move |value| each_flat_map(Ok(value), &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     input
-                        .into_iter()
                         .map(move |value| {
                             each_map(value, &mut closure, head)
                                 .unwrap_or_else(|error| Value::error(error, head))
@@ -222,15 +240,15 @@ they represent."#
             {
                 let metadata = input.take_metadata();
                 let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
+                let progress = progress(&input);
+                let input = ProgressIter::new(input.into_iter(), progress);
 
                 let out = if flatten {
                     input
-                        .into_iter()
                         .flat_map(move |value| each_flat_map(Ok(value), &mut closure, head))
                         .into_pipeline_data(head, engine_state.signals().clone())
                 } else {
                     input
-                        .into_iter()
                         .map(move |value| {
                             each_map(value, &mut closure, head)
                                 .unwrap_or_else(|error| Value::error(error, head))
@@ -240,11 +258,13 @@ they represent."#
                 Ok(out.set_metadata(metadata).into())
             }
             PipelineData::ByteStream(stream, metadata) => {
+                let progress = progress(&PipelineData::empty());
                 let Some(chunks) = stream.chunks() else {
                     return Ok(PipelineExecutionData::empty());
                 };
 
                 let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
+                let chunks = ProgressIter::new(chunks, progress);
                 let out = if flatten {
                     chunks
                         .flat_map(move |result| each_flat_map(result, &mut closure, head))

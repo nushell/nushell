@@ -4707,9 +4707,10 @@ fn filecompletions_for_redirection_target() {
     let sep = std::path::MAIN_SEPARATOR;
     let expected = [format!("`dir with space{sep}`"), format!("path{sep}")];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-    let command = "echo 'foo' o> ";
-    let suggestions = completer.complete_blocking(command, command.len());
-    match_suggestions(&expected, &suggestions);
+    for command in ["echo 'foo' o> ", "(echo 'foo' o> "] {
+        let suggestions = completer.complete_blocking(command, command.len());
+        match_suggestions(&expected, &suggestions);
+    }
 }
 
 #[rstest]

@@ -258,3 +258,22 @@ fn each_flatten_reads_large_output_before_waiting_for_the_external() -> Result {
         .run("[1] | each --flatten { repeat_bytes 610a 100000 } | str join | str length")
         .expect_value_eq(200_000)
 }
+
+#[rstest]
+#[case::each("each --progress")]
+#[case::each_flatten("each --progress --flatten")]
+#[case::par_each("par-each --progress --keep-order --threads 1")]
+#[case::par_each_stream("par-each --progress --threads 1")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn progress_bar_is_only_for_terminals(#[case] command: &str) -> Result {
+    let code = format!("[1 2] | {command} {{|x| print $x; $x * 2 }} | to nuon | print");
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(
+        result.stdout.lines().collect::<Vec<_>>(),
+        ["1", "2", "[2, 4]"]
+    );
+    assert_eq!(result.stderr, "");
+    Ok(())
+}

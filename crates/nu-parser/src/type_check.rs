@@ -820,7 +820,11 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
         items => items,
     };
 
-    for (input_type, output_type) in items {
+    for (index, (input_type, _)) in items.iter().enumerate() {
+        // The first entry with this input type checks all outputs for it.
+        if items[..index].iter().any(|(input, _)| input == input_type) {
+            continue;
+        }
         let current_output_type = match block.pipelines.as_slice() {
             [] => input_type.clone(),
             pipelines => {
@@ -840,7 +844,15 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
             }
         };
 
-        if current_output_type.is_assignable_to(output_type) {
+        // With several outputs for the same input, the body can give any of them.
+        let outputs = items[index..]
+            .iter()
+            .filter(|(input, _)| input == input_type)
+            .map(|(_, output)| output);
+        if outputs
+            .clone()
+            .any(|output| current_output_type.is_assignable_to(output))
+        {
             continue;
         };
 
@@ -873,7 +885,7 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
         };
 
         output_errors.push(ParseError::OutputMismatch(
-            output_type.clone(),
+            combined_type_string(outputs, "or").unwrap_or_default(),
             current_ty_string,
             span,
         ))

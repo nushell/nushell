@@ -769,6 +769,7 @@ fn main() -> Result<()> {
             // The REPL exits Nu itself, so this only returns when the REPL can't keep running (for
             // example, when stdin isn't a terminal), with no prompt left to warn about jobs at.
             kill_all_jobs(&engine_state.jobs);
+            engine_state.temp_files.delete_all();
             result
         }
         RunMode::Commands(commands) => {

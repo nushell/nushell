@@ -347,6 +347,15 @@ def prod-mk-fn [src: record]: nothing -> closure {
 # Cartesian product of multiple lists as a table.
 @search-terms cartesian product combination
 @category generators
+@example "Product of a range" {
+    1..2 | prod { rhs: [a, b] }
+} --result [
+    [in, rhs];
+    [1, a]
+    [1, b]
+    [2, a]
+    [2, b]
+]
 @example "Product of two lists" {
     [1, 2] | prod { rhs: [a, b] }
 } --result [
@@ -382,7 +391,7 @@ export def prod [
 ] {
     peek | metadata access {|md|
         match $md.peek {
-            {type: "list"} => { wrap in }
+            {type: "list"} | {type: "range"} => { wrap in }
             {type: "empty"} => { [{}] }
         }
     }

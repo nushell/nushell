@@ -1587,6 +1587,19 @@ impl ShellError {
         Some(Spanned { item, span })
     }
 
+    /// Whether this error comes from writing to something that nobody reads anymore.
+    pub fn is_broken_pipe(&self) -> bool {
+        match self {
+            Self::Io(err) => matches!(
+                err.kind,
+                io::ErrorKind::Std(std::io::ErrorKind::BrokenPipe, ..)
+            ),
+            Self::EvalBlockWithInput(err) => err.error.is_broken_pipe(),
+            Self::ChainedError(err) => err.sources.first().is_some_and(Self::is_broken_pipe),
+            _ => false,
+        }
+    }
+
     /// Whether this error comes from an interrupt: ctrl-c, or an external process ended by a
     /// signal.
     pub fn is_interrupt(&self) -> bool {

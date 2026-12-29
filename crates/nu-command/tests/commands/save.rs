@@ -15,6 +15,15 @@ fn writes_out_csv(playground: Playground) -> Result {
     Ok(())
 }
 
+/// `to file` is no format for `.file`.
+#[test]
+fn writes_out_list_to_dot_file(playground: Playground) -> Result {
+    test()
+        .cwd(playground.path())
+        .run("[a b] | save x.file; open --raw x.file | into string | lines")
+        .expect_value_eq(["a", "b"])
+}
+
 #[test]
 fn writes_out_list(playground: Playground) -> Result {
     let expected_file = playground.path().join("list_sample.txt");

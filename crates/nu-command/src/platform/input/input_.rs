@@ -87,6 +87,8 @@ impl Command for Input {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        // A progress bar would be drawn over the prompt.
+        let _hidden = engine_state.job_output.hide_status_line();
         let completer_closure: Option<Closure> = call.get_flag(engine_state, stack, "completer")?;
 
         // Check if we should use the legacy implementation or the reedline implementation

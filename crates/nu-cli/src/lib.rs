@@ -38,7 +38,7 @@ pub use repl::evaluate_repl;
 pub use signature_help::{ActiveCall, SignatureLabel, find_active_call};
 pub use startup_context::{StartupFileKind, StartupLoadContext, report_startup_file_not_found};
 pub use syntax_highlight::NuHighlighter;
-pub use util::{eval_source, gather_parent_env_vars};
+pub use util::{end_if_stdout_is_closed, eval_source, gather_parent_env_vars};
 pub use validation::NuValidator;
 
 #[cfg(feature = "plugin")]

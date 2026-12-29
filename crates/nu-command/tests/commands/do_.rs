@@ -64,6 +64,14 @@ fn ignore_error_should_work_for_external_command() -> Result {
 }
 
 #[test]
+#[deps(TESTBIN_FAIL)]
+fn ignore_error_updates_last_exit_code_for_external() -> Result {
+    test()
+        .run("try { fail }; do -i { fail 0 }; $env.LAST_EXIT_CODE")
+        .expect_value_eq(0)
+}
+
+#[test]
 fn ignore_error_works_with_list_stream() -> Result {
     let _: Value = test().run(r#"do -i { ["a", null, "b"] | ansi strip }"#)?;
     Ok(())
@@ -208,4 +216,164 @@ fn checks_pipefail_on_earlier_externals_redirected_to_file(
 #[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
 fn ignores_pipefail_on_earlier_externals(#[case] code: &str) -> Result {
     test().run(code).expect_value_eq("continued")
+}
+
+// Regression tests for #12028: `do -i` must reset the interrupt signal when it swallows
+// a Ctrl-C interrupt so commands after `do -i` are not interrupted by the same signal.
+#[cfg(unix)]
+#[rstest]
+#[case::builtin("do -i { kill --signal 2 $nu.pid; sleep 5sec }; print hello")]
+#[case::collected("let x = (do -i { kill --signal 2 $nu.pid; sleep 5sec }); print hello")]
+#[case::collected_list_stream(
+    "let x = (do -i { 1..1000 | each {|x| if $x == 2 { kill --signal 2 $nu.pid }; sleep 50ms; $x } }); print hello"
+)]
+#[case::collected_byte_stream(
+    "let x = (do -i { 1..1000 | each {|x| if $x == 2 { kill --signal 2 $nu.pid }; sleep 50ms; $x } | to text }); print hello"
+)]
+#[case::list_stream(
+    "do -i { 1..1000 | each {|x| if $x == 2 { kill --signal 2 $nu.pid }; sleep 50ms } }; print hello"
+)]
+#[case::list_stream_interrupt_iter(
+    "do -i { 1..1000 | each {|x| if $x == 2 { ^sh -c 'kill -INT $PPID; sleep 0.1' }; $x } }; print hello"
+)]
+#[case::byte_stream(
+    "do -i { 1..1000 | each {|x| if $x == 2 { kill --signal 2 $nu.pid }; sleep 50ms; $x } | to text }; print hello"
+)]
+#[case::byte_stream_between_chunks(
+    "do -i { 1..1000 | each {|x| if $x == 1 { ^sh -c 'kill -INT $PPID; sleep 0.1' }; $x } | to text }; print hello"
+)]
+// SIGTERM stands in for SIGINT killing the child because macOS CI runs with SIGINT ignored in
+// child shells while Nu still installs its own SIGINT handler. The brief initial sleep lets
+// `do -i` hand the child stream to the drain before the signal arrives.
+#[case::external_signaled(
+    "do -i { ^sh -c 'sleep 0.1; kill -INT $PPID; sleep 0.1; kill -TERM $$' }; print hello"
+)]
+#[case::external_stdin_interrupt(
+    "do -i { 1..1000 | each {|x| if $x == 2 { kill --signal 2 $nu.pid }; sleep 50ms; $x } | to text | ^cat o> /dev/null }; print hello"
+)]
+#[case::open_file("do -i { kill --signal 2 $nu.pid; open input.txt }; print hello")]
+#[case::open_file_redirected(
+    "do -i { job spawn { sleep 50ms; kill --signal 2 $nu.pid }; open --raw /dev/zero } o> /dev/null; print hello"
+)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn ignore_error_resets_interrupt_signal(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+) -> Result {
+    playground.file("input.txt", "hello\n")?;
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout.trim_end(), "hello", "{}", result.stderr);
+    assert_eq!(result.stderr, "");
+    assert_eq!(result.exit_code, 0);
+    Ok(())
+}
+
+// When a stream from `do -i` is piped to a downstream command, Ctrl-C while that command reads
+// the stream must still stop the downstream command and the script (matching `try`).
+#[cfg(unix)]
+#[rstest]
+#[case::byte_stream_save(
+    "do -i { 1..40 | each {|x| if $x == 5 { kill --signal 2 $nu.pid }; sleep 20ms; $x } | to text } | save -f out.txt; print after"
+)]
+#[case::file_stream_bytes_length(
+    "do -i { job spawn { sleep 50ms; kill --signal 2 $nu.pid }; open --raw /dev/zero } | bytes length; print after"
+)]
+#[case::list_stream_length(
+    "do -i { 1..40 | each {|x| if $x == 5 { kill --signal 2 $nu.pid }; sleep 20ms; $x } } | length; print after"
+)]
+#[case::list_stream_interrupt_iter_length(
+    "do -i { 1..40 | each {|x| if $x == 5 { ^sh -c 'kill -INT $PPID; sleep 0.1' }; $x } } | length; print after"
+)]
+#[case::external_signaled_from_ssv(
+    "do -i { ^sh -c 'sleep 0.1; kill -INT $PPID; sleep 0.1; kill -TERM $$' } | from ssv; print after"
+)]
+#[case::external_stdin_piped(
+    "do -i { 1..40 | each {|x| if $x == 5 { kill --signal 2 $nu.pid }; sleep 20ms; $x } | to text | ^cat } | collect; print after"
+)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn ignore_error_piped_stream_stops_on_interrupt(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+) -> Result {
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_contains_not("after", &result.stdout);
+    assert_contains("Operation interrupted", result.stderr);
+    assert_ne!(result.exit_code, 0);
+    Ok(())
+}
+
+// An external killed by a non-Ctrl-C signal (e.g. SIGKILL/SIGSEGV) inside a `do -i` list stream
+// turns that item into `null` and lets the stream continue, rather than ending it like Ctrl-C.
+#[cfg(unix)]
+#[rstest]
+#[case::piped(
+    "do -i { [1 2 3 4] | each {|x| if $x == 2 { ^sh -c 'kill -KILL $$' } else { $x } } } | to nuon"
+)]
+#[case::collected(
+    "let x = (do -i { [1 2 3 4] | each {|x| if $x == 2 { ^sh -c 'kill -KILL $$' } else { $x } } }); $x | to nuon"
+)]
+fn ignore_error_list_stream_continues_after_non_ctrl_c_signal(#[case] code: &str) -> Result {
+    test()
+        .inherit_path()
+        .run(code)
+        .expect_value_eq("[1, null, 3, 4]")
+}
+
+// Control for the test above: without `-i`, an interrupt stops evaluation before the next command.
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn do_without_ignore_errors_stops_on_interrupt() -> Result {
+    let code = "do { kill --signal 2 $nu.pid; sleep 5sec }; print hello";
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout, "");
+    assert_contains("Operation interrupted", result.stderr);
+    assert_ne!(result.exit_code, 0);
+    Ok(())
+}
+
+// A pending termination signal (SIGTERM with a waiting `finally` block) ends the script like
+// `exit`, so `do -i` must neither swallow its interrupt nor clear the interrupt flag.
+#[cfg(unix)]
+#[rstest]
+#[case::builtin("do -i { kill --signal 15 $nu.pid; sleep 5sec }")]
+#[case::list_stream(
+    "do -i { 1.. | each {|x| if $x == 2 { kill --signal 15 $nu.pid }; sleep 10ms } }"
+)]
+#[case::list_stream_interrupt_iter(
+    "do -i { 1.. | each {|x| if $x == 2 { ^sh -c 'kill -TERM $PPID; sleep 0.1' }; $x } }"
+)]
+#[case::byte_stream(
+    "do -i { 1.. | each {|x| if $x == 2 { kill --signal 15 $nu.pid }; sleep 10ms; $x } | to text }"
+)]
+#[case::external_signaled(
+    "do -i { ^sh -c 'sleep 0.1; kill -TERM $PPID; sleep 0.1; kill -TERM $$' }"
+)]
+#[case::external_stdin(
+    "do -i { 1.. | each {|x| if $x == 2 { kill --signal 15 $nu.pid }; sleep 10ms; $x } | to text | ^cat o> /dev/null }"
+)]
+#[case::par_each(
+    "1.. | par-each {|x| if $x == 2 { kill --signal 15 $nu.pid }; do -i { sleep 10ms } } | ignore"
+)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn ignore_error_does_not_swallow_sigterm(#[case] body: &str) -> Result {
+    let code = format!("try {{ {body}; print after }} finally {{ print cleanup }}");
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout.trim_end(), "cleanup", "{}", result.stderr);
+    assert_eq!(result.stderr, "");
+    assert_eq!(result.exit_code, 128 + 15);
+    Ok(())
 }
