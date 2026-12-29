@@ -124,7 +124,9 @@ impl RecordView {
         self.mode = UIMode::View;
     }
 
-    pub fn get_current_value(&self) -> &Value {
+    /// Returns the value at the current cursor cell, or `None` if the layer is
+    /// empty or the cursor is out of bounds.
+    pub fn try_get_current_value(&self) -> Option<&Value> {
         let Position { row, column } = self.get_cursor_position();
         let layer = self.get_top_layer();
 
@@ -133,11 +135,7 @@ impl RecordView {
             Orientation::Left => (column, row),
         };
 
-        // These should never happen as long as the cursor is working correctly
-        assert!(row < layer.record_values.len(), "row out of bounds");
-        assert!(column < layer.column_names.len(), "column out of bounds");
-
-        &layer.record_values[row][column]
+        layer.record_values.get(row).and_then(|r| r.get(column))
     }
 
     fn create_table_widget<'a>(&'a mut self, cfg: ViewConfig<'a>) -> TableWidget<'a> {
@@ -479,8 +477,10 @@ impl View for RecordView {
 }
 
 fn build_last_value(v: &RecordView) -> Value {
-    if v.mode == UIMode::Cursor {
-        v.get_current_value().clone()
+    if v.mode == UIMode::Cursor
+        && let Some(value) = v.try_get_current_value()
+    {
+        value.clone()
     } else if v.get_top_layer().holds_record() {
         build_table_as_record(v)
     } else {
@@ -641,9 +641,18 @@ impl CursorMoveHandler for RecordView {
     }
     fn handle_enter(&mut self) -> Result<Transition> {
         match self.mode {
-            UIMode::View => self.set_cursor_mode(),
+            UIMode::View => {
+                let layer = self.get_top_layer();
+                if layer.record_values.is_empty() || layer.column_names.is_empty() {
+                    return Ok(Transition::None);
+                }
+
+                self.set_cursor_mode();
+            }
             UIMode::Cursor => {
-                let value = self.get_current_value();
+                let Some(value) = self.try_get_current_value() else {
+                    return Ok(Transition::None);
+                };
 
                 // ...but it only makes sense to drill down into a few types of values
                 if !matches!(
@@ -1173,7 +1182,10 @@ mod tests {
         for text in [cell(2, 1), cell(8, 1), cell(9, 6)] {
             search(&mut view, &text);
             draw(&mut view, 40, 7);
-            assert_eq!(view.get_current_value(), &Value::test_string(text));
+            assert_eq!(
+                view.try_get_current_value(),
+                Some(&Value::test_string(text))
+            );
         }
     }
 
@@ -1241,5 +1253,58 @@ mod tests {
         assert!(cursor.row() > cursor.row_limit());
 
         assert_eq!(report_row_position(cursor), "All");
+    }
+
+    #[test]
+    fn empty_record_view_refuses_cursor_mode_and_exits_safely() {
+        let cases = [
+            (
+                "empty list",
+                view_of(&Value::test_list(vec![])),
+                Value::test_list(vec![]),
+            ),
+            (
+                "empty record",
+                view_of(&Value::test_record(Record::new())),
+                Value::test_record(Record::new()),
+            ),
+            (
+                "nothing",
+                view_of(&Value::test_nothing()),
+                Value::test_list(vec![]),
+            ),
+            (
+                "empty string",
+                view_of(&Value::test_string("")),
+                Value::test_list(vec![]),
+            ),
+            (
+                "no columns",
+                RecordView::new(vec![], vec![vec![]], ExploreConfig::default()),
+                Value::test_list(vec![Value::test_record(Record::new())]),
+            ),
+        ];
+
+        for (label, mut view, expected_exit) in cases {
+            assert!(
+                matches!(view.handle_enter().unwrap(), Transition::None),
+                "{label}: handle_enter should refuse empty layer"
+            );
+            assert_eq!(
+                view.mode,
+                UIMode::View,
+                "{label}: should remain in View mode"
+            );
+            assert_eq!(view.try_get_current_value(), None, "{label}");
+            assert_eq!(view.exit(), Some(expected_exit.clone()), "{label}");
+
+            // Even if cursor mode is forced directly, handle_enter and exit must not panic.
+            view.set_cursor_mode();
+            assert!(
+                matches!(view.handle_enter().unwrap(), Transition::None),
+                "{label}: cursor-mode handle_enter should be a no-op on empty layer"
+            );
+            assert_eq!(view.exit(), Some(expected_exit), "{label}");
+        }
     }
 }
