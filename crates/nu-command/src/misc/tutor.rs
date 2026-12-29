@@ -795,6 +795,11 @@ You can also learn about handling and creating errors by running:
 tutor error-handling
 ```
 
+To learn how to save custom commands in a module and import them, run
+```
+tutor modules
+```
+
 You can learn more about custom commands and see additional examples by
 running:
 ```
