@@ -590,7 +590,6 @@ fn write_pipeline_data(
         // without being a failure, since the external may never read it.
         for value in output {
             let bytes = match value.unwrap_error()? {
-                Value::Nothing { .. } => break,
                 Value::Binary { val, .. } => val.into_owned(),
                 value => match value.coerce_into_string() {
                     Ok(string) => string.into_bytes(),
