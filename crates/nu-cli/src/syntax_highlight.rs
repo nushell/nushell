@@ -427,7 +427,7 @@ pub(crate) fn highlight_syntax(
 fn parse_highlight_line(engine_state: &EngineState, line: &str) -> ParsedHighlight {
     trace!("highlighting: {line}");
 
-    let mut working_set = StateWorkingSet::new(engine_state);
+    let mut working_set = StateWorkingSet::for_editing(engine_state);
     // Color `use` without parse-time-loading modules (the `d` hitch on `use std`).
     working_set.skip_module_load = true;
     let block = parse(&mut working_set, None, line.as_bytes(), false);
@@ -459,6 +459,19 @@ fn style_parsed(
     let shapes = parsed.shapes.as_ref();
     let mut result = HighlightResult::default();
     result.text.buffer.reserve(shapes.len().saturating_mul(2));
+
+    // A redirect without a target keeps its own color, so no garbage shape marks it.
+    let line_span = Span::new(global_span_offset, global_span_offset + line.len());
+    result.found_garbage = parsed.errors.iter().find_map(|err| match err {
+        ParseError::Expected("redirection target", span) if line_span.contains_span(*span) => {
+            Some(Span::new(
+                span.start - global_span_offset,
+                span.end - global_span_offset,
+            ))
+        }
+        _ => None,
+    });
+
     let mut last_seen_span_end = global_span_offset;
 
     let get_block = |id: BlockId| get_highlight_block(engine_state, &parsed.delta.blocks, id);

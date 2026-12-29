@@ -484,3 +484,113 @@ fn alias_comes_from_a_module_file(playground: Playground) -> Result {
     ";
     test().cwd(playground.path()).run(code).expect_value_eq(4.0)
 }
+
+#[test]
+fn multiline_type_annotations_work_across_declarations() -> Result {
+    let code = r#"
+        type Entry = record<
+            # key and value
+            name: string,
+            nested: list<
+                record<
+                    id: int,
+                    tag: oneof<
+                        string,
+                        nothing
+                    >
+                >
+            >
+        >
+
+        type Ints = list<
+            int
+        >
+
+        let item: record<
+            name: string,
+            nested: list<
+                record<
+                    id: int,
+                    tag: oneof<string, nothing>
+                >
+            >
+        > = {name: "ok", nested: [{id: 1, tag: "a"}]}
+
+        mut total: int = 0
+        for row: record<
+            id: int,
+            tag: oneof<string, nothing>
+        > in $item.nested {
+            $total += $row.id
+        }
+
+        const nums: list<
+            int
+        > = [2, 3]
+
+        def --env wrap [n: Ints]: record<
+            name: string
+        > -> record<
+            name: string,
+            sum: int
+        > {
+            {name: $in.name, sum: ($n | math sum)}
+        }
+
+        let e: Entry = $item
+        $e | let piped: record<
+            name: string
+        >
+        let out = ($piped | wrap $nums)
+        [$out.name ($out.sum + $total)]
+    "#;
+    test().run(code).expect_value_eq(Value::test_list(vec![
+        Value::test_string("ok"),
+        Value::test_int(6),
+    ]))
+}
+
+#[test]
+fn multiline_export_type_and_def_in_module() -> Result {
+    let code = "
+        module m {
+            export type Pair = record<
+                left: int,
+                right: int,
+            >
+
+            export const DEFAULT_PAIR: record<
+                left: int,
+                right: int
+            > = {left: 10, right: 20}
+
+            export def make []: nothing -> record<
+                left: int,
+                right: int
+            > {
+                $DEFAULT_PAIR
+            }
+        }
+        use m [Pair make]
+        let p: Pair = make
+        $p.left + $p.right
+    ";
+    test().run(code).expect_value_eq(30)
+}
+
+#[rstest]
+#[case::type_alias_mismatch(
+    "type T = record<\n  a: int,\n  b: string\n>\nlet x: T = {a: 'bad', b: 'ok'}",
+    "nu::parser::type_mismatch"
+)]
+#[case::let_annotation_mismatch(
+    "let x: record<\n  a: int\n> = {a: 'bad'}",
+    "nu::parser::type_mismatch"
+)]
+#[case::def_output_mismatch(
+    "def f []: nothing -> record<\n  a: int\n> { {a: 'bad'} }",
+    "nu::parser::output_type_mismatch"
+)]
+fn multiline_type_annotations_enforce_types(#[case] code: &str, #[case] error: &str) -> Result {
+    test().run(code).expect_error_code_eq(error)
+}

@@ -123,3 +123,10 @@ fn renames_mapped_column_in_all_records() -> Result {
         .run("[[name age]; [Alice 30] [Bob 40]] | rename --column {name: n}")
         .expect_value_eq(test_table![["n", "age"]; ["Alice", 30], ["Bob", 40]])
 }
+
+#[test]
+fn renames_several_mapped_columns() -> Result {
+    test()
+        .run("[[a b c]; [1 2 3]] | rename --column {a: x, c: z}")
+        .expect_value_eq(test_table![["x", "b", "z"]; [1, 2, 3]])
+}

@@ -34,6 +34,24 @@ fn stor_update_with_quote() -> Result {
         .expect_value_eq("This didn't work, but should now.")
 }
 
+#[test]
+fn stor_commands_quote_special_table_and_column_identifiers() -> Result {
+    let code = r#"
+        let tbl = 'my-table-"quoted"'
+        stor create -t $tbl -c {'a-b': int, 'col"q': str} | ignore
+        stor insert -t $tbl -d {'a-b': 1, 'col"q': 'first'} | ignore
+        stor update -t $tbl -u {'col"q': 'updated'} | ignore
+        let res = (stor open | query db 'SELECT "a-b", "col""q" FROM "my-table-""quoted"""')
+        stor delete -t $tbl | ignore
+        let remaining = (stor open | query db 'SELECT COUNT(*) AS remaining FROM sqlite_master WHERE name = ?1' -p [$tbl])
+        [($res | get 0.'col"q') ($remaining | get 0.remaining)]
+    "#;
+    test().run(code).expect_value_eq(Value::test_list(vec![
+        Value::test_string("updated"),
+        Value::test_int(0),
+    ]))
+}
+
 // The first statement of a block receives the block's input, so these calls get both that
 // input and the record flag. The flag wins.
 #[test]

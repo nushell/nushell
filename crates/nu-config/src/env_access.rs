@@ -31,17 +31,16 @@ pub trait EnvAccess {
     /// Platform cache directory (e.g. `~/.cache`).
     fn cache_dir(&self) -> Option<PathBuf>;
 
+    /// Platform state directory (e.g. `~/.local/state`). `None` on macOS and Windows,
+    /// which have no such directory.
+    fn state_dir(&self) -> Option<PathBuf>;
+
     /// User home directory.
     fn home_dir(&self) -> Option<PathBuf>;
 
     /// Windows ProgramData folder. Unused on other OSes.
     #[cfg(windows)]
     fn program_data_dir(&self) -> Option<PathBuf>;
-
-    /// UTF-8 convenience wrapper around [`Self::var_os`].
-    fn var(&self, name: &str) -> Option<String> {
-        self.var_os(name).and_then(|value| value.into_string().ok())
-    }
 }
 
 /// Reads from the real process environment and `dirs` crate fallbacks.
@@ -62,6 +61,10 @@ impl EnvAccess for SystemEnv {
 
     fn cache_dir(&self) -> Option<PathBuf> {
         dirs::cache_dir()
+    }
+
+    fn state_dir(&self) -> Option<PathBuf> {
+        dirs::state_dir()
     }
 
     fn home_dir(&self) -> Option<PathBuf> {
@@ -124,6 +127,7 @@ pub struct TestEnv {
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     #[cfg(windows)]
     program_data_dir: Option<PathBuf>,
@@ -140,6 +144,7 @@ impl TestEnv {
             config_dir: None,
             data_dir: None,
             cache_dir: None,
+            state_dir: None,
             home_dir: None,
             #[cfg(windows)]
             program_data_dir: None,
@@ -153,6 +158,7 @@ impl TestEnv {
             config_dir: None,
             data_dir: None,
             cache_dir: None,
+            state_dir: None,
             home_dir: None,
             #[cfg(windows)]
             program_data_dir: None,
@@ -177,6 +183,13 @@ impl TestEnv {
     #[must_use]
     pub fn with_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cache_dir = Some(dir.into());
+        self
+    }
+
+    /// Overrides the platform state directory.
+    #[must_use]
+    pub fn with_state_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.state_dir = Some(dir.into());
         self
     }
 
@@ -216,6 +229,10 @@ impl EnvAccess for TestEnv {
 
     fn cache_dir(&self) -> Option<PathBuf> {
         self.cache_dir.clone()
+    }
+
+    fn state_dir(&self) -> Option<PathBuf> {
+        self.state_dir.clone()
     }
 
     fn home_dir(&self) -> Option<PathBuf> {

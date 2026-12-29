@@ -339,3 +339,17 @@ fn upsert_nested_path_into_empty_list_creates_containers() -> Result {
         .run("[] | upsert 0.a {|x| if $x == null { 1 } else { $x + 1 } } | to nuon")
         .expect_value_eq("[[a]; [1]]")
 }
+
+/// One item of a list is changed in place. Other variables that share the list keep theirs.
+#[test]
+fn upsert_list_item_leaves_copies_alone() -> Result {
+    let code = "
+        let a = [[1 2] {b: 3}]
+        let changed = $a | upsert 0.1 5 | upsert 1.b {|x| $x + $in }
+        [$a $changed] | to nuon
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq("[[[1, 2], {b: 3}], [[1, 5], {b: 6}]]")
+}

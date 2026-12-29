@@ -7,16 +7,20 @@ use std::{
     collections::{HashMap, VecDeque},
     fmt::Write as _,
     io::Read,
+    ops::Range,
     path::Path,
     str::FromStr,
     sync::Arc,
     time::Duration,
 };
 
+use super::SearchHighlighter;
 use devicons::icon_for_file;
 use lscolors::{Indicator, LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
 use nu_utils::time::Instant;
+
+use super::paged_stream::PagedStream;
 
 use nu_color_config::{StyleComputer, TextStyle, color_from_hex};
 use nu_engine::{command_prelude::*, env_to_string, eval_ir_call};
@@ -115,7 +119,7 @@ impl Command for Table {
             .named(
                 "abbreviated",
                 SyntaxShape::Int,
-                "Abbreviate the data in the table by truncating the middle part and only showing amount provided on top and bottom.",
+                "Show this many rows from each end of the table, preserving their original indices.",
                 Some('a'),
             )
             .switch("list", "List available table modes/themes.", Some('l'))
@@ -222,6 +226,11 @@ impl Command for Table {
             Example {
                 description: "Force hiding of the #/index column for a single run",
                 example: "[[a b]; [1 2] [3 [4 4]]] | table -i false",
+                result: None,
+            },
+            Example {
+                description: "Show the first and last two rows with their original indices",
+                example: "10..21 | table --abbreviated 2",
                 result: None,
             },
             Example {
@@ -474,6 +483,13 @@ impl<'a> CmdInput<'a> {
     fn get_config(&self) -> std::sync::Arc<Config> {
         self.stack.get_config(self.engine_state)
     }
+
+    fn search_highlighter(&self, metadata: Option<&PipelineMetadata>) -> Option<SearchHighlighter> {
+        if !self.cfg.use_ansi_coloring {
+            return None;
+        }
+        SearchHighlighter::new(metadata, self.engine_state, self.stack, self.call.head)
+    }
 }
 
 fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
@@ -513,11 +529,12 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
             let stream = ListStream::new(vals.into_iter(), span, signals);
             input.data = PipelineData::empty();
 
-            handle_row_stream(input, stream, metadata)
+            handle_row_stream(input, stream, metadata, false)
         }
         PipelineData::ListStream(stream, metadata) => {
             input.data = PipelineData::empty();
-            handle_row_stream(input, stream, metadata)
+            // Without threads, a page waits for its next row.
+            handle_row_stream(input, stream, metadata, cfg!(not(target_family = "wasm")))
         }
         PipelineData::Value(Value::Record { val, .. }, metadata) => {
             input.data = PipelineData::empty();
@@ -543,7 +560,18 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
             let stream =
                 ListStream::new(val.into_range_iter(span, Signals::empty()), span, signals);
             input.data = PipelineData::empty();
-            handle_row_stream(input, stream, metadata)
+            handle_row_stream(input, stream, metadata, false)
+        }
+        // Text with a content type is the output of a command like `to json`, not a search result.
+        PipelineData::Value(mut value @ Value::String { .. }, metadata)
+            if metadata.as_ref().is_some_and(|m| m.content_type.is_none()) =>
+        {
+            input.data = PipelineData::empty();
+            let Some(highlighter) = input.search_highlighter(metadata.as_ref()) else {
+                return Ok(PipelineData::value(value, metadata));
+            };
+            highlighter.highlight(&mut value);
+            Ok(value.into_pipeline_data())
         }
         x => Ok(x),
     }
@@ -657,6 +685,10 @@ fn handle_record(
     }
 
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
+
+    if let Some(highlighter) = input.search_highlighter(metadata.as_ref()) {
+        highlighter.highlight_record(&mut record);
+    }
 
     let config = input.get_config();
 
@@ -785,14 +817,24 @@ fn build_table_batch(
     }
 }
 
+/// `may_block` says whether getting the next row can take long, as in a stream of an external.
 fn handle_row_stream(
     mut input: CmdInput<'_>,
     stream: ListStream,
     metadata: Option<PipelineMetadata>,
+    may_block: bool,
 ) -> ShellResult<PipelineData> {
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
 
     let cfg = input.get_config();
+
+    let stream = match input.search_highlighter(metadata.as_ref()) {
+        Some(highlighter) => stream.map(move |mut value| {
+            highlighter.highlight(&mut value);
+            value
+        }),
+        None => stream,
+    };
 
     let stream = if let Some(metadata) = metadata {
         let stream = if let PipelineMetadata {
@@ -863,6 +905,16 @@ fn handle_row_stream(
         stream
     };
 
+    let stream = stream.into_inner();
+    // With an abbreviation, nothing is shown before the stream ends.
+    let stream = if may_block && input.cfg.abbreviation.is_none() {
+        let stream =
+            PagedStream::spawn(stream).map_err(|err| IoError::new(err, input.call.head, None))?;
+        RowSource::Paged(stream)
+    } else {
+        RowSource::Direct(stream)
+    };
+
     let paginator = PagingTableCreator::new(
         input.call.head,
         stream,
@@ -884,7 +936,7 @@ fn handle_row_stream(
 
 struct PagingTableCreator {
     head: Span,
-    stream: ValueIterator,
+    stream: RowSource,
     engine_state: EngineState,
     stack: Stack,
     elements_displayed: usize,
@@ -897,7 +949,7 @@ struct PagingTableCreator {
 impl PagingTableCreator {
     fn new(
         head: Span,
-        stream: ListStream,
+        stream: RowSource,
         engine_state: EngineState,
         stack: Stack,
         table_config: TableConfig,
@@ -905,7 +957,7 @@ impl PagingTableCreator {
     ) -> Self {
         PagingTableCreator {
             head,
-            stream: stream.into_inner(),
+            stream,
             engine_state,
             stack,
             config,
@@ -916,12 +968,17 @@ impl PagingTableCreator {
         }
     }
 
-    fn build_table(&mut self, batch: Vec<Value>) -> ShellResult<Option<String>> {
+    fn build_table(
+        &self,
+        batch: Vec<Value>,
+        omitted_rows: Option<Range<usize>>,
+    ) -> ShellResult<Option<String>> {
         if batch.is_empty() {
             return Ok(None);
         }
 
-        let opts = self.create_table_opts();
+        let mut opts = self.create_table_opts();
+        opts.omitted_rows = omitted_rows;
         build_table_batch(batch, self.table_config.view.clone(), opts, self.head)
     }
 
@@ -945,28 +1002,22 @@ impl Iterator for PagingTableCreator {
             return None;
         }
 
-        let batch;
-        let end;
-
-        match self.table_config.abbreviation {
-            Some(abbr) => {
-                (batch, _, end) = stream_collect_abbreviated(
-                    &mut self.stream,
-                    abbr,
-                    self.engine_state.signals(),
-                    self.head,
-                );
+        let signals = self.engine_state.signals();
+        let (batch, omitted_rows, end) = match (&mut self.stream, self.table_config.abbreviation) {
+            (RowSource::Direct(stream), Some(abbr)) => {
+                stream_collect_abbreviated(stream, abbr, signals, self.head)
             }
-            None => {
+            (stream, _) => {
                 // Pull from stream until time runs out or we have enough items
-                (batch, end) = stream_collect(
-                    &mut self.stream,
+                let (batch, end) = stream.collect_page(
                     self.config.table.stream_page_size.get() as usize,
                     self.config.table.batch_duration,
-                    self.engine_state.signals(),
+                    signals,
+                    self.head,
                 );
+                (batch, None, end)
             }
-        }
+        };
 
         let batch_size = batch.len();
 
@@ -975,12 +1026,16 @@ impl Iterator for PagingTableCreator {
         self.reached_end = self.reached_end || end;
 
         if batch.is_empty() {
-            // If this iterator has not displayed a single entry and reached its end (no more elements
-            // or interrupted by ctrl+c) display as "empty list"
+            // If this iterator has not displayed a single entry and reached its end, display
+            // "empty list", or the error if Ctrl+C ended the stream
             return if self.elements_displayed == 0 && self.reached_end {
                 // Increase elements_displayed by one so on next iteration next branch of this
                 // if else triggers and terminates stream
                 self.elements_displayed = 1;
+                // An interrupted stream may end without an error, but it isn't an empty list.
+                if signals.interrupted() {
+                    return Some(Err(ShellError::Interrupted { span: self.head }));
+                }
                 let result = create_empty_placeholder(
                     "list",
                     self.table_config.width,
@@ -999,7 +1054,7 @@ impl Iterator for PagingTableCreator {
             };
         }
 
-        let table = self.build_table(batch);
+        let table = self.build_table(batch, omitted_rows);
 
         self.row_offset += batch_size;
 
@@ -1009,6 +1064,27 @@ impl Iterator for PagingTableCreator {
             self.table_config.width,
             self.table_config.use_ansi_coloring,
         )
+    }
+}
+
+/// Where [`PagingTableCreator`] gets its rows from
+enum RowSource {
+    Direct(ValueIterator),
+    Paged(PagedStream),
+}
+
+impl RowSource {
+    fn collect_page(
+        &mut self,
+        size: usize,
+        batch_duration: Duration,
+        signals: &Signals,
+        span: Span,
+    ) -> (Vec<Value>, bool) {
+        match self {
+            Self::Direct(stream) => stream_collect(stream, size, batch_duration, signals),
+            Self::Paged(stream) => stream.next_page(size, batch_duration, signals, span),
+        }
     }
 }
 
@@ -1050,7 +1126,7 @@ fn stream_collect_abbreviated(
     size: usize,
     signals: &Signals,
     span: Span,
-) -> (Vec<Value>, usize, bool) {
+) -> (Vec<Value>, Option<Range<usize>>, bool) {
     let mut end = true;
     let mut read = 0;
     // `size` is user supplied (`--abbreviated`) and can be far larger than the input, so size the
@@ -1058,10 +1134,12 @@ fn stream_collect_abbreviated(
     // `head` ends up with `size` rows, the `...` row and the tail, so reserve that final length.
     let hint = stream.size_hint().0;
     let mut head = Vec::with_capacity(hint.min(size.saturating_mul(2).saturating_add(1)));
-    let mut tail = VecDeque::with_capacity(hint.saturating_sub(size).min(size));
+    // Keep one extra row when an ellipsis would take just as much space.
+    let tail_limit = size.saturating_add(1);
+    let mut tail = VecDeque::with_capacity(hint.saturating_sub(size).min(tail_limit));
 
     if size == 0 {
-        return (vec![], 0, false);
+        return (vec![], None, false);
     }
 
     for item in stream {
@@ -1069,7 +1147,7 @@ fn stream_collect_abbreviated(
 
         if read <= size {
             head.push(item);
-        } else if tail.len() < size {
+        } else if tail.len() < tail_limit {
             tail.push_back(item);
         } else {
             let _ = tail.pop_front();
@@ -1082,15 +1160,20 @@ fn stream_collect_abbreviated(
         }
     }
 
-    let have_filled_list = head.len() == size && tail.len() == size;
-    if have_filled_list {
-        let dummy = get_abbreviated_dummy(&head, &tail, span);
-        head.insert(size, dummy)
+    if read > head.len() + tail.len() {
+        tail.pop_front();
     }
 
+    let omitted = head.len()..read - tail.len();
+    let omitted_rows = if omitted.is_empty() {
+        None
+    } else {
+        head.push(get_abbreviated_dummy(&head, &tail, span));
+        Some(omitted)
+    };
     head.extend(tail);
 
-    (head, read, end)
+    (head, omitted_rows, end)
 }
 
 fn get_abbreviated_dummy(head: &[Value], tail: &VecDeque<Value>, span: Span) -> Value {
@@ -1763,6 +1846,15 @@ impl PathColumnRenderer {
     fn render_path(&mut self, path: &str, type_col: Option<&Value>) -> String {
         let stripped_path = nu_utils::strip_ansi_unlikely(path);
         let cached = self.lookup_cached(stripped_path.as_ref(), type_col);
+        // Short-name listings of other directories keep the full entry paths in the
+        // cache so styling, icons, and clickable links use the real entries.
+        let cached_fullpath = self
+            .path_metadata_cache
+            .get_full_path(stripped_path.as_ref());
+        // `Some(None)` means the display name came from several directories, so
+        // neither its cached path nor a `cwd` lookalike identifies the row.
+        let is_ambiguous = matches!(cached_fullpath, Some(None));
+        let cached_fullpath = cached_fullpath.flatten();
 
         let Self {
             cwd,
@@ -1792,7 +1884,9 @@ impl PathColumnRenderer {
 
         let mut resolved_fullpath: Option<Cow<'_, Path>> = None;
         let (ansi_style, has_metadata, is_known_dir) = if let Some(packed) = cached {
-            if packed.file_type == PathFileType::Symlink && ansi.needs_orphan_check {
+            if let Some(full_path) = cached_fullpath.as_deref() {
+                resolved_fullpath = Some(Cow::Owned(full_path.as_path().to_path_buf()));
+            } else if packed.file_type == PathFileType::Symlink && ansi.needs_orphan_check {
                 resolved_fullpath = Some(join_with_cwd(
                     Path::new(stripped_path.as_ref()),
                     cwd.as_deref(),
@@ -1809,7 +1903,11 @@ impl PathColumnRenderer {
             (ansi_style, true, packed.file_type == PathFileType::Dir)
         } else {
             let fullpath = join_with_cwd(Path::new(stripped_path.as_ref()), cwd.as_deref());
-            let metadata = std::fs::symlink_metadata(&*fullpath).ok();
+            let metadata = if is_ambiguous {
+                None
+            } else {
+                std::fs::symlink_metadata(&*fullpath).ok()
+            };
             let has_metadata = metadata.is_some();
             let is_known_dir = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
             let style_path: &Path = if metadata
@@ -1871,8 +1969,14 @@ impl PathColumnRenderer {
         // URI format based on https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
         if show_clickable_links {
             out.push_str("\x1b]8;;");
-            ansi.clickable_links
-                .write_url(&mut out, stripped_path.as_ref(), cwd.as_deref());
+            if let Some(full_path) = cached_fullpath.as_deref() {
+                let full_path = full_path.to_string_lossy();
+                ansi.clickable_links
+                    .write_url(&mut out, full_path.as_ref(), None);
+            } else {
+                ansi.clickable_links
+                    .write_url(&mut out, stripped_path.as_ref(), cwd.as_deref());
+            }
             out.push_str("\x1b\\");
             out.push_str(path);
             out.push_str("\x1b]8;;\x1b\\");
@@ -2176,12 +2280,12 @@ mod tests {
             has_multiple_links: false,
         };
 
-        let cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), true);
-        cache.insert("subdir", dir_meta);
-        cache.insert("code.rs", file_meta);
-        cache.insert("mystery", other_meta);
-        cache.insert(r"hooks\u{1b}E", file_meta);
-        cache.insert("bad\u{FFFD}name", file_meta);
+        let cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), true, true);
+        cache.insert("subdir", dir_meta, Path::new("subdir"));
+        cache.insert("code.rs", file_meta, Path::new("code.rs"));
+        cache.insert("mystery", other_meta, Path::new("mystery"));
+        cache.insert(r"hooks\u{1b}E", file_meta, Path::new("hooks"));
+        cache.insert("bad\u{FFFD}name", file_meta, Path::new("bad"));
 
         let renderer = PathColumnRenderer {
             path_columns: vec!["name".to_string()],
@@ -2232,8 +2336,8 @@ mod tests {
         );
 
         // `ls -m` (`check_type_column == false`) accepts MIME types without rejecting cache hit.
-        let mime_cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), false);
-        mime_cache.insert("code.rs", file_meta);
+        let mime_cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), false, true);
+        mime_cache.insert("code.rs", file_meta, Path::new("code.rs"));
         let mime_renderer = PathColumnRenderer {
             path_columns: vec!["name".to_string()],
             path_metadata_cache: mime_cache,
@@ -2277,8 +2381,8 @@ mod tests {
             mode: 0o040755,
             has_multiple_links: false,
         };
-        let cache = PathMetadataCache::new(dir_a.as_std_path().to_path_buf(), true);
-        cache.insert("item.rs", dir_meta);
+        let cache = PathMetadataCache::new(dir_a.as_std_path().to_path_buf(), true, true);
+        cache.insert("item.rs", dir_meta, Path::new("item.rs"));
 
         let engine_state = EngineState::new();
         let mut stack = Stack::new();

@@ -168,22 +168,23 @@ fn flatten_pipeline_element_into(
     flatten_expression_into(working_set, &pipeline_element.expr, output);
 
     if let Some(redirection) = pipeline_element.redirection.as_ref() {
-        let flatten_redirection_target = |target: &RedirectionTarget| {
+        let mut flatten_redirection_target = |target: &RedirectionTarget| {
             let span = target.span();
             // HACK: `2>` should be marked as garbage,
             // yet extra structure for such marginal case seems not worthy.
-            if working_set.get_span_contents(span) == b"2>" {
-                (span, FlatShape::Garbage)
+            let shape = if working_set.get_span_contents(span) == b"2>" {
+                FlatShape::Garbage
             } else {
-                (span, FlatShape::Redirection)
+                FlatShape::Redirection
+            };
+            output.push((span, shape));
+            if let Some(expr) = target.expr() {
+                flatten_expression_into(working_set, expr, output);
             }
         };
         match redirection {
             PipelineRedirection::Single { target, .. } => {
-                output.push(flatten_redirection_target(target));
-                if let Some(expr) = target.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
+                flatten_redirection_target(target);
             }
             PipelineRedirection::Separate { out, err } => {
                 let (out, err) = if out.span() <= err.span() {
@@ -192,14 +193,8 @@ fn flatten_pipeline_element_into(
                     (err, out)
                 };
 
-                output.push(flatten_redirection_target(out));
-                if let Some(expr) = out.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
-                output.push(flatten_redirection_target(err));
-                if let Some(expr) = err.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
+                flatten_redirection_target(out);
+                flatten_redirection_target(err);
             }
         }
     }
@@ -442,12 +437,61 @@ fn flatten_expression_into(
         Expr::Int(_) => output.push((expr.span, FlatShape::Int)),
         Expr::Float(_) => output.push((expr.span, FlatShape::Float)),
         Expr::MatchBlock(arms) => {
-            for arm in arms {
-                flatten_pattern_into(&arm.pattern, output);
-                if let Some(guard) = &arm.guard {
-                    flatten_expression_into(working_set, guard, output);
+            let outer_span = expr.span;
+            let mut last_end = outer_span.start;
+
+            let mut push_segment = |flattened: Vec<(Span, FlatShape)>| {
+                if let Some(inner) = inner_extent(&flattened, outer_span) {
+                    if inner.start > last_end {
+                        output.push((Span::new(last_end, inner.start), FlatShape::Block));
+                    }
+                    if inner.end > last_end {
+                        last_end = inner.end;
+                    }
                 }
-                flatten_expression_into(working_set, &arm.body, output);
+                output.extend(flattened);
+            };
+
+            for arm in arms {
+                let mut flattened_pattern = Vec::new();
+                flatten_pattern_into(&arm.pattern, &mut flattened_pattern);
+                push_segment(flattened_pattern);
+
+                if let Some(guard) = &arm.guard {
+                    // The guard's `if` is a keyword, like `else` and `catch`.
+                    if arm.pattern.span.end < guard.span.start {
+                        let between = Span::new(arm.pattern.span.end, guard.span.start);
+                        let contents = working_set.get_span_contents(between);
+                        let (tokens, _) = crate::lex(contents, between.start, b"\n\r,|", &[], true);
+                        if let Some(token) = tokens
+                            .iter()
+                            .find(|token| working_set.get_span_contents(token.span) == b"if")
+                        {
+                            push_segment(vec![(token.span, FlatShape::Keyword)]);
+                        }
+                    }
+                    push_segment(flatten_expression(working_set, guard));
+                }
+
+                push_segment(flatten_expression(working_set, &arm.body));
+            }
+
+            // The parser leaves a half-typed last arm (`1 =>` before its body) out of `arms`.
+            let bytes = working_set.get_span_contents(outer_span);
+            let close = outer_span.end - usize::from(bytes.ends_with(b"}"));
+            let start = arms
+                .last()
+                .map_or(outer_span.start + 1, |arm| arm.body.span.end);
+            let rest = Span::new(start.min(close), close);
+            let rest_bytes = working_set.get_span_contents(rest);
+            let (dropped, _) = crate::lex(rest_bytes, rest.start, b"\n\r,|", &[], true);
+            if let (Some(first), Some(last)) = (dropped.first(), dropped.last()) {
+                let span = Span::new(first.span.start, last.span.end);
+                push_segment(vec![(span, FlatShape::Garbage)]);
+            }
+
+            if last_end < outer_span.end {
+                output.push((Span::new(last_end, outer_span.end), FlatShape::Block));
             }
         }
         Expr::ValueWithUnit(value) => {

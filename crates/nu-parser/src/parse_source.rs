@@ -144,6 +144,16 @@ pub fn parse_source(working_set: &mut StateWorkingSet, lite_command: &LiteComman
                 };
 
                 if let Some(path) = find_in_dirs(&filename, working_set, &cwd, Some(LIB_DIRS_VAR)) {
+                    // The file is there, so not reading it while the line is edited is no error.
+                    if path.is_skipped(working_set) {
+                        return Pipeline::from_vec(vec![Expression::new(
+                            working_set,
+                            Expr::Call(call),
+                            Span::concat(spans),
+                            Type::Any,
+                        )]);
+                    }
+
                     if let Some(contents) = path.read(working_set) {
                         if let Err(e) = working_set.files.push_parser_path(&path, spans[1]) {
                             working_set.error(e);
@@ -353,6 +363,15 @@ fn parse_run_expr_internal(
                 };
 
                 if let Some(path) = find_in_dirs(&filename, working_set, &cwd, Some(LIB_DIRS_VAR)) {
+                    if path.is_skipped(working_set) {
+                        return Expression::new(
+                            working_set,
+                            Expr::Call(call),
+                            Span::concat(spans),
+                            Type::Any,
+                        );
+                    }
+
                     if do_full_reparse {
                         call.set_parser_info(
                             "block_id_name".to_string(),

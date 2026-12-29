@@ -74,6 +74,28 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     Ok(())
 }
 
+/// A glob written with a leading `./` keeps it in the expanded arguments. Expanding the literal
+/// prefix used to drop it, so `./src/*.rs` arrived as `src/lib.rs` and tools like `go build`
+/// couldn't tell it from a package name.
+// End-to-end check that the parser hands `./sub/*` to expand_glob unchanged.
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn glob_keeps_leading_dot_slash(playground: Playground) -> Result {
+    playground.dir("sub")?;
+    playground.empty_file("sub/a.txt")?;
+
+    let actual: String = test().cwd(playground.path()).run("^cococo ./sub/*")?;
+
+    assert_eq!(
+        actual,
+        cfg_select! {
+            windows => r".\sub\a.txt",
+            _ => "./sub/a.txt",
+        }
+    );
+    Ok(())
+}
+
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,
 /// `?` or `[` isn't a glob, so it reaches the program unchanged. Glob matches come in
 /// filesystem order, so the arguments are sorted before comparing.
@@ -278,6 +300,16 @@ fn external_command_dots_inside_component_args(prefix: &str) -> Result {
             "{prefix}cococo origin/main... origin//main... a.../b"
         ))
         .expect_value_eq("origin/main... origin//main... a.../b")
+}
+
+// #13381
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn external_command_bazel_targets(prefix: &str) -> Result {
+    test()
+        .run(format!("{prefix}cococo //... //foo/... @repo//..."))
+        .expect_value_eq("//... //foo/... @repo//...")
 }
 
 #[apply(run_external_prefixes)]
@@ -742,6 +774,57 @@ fn non_executable_shebang_interpreter_error(
             ));
             assert_eq!(err.path, Some(script));
             assert!(err.location.is_none());
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
+}
+
+/// `sleep` keeps the pipe open after `sh` has exited, so without the interrupt these would wait
+/// for it (#18113). It holds only one of stdout and stderr, or `complete` would wait for the other.
+#[cfg(unix)]
+#[rstest]
+#[case::ignore("2>", "SH | ignore")]
+#[case::ignore_both("2>", "SH out+err>| ignore")]
+#[case::lines("2>", "SH | lines")]
+#[case::collect("2>", "SH | str length")]
+#[case::complete("2>", "SH | complete")]
+#[case::do_capture_stderr(">", "do -c { SH } | complete")]
+#[case::save_stderr(">", "SH | save -f /dev/null")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interrupt_ends_waiting_for_a_pipe_left_open(
+    #[case] redirect: &str,
+    #[case] pipeline: &str,
+) -> Result {
+    let sh = format!("^sh -c 'sleep 15 {redirect} /dev/null & kill -INT $PPID'");
+    let code = pipeline.replace("SH", &sh);
+
+    let start = nu_utils::time::Instant::now();
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_contains("Operation interrupted", result.stderr);
+    assert!(start.elapsed() < std::time::Duration::from_secs(12));
+    Ok(())
+}
+
+#[test]
+fn command_with_non_breaking_space_gets_hint() -> Result {
+    // A non-breaking space before `select` isn't a separator, so it becomes part of the
+    // command name (#19122).
+    let err = test()
+        .run("[{a: 1}] |\u{a0}select a")
+        .expect_shell_error()?;
+
+    match err {
+        ShellError::ExternalCommand { label, help, .. } => {
+            assert_eq!(label, "Command `\u{a0}select` not found");
+            assert_eq!(
+                help,
+                "The command name contains a non-breaking space (U+00A0). \
+                 Replace it with a normal space: `select`"
+            );
             Ok(())
         }
         err => Err(err.into()),

@@ -1,5 +1,5 @@
-// These tests only check that the derive macros throw the relevant errors.
-// Functionality of the derived types is tested in nu_protocol::value::test_derive.
+// These tests check that the derive macros throw the relevant errors and generate the expected
+// code. Functionality of the derived types is tested in nu_protocol::value::test_derive.
 
 use crate::error::DeriveError;
 use crate::from::derive_from_value;
@@ -221,4 +221,35 @@ fn non_unique_enum_variants() {
         matches!(into_res, Err(DeriveError::NonUniqueName { .. })),
         "expected `DeriveError::NonUniqueName`, got {into_res:?}"
     );
+}
+
+#[test]
+fn qualified_option_field_uses_optional_arm() {
+    for (ty, optional) in [
+        (quote!(Option<u32>), true),
+        (quote!(option::Option<u32>), true),
+        (quote!(std::option::Option<u32>), true),
+        (quote!(::std::option::Option<u32>), true),
+        (quote!(core::option::Option<u32>), true),
+        (quote!(::core::option::Option<u32>), true),
+        (quote!(Options), false),
+        (quote!(my_mod::Option<u32>), false),
+        (quote!(<Foo as Bar>::Option), false),
+        (quote!(Option), false),
+        (quote!(std::option::Option), false),
+        (quote!(::option::Option<u32>), false),
+    ] {
+        let generated = derive_from_value(quote! {
+            struct SimpleStruct {
+                value: #ty,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert_eq!(
+            generated.contains("flatten"),
+            optional,
+            "{ty} optional: {generated}"
+        );
+    }
 }

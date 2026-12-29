@@ -168,10 +168,7 @@ fn search_port_in_range(
 mod windows {
     use super::*;
 
-    use std::{
-        alloc::{Layout, alloc, dealloc},
-        ptr,
-    };
+    use std::mem::offset_of;
 
     use ::windows::Win32::{
         Foundation::{
@@ -179,72 +176,49 @@ mod windows {
             WIN32_ERROR,
         },
         NetworkManagement::IpHelper::{GetTcpTable2, MIB_TCPROW2, MIB_TCPTABLE2},
-        Networking::WinSock::ntohs,
     };
 
-    #[repr(C)]
+    const _: () = assert!(align_of::<MIB_TCPTABLE2>() == align_of::<u32>());
+    const _: () = assert!(offset_of!(MIB_TCPTABLE2, table) == size_of::<u32>());
+
     struct TcpTable {
-        pub num_entries: u32,
-        pub table: [MIB_TCPROW2],
+        buf: Vec<u32>,
     }
 
-    const _: () = assert!(align_of::<MIB_TCPTABLE2>() == 4);
-
     impl TcpTable {
-        fn new() -> Result<Box<Self>, WIN32_ERROR> {
-            let mut size = 0;
-            let size_pointer: *mut u32 = &mut size;
+        fn new() -> Result<Self, WIN32_ERROR> {
+            let mut size = 0u32;
 
-            // SAFETY:
-            // - Passing a null table pointer queries the required size (documented behavior).
-            // - `size_pointer` is a valid, non-null out pointer.
-            // - We expect `ERROR_INSUFFICIENT_BUFFER` so that `size` is written.
-            let ret_code = unsafe { GetTcpTable2(None, size_pointer, false) };
-            assert_eq!(WIN32_ERROR(ret_code), ERROR_INSUFFICIENT_BUFFER);
+            // Query the required size first, then try up to four times to fill the buffer.
+            for _ in 0..5 {
+                let mut buf = vec![0u32; (size as usize).div_ceil(size_of::<u32>())];
+                let table = (size != 0).then(|| buf.as_mut_ptr().cast::<MIB_TCPTABLE2>());
 
-            // SAFETY:
-            // - Alignment is 4: non-zero and a power of two.
-            // - `size` comes from the API and is expected to be reasonable for allocation.
-            let layout = unsafe {
-                Layout::from_size_align_unchecked(size as usize, align_of::<MIB_TCPTABLE2>())
-            };
-
-            // IMPORTANT: This allocation must be freed or transferred to ownership before leaving this scope.
-            // SAFETY: `layout` has non-zero size (at least 4 for one u32).
-            let ptr = unsafe { alloc(layout) as *mut MIB_TCPTABLE2 };
-            assert!(!ptr.is_null());
-
-            // SAFETY:
-            // - `ptr` is non-null, properly aligned, and points to `size` bytes.
-            // - `size_pointer` still points to `size` from the first call.
-            let ret_code = unsafe { GetTcpTable2(Some(ptr), size_pointer, false) };
-            let ret_code = WIN32_ERROR(ret_code);
-            if ret_code != NO_ERROR {
                 // SAFETY:
-                // - `ptr` was allocated with `alloc(layout)` in this function.
-                // - Using the same `layout` to deallocate is correct.
-                unsafe { dealloc(ptr as *mut u8, layout) };
-                return Err(ret_code);
+                // - A null table pointer queries the required size. Otherwise, `buf`
+                //   is aligned for `MIB_TCPTABLE2` and holds at least `size` writable bytes.
+                // - `&mut size` is a valid, writable pointer to the size in bytes.
+                let ret_code = WIN32_ERROR(unsafe { GetTcpTable2(table, &mut size, false) });
+                match ret_code {
+                    NO_ERROR => return Ok(Self { buf }),
+                    ERROR_INSUFFICIENT_BUFFER => continue,
+                    err => return Err(err),
+                }
             }
 
-            // SAFETY: `GetTcpTable2` returned `NO_ERROR`, so the header at `ptr` is initialized.
-            let header = unsafe { &*ptr };
+            Err(ERROR_INSUFFICIENT_BUFFER)
+        }
 
-            // SAFETY:
-            // - Memory at `ptr` came from the global allocator and is initialized.
-            // - `TcpTable` is #[repr(C)] and layout-compatible with `MIB_TCPTABLE2` plus trailing rows.
-            // - We build a slice fat pointer only to carry the length; we do not dereference the slice itself here.
-            // - Casts between slice DSTs preserve the length metadata:
-            //     https://github.com/rust-lang/unsafe-code-guidelines/issues/288
-            //     https://github.com/rust-lang/reference/pull/1417
-            // - Casting to `*mut TcpTable` preserves that metadata for our DST.
-            // - `Box::from_raw` takes ownership and will free via the same allocator.
-            let table = unsafe {
-                let ptr = ptr::slice_from_raw_parts_mut(ptr, header.dwNumEntries as usize);
-                Box::from_raw(ptr as *mut TcpTable)
-            };
+        /// The local port of each entry, in host byte order.
+        fn local_ports(&self) -> impl Iterator<Item = u16> {
+            const ROW_WORDS: usize = size_of::<MIB_TCPROW2>() / size_of::<u32>();
+            const PORT_WORD: usize = offset_of!(MIB_TCPROW2, dwLocalPort) / size_of::<u32>();
 
-            Ok(table)
+            let (count, rows) = self.buf.split_first().unwrap_or((&0, &[]));
+            let (rows, _) = rows.as_chunks::<ROW_WORDS>();
+            rows.iter()
+                .take(*count as usize)
+                .map(|row| u16::from_be(row[PORT_WORD] as u16))
         }
     }
 
@@ -288,16 +262,7 @@ mod windows {
                 ))
             })?;
 
-        let used_ports: HashSet<u16> = table
-            .table
-            .iter()
-            .map(|row| row.dwLocalPort as u16)
-            .map(|raw| {
-                // Convert from network byte order to host byte order.
-                // SAFETY: `raw` is the exact value returned by the API for a port.
-                unsafe { ntohs(raw) }
-            })
-            .collect();
+        let used_ports: HashSet<u16> = table.local_ports().collect();
 
         for port in range.item {
             if !used_ports.contains(&port) {

@@ -1,5 +1,6 @@
+use super::pipe::{ChildPipeReader, OpenPipeInterrupt};
 use crate::{
-    ShellError, Span,
+    ShellError, Signals, Span,
     byte_stream::convert_file,
     engine::{EngineState, FrozenJob, Job, JobOutputWriter},
     shell_error::{bridge::ShellErrorBridge, generic::GenericError, io::IoError},
@@ -11,7 +12,10 @@ use std::{
     fmt::Debug,
     io::{self, IsTerminal, Read, Write},
     sync::mpsc::{self, Receiver, RecvError, TryRecvError},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -196,7 +200,7 @@ impl ExitStatusFuture {
 #[derive(derive_more::Debug)]
 pub enum ChildPipe {
     #[debug("ChildPipe::Pipe")]
-    Pipe(PipeReader),
+    Pipe(ChildPipeReader),
 
     #[debug("ChildPipe::Tee")]
     Tee(Box<dyn Read + Send + 'static>),
@@ -204,7 +208,7 @@ pub enum ChildPipe {
 
 impl From<PipeReader> for ChildPipe {
     fn from(pipe: PipeReader) -> Self {
-        Self::Pipe(pipe)
+        Self::Pipe(pipe.into())
     }
 }
 
@@ -224,14 +228,32 @@ struct StdinFeed {
     failure: Arc<OnceLock<ShellError>>,
     /// Set by `do --ignore-errors`. Doesn't apply to `exit`, which isn't an error.
     ignore_errors: bool,
+    /// Signals to reset when `do --ignore-errors` swallows an interrupt from feeding stdin.
+    ///
+    /// `None` when `do --ignore-errors` hands this child's stream to a downstream command:
+    /// Ctrl-C must then still stop the downstream command and the script, matching `try`.
+    signals: Option<Signals>,
 }
 
 impl StdinFeed {
     fn check(&self) -> Result<(), ShellError> {
-        match self.failure.get() {
-            Some(error) if !self.ignore_errors || error.is_exit() => Err(error.clone()),
-            _ => Ok(()),
+        let Some(error) = self.failure.get() else {
+            return Ok(());
+        };
+        if !self.ignore_errors
+            || error.is_exit()
+            || (error.is_interrupt() && crate::termination_pending())
+        {
+            return Err(error.clone());
         }
+        if error.is_ctrl_c() {
+            if let Some(signals) = &self.signals {
+                signals.reset();
+                return Ok(());
+            }
+            return Err(error.clone());
+        }
+        Ok(())
     }
 }
 
@@ -261,10 +283,15 @@ pub struct ChildProcess {
     pub stderr: Option<ChildPipe>,
     exit_status: Arc<Mutex<ExitStatusFuture>>,
     ignore_error: Arc<Mutex<bool>>,
+    /// Signals to reset when `do --ignore-errors` swallows a signal-terminated child.
+    #[cfg(unix)]
+    signals: Signals,
     /// Pid of the process, when it was spawned by the shell. Lets a consumer
     /// that stops reading early (an interactive viewer) kill a producer that
     /// would otherwise keep the pipeline waiting on its exit status.
     pid: Option<u32>,
+    /// Set once the process has exited, even if others still have its output pipes open.
+    exited: Arc<AtomicBool>,
     stdin: Option<StdinFeed>,
     span: Span,
 }
@@ -353,6 +380,8 @@ impl ChildProcess {
 
         // Create a thread to wait for the exit status.
         let (exit_status_sender, exit_status) = mpsc::channel();
+        let exited = Arc::new(AtomicBool::new(false));
+        let set_exited = exited.clone();
 
         thread::Builder::new()
             .name("exit status waiter".into())
@@ -383,6 +412,7 @@ impl ChildProcess {
                 // Drop `ForegroundChild` before signaling exit so the terminal is already
                 // back with Nu when a waiter unblocks.
                 drop(child);
+                set_exited.store(true, Ordering::Release);
                 exit_status_sender.send(matched)
             })
             .map_err(|err| {
@@ -396,6 +426,7 @@ impl ChildProcess {
 
         let mut this = Self::from_raw(stdout, stderr, Some(exit_status), span);
         this.pid = Some(pid);
+        this.exited = exited;
         Ok(this)
     }
 
@@ -414,7 +445,10 @@ impl ChildProcess {
                     .unwrap_or(ExitStatusFuture::Finished(Ok(ExitStatus::Exited(0)))),
             )),
             ignore_error: Arc::new(Mutex::new(false)),
+            #[cfg(unix)]
+            signals: Signals::empty(),
             pid: None,
+            exited: Arc::new(AtomicBool::new(false)),
             stdin: None,
             span,
         }
@@ -423,6 +457,25 @@ impl ChildProcess {
     /// The process id, if this child was spawned by the shell.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Lets an interrupt end reads of stdout and stderr once the process has exited.
+    ///
+    /// Something the process left running in the background can keep the pipes open for as long as
+    /// it likes. Without this, there is no way to stop waiting for it. Only works on Unix.
+    pub fn with_signals(mut self, signals: &Signals) -> Self {
+        let interrupt = OpenPipeInterrupt {
+            signals: signals.clone(),
+            child_exited: self.exited.clone(),
+            span: self.span,
+            read_since: 0,
+        };
+        for pipe in [&mut self.stdout, &mut self.stderr].into_iter().flatten() {
+            if let ChildPipe::Pipe(pipe) = pipe {
+                pipe.set_interrupt(interrupt.clone());
+            }
+        }
+        self
     }
 
     /// Reports `failure`, once it's set, as the failure of this child, after the child finishes.
@@ -434,6 +487,7 @@ impl ChildProcess {
         self.stdin = failure.map(|failure| StdinFeed {
             failure,
             ignore_errors: false,
+            signals: None,
         });
         self
     }
@@ -444,10 +498,29 @@ impl ChildProcess {
         self.stdin.is_some()
     }
 
-    /// Stops reporting a failure to feed stdin, unless the failure is an `exit`.
+    /// Stops reporting a failure to feed stdin, unless the failure is an `exit` or Ctrl-C.
+    ///
+    /// Call [`reset_signals_on_interrupt`](Self::reset_signals_on_interrupt) as well when
+    /// `do --ignore-errors` drains the child itself and should also swallow Ctrl-C.
     pub fn ignore_stdin_errors(&mut self) {
         if let Some(stdin) = &mut self.stdin {
             stdin.ignore_errors = true;
+        }
+    }
+
+    /// Resets `signals` when an ignored interrupt ends this process or its stdin feed, so later
+    /// commands aren't interrupted by the same signal.
+    pub fn reset_signals_on_interrupt(&mut self, signals: Signals) {
+        #[cfg(unix)]
+        {
+            if let Some(stdin) = &mut self.stdin {
+                stdin.signals = Some(signals.clone());
+            }
+            self.signals = signals;
+        }
+        #[cfg(not(unix))]
+        if let Some(stdin) = &mut self.stdin {
+            stdin.signals = Some(signals);
         }
     }
 
@@ -597,7 +670,10 @@ impl ChildProcess {
             stderr: None,
             exit_status: self.exit_status.clone(),
             ignore_error: self.ignore_error.clone(),
+            #[cfg(unix)]
+            signals: self.signals.clone(),
             pid: None,
+            exited: self.exited.clone(),
             stdin: self.stdin.clone(),
             span: self.span,
         })
@@ -622,7 +698,22 @@ impl ChildProcess {
             stdin.check()?;
         }
 
-        check_ok(exit_status, ignore_error, self.span)
+        let result = check_ok(exit_status, ignore_error, self.span);
+        #[cfg(unix)]
+        if result.is_ok()
+            && ignore_error
+            && matches!(
+                exit_status,
+                ExitStatus::Signaled {
+                    signal,
+                    core_dumped: false,
+                } if signal != nix::libc::SIGPIPE
+            )
+            && !crate::termination_pending()
+        {
+            self.signals.reset();
+        }
+        result
     }
 
     pub fn clone_exit_status_future(&self) -> Arc<Mutex<ExitStatusFuture>> {
@@ -785,5 +876,94 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(future.try_wait(span).expect_err("cached poll error"), first);
         assert!(matches!(future, ExitStatusFuture::Finished(Err(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignored_signaled_child_resets_signals() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok::<ExitStatus, io::Error>(ExitStatus::Signaled {
+            signal: nix::libc::SIGINT,
+            core_dumped: false,
+        }))
+        .expect("send exit status");
+        drop(tx);
+
+        let signals = Signals::new(Arc::new(AtomicBool::new(true)));
+        let mut child = ChildProcess::from_raw(None, None, Some(rx), Span::test_data());
+        child.ignore_error(true);
+        child.reset_signals_on_interrupt(signals.clone());
+
+        child.wait().expect("ignored signal should succeed");
+        assert!(!signals.interrupted());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigpipe_child_does_not_reset_signals() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok::<ExitStatus, io::Error>(ExitStatus::Signaled {
+            signal: nix::libc::SIGPIPE,
+            core_dumped: false,
+        }))
+        .expect("send exit status");
+        drop(tx);
+
+        let signals = Signals::new(Arc::new(AtomicBool::new(true)));
+        let mut child = ChildProcess::from_raw(None, None, Some(rx), Span::test_data());
+        child.ignore_error(true);
+        child.reset_signals_on_interrupt(signals.clone());
+
+        child.wait().expect("SIGPIPE should succeed");
+        assert!(signals.interrupted());
+    }
+
+    #[test]
+    fn ignored_stdin_interrupt_resets_signals() {
+        let failure = Arc::new(OnceLock::new());
+        let _ = failure.set(ShellError::Interrupted {
+            span: Span::test_data(),
+        });
+        let signals = Signals::new(Arc::new(AtomicBool::new(true)));
+        let mut child = ChildProcess::from_raw(None, None, None, Span::test_data())
+            .with_stdin_failure(Some(failure));
+        child.ignore_stdin_errors();
+        child.reset_signals_on_interrupt(signals.clone());
+
+        child
+            .wait()
+            .expect("ignored stdin interrupt should succeed");
+        assert!(!signals.interrupted());
+    }
+
+    #[test]
+    fn ignored_stdin_interrupt_without_signals_returns_error() {
+        let failure = Arc::new(OnceLock::new());
+        let _ = failure.set(ShellError::Interrupted {
+            span: Span::test_data(),
+        });
+        let mut child = ChildProcess::from_raw(None, None, None, Span::test_data())
+            .with_stdin_failure(Some(failure));
+        child.ignore_stdin_errors();
+
+        let err = child
+            .wait()
+            .expect_err("piped do -i must not swallow Ctrl-C from stdin feed");
+        assert!(matches!(err, ShellError::Interrupted { .. }));
+    }
+
+    #[test]
+    fn ignored_stdin_non_ctrl_c_error_without_signals_succeeds() {
+        let failure = Arc::new(OnceLock::new());
+        let _ = failure.set(ShellError::NonUtf8 {
+            span: Span::test_data(),
+        });
+        let mut child = ChildProcess::from_raw(None, None, None, Span::test_data())
+            .with_stdin_failure(Some(failure));
+        child.ignore_stdin_errors();
+
+        child
+            .wait()
+            .expect("piped do -i still ignores ordinary stdin feed errors");
     }
 }

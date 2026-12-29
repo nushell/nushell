@@ -2,7 +2,7 @@ use crate::misc::sourced_file_path;
 use nu_engine::{
     FileVarsGuard, command_prelude::*, get_eval_block_with_early_return, redirect_env,
 };
-use nu_protocol::{engine::CommandType, ir::ParserInfo};
+use nu_protocol::{PipelineExecutionData, engine::CommandType, ir::ParserInfo};
 use std::path::PathBuf;
 
 /// Source a file for environment variables.
@@ -51,8 +51,19 @@ impl Command for SourceEnv {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, caller_stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        caller_stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         if call.get_parser_info(caller_stack, "noop").is_some() {
-            return Ok(PipelineData::empty());
+            return Ok(PipelineExecutionData::empty());
         }
 
         // The parser puts two hidden values here: the block it compiled from the file at the 0th
@@ -87,8 +98,7 @@ impl Command for SourceEnv {
 
         let eval_block_with_early_return = get_eval_block_with_early_return(engine_state);
 
-        let result = eval_block_with_early_return(engine_state, &mut callee_stack, &block, input)
-            .map(|p| p.body);
+        let result = eval_block_with_early_return(engine_state, &mut callee_stack, &block, input);
 
         // Merge the block's environment to the current stack
         redirect_env(engine_state, &mut caller_stack, &callee_stack);

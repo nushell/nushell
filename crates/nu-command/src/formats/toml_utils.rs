@@ -1,7 +1,7 @@
 use crate::formats::nu_value_to_toml_value;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DataSource, PipelineMetadata, Range};
-use std::collections::{HashMap, hash_map::DefaultHasher};
+use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -156,14 +156,30 @@ fn apply_record_diff<Container: TableLike>(
     container: &mut Container,
     container_kind: ContainerKind,
 ) -> Result<(), ShellError> {
+    // Avoid quadratic scans on large tables while skipping map overhead on small ones.
+    let use_maps = original.len() > 16 && current.len() > 16;
+    let current_keys: Option<HashSet<&str>> =
+        use_maps.then(|| current.columns().map(String::as_str).collect());
+    let original_map: Option<HashMap<&str, &Value>> =
+        use_maps.then(|| original.iter().map(|(k, v)| (k.as_str(), v)).collect());
+
     for (key, _) in original {
-        if !current.contains(key) {
+        let present = match &current_keys {
+            Some(keys) => keys.contains(key.as_str()),
+            None => current.contains(key),
+        };
+        if !present {
             container.remove(key);
         }
     }
+    drop(current_keys);
 
     for (key, current_value) in current {
-        match (original.get(key), container.get_mut(key)) {
+        let original_value = match &original_map {
+            Some(map) => map.get(key.as_str()).copied(),
+            None => original.get(key),
+        };
+        match (original_value, container.get_mut(key)) {
             (Some(original_value), Some(item)) => {
                 let was_value = item.is_value();
                 let was_table = item.is_table();
@@ -252,8 +268,22 @@ fn toml_values_equal(original: &Value, current: &Value) -> bool {
         }
         (Value::Record { val: a, .. }, Value::Record { val: b, .. }) => {
             a.len() == b.len()
-                && a.iter()
-                    .all(|(k, v)| b.get(k).is_some_and(|bv| toml_values_equal(v, bv)))
+                && if a.columns().eq(b.columns()) {
+                    a.values()
+                        .zip(b.values())
+                        .all(|(x, y)| toml_values_equal(x, y))
+                } else if b.len() > 16 {
+                    let b_map: HashMap<&str, &Value> =
+                        b.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                    a.iter().all(|(k, v)| {
+                        b_map
+                            .get(k.as_str())
+                            .is_some_and(|bv| toml_values_equal(v, bv))
+                    })
+                } else {
+                    a.iter()
+                        .all(|(k, v)| b.get(k).is_some_and(|bv| toml_values_equal(v, bv)))
+                }
         }
         _ => original.strict_eq(current),
     }
@@ -2088,5 +2118,49 @@ values = [
             moved_out,
             "x = [\n  [5], # c\n  [3, 4], # b\n  [1, 2], # a\n]\n"
         );
+    }
+    #[test]
+    fn preserve_toml_document_handles_large_table_edits() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        use std::fmt::Write;
+        let mut source = String::new();
+        let mut rec = Record::with_capacity(40);
+        for i in 0..40 {
+            let _ = writeln!(source, "k{i} = {i} # c{i}");
+            if i == 5 {
+                // Deleted key
+                continue;
+            }
+            let val = if i == 10 { 999 } else { i };
+            rec.push(format!("k{i}"), Value::test_int(val));
+        }
+        rec.push("k_new".to_string(), Value::test_int(42));
+
+        let out =
+            preserve_toml_document(&engine_state, &Value::test_record(rec), &source, span).unwrap();
+        assert!(!out.contains("k5 ="));
+        assert!(out.contains("k10 = 999 # c10"));
+        assert!(out.contains("k39 = 39 # c39"));
+        assert!(out.contains("k_new = 42"));
+
+        // Exercise toml_values_equal fast path (same order) and HashMap fallback (reordered)
+        // on a large nested `[t]` section table.
+        let mut nested = Record::with_capacity(40);
+        for i in 0..40 {
+            nested.push(format!("n{i}"), Value::test_int(i));
+        }
+        let mut reordered = Record::with_capacity(40);
+        for i in (0..40).rev() {
+            reordered.push(format!("n{i}"), Value::test_int(i));
+        }
+        assert!(toml_values_equal(
+            &Value::test_record(nested.clone()),
+            &Value::test_record(nested.clone())
+        ));
+        assert!(toml_values_equal(
+            &Value::test_record(nested),
+            &Value::test_record(reordered)
+        ));
     }
 }

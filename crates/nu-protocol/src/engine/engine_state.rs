@@ -710,14 +710,18 @@ impl EngineState {
         for decl in self.decls.iter() {
             if let Some(alias) = decl.as_alias() {
                 // Walks into subexpressions and blocks too, as in `alias foo = echo ($x + 1)`.
-                alias.wrapped_call.flat_map(
-                    &working_set,
-                    &|expr| match expr.expr {
-                        Expr::Var(var_id) => vec![var_id],
-                        _ => vec![],
-                    },
-                    &mut referenced_var_ids,
-                );
+                // Shorthand values (`alias f = FOO=$x cmd`) are read when the alias runs.
+                let env_values = alias.env_vars.iter().map(|(_, value)| value);
+                for expr in std::iter::once(&alias.wrapped_call).chain(env_values) {
+                    expr.flat_map(
+                        &working_set,
+                        &|expr| match expr.expr {
+                            Expr::Var(var_id) => vec![var_id],
+                            _ => vec![],
+                        },
+                        &mut referenced_var_ids,
+                    );
+                }
             } else if let Some(block_id) = decl.block_id() {
                 let captures = &self.get_block(block_id).captures;
                 referenced_var_ids.extend(captures.iter().map(|(var_id, _)| *var_id));
@@ -1216,7 +1220,7 @@ impl EngineState {
     /// [`HistoryPath::Disabled`](crate::HistoryPath::Disabled).
     pub fn history_path(&self) -> Option<std::path::PathBuf> {
         self.history_config()?
-            .file_path(&self.config_dirs.config_home)
+            .file_path(&self.config_dirs.history_dir)
     }
 
     pub fn get_var(&self, var_id: VarId) -> &Variable {
@@ -1560,15 +1564,16 @@ impl EngineState {
         startup_time
     }
 
+    /// Returns the debugger that `debugger` replaces.
     pub fn activate_debugger(
         &self,
         debugger: Box<dyn Debugger>,
-    ) -> Result<(), PoisonDebuggerError<'_>> {
+    ) -> Result<Box<dyn Debugger>, PoisonDebuggerError<'_>> {
         let mut locked_debugger = self.debugger.lock()?;
-        *locked_debugger = debugger;
+        let previous = std::mem::replace(&mut *locked_debugger, debugger);
         locked_debugger.activate();
         self.is_debugging.0.store(true, Ordering::Relaxed);
-        Ok(())
+        Ok(previous)
     }
 
     pub fn deactivate_debugger(&self) -> Result<Box<dyn Debugger>, PoisonDebuggerError<'_>> {
@@ -1693,7 +1698,7 @@ impl EngineState {
         let job_output = self
             .routes_output_to_job_output()
             .then_some(&*self.job_output);
-        JobOutputWriter::new(job_output, stream, is_terminal)
+        JobOutputWriter::new(job_output, stream, is_terminal).above_status_line(&self.job_output)
     }
 
     // Gets the thread job entry

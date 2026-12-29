@@ -771,9 +771,9 @@ fn last_border_start(line: &str) -> usize {
 fn keep_background(text: &str, on: &str) -> String {
     let mut kept = String::with_capacity(text.len() + on.len());
     let mut rest = text;
-    while let Some(start) = rest.find(CSI)
-        && let Some(len) = control_sequence_len(&rest[start..])
-    {
+    while let Some(start) = rest.find(CSI) {
+        // A `CSI` that starts no whole sequence is copied as it is.
+        let len = control_sequence_len(&rest[start..]).unwrap_or(CSI.len());
         let (sequence, after) = rest[start..].split_at(len);
         kept.push_str(&rest[..start]);
         kept.push_str(sequence);
@@ -816,8 +816,15 @@ const CSI: &str = "\x1b[";
 
 /// Length of the control sequence (`CSI ... final byte`) `text` starts with,
 /// when it starts with one.
-fn control_sequence_len(text: &str) -> Option<usize> {
-    let end = text.strip_prefix(CSI)?.find(|c| ('@'..='~').contains(&c))?;
+pub(crate) fn control_sequence_len(text: &str) -> Option<usize> {
+    let body = text.strip_prefix(CSI)?;
+    let end = body.bytes().position(|b| (0x40..=0x7e).contains(&b))?;
+    if !body.as_bytes()[..end]
+        .iter()
+        .all(|b| (0x20..=0x3f).contains(b))
+    {
+        return None;
+    }
     Some(CSI.len() + end + 1)
 }
 
@@ -1866,6 +1873,10 @@ mod tests {
         let keep = |text| keep_background(text, "<on>");
         // A reset, the default background, and a reset with other codes.
         assert_eq!(keep("\x1b[31ma\x1b[0m b"), "\x1b[31ma\x1b[0m<on> b");
+        assert_eq!(
+            keep("\x1b[\x1b[31ma\x1b[0m b"),
+            "\x1b[\x1b[31ma\x1b[0m<on> b"
+        );
         assert_eq!(keep("\x1b[m\x1b[49;39ma"), "\x1b[m<on>\x1b[49;39m<on>a");
         assert_eq!(keep("\x1b[0;1;31ma"), "\x1b[0;1;31m<on>a");
         // No background code, a background of its own, a color numbered 49.

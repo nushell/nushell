@@ -87,6 +87,9 @@ impl fmt::Display for FmtInstruction<'_> {
             Instruction::Collect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "collect")
             }
+            Instruction::CheckedCollect { src_dst } => {
+                write!(f, "{:WIDTH$} {src_dst}", "checked-collect")
+            }
             Instruction::TryCollect { src_dst } => {
                 write!(f, "{:WIDTH$} {src_dst}", "try-collect")
             }
@@ -113,6 +116,10 @@ impl fmt::Display for FmtInstruction<'_> {
                 } else {
                     write!(f, "{:WIDTH$} {dst}, {var}", "load-variable")
                 }
+            }
+            Instruction::TakeVariable { dst, var_id } => {
+                let var = FmtVar::new(self.engine_state, *var_id);
+                write!(f, "{:WIDTH$} {dst}, {var}", "take-variable")
             }
             Instruction::StoreVariable { var_id, src } => {
                 let var = FmtVar::new(self.engine_state, *var_id);
@@ -249,6 +256,15 @@ impl fmt::Display for FmtInstruction<'_> {
                     "{:WIDTH$} {var}, {cell_path}, {new_value}",
                     "update-var-cell-path"
                 )
+            }
+            Instruction::UpdateVarBinaryOp { update, rhs } => {
+                let var = FmtVar::new(self.engine_state, update.var_id);
+                let op = update.op.item;
+                write!(f, "{:WIDTH$} {var}", "update-var-binary-op")?;
+                for member in &update.path {
+                    write!(f, ".{member}")?;
+                }
+                write!(f, ", {op:?}, {rhs}")
             }
             Instruction::Jump { index } => {
                 write!(f, "{:WIDTH$} {index}", "jump")
@@ -410,12 +426,13 @@ struct FmtData<'a>(&'a [u8], DataSlice);
 
 impl fmt::Display for FmtData<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Ok(s) = std::str::from_utf8(&self.0[self.1]) {
+        let bytes = &self.0[self.1];
+        if let Ok(s) = std::str::from_utf8(bytes) {
             // Write as string
             write!(f, "{s:?}")
         } else {
             // Write as byte array
-            write!(f, "0x{:x?}", self.0)
+            write!(f, "0x{bytes:x?}")
         }
     }
 }
@@ -491,6 +508,9 @@ impl fmt::Display for FmtPattern<'_> {
                     // A `..$rest` entry has no field name.
                     if matches!(pattern.pattern, Pattern::Rest(_)) {
                         write!(f, "{pattern}")?;
+                    } else if nu_utils::needs_quoting(name) {
+                        // Escape line breaks as well so a key cannot split an instruction.
+                        write!(f, "{name:?}: {pattern}")?;
                     } else {
                         write!(f, "{name}: {pattern}")?;
                     }

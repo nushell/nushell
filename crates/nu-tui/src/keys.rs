@@ -175,7 +175,11 @@ pub fn normalize_binding(modifier: &str, keycode: &str) -> String {
     if !key.is_empty() {
         parts.push(key);
     }
-    parts.join("+")
+    let flat = parts.join("+");
+    match parse_key_token(&flat, Span::unknown()) {
+        Ok(event) => key_event_to_string(event),
+        Err(_) => flat,
+    }
 }
 
 /// Parse a comma-separated script of keys/mouse events.
@@ -549,6 +553,24 @@ mod tests {
     fn normalize_control_char_r() {
         assert_eq!(normalize_binding("control", "char_r"), "ctrl+r");
         assert_eq!(normalize_binding("none", "tab"), "tab");
+    }
+
+    #[test]
+    fn reedline_record_binds_match_real_key_chords() {
+        for (modifier, keycode, expected) in [
+            ("shift", "backtab", "shift+tab"),
+            ("none", "backtab", "shift+tab"),
+            ("none", "escape", "esc"),
+            ("none", "char_ ", "space"),
+            ("control", "char_r", "ctrl+r"),
+        ] {
+            let mut rec = nu_protocol::Record::new();
+            rec.insert("modifier", Value::test_string(modifier));
+            rec.insert("keycode", Value::test_string(keycode));
+            let chord = chord_from_value(&Value::test_record(rec)).expect("chord");
+            assert_eq!(chord, expected, "{modifier}+{keycode}");
+            assert_eq!(normalize_bind(expected), expected);
+        }
     }
 
     #[test]

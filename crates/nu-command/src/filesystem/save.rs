@@ -332,7 +332,7 @@ fn find_converter(
     match (raw, input) {
         (true, _)
         | (_, PipelineData::ByteStream(..))
-        | (_, PipelineData::Value(Value::String { .. }, ..)) => None,
+        | (_, PipelineData::Value(Value::String { .. } | Value::Binary { .. }, ..)) => None,
         _ => {
             let find = |ext: &str| engine_state.find_decl(format!("to {ext}").as_bytes(), &[]);
             let ext = path
@@ -610,7 +610,7 @@ fn write_or_consume_stderr(
                 JobOutputWriter::new(job_output.as_deref(), io::stderr(), |s| s.is_terminal());
             copy_child_pipe(stderr, &mut writer)
         }
-        .map_err(|err| IoError::new(err, span, None))?;
+        .map_err(|err| ShellErrorBridge::unpack(err, span))?;
     }
     Ok(())
 }

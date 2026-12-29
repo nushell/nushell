@@ -1,4 +1,5 @@
 use crate::repl::tests::{TestResult, fail_test, run_test, run_test_contains};
+use rstest::rstest;
 use std::process::Command;
 
 // cargo version prints a string of the form:
@@ -190,5 +191,37 @@ fn known_external_arg_internally_quoted_options() -> TestResult {
             echo --option="test"
         "#,
         "--option=test",
+    )
+}
+
+/// The program gets the arguments as they were typed, as it does after `^`.
+#[rstest]
+// #14574
+#[case::short_flag("-o 1 x -f")]
+#[case::short_flag_of_another_command("run python -m build")]
+#[case::long_flag("--option 1 --flag")]
+#[case::version("3.10 1.0 --value 1.10 --value=1.10 --unknown 1.10")]
+#[case::int("007 0x10 1_000 --option 0x10")]
+#[case::float("1e3 --value nan")]
+#[case::unit("10kb 1.5GB 5min --value 10kb")]
+#[case::date("2024-01-01 --value 2024-01-01")]
+#[case::range("1..3")]
+#[case::null("null")]
+#[case::bool("true --help=false")]
+fn known_external_gets_arguments_as_typed(#[case] args: &str) -> TestResult {
+    run_test(
+        &format!(
+            "extern echo [--help(-h), --option(-o): int, --flag(-f), --module(-m), --value: any, ...rest]
+            echo {args}"
+        ),
+        args,
+    )
+}
+
+#[test]
+fn known_external_gets_values_of_variables() -> TestResult {
+    run_test(
+        "extern echo [--option(-o): int, ...rest]; let x = 1.10; echo -o (1 + 1) $x",
+        "-o 2 1.1",
     )
 }

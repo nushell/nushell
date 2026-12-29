@@ -16,3 +16,5 @@ def "foo baz" [
 ] {}
 echo   
 echo (str length)
+try {} finally {}
+try {} catch {} fin

@@ -84,12 +84,13 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
             HistoryPath::Default => {
                 // Use the same resolution path as history backends so `$nu.history-path`
                 // always matches the file reedline opens.
+                let history_dir = &engine_state.config_dirs.history_dir;
                 let hist_path = engine_state
                     .config
                     .history
-                    .file_path(config_home)
+                    .file_path(history_dir)
                     .unwrap_or_else(|| {
-                        config_home
+                        history_dir
                             .join(engine_state.config.history.file_format.default_file_name())
                     });
                 let canon_hist_path = canonicalize_path(engine_state, &hist_path);

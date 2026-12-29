@@ -1,4 +1,5 @@
 use assert_cmd::cargo_bin;
+use nu_test_support::prelude::*;
 use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -609,6 +610,42 @@ fn ide_check_missing_file_reports_error() -> TestResult {
     assert!(stderr.contains("Could not read file"));
     assert!(stderr.contains("File not found"));
     assert!(stderr.contains("does not exist"));
+
+    Ok(())
+}
+
+/// A module that can't be loaded is reported once, by the error that says why.
+#[test]
+fn ide_check_reports_module_error_once(playground: Playground) -> TestResult {
+    playground.dir("no_mod_nu")?;
+
+    for (script, message) in [
+        ("use missing/module", "Module not found."),
+        ("module missing/module", "Module not found."),
+        ("use no_mod_nu", "Missing mod.nu file."),
+        ("use script.nu", "Circular import."),
+        ("overlay use missing/module", "Module not found."),
+        ("overlay use no_mod_nu", "Missing mod.nu file."),
+        ("overlay use script.nu", "Circular import."),
+    ] {
+        playground.file("script.nu", script)?;
+        let output = Command::new(cargo_bin!())
+            .current_dir(playground.path())
+            .args(["--no-config-file", "--no-std-lib", "--ide-check", "5"])
+            .arg("script.nu")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let errors: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.contains(r#""severity":"Error""#))
+            .collect();
+
+        assert_eq!(errors.len(), 1, "`{script}` reported: {errors:?}");
+        assert!(
+            errors[0].contains(message),
+            "`{script}` reported: {errors:?}"
+        );
+    }
 
     Ok(())
 }
@@ -2620,5 +2657,123 @@ fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
         "unexpected duplicate error in --as-module stderr: {module_stderr}"
     );
 
+    Ok(())
+}
+
+/// Run `script` like `echo $script | nu` does.
+fn pipe_into_nu(dir: &std::path::Path, args: &[&str], script: &str) -> Result<CompleteResult> {
+    let code = format!(
+        "let script; $script | nu --no-std-lib {} | complete",
+        args.join(" ")
+    );
+    test().cwd(dir).run_with_data(code, script)
+}
+
+#[rstest::rstest]
+#[case::pipeline("1 + 2", "3")]
+#[case::several_lines("def double [x] {\n  $x * 2\n}\nprint (double 4)", "8")]
+#[case::main("def main [] { 'from main' }", "from main")]
+#[case::stdin_is_used_up("^nu -n --no-std-lib --stdin -c '$in | str length'", "0")]
+#[case::empty("", "")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn runs_a_script_from_stdin(
+    #[case] script: &str,
+    #[case] expected: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    let output = pipe_into_nu(playground.path(), &["-n"], script)?;
+    assert_eq!(output.stdout.trim(), expected);
+    assert_eq!(output.stderr, "");
+    assert_eq!(output.exit_code, 0);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_reports_errors(playground: Playground) -> Result {
+    let output = pipe_into_nu(
+        playground.path(),
+        &["-n"],
+        "print before\nerror make {msg: oops}",
+    )?;
+    assert_eq!(output.stdout.trim(), "before");
+    assert_contains("oops", &output.stderr);
+    assert_contains("<stdin>:2", &output.stderr);
+    assert_eq!(output.exit_code, 1);
+
+    let output = pipe_into_nu(playground.path(), &["-n"], "print before\nlet = 1")?;
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.exit_code, 1);
+
+    // `--stdin` is for the data of `-c` or a script file, so it must not run as code.
+    let output = pipe_into_nu(playground.path(), &["-n", "--stdin"], "print before")?;
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.exit_code, 1);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_in_a_login_shell_keeps_experimental_options(playground: Playground) -> Result {
+    let script = "debug experimental-options | where identifier == dc-glob | get 0.enabled";
+    for (args, enabled) in [(&["--login"][..], "true"), (&[], "false")] {
+        let code = format!(
+            "let script; $script
+            | NU_EXPERIMENTAL_OPTIONS=dc-glob nu --no-std-lib --config-home . {}
+            | str trim",
+            args.join(" ")
+        );
+        let () = test()
+            .cwd(playground.path())
+            .run_with_data(code, script)
+            .expect_value_eq(enabled)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_in_a_login_shell_sees_the_config(playground: Playground) -> Result {
+    playground.file("config.nu", "def greet [] { 'hello' }")?;
+    playground.file("env.nu", "")?;
+    let args = ["--config-home", ".", "--login"];
+    let output = pipe_into_nu(playground.path(), &args, "greet")?;
+    assert_eq!(output.stdout.trim(), "hello", "{}", output.stderr);
+    Ok(())
+}
+
+/// `nu script.nu | head -1` ends like other programs do, without an error message.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::text("1..100000 | to text")]
+#[case::table("1..100000")]
+#[case::print("loop { print x }")]
+#[case::print_in_closure("1..100000 | each {|x| print $x } | ignore")]
+#[case::main("def main [] { 1..100000 | to text }")]
+#[case::before_main("loop { print x }\ndef main [] { loop { print x } }")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn closed_stdout_is_no_error(#[case] code: &str, #[values(false, true)] script: bool) -> Result {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("script.nu");
+    std::fs::write(&file, code)?;
+    let mut nu = Command::new(NU.path());
+    nu.arg("-n");
+    if script {
+        nu.arg(&file);
+    } else {
+        nu.args(["-c", code]);
+    }
+    let mut nu = nu.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Nobody reads the output.
+    drop(nu.stdout.take());
+    let output = nu.wait_with_output()?;
+
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(output.status.signal(), Some(nix::libc::SIGPIPE));
     Ok(())
 }

@@ -67,6 +67,39 @@ pub enum ParseWarning {
         #[label("this pattern matches no number below 0")]
         span: Span,
     },
+    /// Something after a pipe that can't use its input, like `5 | 3` or `$list | ls`. The input
+    /// is dropped without being read, which is hardly ever what was meant.
+    #[error("Pipeline input is ignored")]
+    #[diagnostic(code(nu::parser::ignored_pipeline_input))]
+    IgnoredPipelineInput {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
+    },
+    /// The first command of a block needs the input of the block, but `$in` in a later statement
+    /// takes it, like in `{ let x = str length; $in }`.
+    #[error("Command gets no input")]
+    #[diagnostic(code(nu::parser::input_taken_by_in))]
+    InputTakenByIn {
+        #[label("`$in` in a later statement takes the input, so `{name}` gets none")]
+        span: Span,
+        name: String,
+        #[help]
+        help: String,
+    },
+    /// Syntax of other shells in the arguments of an external command, like `^cmd > file`. The
+    /// command gets it as text.
+    #[error("Syntax of another shell")]
+    #[diagnostic(code(nu::parser::other_shell_syntax))]
+    OtherShellSyntax {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
+    },
 }
 
 impl ParseWarning {
@@ -99,7 +132,10 @@ impl ParseWarning {
             ParseWarning::Deprecated { span, .. }
             | ParseWarning::InvalidExample { span, .. }
             | ParseWarning::RangeCountsDown { span, .. }
-            | ParseWarning::RangePatternWithoutStart { span } => *span,
+            | ParseWarning::RangePatternWithoutStart { span }
+            | ParseWarning::IgnoredPipelineInput { span, .. }
+            | ParseWarning::InputTakenByIn { span, .. }
+            | ParseWarning::OtherShellSyntax { span, .. } => *span,
         }
     }
 }
@@ -110,9 +146,12 @@ impl Reportable for ParseWarning {
             ParseWarning::Deprecated { report_mode, .. } => *report_mode,
             // A module that hasn't changed isn't parsed again, so this comes up once per edit.
             ParseWarning::InvalidExample { .. } => ReportMode::EveryUse,
-            // Each literal is its own warning, reported whenever its code is parsed.
+            // Each literal or pipeline is its own warning, reported whenever its code is parsed.
             ParseWarning::RangeCountsDown { .. }
-            | ParseWarning::RangePatternWithoutStart { .. } => ReportMode::EveryUse,
+            | ParseWarning::RangePatternWithoutStart { .. }
+            | ParseWarning::IgnoredPipelineInput { .. }
+            | ParseWarning::InputTakenByIn { .. }
+            | ParseWarning::OtherShellSyntax { .. } => ReportMode::EveryUse,
         }
     }
 }
@@ -128,12 +167,15 @@ impl Hash for ParseWarning {
                 label.hash(state);
             }
             ParseWarning::InvalidExample { span, label, .. }
-            | ParseWarning::RangeCountsDown { span, label, .. } => {
+            | ParseWarning::RangeCountsDown { span, label, .. }
+            | ParseWarning::IgnoredPipelineInput { span, label, .. }
+            | ParseWarning::OtherShellSyntax { span, label, .. } => {
                 span.start.hash(state);
                 span.end.hash(state);
                 label.hash(state);
             }
-            ParseWarning::RangePatternWithoutStart { span } => {
+            ParseWarning::RangePatternWithoutStart { span }
+            | ParseWarning::InputTakenByIn { span, .. } => {
                 span.start.hash(state);
                 span.end.hash(state);
             }
