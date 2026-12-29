@@ -113,7 +113,11 @@ only unwrap the outer list, and leave the variable's contents untouched."
     ) -> Result<PipelineData, ShellError> {
         let other: Value = call.req(engine_state, stack, 0)?;
         let rest: Vec<Value> = call.rest(engine_state, stack, 1)?;
-        let metadata = input.take_metadata();
+        let mut metadata = input.take_metadata();
+        // The input's cached paths only describe its own rows, not the appended ones.
+        if let Some(metadata) = &mut metadata {
+            metadata.path_metadata_cache.clear();
+        }
 
         // Add to a list where it is instead of going through all of its items. A range or custom
         // value is left to the stream below, since it may not end.

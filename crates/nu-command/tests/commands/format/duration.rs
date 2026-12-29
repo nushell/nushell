@@ -15,6 +15,17 @@ fn format_duration_with_invalid_unit() -> Result {
     Ok(())
 }
 
+#[test]
+fn format_duration_wrong_input_type_expects_duration() -> Result {
+    let code = "[[elapsed]; [1]] | format duration sec elapsed";
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(
+        err,
+        ShellError::OnlySupportsThisInputType { exp_input_type, .. } if exp_input_type == "duration"
+    ));
+    Ok(())
+}
+
 #[rstest]
 #[case::runtime_value(5, "1.23457 ms")]
 #[case::negative_clamps_to_zero(-1, "1 ms")]

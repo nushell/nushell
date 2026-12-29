@@ -1,18 +1,7 @@
-use crate::strings::str_::{
-    PendingNewline, Utf8Failure, Utf8Validator, binary_type_error, emit_with_trim,
-};
+use super::TextReader;
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_engine::command_prelude::*;
-use nu_protocol::{
-    ByteStream, ByteStreamType, ListStream, PipelineMetadata, Signals,
-    byte_stream::Reader as ByteStreamReader, shell_error::bridge::ShellErrorBridge,
-};
-#[cfg(feature = "os")]
-use nu_protocol::{
-    ByteStreamSource,
-    process::{ExitStatusGuard, check_exit_status_future},
-};
-use std::io::{self, Read};
+use nu_protocol::{ByteStream, ListStream, PipelineMetadata, Signals};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -164,62 +153,16 @@ fn stream_split_chars(
     signals: &Signals,
 ) -> PipelineData {
     let src_span = stream.span();
-    let stream_type = stream.type_();
-
-    let trim_trailing_newline = stream.source().is_external();
-    #[cfg(feature = "os")]
-    let exit_status = match stream.source() {
-        ByteStreamSource::Child(child) => Some(
-            ExitStatusGuard::new(child.clone_exit_status_future(), child.clone_ignore_error())
-                .with_span(child.span()),
-        ),
-        _ => None,
-    };
-    let reader = stream.reader();
-
-    let iter = StreamChars {
-        reader,
-        #[cfg(feature = "os")]
-        exit_status,
-        stream_type,
-        trim_trailing_newline,
-        graphemes,
-        src_span,
-        call_span,
-        validator: Utf8Validator::new(),
-        pending_nl: PendingNewline::None,
-        pending_text: String::new(),
-        cursor: 0,
-        ready_end: 0,
-        done: false,
-    };
+    let iter = StreamChars::new(TextReader::new(stream, call_span), graphemes);
 
     PipelineData::list_stream(ListStream::new(iter, src_span, signals.clone()), metadata)
-}
-
-/// Reads the next chunk from `reader`, retrying on [`io::ErrorKind::Interrupted`].
-fn read_chunk(reader: &mut ByteStreamReader, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match reader.read(buf) {
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            other => return other,
-        }
-    }
 }
 
 /// Incrementally decodes a [`ByteStream`] into individual Unicode scalar values or
 /// extended grapheme clusters without collecting the entire input in memory.
 struct StreamChars {
-    reader: Option<ByteStreamReader>,
-    #[cfg(feature = "os")]
-    exit_status: Option<ExitStatusGuard>,
-    stream_type: ByteStreamType,
-    trim_trailing_newline: bool,
+    reader: TextReader,
     graphemes: bool,
-    src_span: Span,
-    call_span: Span,
-    validator: Utf8Validator,
-    pending_nl: PendingNewline,
     /// Decoded UTF-8 text waiting to be emitted. In grapheme mode, the last
     /// grapheme cluster is retained until the next chunk or EOF so clusters
     /// spanning chunk boundaries stay intact.
@@ -234,6 +177,17 @@ struct StreamChars {
 }
 
 impl StreamChars {
+    fn new(reader: TextReader, graphemes: bool) -> Self {
+        Self {
+            reader,
+            graphemes,
+            pending_text: String::new(),
+            cursor: 0,
+            ready_end: 0,
+            done: false,
+        }
+    }
+
     fn take_ready(&mut self) -> Option<Value> {
         if self.cursor >= self.ready_end {
             return None;
@@ -242,30 +196,11 @@ impl StreamChars {
         if self.graphemes {
             let g = slice.graphemes(true).next()?;
             self.cursor += g.len();
-            Some(Value::string(g, self.src_span))
+            Some(Value::string(g, self.reader.src_span))
         } else {
             let ch = slice.chars().next()?;
             self.cursor += ch.len_utf8();
-            Some(Value::string(ch.to_string(), self.src_span))
-        }
-    }
-
-    fn check_exit_status(&mut self) -> Option<ShellError> {
-        #[cfg(feature = "os")]
-        if let Some(status) = self.exit_status.take() {
-            return check_exit_status_future(vec![Some(status)]).err();
-        }
-        None
-    }
-
-    fn utf8_error_value(&self, failure: Utf8Failure) -> Value {
-        match self.stream_type {
-            ByteStreamType::String => {
-                Value::error(failure.into_shell_error(self.src_span), self.src_span)
-            }
-            ByteStreamType::Unknown | ByteStreamType::Binary => {
-                binary_type_error(self.call_span, self.src_span)
-            }
+            Some(Value::string(ch.to_string(), self.reader.src_span))
         }
     }
 
@@ -276,57 +211,20 @@ impl StreamChars {
             self.cursor = 0;
         }
 
-        let mut buf = [0u8; 8192];
-        let read_result = match self.reader.as_mut() {
-            Some(reader) => read_chunk(reader, &mut buf),
-            None => Ok(0),
-        };
-
-        match read_result {
-            Err(err) => Some(Value::error(
-                ShellErrorBridge::unpack(err, self.src_span),
-                self.src_span,
-            )),
-            Ok(0) => {
-                self.reader = None;
-                self.done = true;
-                let utf8_res = std::mem::take(&mut self.validator).finish();
-                if let Some(exit_err) = self.check_exit_status() {
-                    return Some(Value::error(exit_err, self.src_span));
-                }
-                if let Err(failure) = utf8_res {
-                    return Some(self.utf8_error_value(failure));
-                }
-                if self.trim_trailing_newline && self.pending_nl == PendingNewline::Cr {
-                    self.pending_text.push('\r');
-                    self.pending_nl = PendingNewline::None;
-                }
-                self.ready_end = self.pending_text.len();
-                None
-            }
-            Ok(n) => {
-                let trim = self.trim_trailing_newline;
-                let pending_nl = &mut self.pending_nl;
-                let pending_text = &mut self.pending_text;
-                self.validator.feed(&buf[..n], |valid| {
-                    if trim {
-                        emit_with_trim(pending_nl, valid, &mut |s| pending_text.push_str(s));
-                    } else {
-                        pending_text.push_str(valid);
-                    }
-                });
-
-                self.ready_end = if self.graphemes {
-                    self.pending_text
-                        .grapheme_indices(true)
-                        .next_back()
-                        .map_or(0, |(idx, _)| idx)
-                } else {
-                    self.pending_text.len()
-                };
-                None
-            }
+        match self.reader.read_into(&mut self.pending_text) {
+            Err(err) => return Some(err),
+            Ok(more) => self.done = !more,
         }
+
+        self.ready_end = if self.graphemes && !self.done {
+            self.pending_text
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(idx, _)| idx)
+        } else {
+            self.pending_text.len()
+        };
+        None
     }
 }
 
@@ -391,10 +289,13 @@ fn split_chars_helper(v: &Value, name: Span, graphemes: bool) -> Value {
 mod test {
     use super::*;
     use crate::strings::str_::ChunkedReader;
-    use nu_protocol::DataSource;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+    use nu_protocol::{ByteStreamType, DataSource};
+    use std::{
+        io::{self, Read},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
     };
 
     #[test]
@@ -581,7 +482,7 @@ mod test {
     #[cfg(feature = "os")]
     #[test]
     fn streaming_split_chars_child_trimming_and_exit_precedence() {
-        use nu_protocol::process::ChildProcess;
+        use nu_protocol::{ByteStreamSource, process::ChildProcess};
         use nu_system::ExitStatus;
         use std::io::Write;
         use std::sync::mpsc;
@@ -680,22 +581,9 @@ mod test {
                     };
                     let stream =
                         ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
-                    let iter = StreamChars {
-                        reader: stream.reader(),
-                        #[cfg(feature = "os")]
-                        exit_status: None,
-                        stream_type: ByteStreamType::String,
-                        trim_trailing_newline: true,
-                        graphemes,
-                        src_span: span,
-                        call_span: span,
-                        validator: Utf8Validator::new(),
-                        pending_nl: PendingNewline::None,
-                        pending_text: String::new(),
-                        cursor: 0,
-                        ready_end: 0,
-                        done: false,
-                    };
+                    let mut reader = TextReader::new(stream, span);
+                    reader.trim_trailing_newline = true;
+                    let iter = StreamChars::new(reader, graphemes);
                     let actual: Vec<String> =
                         iter.map(|v| v.coerce_into_string().unwrap()).collect();
                     assert_eq!(
