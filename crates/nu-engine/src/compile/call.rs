@@ -414,7 +414,7 @@ pub(crate) fn compile_call(
 }
 
 /// The short flag that was typed for the flag `long`, if it wasn't its long name. The parser only
-/// keeps the long name, and the span of what was typed: `-o`, or `o` as part of `-fo`.
+/// keeps the long name, and the span of what was typed: `-o`, or `o` as part of `-xo`.
 fn typed_short_flag<'a>(
     working_set: &'a StateWorkingSet,
     signature: &Signature,
