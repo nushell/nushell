@@ -1,6 +1,5 @@
 use assert_cmd::cargo_bin;
 use nu_test_support::prelude::*;
-use rstest::rstest;
 use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -2746,12 +2745,13 @@ fn script_from_stdin_in_a_login_shell_sees_the_config(playground: Playground) ->
 
 /// `nu script.nu | head -1` ends like other programs do, without an error message.
 #[cfg(unix)]
-#[rstest]
+#[rstest::rstest]
 #[case::text("1..100000 | to text")]
 #[case::table("1..100000")]
 #[case::print("loop { print x }")]
 #[case::print_in_closure("1..100000 | each {|x| print $x } | ignore")]
 #[case::main("def main [] { 1..100000 | to text }")]
+#[case::before_main("loop { print x }\ndef main [] { loop { print x } }")]
 #[nu_test_support::test]
 #[deps(NU)]
 fn closed_stdout_is_no_error(#[case] code: &str, #[values(false, true)] script: bool) -> Result {

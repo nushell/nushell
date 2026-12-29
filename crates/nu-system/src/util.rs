@@ -6,7 +6,8 @@ use std::process::Command as CommandSys;
 pub fn stdout_is_closed_pipe() -> bool {
     let mut stdout = libc::pollfd {
         fd: libc::STDOUT_FILENO,
-        events: 0,
+        // macOS only reports the closed pipe if some event is asked for.
+        events: libc::POLLOUT,
         revents: 0,
     };
     // SAFETY: `stdout` is one valid `pollfd`, and with a timeout of 0 this returns right away.
