@@ -314,6 +314,7 @@ def str-unindent_accepts_lf_and_crlf [] {
         assert equal $actual $"Content($newline)  More"
     }
 }
+
 @test
 def str-align_simple [] {
     let actual = [
