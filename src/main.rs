@@ -3,6 +3,8 @@ mod command_context;
 mod config_files;
 mod experimental_options;
 mod ide;
+#[cfg(target_os = "linux")]
+mod locale;
 mod logger;
 mod run;
 mod signals;
@@ -458,6 +460,13 @@ fn main() -> Result<()> {
     start_time = nu_utils::time::Instant::now();
     // First, set up env vars as strings only
     gather_parent_env_vars(&mut engine_state, init_cwd.as_ref());
+    #[cfg(target_os = "linux")]
+    if engine_state.is_login {
+        // A later line of the file replaces an earlier one.
+        for (name, value) in locale::system_locale() {
+            engine_state.add_env_var(name.to_string(), Value::string(value, Span::unknown()));
+        }
+    }
     perf!("gather env vars", start_time, use_color);
 
     let mut stack = Stack::new();
