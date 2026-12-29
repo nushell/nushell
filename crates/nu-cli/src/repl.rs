@@ -29,7 +29,7 @@ use nu_protocol::{BannerKind, ShellIntegrationConfig, ShellWarning, shell_error}
 use nu_protocol::{
     Config, HistoryConfig, HistoryFileFormat, PipelineData, ShellError, Span, Spanned, Value,
     config::NuCursorShape,
-    engine::{EngineState, JobOutput, Stack},
+    engine::{EngineState, Job, JobOutput, Stack},
     report_shell_error, report_shell_warning,
 };
 use nu_utils::time::Instant;
@@ -54,7 +54,7 @@ use std::{
     io::{self, IsTerminal, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError},
     time::Duration,
 };
 use sysinfo::System;
@@ -1481,6 +1481,17 @@ fn do_run_cmd(
     // Make sure no external command still owns the foreground process group (for example,
     // an upstream stage left running after a downstream error) before reedline enters raw mode.
     engine_state.wait_for_foreground();
+
+    // A frozen program can still need its files once it goes on, so keep them until then.
+    let has_frozen_job = engine_state
+        .jobs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(_, job)| matches!(job, Job::Frozen(_)));
+    if !has_frozen_job {
+        engine_state.temp_files.delete(engine_state.current_job.id);
+    }
 
     // if there was a warning before, and we got to this point, it means
     // the possible call to cleanup_exit did not occur.
