@@ -5,6 +5,15 @@ use nu_protocol::{
     engine::StateWorkingSet,
 };
 
+/// Whether `is_supported` accepts `ty` or, if it is a `oneof`, any of its members. An operator
+/// takes a `oneof` as soon as one member works, see [`type_combinations`].
+fn supports_type(ty: &Type, is_supported: impl Fn(&Type) -> bool) -> bool {
+    match ty {
+        Type::OneOf(types) => types.iter().any(is_supported),
+        ty => is_supported(ty),
+    }
+}
+
 fn type_error(
     op: Operator,
     op_span: Span,
@@ -12,7 +21,11 @@ fn type_error(
     rhs: &Expression,
     is_supported: fn(&Type) -> bool,
 ) -> (Type, Option<ParseError>) {
-    let is_supported = |ty| is_supported(ty) || matches!(ty, Type::Any | Type::Custom(_));
+    let is_supported = |ty| {
+        supports_type(ty, |ty| {
+            is_supported(ty) || matches!(ty, Type::Any | Type::Custom(_))
+        })
+    };
     let err = match (is_supported(&lhs.ty), is_supported(&rhs.ty)) {
         (true, true) => ParseError::OperatorIncompatibleTypes {
             op: op.as_str(),
@@ -369,6 +382,14 @@ fn has_op(lhs: &Type, rhs: &Type) -> Option<Type> {
     in_op(rhs, lhs)
 }
 
+/// Whether `ty` can be on the right of `in` or on the left of `has`.
+fn is_container(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::List(_) | Type::Range | Type::String | Type::Record(_) | Type::Custom(_) | Type::Any
+    )
+}
+
 // Custom math/boolean ops still return the custom type. Comparison-class ops
 // use `custom_comparison_type` (`oneof<bool, custom>`).
 pub fn math_result_type(
@@ -481,16 +502,18 @@ pub fn math_result_type(
             Some(ty) => (ty, None),
             None => {
                 *op = Expression::garbage(working_set, op.span);
-                let is_supported = |ty: &Type| {
-                    matches!(
-                        ty,
-                        Type::List(_)
-                            | Type::Table(_)
-                            | Type::String
-                            | Type::Binary
-                            | Type::Any
-                            | Type::Custom(_)
-                    )
+                let is_supported = |ty| {
+                    supports_type(ty, |ty| {
+                        matches!(
+                            ty,
+                            Type::List(_)
+                                | Type::Table(_)
+                                | Type::String
+                                | Type::Binary
+                                | Type::Any
+                                | Type::Custom(_)
+                        )
+                    })
                 };
                 let help = if matches!(lhs.ty, Type::List(_) | Type::Table(_))
                     || matches!(rhs.ty, Type::List(_) | Type::Table(_))
@@ -611,15 +634,7 @@ pub fn math_result_type(
         Operator::Comparison(Comparison::In | Comparison::NotIn) => match in_op(&lhs.ty, &rhs.ty) {
             Some(ty) => (ty, None),
             None => {
-                let err = if matches!(
-                    &rhs.ty,
-                    Type::List(_)
-                        | Type::Range
-                        | Type::String
-                        | Type::Record(_)
-                        | Type::Custom(_)
-                        | Type::Any
-                ) {
+                let err = if supports_type(&rhs.ty, is_container) {
                     ParseError::OperatorIncompatibleTypes {
                         op: operator.as_str(),
                         lhs: lhs.ty.clone(),
@@ -647,15 +662,7 @@ pub fn math_result_type(
                 Some(ty) => (ty, None),
                 None => {
                     *op = Expression::garbage(working_set, op.span);
-                    let err = if matches!(
-                        &lhs.ty,
-                        Type::List(_)
-                            | Type::Range
-                            | Type::String
-                            | Type::Record(_)
-                            | Type::Custom(_)
-                            | Type::Any
-                    ) {
+                    let err = if supports_type(&lhs.ty, is_container) {
                         ParseError::OperatorIncompatibleTypes {
                             op: operator.as_str(),
                             lhs: lhs.ty.clone(),
