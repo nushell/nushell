@@ -251,7 +251,7 @@ fn ignores_pipefail_on_earlier_externals(#[case] code: &str) -> Result {
 #[case::external_stdin_interrupt(
     "do -i { 1..1000 | each {|x| if $x == 2 { kill --signal 2 $nu.pid }; sleep 50ms; $x } | to text | ^cat o> /dev/null }; print hello"
 )]
-#[case::open_file("do -i { kill --signal 2 $nu.pid; open input.txt }; print hello")]
+#[case::open_file("do -i { ^sh -c 'kill -INT $PPID; sleep 0.1'; open input.txt }; print hello")]
 #[case::open_file_redirected(
     "do -i { job spawn { sleep 50ms; kill --signal 2 $nu.pid }; open --raw /dev/zero } o> /dev/null; print hello"
 )]

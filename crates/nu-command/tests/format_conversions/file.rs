@@ -50,6 +50,22 @@ fn finally_can_read_the_file_after_exit() -> Result {
     Ok(())
 }
 
+/// `nu -c '...' | head -1` ends Nu by a signal.
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn file_is_deleted_when_nobody_reads_stdout(playground: Playground) -> Result {
+    let mut nu = std::process::Command::new(NU.path())
+        .args(["-n", "-c", "'a' | to file | ignore; loop { print x }"])
+        .env("TMPDIR", playground.path())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    drop(nu.stdout.take());
+    nu.wait()?;
+    assert_eq!(std::fs::read_dir(playground.path())?.count(), 0);
+    Ok(())
+}
+
 /// The file of a job that is still writing it
 #[test]
 #[deps(NU)]
