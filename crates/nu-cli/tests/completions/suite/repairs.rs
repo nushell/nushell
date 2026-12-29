@@ -46,9 +46,10 @@ fn a_program_is_not_read_as_a_command_and_its_argument(#[case] line: &str) {
 #[case::a_program_that_a_command_wraps("^gtoolmain⌶", Some("^gtool main ⌶"))]
 #[case::a_custom_command_as_a_builtin("%gtoolmain⌶", None)]
 #[case::a_builtin("%echohello⌶", Some("%echo hello ⌶"))]
+#[case::a_shadowed_builtin("%lsal⌶", Some("%ls al ⌶"))]
 fn a_word_is_split_at_what_its_sigil_names(#[case] line: &str, #[case] meant: Option<&str>) {
     let shell = Shell::new().with_programs(&["gtool"]);
-    let asked = shell.with_source("def gtool [] {}").at(line);
+    let asked = shell.with_source("def gtool [] {}; def ls [] {}").at(line);
     let taken = asked.offers.iter().map(|offer| offer.taken.as_str());
     assert_eq!(taken.collect::<Vec<_>>(), Vec::from_iter(meant));
 }
