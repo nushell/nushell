@@ -156,12 +156,9 @@ export def "select column-slices" [...slices: oneof<int, range>]: [
                 }
             }
             {type: "list", value: [$row] } => {
-                let table = $in
-                let columns = ($row | col-indices $slices)
-                if ($columns | is-empty) {
-                    []
-                } else {
-                    $table | select ...$columns
+                match ($row | col-indices $slices) {
+                    [] => { each { {} } }
+                    $columns => { select ...$columns }
                 }
             }
             # the list is empty, do nothing

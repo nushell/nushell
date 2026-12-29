@@ -124,7 +124,7 @@ def select-col--slices_and_index [] {
 def select-col--out_of_bounds [] {
   assert equal (
     $test_table | select column-slices 1_000
-  ) []
+  ) ($test_table | each { {} })
 }
 
 @test
