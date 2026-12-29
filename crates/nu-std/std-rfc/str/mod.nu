@@ -19,13 +19,13 @@ export def dedent [
 ]: string -> string {
     let string = $in
 
-    if ($string !~ $'^\s*(char lsep)') {
+    if ($string !~ '^\s*\r?\n') {
         return (error make {
             msg: 'First line must be empty'
         })
     }
 
-    if ($string !~ $'(char lsep)[ \t]*$') {
+    if ($string !~ '\r?\n[ \t]*$') {
         return (error make {
             msg: 'Last line must contain only whitespace indicating the dedent'
         })
@@ -33,7 +33,7 @@ export def dedent [
 
     # Get indent characters from the last line
     let indent_chars = $string
-        | str replace -r $"\(?s\).*(char lsep)\([ \t]*\)$" '$1'
+        | str replace -r '(?s).*\r?\n([ \t]*)$' '$1'
 
     # Skip the first and last lines
     let lines = (
@@ -101,9 +101,9 @@ export def unindent [
     let text = (
         $in
         # Remove the first line if it is only whitespace (tabs or spaces)
-        | str replace -r $'^[ \t]*(char lsep)' ''
+        | str replace -r '^[ \t]*\r?\n' ''
         # Remove the last line if it is only whitespace (tabs or spaces)
-        | str replace -r $'(char lsep)[ \t]*$' ''
+        | str replace -r '\r?\n[ \t]*$' ''
     )
 
     # Early return if there is only a single, empty (other than whitespace) line
