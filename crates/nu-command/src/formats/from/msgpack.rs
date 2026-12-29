@@ -12,6 +12,7 @@ use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
 use nu_protocol::{
     Signals,
+    engine::named_flags::call_has_flag,
     shell_error::{bridge::ShellErrorBridge, generic::GenericError},
 };
 use rmp::decode::{self as mp, ValueReadError};
@@ -99,6 +100,20 @@ MessagePack: https://msgpack.org/
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -106,7 +121,7 @@ MessagePack: https://msgpack.org/
         call: &Call,
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let objects = call.has_flag(engine_state, stack, "objects")?;
+        let objects = call_has_flag(call, stack, self, "objects")?;
         let opts = Opts {
             span: call.head,
             objects,

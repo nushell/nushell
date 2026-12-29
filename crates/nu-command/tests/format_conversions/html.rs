@@ -79,3 +79,18 @@ fn test_list() -> Result {
 
     Ok(())
 }
+
+#[test]
+fn const_to_html() -> Result {
+    test()
+        .run("const out = [[a]; [1]] | to html --partial --dark; $out")
+        .expect_value_eq(
+            r#"<div style="background-color:black;color:white;"><table><thead><tr><th>a</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table></div>"#,
+        )?;
+
+    let err = test()
+        .run("const x = [[a]; [1]] | to html --theme nonexistent_theme; 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

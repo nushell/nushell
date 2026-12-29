@@ -1,6 +1,6 @@
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
-use nu_protocol::{Config, ast::PathMember};
+use nu_protocol::{Config, ast::PathMember, engine::named_flags::call_has_flag};
 use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
@@ -169,6 +169,20 @@ impl Command for ToMd {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -178,11 +192,11 @@ impl Command for ToMd {
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
 
-        let pretty = call.has_flag(engine_state, stack, "pretty")?;
-        let per_element = call.has_flag(engine_state, stack, "per-element")?;
-        let escape_md = call.has_flag(engine_state, stack, "escape-md")?;
-        let escape_html = call.has_flag(engine_state, stack, "escape-html")?;
-        let escape_both = call.has_flag(engine_state, stack, "escape-all")?;
+        let pretty = call_has_flag(call, stack, self, "pretty")?;
+        let per_element = call_has_flag(call, stack, self, "per-element")?;
+        let escape_md = call_has_flag(call, stack, self, "escape-md")?;
+        let escape_html = call_has_flag(call, stack, self, "escape-html")?;
+        let escape_both = call_has_flag(call, stack, self, "escape-all")?;
         let center: Option<Vec<CellPath>> = call.get_flag(engine_state, stack, "center")?;
         let list_style_str: Option<Spanned<String>> = call.get_flag(engine_state, stack, "list")?;
 

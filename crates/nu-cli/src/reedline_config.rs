@@ -220,6 +220,15 @@ fn apply_output_mode<M: MenuBuilder>(menu: M, output_mode: Option<MenuOutputMode
     }
 }
 
+/// Apply the optional `preselect`. Unset preserves reedline's default, which
+/// selects the first entry as the menu opens.
+fn apply_preselect<M: MenuBuilder>(menu: M, preselect: Option<bool>) -> M {
+    match preselect {
+        Some(preselect) => menu.with_preselect(preselect),
+        None => menu,
+    }
+}
+
 // Adds a columnar menu to the editor engine
 pub(crate) fn add_columnar_menu(
     line_editor: Reedline,
@@ -284,6 +293,7 @@ pub(crate) fn add_columnar_menu(
     let input_mode = resolve_input_mode(menu, config)?;
     columnar_menu = columnar_menu.with_input_mode(input_mode);
     columnar_menu = apply_output_mode(columnar_menu, menu.output_mode(config)?);
+    columnar_menu = apply_preselect(columnar_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         menu_with_source(
@@ -341,6 +351,7 @@ pub(crate) fn add_list_menu(
     let output_mode = menu.output_mode(&config)?;
     list_menu = list_menu.with_input_mode(input_mode);
     list_menu = apply_output_mode(list_menu, output_mode);
+    list_menu = apply_preselect(list_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         let mode = SourceMode::List {
@@ -519,6 +530,7 @@ pub(crate) fn add_ide_menu(
     let input_mode = resolve_input_mode(menu, &config)?;
     ide_menu = ide_menu.with_input_mode(input_mode);
     ide_menu = apply_output_mode(ide_menu, menu.output_mode(&config)?);
+    ide_menu = apply_preselect(ide_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         menu_with_source(
@@ -600,6 +612,7 @@ pub(crate) fn add_description_menu(
     let input_mode = resolve_input_mode(menu, &config)?;
     description_menu = description_menu.with_input_mode(input_mode);
     description_menu = apply_output_mode(description_menu, menu.output_mode(&config)?);
+    description_menu = apply_preselect(description_menu, menu.preselect()?);
 
     let completer = if let Some(closure) = &menu.source {
         menu_with_source(
@@ -1093,6 +1106,13 @@ fn edit_from_record(
     if let Some(edit) = legacy_pair_edit(name, record, span)? {
         return Ok(edit);
     }
+    // `MoveWordRightEnd` left reedline as the same move as `MoveWordRight`. It still parses, so
+    // existing configs keep working.
+    let name = if name.eq_ignore_ascii_case("MoveWordRightEnd") {
+        "MoveWordRight"
+    } else {
+        name
+    };
     // When updating this implementation, also update `display_edit_command` function
     let edit = match ECD::from_str(name) {
         Ok(ECD::MoveToStart) => EditCommand::MoveToStart {
@@ -1161,12 +1181,6 @@ fn edit_from_record(
                 .unwrap_or(false),
         },
         Ok(ECD::MoveBigWordRightStart) => EditCommand::MoveBigWordRightStart {
-            select: extract_value("select", record, span)
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-        },
-        // Deprecated in reedline as the same move as `MoveWordRight`.
-        Ok(ECD::MoveWordRightEnd) => EditCommand::MoveWordRight {
             select: extract_value("select", record, span)
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false),
@@ -1457,7 +1471,6 @@ pub(crate) fn display_edit_command(edit: EditCommandDiscriminants) -> Option<&'s
         ECD::MoveWordLeft => "MoveWordLeft select?: <bool>",
         ECD::MoveBigWordLeft => "MoveBigWordLeft select?: <bool>",
         ECD::MoveWordRight => "MoveWordRight select?: <bool>",
-        ECD::MoveWordRightEnd => "MoveWordRightEnd select?: <bool>",
         ECD::MoveBigWordRightEnd => "MoveBigWordRightEnd select?: <bool>",
         ECD::MoveWordRightStart => "MoveWordRightStart select?: <bool>",
         ECD::MoveBigWordRightStart => "MoveBigWordRightStart select?: <bool>",
@@ -2128,6 +2141,23 @@ mod test {
         );
     }
 
+    // The command left reedline; the name still parses, in any case, and keeps its `select`.
+    #[test]
+    fn test_edit_legacy_move_word_right_end_maps_to_move_word_right() {
+        for name in ["MoveWordRightEnd", "movewordrightend"] {
+            assert_eq!(
+                parse_edit(record! {
+                    "edit" => Value::test_string(name),
+                    "select" => Value::test_bool(true),
+                })
+                .unwrap(),
+                Some(ReedlineEvent::Edit(vec![EditCommand::MoveWordRight {
+                    select: true
+                }]))
+            );
+        }
+    }
+
     // Adding or removing needs one pair to insert or delete; a whole kind
     // would silently do nothing, so it is refused at config time.
     #[test]
@@ -2148,6 +2178,7 @@ mod test {
             only_buffer_difference,
             input_mode,
             output_mode: None,
+            preselect: None,
             style: Value::test_nothing(),
             r#type: Value::test_nothing(),
             source: None,

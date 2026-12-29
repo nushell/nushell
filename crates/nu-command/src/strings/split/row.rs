@@ -1,8 +1,9 @@
+use crate::strings::str_::binary_type_error;
 use fancy_regex::{Regex, escape};
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
 
-use super::split;
+use super::{split, stream_fields};
 
 #[derive(Clone)]
 pub struct SplitRow;
@@ -184,6 +185,23 @@ fn split_row(
     args: Arguments,
 ) -> Result<PipelineData, ShellError> {
     let name_span = call.head;
+    let input = match input {
+        // Regexes and splits counted from the right need the whole string.
+        PipelineData::ByteStream(stream, metadata)
+            if !args.has_regex && !(args.split_from_right && args.max_split.is_some()) =>
+        {
+            let src = stream.span();
+            let fields = stream_fields(stream, &args.separator.item, args.max_split, false, None)?;
+            let error = fields.is_none().then(|| binary_type_error(name_span, src));
+            return Ok(fields
+                .into_iter()
+                .flatten()
+                .map(move |field| Value::string(field, src))
+                .chain(error)
+                .into_pipeline_data_with_metadata(src, engine_state.signals().clone(), metadata));
+        }
+        input => input,
+    };
     let pattern = if args.has_regex {
         std::borrow::Cow::Borrowed(args.separator.item.as_str())
     } else {

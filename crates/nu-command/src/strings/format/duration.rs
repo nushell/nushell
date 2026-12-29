@@ -7,9 +7,14 @@ pub const SUPPORTED_UNITS: &[&str] = &[
     "ns", "us", "µs", "ms", "sec", "min", "hr", "day", "wk", "month", "yr", "dec",
 ];
 
+enum DurationFormat {
+    Iso8601,
+    /// The lowercased name of the unit to convert to.
+    Unit(Spanned<String>),
+}
+
 struct Arguments {
-    iso8601: bool,
-    format_value: Spanned<String>,
+    format: DurationFormat,
     float_precision: usize,
     cell_paths: Option<Vec<CellPath>>,
 }
@@ -172,11 +177,7 @@ fn make_arguments(
             ));
         }
         return Ok(Arguments {
-            iso8601,
-            format_value: Spanned {
-                item: String::new(),
-                span: Span::unknown(),
-            },
+            format: DurationFormat::Iso8601,
             float_precision,
             cell_paths: None,
         });
@@ -189,14 +190,13 @@ fn make_arguments(
         });
     };
     let format_value_span = format_value.span();
-    let format_value = Spanned {
+    let unit = Spanned {
         item: format_value.coerce_into_string()?.to_ascii_lowercase(),
         span: format_value_span,
     };
     let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
     Ok(Arguments {
-        iso8601,
-        format_value,
+        format: DurationFormat::Unit(unit),
         float_precision,
         cell_paths: (!cell_paths.is_empty()).then_some(cell_paths),
     })
@@ -206,18 +206,20 @@ fn format_value_impl(val: &Value, arg: &Arguments, span: Span) -> Value {
     let inner_span = val.span();
     match val {
         Value::Duration { val: inner, .. } => {
-            if arg.iso8601 {
-                return Value::string(SignedDuration::from_nanos(*inner).to_string(), inner_span);
-            }
+            let unit = match &arg.format {
+                DurationFormat::Iso8601 => {
+                    return Value::string(
+                        SignedDuration::from_nanos(*inner).to_string(),
+                        inner_span,
+                    );
+                }
+                DurationFormat::Unit(unit) => unit,
+            };
             let duration = *inner;
             let float_precision = arg.float_precision;
-            match convert_inner_to_unit(duration, &arg.format_value.item, arg.format_value.span) {
+            match convert_inner_to_unit(duration, &unit.item, unit.span) {
                 Ok(d) => {
-                    let unit = if &arg.format_value.item == "us" {
-                        "µs"
-                    } else {
-                        &arg.format_value.item
-                    };
+                    let unit = if unit.item == "us" { "µs" } else { &unit.item };
                     if d.fract() == 0.0 {
                         Value::string(format!("{d} {unit}"), inner_span)
                     } else {
@@ -230,7 +232,7 @@ fn format_value_impl(val: &Value, arg: &Arguments, span: Span) -> Value {
         Value::Error { .. } => val.clone(),
         _ => Value::error(
             ShellError::OnlySupportsThisInputType {
-                exp_input_type: "filesize".into(),
+                exp_input_type: "duration".into(),
                 wrong_type: val.get_type().to_string(),
                 dst_span: span,
                 src_span: val.span(),

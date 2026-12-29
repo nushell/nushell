@@ -305,6 +305,10 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     fn set_selection(&mut self, index: usize) {
         self.menu.set_selection(index);
     }
+
+    fn set_selection_shown(&mut self, shown: bool) {
+        self.menu.set_selection_shown(shown);
+    }
 }
 
 #[cfg(test)]
@@ -377,6 +381,23 @@ mod tests {
         assert_eq!(menu.placement(true), menu.menu.placement(true));
     }
 
+    /// Reedline tells a menu with `preselect` off to draw no entry as selected until one is
+    /// chosen. Lost in the wrapper, the first entry looks selected but Enter does not take it.
+    #[test]
+    fn the_wrapped_menu_is_told_to_hide_its_selection() {
+        let mut editor = Editor::default();
+        let mut menu = SourcedMenu::abandoning(reedline::IdeMenu::default());
+        menu.menu_event(MenuEvent::Activate(false));
+        menu.update_values(&mut editor, &mut Recorder::default());
+        let selected = menu.menu_string(10, false);
+
+        menu.set_selection_shown(false);
+        assert_ne!(menu.menu_string(10, false), selected);
+
+        menu.set_selection_shown(true);
+        assert_eq!(menu.menu_string(10, false), selected);
+    }
+
     fn active_menu() -> (Editor, SourcedMenu<ColumnarMenu>) {
         let editor = Editor::default();
         let mut menu = SourcedMenu::abandoning(ColumnarMenu::default());
@@ -442,13 +463,8 @@ mod tests {
     #[test]
     fn a_diff_menu_leaves_the_line_it_is_on() {
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("ls ".into());
-                buffer.set_insertion_point(3);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("ls ".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(3);
 
         let line = MenuLine::default();
         let mut menu = SourcedMenu::new(
@@ -550,13 +566,8 @@ mod tests {
         }
 
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("bits r".into());
-                buffer.set_insertion_point(6);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("bits r".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(6);
 
         let line = MenuLine::default();
         let mut menu = SourcedMenu::new(
@@ -608,13 +619,8 @@ mod tests {
     #[test]
     fn cursor_prefix_partial_completion_reuses_the_handed_line() {
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("bits r".into());
-                buffer.set_insertion_point(6);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("bits r".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(6);
 
         let line = MenuLine::default();
         let mut menu = SourcedMenu::new(
@@ -659,13 +665,8 @@ mod tests {
     #[test]
     fn abandoning_partial_completion_skips_the_third_evaluation() {
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("bits r".into());
-                buffer.set_insertion_point(6);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("bits r".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(6);
 
         let mut menu = SourcedMenu::abandoning(ColumnarMenu::default());
         menu.menu_event(MenuEvent::Activate(false));

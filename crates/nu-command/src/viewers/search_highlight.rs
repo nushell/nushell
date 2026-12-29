@@ -1,10 +1,12 @@
 use fancy_regex::Regex;
+use itertools::Either;
 use nu_ansi_term::Style;
 use nu_color_config::StyleComputer;
 use nu_protocol::{
     PipelineMetadata, Record, SearchHighlight, Span, Value,
     engine::{EngineState, Stack},
 };
+use std::fmt::Write;
 
 /// Highlights what `find` searched for in values that are about to be shown.
 pub struct SearchHighlighter {
@@ -84,22 +86,25 @@ impl SearchHighlighter {
 
     fn highlight_text(&self, text: &str) -> String {
         let matches = self.regex.find_iter(text).filter_map(Result::ok);
-        let matches: Vec<_> = if self.last_match_only {
-            matches.last().into_iter().collect()
+        let matches = if self.last_match_only {
+            Either::Left(matches.last().into_iter())
         } else {
-            matches.collect()
+            Either::Right(matches)
         };
 
-        let mut highlighted = String::new();
+        let mut highlighted = String::with_capacity(text.len());
         let mut end = 0;
         for found in matches {
-            let before = self.string_style.paint(&text[end..found.start()]);
-            let found_text = self.highlight_style.paint(found.as_str());
-            highlighted.push_str(&before.to_string());
-            highlighted.push_str(&found_text.to_string());
+            let _ = write!(
+                highlighted,
+                "{}{}",
+                self.string_style.paint(&text[end..found.start()]),
+                self.highlight_style.paint(found.as_str())
+            );
             end = found.end();
         }
-        highlighted.push_str(&self.string_style.paint(&text[end..]).to_string());
+
+        let _ = write!(highlighted, "{}", self.string_style.paint(&text[end..]));
         highlighted
     }
 }

@@ -203,6 +203,7 @@ mod util {
     use nu_engine::get_columns;
     use nu_protocol::Value;
     use nu_protocol::engine::EngineState;
+    use std::collections::HashMap;
 
     /// Try to build column names and a table grid.
     pub fn collect_input(
@@ -294,24 +295,64 @@ mod util {
         data
     }
 
+    /// Out-of-order records wider than this use a `HashMap`; narrower ones use `Record::get`.
+    const HASH_THRESHOLD: usize = 32;
+
+    /// Formats one record row against deduplicated table `headers`.
+    ///
+    /// Walks `val` directly when its columns match `headers` in order, uses a `HashMap`
+    /// for wider out-of-order records (last value wins on repeated keys), and falls back
+    /// to `Record::get` for narrower ones.
     fn record_create_row(
         engine_state: &EngineState,
         headers: &[String],
         item: &Value,
     ) -> Vec<String> {
-        if let Value::Record { val, .. } = item {
-            headers
-                .iter()
-                .map(|col| {
-                    val.get(col)
-                        .map(|v| debug_string_without_formatting(engine_state, v))
-                        .unwrap_or_else(String::new)
-                })
-                .collect()
-        } else {
-            // should never reach here due to `get_columns` above which will return
-            // empty columns if any value in the list is not a record
-            vec![String::new(); headers.len()]
+        // `get_columns` returns no headers if any row isn't a record.
+        let Value::Record { val, .. } = item else {
+            return vec![String::new(); headers.len()];
+        };
+
+        let in_order = val.columns().eq(headers);
+        // The map keeps the last of a repeated key, like `Record::get`.
+        let by_name: Option<HashMap<&str, &Value>> = (!in_order && val.len() > HASH_THRESHOLD)
+            .then(|| val.iter().map(|(k, v)| (k.as_str(), v)).collect());
+        headers
+            .iter()
+            .enumerate()
+            .map(|(i, col)| {
+                let cell = match &by_name {
+                    _ if in_order => val.get_index(i).map(|(_, v)| v),
+                    Some(map) => map.get(col.as_str()).copied(),
+                    None => val.get(col),
+                };
+                cell.map(|v| debug_string_without_formatting(engine_state, v))
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use nu_protocol::Record;
+
+        #[test]
+        fn wide_reordered_row_keeps_last_duplicate_key_and_missing_cells() {
+            let engine_state = EngineState::new();
+            let headers: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+            let mut second = Record::with_capacity(41);
+            second.push("c1", Value::test_int(100));
+            for (i, c) in headers.iter().enumerate().skip(2).rev() {
+                second.push(c.clone(), Value::test_int(i as i64 * 10));
+            }
+            second.push("c1", Value::test_int(999));
+
+            let row = record_create_row(&engine_state, &headers, &Value::test_record(second));
+            assert_eq!(row[0], "");
+            assert_eq!(row[1], "999");
+            assert_eq!(row[2], "20");
+            assert_eq!(row[39], "390");
         }
     }
 }

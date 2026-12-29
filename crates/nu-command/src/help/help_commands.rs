@@ -82,9 +82,7 @@ pub fn help_commands(
         let decl_id = find_decl_with_alias_resolution(engine_state, name.as_bytes());
 
         if let Some(decl) = decl_id {
-            let cmd = engine_state.get_decl(decl);
-
-            let help_text = help_text_for_name(cmd, &name, engine_state, stack, head);
+            let help_text = help_text_for_name(decl, &name, engine_state, stack, head);
             Ok(Value::string(help_text, call.head).into_pipeline_data())
         } else {
             Err(ShellError::CommandNotFound {
@@ -94,27 +92,52 @@ pub fn help_commands(
     }
 }
 
-/// The help text of `cmd`, with the usage line showing `name`, the name it was asked for by.
+/// The help text of a declaration, with the usage line showing how to call it by `name`.
 ///
 /// A module's command is called by its module-qualified name (e.g. `clip prefix`), but its
 /// signature only has the name it was defined with (`prefix`, or `main` for the module itself).
 pub(super) fn help_text_for_name(
-    cmd: &dyn Command,
+    decl_id: DeclId,
     name: &str,
     engine_state: &EngineState,
     stack: &mut Stack,
     head: Span,
 ) -> String {
-    let sig = engine_state.get_signature(cmd).update_from_command(cmd);
+    let cmd = engine_state.get_decl(decl_id);
+    let sig = engine_state.get_signature(cmd);
     let help_text = get_full_help(cmd, engine_state, stack, head);
 
-    if name == sig.name {
+    if name == sig.name && !cmd.is_alias() {
         return help_text;
+    }
+    // Alias help includes the target's help. Match its keyword formatting and
+    // omit any positional arguments the alias already supplies.
+    let alias = cmd.as_alias();
+    let target = alias
+        .and_then(|alias| alias.command.as_deref())
+        .unwrap_or(cmd);
+    let sig = sig.for_help(target.command_type());
+    let mut scoped = engine_state
+        .get_signature_in_scope(name.to_owned(), decl_id)
+        .for_help(target.command_type());
+    // Counting arguments alone misses a skipped keyword in `try {} finally {}`.
+    if let Some(alias) = alias
+        && let nu_protocol::ast::Expr::Call(call) = &alias.wrapped_call.expr
+        && let Some((keyword, _)) = call
+            .positional_iter()
+            .last()
+            .and_then(|arg| arg.as_keyword_with_name())
+        && let Some(index) = scoped
+            .optional_positional
+            .iter()
+            .position(|arg| matches!(&arg.shape, SyntaxShape::Keyword(kw, _) if kw == keyword))
+    {
+        scoped.optional_positional.drain(..=index);
     }
     // Match the whole usage line with its indentation, so that a `> name` in the description
     // is left alone.
-    let usage = format!(":\n  > {}\n", sig.call_signature());
-    help_text.replacen(&usage, &usage.replacen(&sig.name, name, 1), 1)
+    let usage = |sig: Signature| format!(":\n  > {}\n", sig.call_signature());
+    help_text.replacen(&usage(sig), &usage(scoped), 1)
 }
 
 fn find_decl_with_alias_resolution(engine_state: &EngineState, name: &[u8]) -> Option<DeclId> {

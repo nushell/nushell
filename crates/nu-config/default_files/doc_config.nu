@@ -84,7 +84,9 @@ $env.config.history.isolation = false
 $env.config.history.path = "~/custom/my-history.txt"
 
 # Default behavior:
-# If not set (null), Nushell stores history in the default config directory.
+# If not set (an empty string), Nushell stores history in `$XDG_STATE_HOME/nushell`
+# (`~/.local/state/nushell` on Linux). It stays in the default config directory if there
+# is already a history file, and on macOS and Windows if XDG_STATE_HOME isn't set.
 # If set to a directory, the appropriate file name (e.g., history.txt) is used.
 # If set to a filename only, the file will be stored in $nu.default-config-dir.
 
@@ -1060,6 +1062,11 @@ $env.config.abbreviations = {}
 # "extend_to_end" -- how an accepted suggestion replaces the buffer.
 # Unset is equivalent to "suggested_span".
 #
+# Menus may also set preselect: false to open with no entry selected. Enter then
+# runs the line as typed until you move to an entry, e.g. with Tab or the arrow
+# keys. Unset is equivalent to true: the first entry is selected right away and
+# Enter accepts it.
+#
 # List-layout menus accept description_position: "before" or "after" in their
 # `type` record, controlling whether an entry's description is shown before or
 # after its value. Unset keeps reedline's default.
@@ -1080,11 +1087,12 @@ $env.config.abbreviations = {}
 # defaults, which also turns off Tab completion. Like any list it is stored as
 # written, and reedline registers the menus in order: when several share a
 # `name`, the last one wins, so `++=` with a default's name overrides that
-# default. The `type.layout`, `input_mode` (or `only_buffer_difference`) and
-# `output_mode` of every menu are checked when the list is assigned. If one can't
-# be read, the assignment is an error and the list stays as it was. The fields
-# that belong to one layout, such as `columns` or `page_size`, are checked when
-# the prompt is built. To drop the ones a later menu overrides:
+# default. The `type.layout`, `input_mode` (or `only_buffer_difference`),
+# `output_mode` and `preselect` of every menu are checked when the list is
+# assigned. If one can't be read, the assignment is an error and the list stays
+# as it was. The fields that belong to one layout, such as `columns` or
+# `page_size`, are checked when the prompt is built. To drop the ones a later
+# menu overrides:
 # $env.config.menus = $env.config.menus | uniq-by name --keep-last
 # To get the defaults back in a running shell, which is also how a config that is
 # sourced again starts from the same list every time:

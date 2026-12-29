@@ -1,8 +1,10 @@
+use super::util::run_with_debugger;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
+#[cfg(feature = "os")]
+use nu_protocol::process::check_exit_status_future;
 use nu_protocol::{
     debugger::{DurationMode, Profiler, ProfilerOptions},
     engine::Closure,
-    shell_error::generic::GenericError,
 };
 
 #[derive(Clone)]
@@ -137,34 +139,19 @@ confusing the id/parent_id hierarchy."#
             call.span(),
         );
 
-        let lock_err = |_| {
-            ShellError::Generic(GenericError::new(
-                "Profiler Error",
-                "could not lock debugger, poisoned mutex",
-                call.head,
-            ))
-        };
-
-        // Check the closure before the profiler is installed, so a stale
-        // closure can't leave the job in debugging mode.
-        engine_state.get_closure_block(&closure, call.head)?;
-
-        engine_state
-            .activate_debugger(Box::new(profiler))
-            .map_err(lock_err)?;
-
-        let result = ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)
-            .and_then(|eval| eval.run_with_input(input))
-            // Collect the output
-            .map(|pipeline_data| {
-                let _ = pipeline_data.into_value(call.span());
-            });
-
-        // Stop profiling before returning any error, so a failed closure can't leave the job in
-        // debugging mode.
-        let debugger = engine_state.deactivate_debugger().map_err(lock_err)?;
-        result?;
-
+        let ((), debugger) =
+            run_with_debugger(engine_state, Box::new(profiler), call.head, || {
+                let output = ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)?
+                    .run_with_input_and_exit_status(input)?;
+                // Drain the output before waiting for the exit statuses, because an external that
+                // fills a pipe nobody reads never exits.
+                output.body.drain()?;
+                #[cfg(feature = "os")]
+                if nu_experimental::PIPE_FAIL.get() {
+                    check_exit_status_future(output.exit)?;
+                }
+                Ok(())
+            })?;
         Ok(debugger
             .report(engine_state, call.span())?
             .into_pipeline_data())

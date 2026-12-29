@@ -1,5 +1,7 @@
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
 use nu_utils::consts::LINE_SEPARATOR_STR;
+use rstest::rstest;
 use std::fs;
 
 #[test]
@@ -154,4 +156,39 @@ fn tee_closure_error_reaches_commands_that_read_the_stream() -> Result {
         assert_eq!(err.to_string(), "boom", "{code}");
     }
     Ok(())
+}
+
+#[rstest]
+#[case::list("[1] | tee { fail | relay }; 'continued'")]
+#[case::string("'a' | tee { fail | relay }; 'continued'")]
+#[case::external_stdout("'a' | relay | tee { fail | relay } | collect; 'continued'")]
+#[case::external_stderr(
+    "$env.FOO = 'a'; echo_env_stderr FOO | tee --stderr { fail | relay }; 'continued'"
+)]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_ECHO_ENV_STDERR, TESTBIN_FAIL, TESTBIN_RELAY)]
+fn failed_external_in_closure_stops_the_next_statement(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[test]
+#[exp(PIPE_FAIL = false)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn tee_ignores_earlier_failure_without_pipefail() -> Result {
+    test()
+        .run("[1] | tee { fail | relay }; 'continued'")
+        .expect_value_eq("continued")
+}
+
+/// An external whose output doesn't fit in the pipe buffer only exits once the output is read.
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_REPEAT_BYTES)]
+fn tee_reads_large_closure_output_before_waiting_for_the_external() -> Result {
+    test()
+        .run("[1] | tee { repeat_bytes 610a 100000 | lines }")
+        .expect_value_eq([1])
 }

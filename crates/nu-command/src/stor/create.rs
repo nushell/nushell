@@ -225,7 +225,7 @@ mod test {
 
         let expected_err = ShellError::UnsupportedInput {
             msg: "Unsupported column data type. Please use: int, float, str, bool, datetime, json, jsonb".into(),
-            input: format!("{:?}", column_datatype.clone()),
+            input: format!("{column_datatype:?}"),
             msg_span: Span::test_data(),
             input_span: Span::test_data(),
         };

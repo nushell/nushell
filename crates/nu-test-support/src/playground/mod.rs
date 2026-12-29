@@ -419,7 +419,7 @@ impl Playground {
             });
         }
 
-        let pkg_dir = match pkg_name.replace("-", "_") == crate_name {
+        let pkg_dir = match pkg_name.replace('-', "_") == crate_name {
             true => Cow::Borrowed(pkg_name),
             false => Cow::Owned(format!("{pkg_name}.{crate_name}")),
         };

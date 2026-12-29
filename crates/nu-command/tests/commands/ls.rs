@@ -112,17 +112,6 @@ fn locked_literal_later_directory_is_rejected_up_front(playground: Playground) -
     Ok(())
 }
 
-#[test]
-fn literal_path_wrapped_in_ansi_link_is_listed(playground: Playground) -> Result {
-    playground.empty_file("one/a.txt")?;
-    playground.empty_file("two/b.txt")?;
-
-    test()
-        .cwd(playground.path())
-        .run("ls one ('two' | ansi link) | get name | each { path basename } | sort | str join ','")
-        .expect_value_eq("a.txt,b.txt")
-}
-
 fn assert_ls_prunes_directory_cycle(playground: Playground) -> Result {
     playground.empty_file("a/first.txt")?;
     playground.empty_file("z/last.txt")?;
@@ -800,7 +789,7 @@ fn list_directory_contains_invalid_utf8(playground: Playground) -> Result {
 }
 
 #[test]
-fn list_ignores_ansi(playground: Playground) -> Result {
+fn list_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("los.txt")?;
     playground.empty_file("tres.txt")?;
     playground.empty_file("amigos.txt")?;

@@ -332,19 +332,22 @@ fn find_converter(
     match (raw, input) {
         (true, _)
         | (_, PipelineData::ByteStream(..))
-        | (_, PipelineData::Value(Value::String { .. }, ..)) => None,
+        | (_, PipelineData::Value(Value::String { .. } | Value::Binary { .. }, ..)) => None,
         _ => {
             let find = |ext: &str| engine_state.find_decl(format!("to {ext}").as_bytes(), &[]);
             let ext = path
                 .extension()
                 .map(|ext| ext.to_string_lossy().to_lowercase());
-            ext.and_then(|ext| find(&ext)).or_else(|| {
-                let dotenv = matches!(input, PipelineData::Value(Value::Record { .. }, ..))
-                    && path
-                        .file_name()
-                        .is_some_and(|name| is_dotenv_file(&name.to_string_lossy()));
-                dotenv.then(|| find("dotenv")).flatten()
-            })
+            // `to file` makes a temporary file, it isn't a format for `.file`.
+            ext.filter(|ext| ext != "file")
+                .and_then(|ext| find(&ext))
+                .or_else(|| {
+                    let dotenv = matches!(input, PipelineData::Value(Value::Record { .. }, ..))
+                        && path
+                            .file_name()
+                            .is_some_and(|name| is_dotenv_file(&name.to_string_lossy()));
+                    dotenv.then(|| find("dotenv")).flatten()
+                })
         }
     }
 }

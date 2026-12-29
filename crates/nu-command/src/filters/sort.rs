@@ -164,9 +164,12 @@ impl Command for Sort {
                 // If we have a table specifically, then we want to sort along each column.
                 // Record's PartialOrd impl dictates that columns are compared in alphabetical order,
                 // so we have to explicitly compare by each column.
+                // Without a column that all records have, they are compared as whole values.
                 let r#type = value.get_type();
                 let mut vec = value.into_list().expect("matched list above");
-                if let Type::Table(cols) = r#type {
+                if let Type::Table(cols) = r#type
+                    && !cols.is_empty()
+                {
                     let columns: Vec<Comparator> = cols
                         .iter()
                         .map(|col| {
