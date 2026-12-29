@@ -909,3 +909,52 @@ fn parse_bare_string_interpolation_with_two_paren_groups() {
         "expected StringInterpolation, got {expr:?}"
     );
 }
+
+#[rstest]
+#[case::err_pipe_short(b"ls e>|; ls", 106, 107)]
+#[case::err_pipe_long(b"ls err>|; ls", 108, 109)]
+#[case::out_err_pipe_short(b"ls o+e>|; ls", 108, 109)]
+#[case::out_err_pipe_after_newline(b"ls o+e>|\n; ls", 109, 110)]
+#[case::err_pipe_after_comment(b"ls e>| # comment\n; ls", 117, 118)]
+fn lex_semicolon_after_pipe_redirection_is_extra_tokens(
+    #[case] file: &[u8],
+    #[case] start: usize,
+    #[case] end: usize,
+) {
+    let (_, err) = lex(file, 100, &[], &[], false);
+
+    assert_eq!(err, Some(ParseError::ExtraTokens(Span::new(start, end))));
+}
+
+#[rstest]
+#[case::err_pipe(
+    b"'a'\n#comment\n#comment again\ne>| continue",
+    TokenContents::ErrGreaterPipe
+)]
+#[case::out_err_pipe(
+    b"'a'\n#comment\n#comment again\no+e>| continue",
+    TokenContents::OutErrGreaterPipe
+)]
+fn lex_manually_pipe_redirection_folds_comments(
+    #[case] file: &[u8],
+    #[case] expected_pipe: TokenContents,
+) {
+    let mut lex_state = LexState {
+        input: file,
+        output: Vec::new(),
+        error: None,
+        span_offset: 10,
+    };
+    assert_eq!(lex_n_tokens(&mut lex_state, &[], &[], false, 1), 1);
+    assert_eq!(lex_state.output.len(), 1);
+    assert_eq!(lex_n_tokens(&mut lex_state, &[], &[], false, 5), 5);
+    assert_eq!(lex_state.output.len(), 6);
+    // Next token is the pipe redirection, which folds the preceding Eol tokens across comments.
+    assert_eq!(lex_n_tokens(&mut lex_state, &[], &[], false, 1), -1);
+    assert!(lex_state.error.is_none());
+    assert_eq!(lex_state.output.len(), 5);
+    assert_eq!(lex_state.output[3].contents, expected_pipe);
+    assert_eq!(file.len(), lex_state.span_offset - 10);
+    let last_span = lex_state.output.last().unwrap().span;
+    assert_eq!(&file[last_span.start - 10..last_span.end - 10], b"continue");
+}

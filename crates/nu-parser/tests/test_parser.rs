@@ -7603,3 +7603,284 @@ fn non_type_less_than_at_eol_does_not_absorb_next_line() {
     let block = parse(&mut ws, None, b"let x = 1 <\nlet y = 2", false);
     assert_eq!(block.pipelines.len(), 2);
 }
+
+#[rstest]
+#[case::err_short("e>|", RedirectionSource::Stderr)]
+#[case::err_long("err>|", RedirectionSource::Stderr)]
+#[case::out_err_short("o+e>|", RedirectionSource::StdoutAndStderr)]
+#[case::err_out_short("e+o>|", RedirectionSource::StdoutAndStderr)]
+#[case::out_err_long("out+err>|", RedirectionSource::StdoutAndStderr)]
+#[case::err_out_long("err+out>|", RedirectionSource::StdoutAndStderr)]
+fn multiline_pipe_redirection_continuation(
+    #[case] redir: &str,
+    #[case] expected_source: RedirectionSource,
+) {
+    let cases = [
+        format!("git branch\n    {redir} next"),
+        format!("git branch\r\n    {redir} next"),
+        format!("git branch\n    # comment\n    {redir} next"),
+        format!("git branch # inline\n    # line 2\n    {redir} next"),
+        format!("git branch {redir}\n    next"),
+        format!("git branch {redir} # comment\n    # line 2\n    next"),
+    ];
+
+    for source in cases {
+        let engine_state = EngineState::new();
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), true);
+
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            ws.parse_errors
+        );
+        assert_eq!(
+            block.pipelines.len(),
+            1,
+            "expected single pipeline for `{source}`"
+        );
+        let pipeline = &block.pipelines[0];
+        assert_eq!(
+            pipeline.elements.len(),
+            2,
+            "expected two pipeline elements for `{source}`"
+        );
+        assert!(
+            pipeline.elements[0].pipe.is_some(),
+            "expected pipe span on first element for `{source}`"
+        );
+        assert!(
+            matches!(
+                pipeline.elements[0].redirection.as_ref(),
+                Some(PipelineRedirection::Single {
+                    source,
+                    target: RedirectionTarget::Pipe { .. },
+                }) if *source == expected_source
+            ),
+            "unexpected redirection for `{source}`: {:?}",
+            pipeline.elements[0].redirection
+        );
+    }
+}
+
+#[rstest]
+#[case::o_pipe_leading("git branch\n    o>| next")]
+#[case::out_pipe_leading("git branch\n    out>| next")]
+#[case::o_pipe_leading_with_comment("git branch\n    # comment\n    o>| next")]
+#[case::out_pipe_leading_with_comment("git branch\n    # comment\n    out>| next")]
+#[case::o_pipe_trailing("git branch o>|\n    next")]
+#[case::out_pipe_trailing("git branch out>|\n    next")]
+fn multiline_out_pipe_redirection_folds_without_extra_errors(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, source.as_bytes(), true);
+
+    assert_eq!(
+        ws.parse_errors.len(),
+        1,
+        "expected only the stdout-pipe diagnostic for `{source}`, got: {:?}",
+        ws.parse_errors
+    );
+    assert!(
+        matches!(
+            ws.parse_errors.first(),
+            Some(ParseError::Expected(
+                "`|`.  Redirecting stdout to a pipe is the same as normal piping.",
+                _
+            ))
+        ),
+        "unexpected parse errors for `{source}`: {:?}",
+        ws.parse_errors
+    );
+    assert_eq!(
+        block.pipelines.len(),
+        1,
+        "expected single pipeline for `{source}`"
+    );
+    assert_eq!(
+        block.pipelines[0].elements.len(),
+        2,
+        "expected two pipeline elements for `{source}`"
+    );
+}
+
+#[test]
+fn multiline_pipe_redirection_in_assignments_blocks_and_parens() {
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(Def));
+        ws.add_decl(Box::new(Let));
+        ws.add_decl(Box::new(Mut));
+        ws.add_decl(Box::new(IfMocked));
+        engine_state
+            .merge_delta(ws.render())
+            .expect("merge test decls");
+    }
+
+    // Issue #13614 reproducer: leading continuation inside `let` inside `def`, chained with `|`.
+    let def_source = "\
+def active_git_branch [] {
+    let maybe_branches = git branch
+        # capture stdout and stderr
+        o+e>| next
+        | final
+}";
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let _ = parse(&mut ws, None, def_source.as_bytes(), true);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for def reproducer: {:?}",
+            ws.parse_errors
+        );
+    }
+
+    // Assignment mode: leading and trailing pipe redirections with `let` and `mut`.
+    for source in [
+        "let x = git branch\n    o+e>| next",
+        "let x = git branch\n    # comment\n    o+e>| next",
+        "let x = git branch o+e>|\n    next",
+        "let x = git branch o+e>| # comment\n    # line 2\n    next",
+        "mut x = git branch\n    e>| next",
+        "mut x = git branch e>|\n    next",
+    ] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), true);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            ws.parse_errors
+        );
+        assert_eq!(block.pipelines.len(), 1);
+        assert_eq!(block.pipelines[0].elements.len(), 1);
+        let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected Call for `{source}`");
+        };
+        let rvalue = call.positional_iter().nth(1).expect("missing rvalue");
+        let rvalue_block = ws.get_block(rvalue.as_block().expect("rvalue block"));
+        assert_eq!(rvalue_block.pipelines.len(), 1);
+        assert_eq!(rvalue_block.pipelines[0].elements.len(), 2);
+        assert!(matches!(
+            rvalue_block.pipelines[0].elements[0].redirection.as_ref(),
+            Some(PipelineRedirection::Single {
+                target: RedirectionTarget::Pipe { .. },
+                ..
+            })
+        ));
+    }
+
+    // Inside blocks (`if true { ... }`) and subexpressions (`( ... )`).
+    for source in [
+        "if true {\n    git branch\n    o+e>| next\n}",
+        "if true {\n    git branch o+e>|\n    next\n}",
+        "(\n    git branch\n    o+e>| next\n)",
+        "(\n    git branch o+e>|\n    next\n)",
+    ] {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let _ = parse(&mut ws, None, source.as_bytes(), true);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            ws.parse_errors
+        );
+    }
+
+    // Separate stdout file redirection + continuation-line stderr pipe redirection.
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, b"git branch o> out.txt\n    e>| next", true);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "unexpected parse errors: {:?}",
+            ws.parse_errors
+        );
+        assert_eq!(block.pipelines.len(), 1);
+        assert_eq!(block.pipelines[0].elements.len(), 2);
+        assert!(matches!(
+            block.pipelines[0].elements[0].redirection.as_ref(),
+            Some(PipelineRedirection::Separate {
+                out: RedirectionTarget::File { .. },
+                err: RedirectionTarget::Pipe { .. },
+            })
+        ));
+    }
+}
+
+#[rstest]
+#[case::err_short(b"git branch e>|")]
+#[case::err_long(b"git branch err>|")]
+#[case::out_err_short(b"git branch o+e>|")]
+#[case::err_out_short(b"git branch e+o>|")]
+#[case::out_err_long(b"git branch out+err>|")]
+#[case::err_out_long(b"git branch err+out>|")]
+#[case::before_comment_and_newline(b"git branch o+e>| # comment\n")]
+#[case::after_comment_line(b"git branch\n# comment\ne>|")]
+#[case::in_let_assignment(b"let x = git branch o+e>|")]
+#[case::in_subexpression(b"(git branch o+e>|)")]
+#[case::after_file_redirection(b"git branch o> out.txt e>|")]
+fn trailing_pipe_redirection_is_unexpected_eof(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    ws.add_decl(Box::new(Let));
+    let _ = parse(&mut ws, None, text, true);
+    assert!(
+        matches!(ws.parse_errors.first(), Some(ParseError::UnexpectedEof(..))),
+        "expected UnexpectedEof for {:?}, got: {:?}",
+        String::from_utf8_lossy(text),
+        ws.parse_errors
+    );
+}
+
+#[rstest]
+#[case::start_of_input(b"o+e>| next")]
+#[case::after_leading_newline(b"\no+e>| next")]
+#[case::after_leading_comment(b"# comment\no+e>| next")]
+#[case::start_of_block_out_err(b"if true {\n    o+e>| next\n}")]
+#[case::start_of_block_err(b"if true {\n    e>| next\n}")]
+#[case::after_blank_line(b"cmd\n\no+e>| next")]
+#[case::after_semicolon(b"cmd; o+e>| next")]
+#[case::after_semicolon_newline(b"cmd;\no+e>| next")]
+#[case::after_semicolon_comment_newline(b"cmd;\n# comment\ne>| next")]
+#[case::after_semicolon_at_eof(b"cmd; o+e>|")]
+#[case::after_pipe(b"cmd | o+e>| next")]
+#[case::after_pipe_newline(b"cmd |\no+e>| next")]
+#[case::after_pipe_at_eof(b"cmd | e>|")]
+#[case::double_pipe_redirection(b"cmd o+e>| o+e>| next")]
+#[case::file_redirection_out_across_newline(b"cmd\n    o> out.txt")]
+#[case::file_redirection_err_across_newline(b"cmd\n    e> err.txt")]
+#[case::file_redirection_out_err_across_newline(b"cmd\n    o+e> all.txt")]
+#[case::file_redirection_out_append_across_newline(b"cmd\n    o>> out.txt")]
+fn multiline_pipe_redirection_preserves_unexpected_redirection(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    ws.add_decl(Box::new(IfMocked));
+    let _ = parse(&mut ws, None, text, true);
+    assert!(
+        matches!(
+            ws.parse_errors.first(),
+            Some(ParseError::UnexpectedRedirection { .. })
+        ),
+        "expected UnexpectedRedirection for {:?}, got: {:?}",
+        String::from_utf8_lossy(text),
+        ws.parse_errors
+    );
+}
+
+#[rstest]
+#[case::same_line(b"cmd o+e>| | next")]
+#[case::across_newline(b"cmd e>|\n| next")]
+fn pipe_after_pipe_redirection_is_missing_command(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, text, true);
+    assert!(
+        matches!(
+            ws.parse_errors.first(),
+            Some(ParseError::Expected("command", _))
+        ),
+        "expected Expected(\"command\") for {:?}, got: {:?}",
+        String::from_utf8_lossy(text),
+        ws.parse_errors
+    );
+}
