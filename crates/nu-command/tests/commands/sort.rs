@@ -179,7 +179,7 @@ fn sort_lists_with_nan_next_to_range() -> Result {
 
 #[test]
 fn sort_lists_with_semver_next_to_string() -> Result {
-    // A version has no order next to "latest", so the second items must not decide.
+    // Text comes before versions, so the second items must not decide.
     test()
         .run("[[latest b] [('1.0.0' | into semver) a]] | sort | each { last } | to nuon")
         .expect_value_eq("[b, a]")
@@ -198,18 +198,23 @@ fn sort_versions_next_to_text() -> Result {
         .expect_value_eq(["10.0.0", "3.0.0", "1.0.0", "2.0.0"])
 }
 
-#[test]
-fn sort_many_versions_next_to_text_without_panicking() -> Result {
+#[rstest::rstest]
+#[case::plain("$x")]
+#[case::list("[$x]")]
+#[case::record("{a: $x}")]
+fn sort_many_versions_next_to_text_without_panicking(#[case] key: &str) -> Result {
     // Sorting only panics with more than 20 items.
-    let code = "
+    let code = format!(
+        "
         1..21
-        | each {|i|
+        | each {{|i|
             let version = $'($i * 11 mod 22).0.0'
-            if $i mod 3 == 0 { $version } else { $version | into semver }
-        }
-        | sort
+            if $i mod 3 == 0 {{ $version }} else {{ $version | into semver }}
+        }}
+        | sort-by {{|x| {key} }}
         | length
-    ";
+    "
+    );
 
     test().run(code).expect_value_eq(21)
 }
