@@ -1698,7 +1698,7 @@ impl EngineState {
         let job_output = self
             .routes_output_to_job_output()
             .then_some(&*self.job_output);
-        JobOutputWriter::new(job_output, stream, is_terminal)
+        JobOutputWriter::new(job_output, stream, is_terminal).above_status_line(&self.job_output)
     }
 
     // Gets the thread job entry
