@@ -30,10 +30,11 @@ let
   };
   shellMeta = metaFor manifest;
 
+  # No `.cargo`: its aarch64-darwin rustflags would override the ones Naersk
+  # passes to remap store paths.
   sourceFiles = lib.fileset.difference (lib.fileset.unions [
     ../../Cargo.toml
     ../../Cargo.lock
-    ../../.cargo
     ../../src
     ../../crates
     ../../tests
@@ -46,19 +47,6 @@ let
   src = lib.fileset.toSource {
     inherit root;
     fileset = sourceFiles;
-  };
-
-  # What Naersk reads from `root`. Keep source files out of it: its
-  # `.cargo/config.toml` lookup would otherwise make the deps build depend on
-  # every source edit.
-  manifests = lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.intersection sourceFiles (
-      lib.fileset.unions [
-        (lib.fileset.fileFilter (file: file.name == "Cargo.toml" || file.name == "Cargo.lock") root)
-        ../../.cargo
-      ]
-    );
   };
 
   buildInputs = [
@@ -89,7 +77,6 @@ let
         crate
       ]) crates;
       build = naersk.buildPackage {
-        root = manifests;
         inherit
           src
           version
