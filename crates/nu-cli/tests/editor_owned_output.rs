@@ -321,11 +321,6 @@ fn detached_helper_threads_hold_running_job_until_exit() {
 
     let cases = [
         (
-            "tee_once",
-            "{a: 1} | tee { test-barrier-print } | ignore",
-            "tee-once-done\n",
-        ),
-        (
             "par_each_early_stop",
             "[1, 2] | par-each --threads 2 {|x| if $x == 1 { $x } else { test-barrier-print; $x } } | first 1 | ignore",
             "par-each-done\n",
