@@ -555,6 +555,9 @@ fn expand_glob(
     // We must use `nu_engine::glob_from` here, in order to ensure we get paths from the correct
     // dir
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
+    // A path given from the root or the home directory stays absolute, like in other shells.
+    // A relative one could point somewhere else, for example in a link made by `ln -s`.
+    let is_rooted = is_rooted(arg);
     // `glob_from` expands the literal prefix, which loses a leading `./` in the matches. Put it
     // back so `./src/*.rs` reaches the program spelled the way the pattern was written.
     let keep_dot = Path::new(arg).components().next() == Some(Component::CurDir);
@@ -564,10 +567,16 @@ fn expand_glob(
         for m in matches {
             signals.check(&span)?;
             if let Ok(path) = m {
-                let mut path = resolve_globbed_path_to_cwd_relative(path, prefix.as_ref(), cwd);
-                if keep_dot && path.is_relative() {
-                    path = Path::new(".").join(path);
-                }
+                let path = if is_rooted {
+                    path
+                } else {
+                    let path = resolve_globbed_path_to_cwd_relative(path, prefix.as_ref(), cwd);
+                    if keep_dot && path.is_relative() {
+                        Path::new(".").join(path)
+                    } else {
+                        path
+                    }
+                };
                 result.push(path.into());
             } else {
                 result.push(fallback());
@@ -582,6 +591,14 @@ fn expand_glob(
     } else {
         Ok(vec![fallback()])
     }
+}
+
+/// Whether a glob pattern starts at the root or a home directory, `~` or `~user`. In `~*.txt`, the
+/// `~` is part of a file name.
+fn is_rooted(pattern: &str) -> bool {
+    let first = pattern.split(std::path::is_separator).next().unwrap_or("");
+    Path::new(pattern).has_root()
+        || first.starts_with('~') && !nu_glob::is_glob_component_with_backend(first)
 }
 
 fn resolve_globbed_path_to_cwd_relative(
@@ -998,6 +1015,20 @@ fn escape_cmd_argument(arg: &Spanned<OsString>) -> Result<Cow<'_, OsStr>, ShellE
 mod test {
     use super::*;
     use nu_test_support::{Result, prelude::*};
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::absolute("/a/*", true)]
+    #[case::home("~/*.txt", true)]
+    #[case::user_home("~user/*.txt", true)]
+    #[case::relative("a/*", false)]
+    #[case::dot("./*", false)]
+    #[case::tilde_in_name("~*.txt", false)]
+    #[case::glob_in_user("~us?r/*.txt", false)]
+    #[case::tilde_inside("a/~/*", false)]
+    fn rooted_glob_patterns(#[case] pattern: &str, #[case] rooted: bool) {
+        assert_eq!(is_rooted(pattern), rooted);
+    }
 
     #[test]
     fn test_expand_glob(playground: Playground) -> Result {
@@ -1044,6 +1075,16 @@ mod test {
             let actual = expand_glob(&pattern, cwd, Span::test_data(), Signals::empty()).unwrap();
             assert_eq!(actual, [home.join(name).into_os_string()]);
         }
+
+        // An absolute pattern gives absolute paths, a relative one paths from `cwd`
+        let sub = playground.dir("sub")?;
+        let pattern = cwd.join("[ab].txt");
+        let pattern = pattern.to_string_lossy();
+        let actual = expand_glob(&pattern, &sub, Span::test_data(), Signals::empty()).unwrap();
+        assert_eq!(actual, [cwd.join("a.txt"), cwd.join("b.txt")]);
+        let actual = expand_glob("../[ab].txt", &sub, Span::test_data(), Signals::empty()).unwrap();
+        let parent = Path::new("..");
+        assert_eq!(actual, [parent.join("a.txt"), parent.join("b.txt")]);
 
         Ok(())
     }
