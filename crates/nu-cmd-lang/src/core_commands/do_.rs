@@ -55,19 +55,19 @@ fn drain_ignored_stream(
     head: Span,
     reset_if_interrupted: bool,
 ) -> Result<PipelineData, ShellError> {
-    match data.drain_to_out_dests(engine_state, caller_stack) {
-        Ok(drained) => {
-            if reset_if_interrupted && engine_state.signals().interrupted() {
-                if nu_protocol::termination_pending() {
-                    return Err(ShellError::Interrupted { span: head });
-                }
-                engine_state.signals().reset();
-                return Ok(PipelineData::empty());
-            }
-            Ok(drained)
+    let external =
+        matches!(&data, PipelineData::ByteStream(stream, _) if stream.source().is_external());
+    let result = match data.drain_to_out_dests(engine_state, caller_stack) {
+        Ok(_) if reset_if_interrupted && engine_state.signals().interrupted() => {
+            ignore_error(ShellError::Interrupted { span: head }, engine_state)
         }
         Err(err) => ignore_error(err, engine_state),
+        drained => drained,
+    };
+    if external && result.is_ok() {
+        caller_stack.set_last_exit_code(0, head);
     }
+    result
 }
 
 /// A stream that reads like `stream`, for `do --ignore-errors`, but ends where reading it fails
@@ -201,8 +201,13 @@ impl Command for Do {
             data.body
         });
 
-        let is_piped =
-            is_piped_dest(caller_stack.pipe_stdout()) || is_piped_dest(caller_stack.pipe_stderr());
+        // Hand the stream on when piped to another command, when printing at the end of a REPL
+        // line/script (`OutDest::Print`, preserving `display_output` and `$ans`), or when
+        // capturing both streams (`OutDest::Value` on stderr, e.g. `Stack::capture_all()`).
+        let is_piped = is_piped_dest(caller_stack.pipe_stdout())
+            || is_piped_dest(caller_stack.pipe_stderr())
+            || matches!(caller_stack.pipe_stdout(), Some(OutDest::Print))
+            || matches!(caller_stack.pipe_stderr(), Some(OutDest::Value));
 
         let output = match result {
             Ok(PipelineData::ByteStream(stream, metadata)) if capture_errors => {

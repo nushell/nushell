@@ -64,6 +64,14 @@ fn ignore_error_should_work_for_external_command() -> Result {
 }
 
 #[test]
+#[deps(TESTBIN_FAIL)]
+fn ignore_error_updates_last_exit_code_for_external() -> Result {
+    test()
+        .run("try { fail }; do -i { fail 0 }; $env.LAST_EXIT_CODE")
+        .expect_value_eq(0)
+}
+
+#[test]
 fn ignore_error_works_with_list_stream() -> Result {
     let _: Value = test().run(r#"do -i { ["a", null, "b"] | ansi strip }"#)?;
     Ok(())
