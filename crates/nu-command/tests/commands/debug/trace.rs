@@ -1,3 +1,4 @@
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -110,4 +111,17 @@ fn prints_the_value_of_let_with_a_redirection_once(playground: Playground) -> Re
         "+ let x = ^cococo a (1 + 1) e> err.txt\n+   => ^cococo a 2"
     );
     Ok(())
+}
+
+#[rstest]
+#[case::external_stream("fail | relay")]
+#[case::collected_list("fail | lines")]
+#[case::collected_text("fail | lines | to text")]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn checks_pipefail_on_earlier_externals(#[case] code: &str) -> Result {
+    test()
+        .run(format!("debug trace {{ {code} }}; 'continued'"))
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }

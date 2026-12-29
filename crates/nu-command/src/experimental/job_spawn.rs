@@ -121,6 +121,7 @@ impl Command for JobSpawn {
                 // This also runs when the closure panics, so it recovers a poisoned jobs lock
                 // instead of panicking: a panic while unwinding would abort the shell.
                 scopeguard::defer! {
+                    job_state.temp_files.delete(id);
                     let mut jobs = job_state
                         .jobs
                         .lock()
