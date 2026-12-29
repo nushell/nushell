@@ -5,6 +5,7 @@
   stdenv,
   naersk,
   rustPlatform,
+  runCommand,
   makeBinaryWrapper,
   python3,
   zstd,
@@ -146,45 +147,41 @@ let
     }
   ) pluginInputs;
 
-  # Build nu and selected workspace plugins in a single Naersk invocation.
-  # Match workspace plugins by name; load other plugins from their own outputs.
+  nushell = package {
+    name = "nushell";
+    crates = [ manifest.package.name ];
+    extraInputs = [ ];
+    overrideMain = old: {
+      # A new commit should invalidate only the final shell build.
+      inherit NU_COMMIT_HASH;
+      passthru = old.passthru // {
+        inherit plugins withPlugins;
+        shellPath = "/bin/${shellMeta.mainProgram}";
+      };
+      meta = shellMeta;
+    };
+  };
+
+  # Wrap the separately built nu so that it loads `requested` at startup.
   withPlugins =
     requested:
     let
-      selected = lib.unique requested;
-      pluginName = plugin: lib.removePrefix "nu_plugin_" (plugin.pname or "");
-      inTree = plugin: plugins ? ${pluginName plugin};
-      # Cache by plugin set, but preserve the requested load order in the wrapper.
-      local = lib.sort builtins.lessThan (map pluginName (lib.filter inTree selected));
-      executable =
-        plugin:
-        if inTree plugin then
-          ''"$out/bin/${plugins.${pluginName plugin}.meta.mainProgram}"''
-        else
-          lib.escapeShellArg (lib.getExe plugin);
-      flag = plugin: "--add-flag --plugins --add-flag ${executable plugin}";
+      flag = plugin: "--add-flag --plugins --add-flag ${lib.escapeShellArg (lib.getExe plugin)}";
     in
-    package {
-      name = "nushell";
-      crates = [ manifest.package.name ] ++ map (name: plugins.${name}.pname) local;
-      extraInputs = lib.concatMap (name: pluginInputs.${name}) local;
-      overrideMain =
-        old:
+    if requested == [ ] then
+      nushell
+    else
+      runCommand "nushell-with-plugins-${version}"
         {
-          # A new commit should invalidate only the final shell build.
-          inherit NU_COMMIT_HASH;
-          passthru = old.passthru // {
-            inherit plugins withPlugins;
-            shellPath = "/bin/${shellMeta.mainProgram}";
-          };
+          inherit version;
+          inherit (nushell) passthru;
+          nativeBuildInputs = [ makeBinaryWrapper ];
           meta = shellMeta;
         }
-        // lib.optionalAttrs (selected != [ ]) {
-          nativeBuildInputs = old.nativeBuildInputs ++ [ makeBinaryWrapper ];
-          postFixup = ''
-            wrapProgram "$out/bin/${shellMeta.mainProgram}" ${lib.concatMapStringsSep " " flag selected}
-          '';
-        };
-    };
+        # nu detects a login shell by the `-` in front of argv[0].
+        ''
+          makeWrapper ${lib.getExe nushell} "$out/bin/${shellMeta.mainProgram}" \
+            --inherit-argv0 ${lib.concatMapStringsSep " " flag (lib.unique requested)}
+        '';
 in
-withPlugins [ ]
+nushell

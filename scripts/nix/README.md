@@ -124,17 +124,16 @@ For example, in a NixOS configuration with `inputs` in scope:
 executable paths to `nu --plugins` at startup, so you can use the commands
 without running `plugin add`. An empty list returns plain Nu.
 
-[Naersk] builds dependencies separately from workspace code. Each standalone
-plugin has its own dependency build. With `withPlugins`, Nu and the selected
-in-tree plugins share one dependency build. Changing the order reuses that
-build and changes the order in which Nu loads the plugins. Packages matching
-an in-tree plugin name use the workspace source; other plugins use their own
-executables.
+[Naersk] builds dependencies separately from workspace code. Nu and each plugin
+are packages of their own, each with its own dependency build. `withPlugins`
+only wraps them, so changing the selection compiles nothing but the plugins you
+add.
 
 #### Building and testing in your flake
 
 Naersk packages skip tests by default. Each package exposes `tests.check`,
-which runs Cargo tests for the selected crates using the same dependency build.
+which runs the Cargo tests of its crate using the same dependency build. On a
+shell from `withPlugins` it runs those of Nu.
 For example, inside your flake's `outputs`, with `system` in scope:
 
 ```nix
