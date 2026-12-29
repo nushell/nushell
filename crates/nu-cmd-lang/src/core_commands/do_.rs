@@ -2,7 +2,7 @@ use nu_engine::{ClosureEvalOnce, command_prelude::*};
 #[cfg(feature = "os")]
 use nu_protocol::process::{ChildPipe, ChildProcess};
 use nu_protocol::{
-    ByteStream, ByteStreamSource, PipelineExecutionData, Signals,
+    ByteStream, ByteStreamSource, OutDest, PipelineExecutionData,
     engine::Closure,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
@@ -20,48 +20,86 @@ fn escapes_ignore_errors(err: &ShellError) -> bool {
     err.is_exit() || (err.is_interrupt() && nu_protocol::termination_pending())
 }
 
+/// Whether `dest` hands output on to another command in the pipeline.
+fn is_piped_dest(dest: Option<&OutDest>) -> bool {
+    matches!(
+        dest,
+        Some(OutDest::Pipe | OutDest::PipeRaw | OutDest::PipeSeparate)
+    )
+}
+
+/// Swallow `err` for `do --ignore-errors`, resetting the interrupt signal when ignoring Ctrl-C,
+/// unless `err` must escape (`exit` or a pending termination signal).
+fn ignore_error(err: ShellError, engine_state: &EngineState) -> Result<PipelineData, ShellError> {
+    if escapes_ignore_errors(&err) {
+        return Err(err);
+    }
+    if err.is_interrupt() {
+        engine_state.signals().reset();
+    }
+    Ok(PipelineData::empty())
+}
+
+/// Drain a non-piped stream inside `do --ignore-errors` (like `try`'s `DrainIfEnd`), catching
+/// any error or Ctrl-C and resetting the interrupt signal.
+///
+/// When `reset_if_interrupted` is set (for `ListStream` and `ByteStreamSource::Read`), also
+/// handle an interrupt flag left set after the stream ended cleanly at EOF (e.g. `InterruptIter`
+/// stopping with `None` without yielding a `Value::Error`). Child streams skip that check so
+/// signals are only reset when the child itself or its stdin feed was actually interrupted.
+fn drain_ignored_stream(
+    data: PipelineData,
+    engine_state: &EngineState,
+    caller_stack: &mut Stack,
+    head: Span,
+    reset_if_interrupted: bool,
+) -> Result<PipelineData, ShellError> {
+    match data.drain_to_out_dests(engine_state, caller_stack) {
+        Ok(drained) => {
+            if reset_if_interrupted && engine_state.signals().interrupted() {
+                if nu_protocol::termination_pending() {
+                    return Err(ShellError::Interrupted { span: head });
+                }
+                engine_state.signals().reset();
+                return Ok(PipelineData::empty());
+            }
+            Ok(drained)
+        }
+        Err(err) => ignore_error(err, engine_state),
+    }
+}
+
 /// A stream that reads like `stream`, for `do --ignore-errors`, but ends where reading it fails
-/// instead of failing. `exit` and pending termination signals still come through.
-fn ending_at_read_error(stream: ByteStream, signals: Signals) -> ByteStream {
-    let (span, type_) = (stream.span(), stream.type_());
+/// instead of failing. `exit`, Ctrl-C, and pending termination signals still come through so
+/// downstream pipeline commands stop on Ctrl-C (matching `try`).
+fn ending_at_read_error(stream: ByteStream) -> ByteStream {
+    let (span, signals, type_) = (stream.span(), stream.signals().clone(), stream.type_());
     let known_size = stream.known_size();
     let mut reader = stream.reader();
 
-    // Use `Signals::empty()` on the outer stream so `ByteStream`'s own signal checks don't
-    // bypass this wrapper before it can catch and reset an ignored interrupt.
-    ByteStream::from_fn(span, Signals::empty(), type_, move |buffer| {
+    ByteStream::from_fn(span, signals, type_, move |buffer| {
         let Some(active_reader) = &mut reader else {
             return Ok(false);
         };
         loop {
-            if signals.interrupted() {
-                reader = None;
-                if nu_protocol::termination_pending() {
-                    return Err(ShellError::Interrupted { span });
-                }
-                signals.reset();
-                return Ok(false);
-            }
             match active_reader.fill_buf() {
-                Ok([]) if signals.interrupted() => continue,
-                Ok([]) => {
-                    reader = None;
-                    return Ok(false);
-                }
                 Ok(bytes) => {
                     let len = bytes.len();
                     buffer.extend_from_slice(bytes);
                     active_reader.consume(len);
-                    return Ok(true);
+                    if len == 0 {
+                        reader = None;
+                    }
+                    return Ok(len > 0);
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(err) => {
                     reader = None;
                     return match ShellErrorBridge::try_from(err) {
-                        Ok(ShellErrorBridge(err)) if escapes_ignore_errors(&err) => Err(err),
-                        Ok(ShellErrorBridge(err)) if err.is_interrupt() => {
-                            signals.reset();
-                            Ok(false)
+                        Ok(ShellErrorBridge(err))
+                            if escapes_ignore_errors(&err) || err.is_ctrl_c() =>
+                        {
+                            Err(err)
                         }
                         _ => Ok(false),
                     };
@@ -162,6 +200,9 @@ impl Command for Do {
             data.body
         });
 
+        let is_piped =
+            is_piped_dest(caller_stack.pipe_stdout()) || is_piped_dest(caller_stack.pipe_stderr());
+
         let output = match result {
             Ok(PipelineData::ByteStream(stream, metadata)) if capture_errors => {
                 let span = stream.span();
@@ -256,83 +297,55 @@ impl Command for Do {
             Ok(PipelineData::ByteStream(mut stream, metadata)) if ignore_all_errors => {
                 // Mark the child so that a non-zero exit code, or termination by a signal
                 // (e.g. SIGINT from Ctrl-C or SIGTERM; core dumps are still reported), is
-                // ignored regardless of where the stream is consumed. The exit status is only
-                // checked once the stream is drained, which may happen downstream
-                // (e.g. `do -i { ... } | collect`) or when collected into a value
-                // (e.g. `let x = do -i { ... }`). Without this, those cases would still
-                // surface the error even though `-i` was given.
+                // ignored regardless of where the stream is consumed. Only reset the engine's
+                // interrupt signal when `do -i` drains the stream itself; if a downstream command
+                // reads it, Ctrl-C must still stop that command and the script (matching `try`).
+                let is_read = matches!(stream.source(), ByteStreamSource::Read(_));
                 #[cfg(feature = "os")]
                 if let ByteStreamSource::Child(child) = stream.source_mut() {
                     child.ignore_stdin_errors();
                     child.ignore_error(true);
-                    child.reset_signals_on_interrupt(engine_state.signals().clone());
+                    if !is_piped {
+                        child.reset_signals_on_interrupt(engine_state.signals().clone());
+                    }
                 }
-                if matches!(stream.source(), ByteStreamSource::Read(_)) {
-                    stream = ending_at_read_error(stream, engine_state.signals().clone());
+                if is_read {
+                    stream = ending_at_read_error(stream);
                 }
-                Ok(PipelineData::byte_stream(stream, metadata))
+                let data = PipelineData::byte_stream(stream, metadata);
+                if is_piped {
+                    Ok(data)
+                } else {
+                    drain_ignored_stream(data, engine_state, caller_stack, head, is_read)
+                }
             }
             // `exit` isn't an error, so `--ignore-errors` doesn't apply to it.
             Err(err @ ShellError::Exit { .. }) => Err(err),
             Ok(PipelineData::Value(Value::Error { error, .. }, ..)) if error.is_exit() => {
                 Err(*error)
             }
-            Err(err) if ignore_all_errors => {
-                if escapes_ignore_errors(&err) {
-                    return Err(err);
-                }
-                if err.is_interrupt() {
-                    engine_state.signals().reset();
-                }
-                Ok(PipelineData::empty())
-            }
+            Err(err) if ignore_all_errors => ignore_error(err, engine_state),
             Ok(PipelineData::Value(Value::Error { error, .. }, ..)) if ignore_all_errors => {
-                if escapes_ignore_errors(&error) {
-                    return Err(*error);
-                }
-                if error.is_interrupt() {
-                    engine_state.signals().reset();
-                }
-                Ok(PipelineData::empty())
+                ignore_error(*error, engine_state)
             }
             Ok(PipelineData::ListStream(stream, metadata)) if ignore_all_errors => {
-                let signals = engine_state.signals().clone();
-                let stream = stream.modify(move |mut iter| {
-                    let mut interrupted = false;
-                    std::iter::from_fn(move || {
-                        if interrupted {
-                            return None;
-                        }
-                        let Some(value) = iter.next() else {
-                            // `InterruptIter` ends the stream with `None` when interrupted without
-                            // yielding a `Value::Error`.
-                            if signals.interrupted() {
-                                interrupted = true;
-                                if nu_protocol::termination_pending() {
-                                    return Some(Value::error(
-                                        ShellError::Interrupted { span: head },
-                                        head,
-                                    ));
-                                }
-                                signals.reset();
-                            }
-                            return None;
-                        };
-                        match &value {
-                            Value::Error { error, .. } if escapes_ignore_errors(error) => {
-                                Some(value)
-                            }
-                            Value::Error { error, .. } if error.is_interrupt() => {
-                                interrupted = true;
-                                signals.reset();
-                                None
-                            }
-                            Value::Error { .. } => Some(Value::nothing(head)),
-                            _ => Some(value),
-                        }
-                    })
+                // Keep `exit`, pending termination signals, and Ctrl-C intact; map other per-item
+                // errors (including externals killed by e.g. SIGKILL/SIGSEGV) to `nothing`.
+                let stream = stream.map(move |value| match &value {
+                    Value::Error { error, .. }
+                        if escapes_ignore_errors(error) || error.is_ctrl_c() =>
+                    {
+                        value
+                    }
+                    Value::Error { .. } => Value::nothing(head),
+                    _ => value,
                 });
-                Ok(PipelineData::list_stream(stream, metadata))
+                let data = PipelineData::list_stream(stream, metadata);
+                if is_piped {
+                    Ok(data)
+                } else {
+                    drain_ignored_stream(data, engine_state, caller_stack, head, true)
+                }
             }
             r => r,
         }?;

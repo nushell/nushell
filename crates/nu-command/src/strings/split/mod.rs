@@ -48,9 +48,13 @@ impl TextReader {
         Self {
             #[cfg(feature = "os")]
             exit_status: match stream.source() {
-                ByteStreamSource::Child(child) => {
-                    Some(child.exit_status_guard().with_span(child.span()))
-                }
+                ByteStreamSource::Child(child) => Some(
+                    ExitStatusGuard::new(
+                        child.clone_exit_status_future(),
+                        child.clone_ignore_error(),
+                    )
+                    .with_span(child.span()),
+                ),
                 _ => None,
             },
             stream_type: stream.type_(),

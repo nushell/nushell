@@ -850,7 +850,11 @@ impl PipelineData {
             PipelineData::Empty | PipelineData::Value(..) | PipelineData::ListStream(..) => None,
             PipelineData::ByteStream(stream, ..) => match stream.source() {
                 ByteStreamSource::Read(..) | ByteStreamSource::File(..) => None,
-                ByteStreamSource::Child(c) => Some(c.exit_status_guard()),
+                ByteStreamSource::Child(c) => {
+                    let exit_future = c.clone_exit_status_future();
+                    let ignore_error = c.clone_ignore_error();
+                    Some(ExitStatusGuard::new(exit_future, ignore_error))
+                }
             },
         }
     }
