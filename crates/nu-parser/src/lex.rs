@@ -1341,35 +1341,6 @@ pub(crate) fn lex_in_mode<B: Brackets>(
     (state.output, state.error)
 }
 
-/// Push a pipe or pipe-redirection token, folding a preceding line break (and any
-/// intervening comment lines) so multiline pipelines continue onto the next line.
-fn push_pipe_token(output: &mut Vec<Token>, token: Token) {
-    if let Some(prev) = output.last_mut()
-        && prev.contents == TokenContents::Eol
-    {
-        *prev = token;
-        // And this is a continuation of the previous line if previous line is a
-        // comment line (combined with EOL + Comment)
-        //
-        // Initially, the last token is the pipe token we just placed, we don't need to
-        // check it, so the beginning offset is 2.
-        let mut offset = 2;
-        while output.len() > offset {
-            let index = output.len() - offset;
-            if output[index].contents == TokenContents::Comment
-                && output[index - 1].contents == TokenContents::Eol
-            {
-                output.remove(index - 1);
-                offset += 1;
-            } else {
-                break;
-            }
-        }
-    } else {
-        output.push(token);
-    }
-}
-
 fn lex_internal<B: Brackets>(
     state: &mut LexState,
     additional_whitespace: &[u8],
@@ -1411,13 +1382,47 @@ fn lex_internal<B: Brackets>(
             }
 
             // Otherwise, it's just a regular `|` token.
-            push_pipe_token(
-                &mut state.output,
-                Token::new(
+
+            // Before we push, check to see if the previous character was a newline.
+            // If so, then this is a continuation of the previous line
+            if let Some(prev) = state.output.last_mut() {
+                match prev.contents {
+                    TokenContents::Eol => {
+                        *prev = Token::new(
+                            TokenContents::Pipe,
+                            Span::new(state.span_offset + idx, state.span_offset + idx + 1),
+                        );
+                        // And this is a continuation of the previous line if previous line is a
+                        // comment line (combined with EOL + Comment)
+                        //
+                        // Initially, the last one token is TokenContents::Pipe, we don't need to
+                        // check it, so the beginning offset is 2.
+                        let mut offset = 2;
+                        while state.output.len() > offset {
+                            let index = state.output.len() - offset;
+                            if state.output[index].contents == TokenContents::Comment
+                                && state.output[index - 1].contents == TokenContents::Eol
+                            {
+                                state.output.remove(index - 1);
+                                offset += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        state.output.push(Token::new(
+                            TokenContents::Pipe,
+                            Span::new(state.span_offset + idx, state.span_offset + idx + 1),
+                        ));
+                    }
+                }
+            } else {
+                state.output.push(Token::new(
                     TokenContents::Pipe,
                     Span::new(state.span_offset + idx, state.span_offset + idx + 1),
-                ),
-            );
+                ));
+            }
 
             is_complete = false;
         } else if c == b';' {
@@ -1496,13 +1501,8 @@ fn lex_internal<B: Brackets>(
             if state.error.is_none() {
                 state.error = err;
             }
-            if token.contents.is_pipe() {
-                push_pipe_token(&mut state.output, token);
-                is_complete = false;
-            } else {
-                is_complete = true;
-                state.output.push(token);
-            }
+            is_complete = !token.contents.is_pipe();
+            state.output.push(token);
         }
     }
 }
