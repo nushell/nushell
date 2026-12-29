@@ -5142,6 +5142,7 @@ dependencies = [
  "nu-table",
  "nu-utils",
  "ratatui",
+ "rstest",
  "serde",
  "serde_json",
  "strip-ansi-escapes",

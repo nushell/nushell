@@ -898,6 +898,7 @@ fn strip_string(text: &str) -> String {
 mod tests {
     use super::*;
     use nu_protocol::{CustomValue, ShellError, Value, record, span::Span};
+    use rstest::rstest;
     use serde::{Deserialize, Serialize};
 
     // Helper to create a simple test Value::Record
@@ -1255,56 +1256,30 @@ mod tests {
         assert_eq!(report_row_position(cursor), "All");
     }
 
-    #[test]
-    fn empty_record_view_refuses_cursor_mode_and_exits_safely() {
-        let cases = [
-            (
-                "empty list",
-                view_of(&Value::test_list(vec![])),
-                Value::test_list(vec![]),
-            ),
-            (
-                "empty record",
-                view_of(&Value::test_record(Record::new())),
-                Value::test_record(Record::new()),
-            ),
-            (
-                "nothing",
-                view_of(&Value::test_nothing()),
-                Value::test_list(vec![]),
-            ),
-            (
-                "empty string",
-                view_of(&Value::test_string("")),
-                Value::test_list(vec![]),
-            ),
-            (
-                "no columns",
-                RecordView::new(vec![], vec![vec![]], ExploreConfig::default()),
-                Value::test_list(vec![Value::test_record(Record::new())]),
-            ),
-        ];
+    #[rstest]
+    #[case::empty_list(view_of(&Value::test_list(vec![])), Value::test_list(vec![]))]
+    #[case::empty_record(
+        view_of(&Value::test_record(Record::new())),
+        Value::test_record(Record::new())
+    )]
+    #[case::nothing(view_of(&Value::test_nothing()), Value::test_list(vec![]))]
+    #[case::empty_string(view_of(&Value::test_string("")), Value::test_list(vec![]))]
+    #[case::no_columns(
+        RecordView::new(vec![], vec![vec![]], ExploreConfig::default()),
+        Value::test_list(vec![Value::test_record(Record::new())])
+    )]
+    fn empty_record_view_refuses_cursor_mode_and_exits_safely(
+        #[case] mut view: RecordView,
+        #[case] expected_exit: Value,
+    ) {
+        assert!(matches!(view.handle_enter().unwrap(), Transition::None));
+        assert_eq!(view.mode, UIMode::View);
+        assert_eq!(view.try_get_current_value(), None);
+        assert_eq!(view.exit(), Some(expected_exit.clone()));
 
-        for (label, mut view, expected_exit) in cases {
-            assert!(
-                matches!(view.handle_enter().unwrap(), Transition::None),
-                "{label}: handle_enter should refuse empty layer"
-            );
-            assert_eq!(
-                view.mode,
-                UIMode::View,
-                "{label}: should remain in View mode"
-            );
-            assert_eq!(view.try_get_current_value(), None, "{label}");
-            assert_eq!(view.exit(), Some(expected_exit.clone()), "{label}");
-
-            // Even if cursor mode is forced directly, handle_enter and exit must not panic.
-            view.set_cursor_mode();
-            assert!(
-                matches!(view.handle_enter().unwrap(), Transition::None),
-                "{label}: cursor-mode handle_enter should be a no-op on empty layer"
-            );
-            assert_eq!(view.exit(), Some(expected_exit), "{label}");
-        }
+        // Even if cursor mode is forced directly, handle_enter and exit must not panic.
+        view.set_cursor_mode();
+        assert!(matches!(view.handle_enter().unwrap(), Transition::None));
+        assert_eq!(view.exit(), Some(expected_exit));
     }
 }

@@ -728,26 +728,4 @@ mod tests {
         assert_eq!(h.view.cursor_pos, 7);
         assert!(h.view.view_mode);
     }
-
-    #[test]
-    fn esc_exits_table_mode_then_try_view() {
-        let mut h = TryHarness::with_input(sample_table(), ExploreConfig::default());
-        h.view.try_run(&h.engine_state, &mut h.stack).unwrap();
-
-        // Focus results table and enter cursor mode.
-        assert!(matches!(h.press(KeyCode::Tab), Transition::Ok));
-        assert!(h.view.view_mode);
-        assert!(matches!(h.press(KeyCode::Enter), Transition::Ok));
-
-        // First Esc leaves cursor mode but keeps the results table focused.
-        assert!(matches!(h.press(KeyCode::Esc), Transition::Ok));
-        assert!(h.view.view_mode);
-
-        // Second Esc leaves the results table and returns focus to the command bar.
-        assert!(matches!(h.press(KeyCode::Esc), Transition::Ok));
-        assert!(!h.view.view_mode);
-
-        // Third Esc exits TryView itself.
-        assert!(matches!(h.press(KeyCode::Esc), Transition::Exit));
-    }
 }

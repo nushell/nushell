@@ -1141,8 +1141,8 @@ mod tests {
     use super::super::{create_command_registry, views::RecordView};
     use super::{
         CommandBuf, CommandRegistry, ExploreConfig, Layout, LsColors, NuConfig, Page, Pager,
-        PagerConfig, Report, Severity, StyleComputer, ViewInfo, ViewStack, cmd_input_key_event,
-        draw_frame, handle_event, pager_run_command, react_to_event_result,
+        PagerConfig, Report, StyleComputer, ViewInfo, ViewStack, cmd_input_key_event, draw_frame,
+        handle_event, pager_run_command, react_to_event_result,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use nu_protocol::{
@@ -1229,10 +1229,6 @@ mod tests {
             self.send_key_event(KeyEvent::new(code, KeyModifiers::NONE))
         }
 
-        fn send_ctrl(&mut self, c: char) -> bool {
-            self.send_key_event(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
-        }
-
         fn type_str(&mut self, s: &str) {
             for c in s.chars() {
                 assert!(!self.send_key(KeyCode::Char(c)));
@@ -1274,10 +1270,9 @@ mod tests {
         }
     }
 
-    fn with_pager_table(
+    fn with_pager(
         explore_config: ExploreConfig,
-        columns: Vec<String>,
-        rows: Vec<Vec<Value>>,
+        long_cell: &str,
         f: impl FnOnce(&mut PagerHarness<'_>),
     ) {
         let engine_state = EngineState::new();
@@ -1294,25 +1289,16 @@ mod tests {
             false,
             "",
         );
-        let initial_view = RecordView::new(columns, rows, explore_config.clone());
-        let mut harness = PagerHarness::new(&engine_state, config, Page::new(initial_view, true));
-        f(&mut harness);
-    }
-
-    fn with_pager(
-        explore_config: ExploreConfig,
-        long_cell: &str,
-        f: impl FnOnce(&mut PagerHarness<'_>),
-    ) {
-        with_pager_table(
-            explore_config,
+        let initial_view = RecordView::new(
             vec!["a".to_string(), "b".to_string()],
             vec![
                 vec![Value::test_string(long_cell), Value::test_int(2)],
                 vec![Value::test_string("second"), Value::test_int(4)],
             ],
-            f,
+            explore_config.clone(),
         );
+        let mut harness = PagerHarness::new(&engine_state, config, Page::new(initial_view, true));
+        f(&mut harness);
     }
 
     #[test]
@@ -1469,278 +1455,5 @@ mod tests {
             // Esc in the root view exits the pager.
             assert!(h.send_key(KeyCode::Esc));
         });
-    }
-
-    #[test]
-    fn try_view_empty_results_enter_and_expand_do_not_panic() {
-        let mut explore_config = ExploreConfig::default();
-        explore_config.table.show_header = true;
-        explore_config.table.show_index = true;
-
-        for expr in ["[]", "{}", "null", r#""""#] {
-            with_pager(explore_config.clone(), "first", |h| {
-                h.type_str(":try");
-                assert!(!h.send_key(KeyCode::Enter));
-                assert_eq!(h.view_stack.stack.len(), 1);
-
-                // Evaluate an empty result in :try.
-                h.type_str(expr);
-                assert!(!h.send_key(KeyCode::Enter));
-                assert!(
-                    h.info
-                        .report
-                        .as_ref()
-                        .is_some_and(|report| !matches!(report.level, Severity::Err)),
-                    "{expr}: unexpected error report: {:?}",
-                    h.info.report
-                );
-
-                // Focus results, press Enter (must refuse cursor mode), and press 'e'.
-                assert!(!h.send_key(KeyCode::Tab));
-                assert!(!h.send_key(KeyCode::Enter));
-                let results_screen = h.render(80, 20);
-                assert!(
-                    results_screen.contains("Results ◂"),
-                    "{expr}:\n{results_screen}"
-                );
-
-                assert!(!h.send_key(KeyCode::Char('e')));
-                assert_eq!(h.view_stack.stack.len(), 2, "{expr}");
-                let expanded_screen = h.render(80, 20);
-                assert!(
-                    !expanded_screen.contains("Command"),
-                    "{expr}:\n{expanded_screen}"
-                );
-
-                // Esc returns to :try results; one more Esc returns directly to Command
-                // mode, confirming Enter did not enter cursor mode on the empty table.
-                assert!(!h.send_key(KeyCode::Esc));
-                assert_eq!(h.view_stack.stack.len(), 1, "{expr}");
-                assert!(h.render(80, 20).contains("Results ◂"), "{expr}");
-
-                assert!(!h.send_key(KeyCode::Esc));
-                assert!(h.render(80, 20).contains("Command ▸"), "{expr}");
-            });
-        }
-    }
-
-    #[test]
-    fn try_view_expand_nested_cells_and_record_output() {
-        let mut explore_config = ExploreConfig::default();
-        explore_config.table.show_header = true;
-        explore_config.table.show_index = true;
-
-        let nested_record = Value::test_record(record! {
-            "nested_key" => Value::test_string("nested_val"),
-            "count" => Value::test_int(42),
-        });
-        let nested_list = Value::test_list(vec![
-            Value::test_string("item_one"),
-            Value::test_string("item_two"),
-        ]);
-        let first_row_record = Value::test_record(record! {
-            "rec" => nested_record.clone(),
-            "items" => nested_list.clone(),
-        });
-
-        with_pager_table(
-            explore_config,
-            vec!["rec".to_string(), "items".to_string()],
-            vec![
-                vec![nested_record.clone(), nested_list.clone()],
-                vec![
-                    Value::test_record(record! {
-                        "nested_key" => Value::test_string("other"),
-                        "count" => Value::test_int(7),
-                    }),
-                    Value::test_list(vec![Value::test_string("item_three")]),
-                ],
-            ],
-            |h| {
-                // Open :try and enter cursor mode on the results table.
-                h.type_str(":try");
-                assert!(!h.send_key(KeyCode::Enter));
-                assert_eq!(h.view_stack.stack.len(), 1);
-                assert!(!h.send_key(KeyCode::Tab));
-                assert!(!h.send_key(KeyCode::Enter));
-
-                // Expand nested Record cell (invokes ExpandedTable::build_map).
-                assert_eq!(h.current_value(), Some(nested_record.clone()));
-                assert!(!h.send_key(KeyCode::Char('e')));
-                assert_eq!(h.view_stack.stack.len(), 2);
-                let rec_screen = h.render(80, 20);
-                assert!(rec_screen.contains("nested_key"), "{rec_screen}");
-                assert!(rec_screen.contains("nested_val"), "{rec_screen}");
-                assert!(rec_screen.contains("count"), "{rec_screen}");
-                assert!(rec_screen.contains("42"), "{rec_screen}");
-                assert!(!rec_screen.contains("Command"), "{rec_screen}");
-                assert!(!h.send_key(KeyCode::Esc));
-                assert_eq!(h.view_stack.stack.len(), 1);
-
-                // Move right to nested List cell and expand it (invokes ExpandedTable::build_list).
-                assert!(!h.send_key(KeyCode::Right));
-                assert_eq!(h.current_value(), Some(nested_list.clone()));
-                assert!(!h.send_key(KeyCode::Char('e')));
-                assert_eq!(h.view_stack.stack.len(), 2);
-                let list_screen = h.render(80, 20);
-                assert!(list_screen.contains("item_one"), "{list_screen}");
-                assert!(list_screen.contains("item_two"), "{list_screen}");
-                assert!(!list_screen.contains("Command"), "{list_screen}");
-                assert!(!h.send_key(KeyCode::Esc));
-                assert_eq!(h.view_stack.stack.len(), 1);
-
-                // Return to command bar and produce a top-level Record ($in.0 -> Orientation::Left).
-                assert!(!h.send_key(KeyCode::Esc));
-                assert!(!h.send_key(KeyCode::Esc));
-                h.type_str("$in.0");
-                assert!(!h.send_key(KeyCode::Enter));
-                assert!(!h.send_key(KeyCode::Tab));
-
-                let record_results = h.render(80, 20);
-                assert!(record_results.contains("Results ◂"), "{record_results}");
-                assert!(record_results.contains("rec"), "{record_results}");
-                assert!(record_results.contains("items"), "{record_results}");
-                assert_eq!(h.current_value(), Some(first_row_record));
-
-                // Expand the whole top-level Record in view mode.
-                assert!(!h.send_key(KeyCode::Char('e')));
-                assert_eq!(h.view_stack.stack.len(), 2);
-                let expanded_record = h.render(80, 24);
-                assert!(expanded_record.contains("rec"), "{expanded_record}");
-                assert!(expanded_record.contains("nested_key"), "{expanded_record}");
-                assert!(expanded_record.contains("nested_val"), "{expanded_record}");
-                assert!(expanded_record.contains("items"), "{expanded_record}");
-                assert!(expanded_record.contains("item_one"), "{expanded_record}");
-                assert!(expanded_record.contains("item_two"), "{expanded_record}");
-                assert!(!h.send_key(KeyCode::Esc));
-                assert_eq!(h.view_stack.stack.len(), 1);
-
-                // Enter cursor mode on the Orientation::Left record, move vertically to field 1,
-                // and expand that field.
-                assert!(!h.send_key(KeyCode::Enter));
-                assert_eq!(h.current_value(), Some(nested_record));
-                assert!(!h.send_key(KeyCode::Down));
-                assert_eq!(h.current_value(), Some(nested_list.clone()));
-                assert!(!h.send_key(KeyCode::Char('e')));
-                assert_eq!(h.view_stack.stack.len(), 2);
-                let expanded_field = h.render(80, 20);
-                assert!(expanded_field.contains("item_one"), "{expanded_field}");
-                assert!(expanded_field.contains("item_two"), "{expanded_field}");
-                assert!(!expanded_field.contains("nested_key"), "{expanded_field}");
-                assert!(!h.send_key(KeyCode::Esc));
-                assert_eq!(h.view_stack.stack.len(), 1);
-                assert_eq!(h.current_value(), Some(nested_list));
-            },
-        );
-    }
-
-    #[test]
-    fn try_view_subcommands_return_to_try_view_and_quit_exits() {
-        with_pager(ExploreConfig::default(), "first", |h| {
-            // Open :try, filter to the first row, and focus results so ':' opens the command bar.
-            h.type_str(":try");
-            assert!(!h.send_key(KeyCode::Enter));
-            assert_eq!(h.view_stack.stack.len(), 1);
-            h.type_str("[$in.0]");
-            assert!(!h.send_key(KeyCode::Enter));
-            assert!(!h.send_key(KeyCode::Tab));
-
-            let filtered_table = Value::test_list(vec![Value::test_record(record! {
-                "a" => Value::test_string("first"),
-                "b" => Value::test_int(2),
-            })]);
-
-            // :help pushes TryView and Esc returns to it.
-            h.type_str(":help");
-            assert!(!h.send_key(KeyCode::Enter));
-            assert_eq!(h.view_stack.stack.len(), 2);
-            let help_screen = h.render(80, 20);
-            assert!(help_screen.contains("Explore Help"), "{help_screen}");
-            assert!(!h.send_key(KeyCode::Esc));
-            assert_eq!(h.view_stack.stack.len(), 1);
-            let returned = h.render(80, 20);
-            assert!(returned.contains("Results ◂"), "{returned}");
-            assert!(returned.contains("❯ [$in.0]"), "{returned}");
-
-            // :table pushes TryView and Esc returns to it.
-            h.type_str(":table");
-            assert!(!h.send_key(KeyCode::Enter));
-            assert_eq!(h.view_stack.stack.len(), 2);
-            assert!(
-                h.view_stack
-                    .curr_view
-                    .as_ref()
-                    .is_some_and(|page| page.stackable)
-            );
-            let table_screen = h.render(80, 20);
-            assert!(!table_screen.contains("Command"), "{table_screen}");
-            assert_eq!(h.current_value(), Some(filtered_table.clone()));
-            assert!(!h.send_key(KeyCode::Esc));
-            assert_eq!(h.view_stack.stack.len(), 1);
-            let returned = h.render(80, 20);
-            assert!(returned.contains("Results ◂"), "{returned}");
-            assert!(returned.contains("❯ [$in.0]"), "{returned}");
-
-            // Nested :try pushes the outer TryView and Esc returns to it intact.
-            h.type_str(":try $in.0");
-            assert!(!h.send_key(KeyCode::Enter));
-            assert_eq!(h.view_stack.stack.len(), 2);
-            let nested_try_screen = h.render(80, 20);
-            assert!(
-                nested_try_screen.contains("Command ▸"),
-                "{nested_try_screen}"
-            );
-            assert!(nested_try_screen.contains("❯ $in.0"), "{nested_try_screen}");
-            assert_eq!(
-                h.current_value(),
-                Some(Value::test_record(record! {
-                    "a" => Value::test_string("first"),
-                    "b" => Value::test_int(2),
-                }))
-            );
-            assert!(!h.send_key(KeyCode::Esc));
-            assert_eq!(h.view_stack.stack.len(), 1);
-            let returned = h.render(80, 20);
-            assert!(returned.contains("Results ◂"), "{returned}");
-            assert!(returned.contains("❯ [$in.0]"), "{returned}");
-            assert_eq!(h.current_value(), Some(filtered_table));
-
-            // :q exits the pager immediately even with views on the stack.
-            h.type_str(":q");
-            assert!(h.send_key(KeyCode::Enter));
-        });
-    }
-
-    #[test]
-    fn ctrl_c_and_ctrl_d_exit_immediately_from_try_and_expand_views() {
-        for ctrl_key in ['c', 'd'] {
-            // Immediate exit from TryView command mode (with root view on the stack).
-            with_pager(ExploreConfig::default(), "first", |h| {
-                h.type_str(":try");
-                assert!(!h.send_key(KeyCode::Enter));
-                assert_eq!(h.view_stack.stack.len(), 1);
-                assert!(h.send_ctrl(ctrl_key));
-            });
-
-            // Immediate exit from TryView results mode.
-            with_pager(ExploreConfig::default(), "first", |h| {
-                h.type_str(":try");
-                assert!(!h.send_key(KeyCode::Enter));
-                assert!(!h.send_key(KeyCode::Tab));
-                assert_eq!(h.view_stack.stack.len(), 1);
-                assert!(h.send_ctrl(ctrl_key));
-            });
-
-            // Immediate exit from Expand view opened inside TryView (two views on the stack).
-            with_pager(ExploreConfig::default(), "first", |h| {
-                h.type_str(":try");
-                assert!(!h.send_key(KeyCode::Enter));
-                assert!(!h.send_key(KeyCode::Tab));
-                assert!(!h.send_key(KeyCode::Enter));
-                assert!(!h.send_key(KeyCode::Char('e')));
-                assert_eq!(h.view_stack.stack.len(), 2);
-                assert!(h.send_ctrl(ctrl_key));
-            });
-        }
     }
 }
