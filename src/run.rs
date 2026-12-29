@@ -6,7 +6,8 @@ use log::trace;
 #[cfg(feature = "plugin")]
 use nu_cli::read_plugin_file;
 use nu_cli::{
-    EvaluateCommandsOpts, evaluate_commands, evaluate_file, evaluate_repl, evaluate_stdin_script,
+    EvaluateCommandsOpts, end_if_stdout_is_closed, evaluate_commands, evaluate_file, evaluate_repl,
+    evaluate_stdin_script,
 };
 use nu_config::ConfigFileKind;
 use nu_engine::exit::kill_jobs_and_exit;
@@ -140,6 +141,7 @@ pub(crate) fn run_commands(
         Ok(()) => engine_state.wait_for_foreground(),
         Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
         Err(err) => {
+            end_if_stdout_is_closed(engine_state, &err);
             report_shell_error(Some(&stack), engine_state, &err);
             engine_state.wait_for_foreground();
             kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
@@ -268,6 +270,7 @@ fn run_script(
         Ok(()) => engine_state.wait_for_foreground(),
         Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
         Err(err) => {
+            end_if_stdout_is_closed(engine_state, &err);
             report_shell_error(Some(&stack), engine_state, &err);
             engine_state.wait_for_foreground();
             kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));

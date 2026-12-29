@@ -1,6 +1,33 @@
 use std::io;
 use std::process::Command as CommandSys;
 
+/// Whether stdout is a pipe that nobody reads anymore, as in `nu -c '1..1000' | head -1`.
+#[cfg(unix)]
+pub fn stdout_is_closed_pipe() -> bool {
+    let mut stdout = libc::pollfd {
+        fd: libc::STDOUT_FILENO,
+        // macOS only reports the closed pipe if some event is asked for.
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `stdout` is one valid `pollfd`, and with a timeout of 0 this returns right away.
+    let changed = unsafe { libc::poll(&mut stdout, 1, 0) };
+    changed == 1 && stdout.revents & (libc::POLLERR | libc::POLLHUP) != 0
+}
+
+/// End this process like a program that doesn't handle SIGPIPE, which Rust ignores.
+///
+/// The parent can then tell that the output was cut off on purpose and that nothing failed.
+#[cfg(unix)]
+pub fn end_by_sigpipe() -> ! {
+    // SAFETY: this restores the default action, so no handler runs.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        libc::raise(libc::SIGPIPE);
+    }
+    std::process::exit(128 + libc::SIGPIPE)
+}
+
 /// Tries to forcefully kill a process by its PID
 pub fn kill_by_pid(pid: i64) -> Result<(), KillByPidError> {
     let mut cmd = build_kill_command(true, std::iter::once(pid), None);
