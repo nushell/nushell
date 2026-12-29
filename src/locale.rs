@@ -1,7 +1,5 @@
 //! The language of a login shell.
 
-use std::path::PathBuf;
-
 const LOCALE_CONF: &str = "/etc/locale.conf";
 
 /// The variables that locale.conf(5) lists.
@@ -34,15 +32,11 @@ pub(crate) unsafe fn load_system_locale() {
     if is_set("LANG") || is_set("LC_ALL") {
         return;
     }
-    // The user's file replaces the one of the system, as in Arch Linux.
-    let user_conf = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| nu_path::home_dir().map(|home| home.join(".config").into_std_path_buf()))
-        .map(|dir| dir.join("locale.conf"));
-    let Some(text) = user_conf
+    // The user's file (`$XDG_CONFIG_HOME` or `~/.config`) replaces the one of the system.
+    let Some(text) = dirs::config_dir()
+        .map(|dir| dir.join("locale.conf"))
         .into_iter()
-        .chain([PathBuf::from(LOCALE_CONF)])
+        .chain([LOCALE_CONF.into()])
         .find_map(|path| std::fs::read_to_string(path).ok())
     else {
         return;
