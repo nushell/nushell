@@ -4,7 +4,6 @@ mod query_db;
 mod schema;
 
 use into_sqlite::IntoSqliteDb;
-pub(crate) use into_sqlite::create_table_if_missing;
 use nu_protocol::engine::StateWorkingSet;
 use query::Query;
 use query_db::QueryDb;

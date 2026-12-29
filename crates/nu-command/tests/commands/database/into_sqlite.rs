@@ -68,6 +68,36 @@ fn into_sqlite_quotes_table_and_column_identifiers(playground: Playground) -> Re
     Ok(())
 }
 
+#[test]
+fn into_sqlite_reuses_tables_with_different_case(playground: Playground) -> Result {
+    let code = "
+        {a: 1} | into sqlite case.db -t Foo
+        {a: 2} | into sqlite case.db -t foo
+        open case.db | query db 'SELECT a FROM Foo ORDER BY a' | get a
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq([1, 2])
+}
+
+#[test]
+fn into_sqlite_rejects_nested_stor_reads_and_rolls_back() -> Result {
+    let code = "
+        stor create -t Into_Stor_Snapshots -c {snapshot: jsonb} | ignore
+        let err = (try {
+            [{snapshot: {x: 1}} {snapshot: {db: (stor open)}}]
+            | into sqlite $env.STOR_PATH -t into_stor_snapshots
+        } catch {|e| $e.msg })
+        let rows = (stor open | query db 'SELECT * FROM Into_Stor_Snapshots')
+        [($err == 'Cannot read from stor during an in-memory SQLite import') ($rows | is-empty)]
+    ";
+    test()
+        .env("STOR_PATH", nu_command::MEMORY_DB)
+        .run(code)
+        .expect_value_eq([true, true])
+}
+
 /// The insert statement is reused, but only for rows with the same columns in the same order.
 #[test]
 fn into_sqlite_rows_with_changing_columns(playground: Playground) -> Result {

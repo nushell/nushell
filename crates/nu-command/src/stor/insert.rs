@@ -1,6 +1,6 @@
 use crate::database::{
-    MEMORY_DB, SQLiteDatabase, SQLiteQueryBuilder, create_table_if_missing, get_shared_mem_conn,
-    is_memory_db, quote_sqlite_identifier, values_to_sql,
+    MEMORY_DB, SQLiteDatabase, create_table_if_missing, get_shared_mem_conn, prepare_stor_rows,
+    quote_sqlite_identifier, values_to_sql,
 };
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
@@ -102,23 +102,10 @@ impl Command for StorInsert {
 
         let mut records = handle(span, data_record, input)?;
 
-        // Reads from stor, including ones in nested JSON data, need the same
-        // connection as the insert. Resolve them before acquiring its lock.
-        for record in &mut records {
-            for (_, value) in record.iter_mut().filter(|(_, v)| reads_stor(v)) {
-                value.recurse_mut(&mut |item| {
-                    if let Value::Custom { val, .. } = &*item
-                        && reads_stor(item)
-                    {
-                        *item = val.to_base_value(item.span())?;
-                    }
-                    Ok::<_, ShellError>(())
-                })?;
-            }
-        }
-
+        let original = prepare_stor_rows(engine_state, &mut records, span);
+        let first = original.as_ref().or_else(|| records.first());
         let conn = get_shared_mem_conn()?;
-        if create && let (Some(name), Some(first)) = (table_name.as_deref(), records.first()) {
+        if create && let (Some(name), Some(first)) = (table_name.as_deref(), first) {
             create_table_if_missing(engine_state, &conn, name, first, span)?;
         }
         for record in records {
@@ -130,24 +117,6 @@ impl Command for StorInsert {
             engine_state.signals().clone(),
         ));
         Ok(Value::custom(db, span).into_pipeline_data())
-    }
-}
-
-// Keep ordinary nested records and lists shared when no reads need resolving.
-fn reads_stor(value: &Value) -> bool {
-    match value {
-        Value::Custom { val, .. } => {
-            let custom = val.as_any();
-            custom
-                .downcast_ref::<SQLiteDatabase>()
-                .is_some_and(|db| is_memory_db(&db.path))
-                || custom
-                    .downcast_ref::<SQLiteQueryBuilder>()
-                    .is_some_and(|query| is_memory_db(&query.db_path))
-        }
-        Value::List { vals, .. } => vals.iter().any(reads_stor),
-        Value::Record { val, .. } => val.values().any(reads_stor),
-        _ => false,
     }
 }
 

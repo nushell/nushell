@@ -9,4 +9,6 @@ pub use sqlite::{
 };
 
 // Crate-internal re-exports for `stor` and `database` commands.
-pub(crate) use sqlite::{get_shared_mem_conn, quote_sqlite_identifier};
+pub(crate) use sqlite::{
+    create_table_if_missing, get_shared_mem_conn, prepare_stor_rows, quote_sqlite_identifier,
+};

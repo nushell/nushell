@@ -1,7 +1,8 @@
 use crate::{
     MEMORY_DB,
     database::values::sqlite::{
-        OpenedConnection, open_sqlite_db, quote_sqlite_identifier, values_to_sql,
+        OpenedConnection, create_table_if_missing, guard_stor_import, open_sqlite_db,
+        quote_sqlite_identifier, values_to_sql,
     },
 };
 use itertools::Itertools;
@@ -140,34 +141,13 @@ impl Table {
         engine_state: &EngineState,
         record: &Record,
     ) -> Result<rusqlite::Transaction<'_>, nu_protocol::ShellError> {
-        let first_row_null = record.values().any(Value::is_nothing);
-        let columns = get_columns_with_sqlite_types(record, self.span)?;
-
-        let table_count: i64 = self
-            .conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1;",
-                [self.name()],
-                |row| row.get(0),
-            )
-            .map_err(|err| {
-                ShellError::Generic(GenericError::new(
-                    format!("{err:#?}"),
-                    format!("{err:#?}"),
-                    self.span,
-                ))
-            })?;
-
-        if table_count == 0 {
-            create_table(
-                engine_state,
-                &self.conn,
-                self.name(),
-                columns,
-                first_row_null,
-                self.span,
-            )?;
-        }
+        create_table_if_missing(
+            engine_state,
+            &self.conn,
+            &self.table_name,
+            record,
+            self.span,
+        )?;
 
         self.conn.transaction().map_err(|err| {
             ShellError::Generic(GenericError::new(
@@ -177,88 +157,6 @@ impl Table {
             ))
         })
     }
-}
-
-/// Infer the schema from the first record only when SQLite cannot resolve the table.
-pub(crate) fn create_table_if_missing(
-    engine_state: &EngineState,
-    conn: &rusqlite::Connection,
-    table_name: &str,
-    record: &Record,
-    span: Span,
-) -> Result<(), ShellError> {
-    // An unqualified INSERT can also resolve to a temporary table or writable view.
-    let exists = conn
-        .prepare(&format!(
-            "PRAGMA table_list({})",
-            quote_sqlite_identifier(table_name)
-        ))
-        .and_then(|mut statement| statement.exists([]))
-        .map_err(|err| {
-            ShellError::Generic(GenericError::new(
-                "Failed to check for table",
-                err.to_string(),
-                span,
-            ))
-        })?;
-    if exists {
-        return Ok(());
-    }
-
-    if record.is_empty() {
-        return Err(ShellError::Generic(GenericError::new(
-            "Failed to create table",
-            "Cannot create table without columns",
-            span,
-        )));
-    }
-
-    create_table(
-        engine_state,
-        conn,
-        table_name,
-        get_columns_with_sqlite_types(record, span)?,
-        record.values().any(Value::is_nothing),
-        span,
-    )
-}
-
-fn create_table(
-    engine_state: &EngineState,
-    conn: &rusqlite::Connection,
-    table_name: &str,
-    columns: Vec<(String, &'static str)>,
-    first_row_null: bool,
-    span: Span,
-) -> Result<(), ShellError> {
-    if first_row_null {
-        let _ = nu_protocol::write_all_and_flush(
-            "Warning: The first row contains a null value, which has an \
-unknown SQL type. Null values will be assumed to be TEXT columns. \
-If this is undesirable, you can create the table first with your desired schema.\n",
-            &mut engine_state.job_output_writer(std::io::stderr()),
-            "stderr",
-            Some(span),
-            engine_state.signals(),
-        );
-    }
-
-    let create_statement = format!(
-        "CREATE TABLE {} ({})",
-        quote_sqlite_identifier(table_name),
-        columns
-            .into_iter()
-            .map(|(col_name, sql_type)| format!("{col_name} {sql_type}"))
-            .join(", ")
-    );
-    conn.execute(&create_statement, []).map_err(|err| {
-        ShellError::Generic(GenericError::new(
-            "Failed to create table",
-            err.to_string(),
-            span,
-        ))
-    })?;
-    Ok(())
 }
 
 fn operate(
@@ -271,6 +169,7 @@ fn operate(
     let file_name: Spanned<String> = call.req(engine_state, stack, 0)?;
     let table_name: Option<Spanned<String>> = call.get_flag(engine_state, stack, "table-name")?;
     let table = Table::new(&file_name, table_name, engine_state, stack)?;
+    let _guard = matches!(table.conn, OpenedConnection::Shared(_)).then(|| guard_stor_import(span));
     Ok(action(engine_state, input, table, span, engine_state.signals())?.into_pipeline_data())
 }
 
@@ -314,19 +213,19 @@ fn insert_in_transaction(
     let mut stream = stream.peekable();
     let first_val = match stream.peek() {
         None => return Ok(Value::nothing(span)),
-        Some(val) => val.as_record()?.clone(),
+        Some(val) => val.as_record()?,
     };
 
     if first_val.is_empty() {
-        Err(ShellError::Generic(GenericError::new(
+        return Err(ShellError::Generic(GenericError::new(
             "Failed to create table",
             "Cannot create table without columns",
             span,
-        )))?;
+        )));
     }
 
     let table_name = table.name().clone();
-    let tx = table.try_init(engine_state, &first_val)?;
+    let tx = table.try_init(engine_state, first_val)?;
 
     // Preparing a statement takes longer than inserting a row, so keep it while the columns stay the
     // same.
@@ -413,60 +312,4 @@ fn insert_row(
         })?;
 
     Ok(())
-}
-
-// Each value stored in an SQLite database (or manipulated by the database engine) has one of the following storage classes:
-// NULL. The value is a NULL value.
-// INTEGER. The value is a signed integer, stored in 0, 1, 2, 3, 4, 6, or 8 bytes depending on the magnitude of the value.
-// REAL. The value is a floating point value, stored as an 8-byte IEEE floating point number.
-// TEXT. The value is a text string, stored using the database encoding (UTF-8, UTF-16BE or UTF-16LE).
-// BLOB. The value is a blob of data, stored exactly as it was input.
-fn nu_value_to_sqlite_type(val: &Value, dst_span: Span) -> Result<&'static str, ShellError> {
-    match val.get_type() {
-        Type::String => Ok("TEXT"),
-        Type::Int => Ok("INTEGER"),
-        Type::Float => Ok("REAL"),
-        Type::Number => Ok("REAL"),
-        Type::Binary => Ok("BLOB"),
-        Type::Bool => Ok("BOOLEAN"),
-        Type::Date => Ok("DATETIME"),
-        Type::Duration => Ok("BIGINT"),
-        Type::Filesize => Ok("INTEGER"),
-        Type::List(_) | Type::Record(_) | Type::Table(_) => Ok("JSONB"),
-
-        // [NOTE] On null values, we just assume TEXT. This could end up
-        // creating a table where the column type is wrong in the table schema.
-        // This means the table could end up with the wrong schema.
-        Type::Nothing => Ok("TEXT"),
-
-        // intentionally enumerated so that any future types get handled
-        Type::Any
-        | Type::Block
-        | Type::CellPath
-        | Type::Closure
-        | Type::OneOf(_)
-        | Type::Custom(_)
-        | Type::Error
-        | Type::Range
-        | Type::Glob => Err(ShellError::OnlySupportsThisInputType {
-            exp_input_type: "sql".into(),
-            wrong_type: val.get_type().to_string(),
-            dst_span,
-            src_span: val.span(),
-        }),
-    }
-}
-
-fn get_columns_with_sqlite_types(
-    record: &Record,
-    dst_span: Span,
-) -> Result<Vec<(String, &'static str)>, ShellError> {
-    let mut columns = Vec::with_capacity(record.len());
-
-    for (c, v) in record {
-        let sql_type = nu_value_to_sqlite_type(v, dst_span)?;
-        columns.push((quote_sqlite_identifier(c), sql_type));
-    }
-
-    Ok(columns)
 }

@@ -62,12 +62,37 @@ fn stor_insert_create_reuses_an_existing_temp_table_in_a_transaction() -> Result
 fn stor_insert_create_can_read_from_stor_in_nested_values() -> Result {
     let code = r#"nu -n -c '
         {x: 3} | stor insert --create -t data | ignore
-        {snapshot: {db: (stor open), rows: (stor open).data}}
+        {snapshot: {db: (stor open), rows: (stor open).data, app: (tui context {db: (stor open)})}}
         | stor insert --create -t snapshots
         | query db "SELECT json(snapshot) AS snapshot FROM snapshots"
         | get 0.snapshot
-    ' | from json | [$in.db.data.0.x $in.rows.0.x]"#;
-    test().run(code).expect_value_eq([3, 3])
+    ' | from json | [$in.db.data.0.x $in.rows.0.x $in.app.context.db.data.0.x]"#;
+    test().run(code).expect_value_eq([3, 3, 3])
+}
+
+#[test]
+fn stor_insert_preserves_custom_scalar_json() -> Result {
+    let code = "
+        stor create -t stor_versions -c {v: jsonb} | ignore
+        {v: ('1.2.3' | into semver)} | stor insert -t stor_versions
+        | query db 'SELECT json_valid(v) AS valid FROM stor_versions'
+        | get 0.valid
+    ";
+    test().run(code).expect_value_eq(1)
+}
+
+#[test]
+fn stor_insert_keeps_rows_before_a_conversion_error(playground: Playground) -> Result {
+    let code = "
+        {x: 1} | into sqlite source.db
+        stor create -t stor_partial -c {v: str} | ignore
+        try { [{v: ok} {v: (open source.db).missing}] | stor insert -t stor_partial | ignore }
+        stor open | query db 'SELECT v FROM stor_partial' | get v
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(["ok"])
 }
 
 #[test]

@@ -3,9 +3,10 @@ use super::definitions::{
     db_index::DbIndex, db_table::DbTable,
 };
 use crate::formats::dedupe_headers;
+use itertools::Itertools;
 use nu_protocol::{
-    CustomValue, IntoPipelineData, PipelineData, Record, ShellError, Signals, Span, Spanned, Value,
-    ast, casing::Casing, engine::EngineState, shell_error::generic::GenericError,
+    CustomValue, IntoPipelineData, PipelineData, Record, ShellError, Signals, Span, Spanned, Type,
+    Value, ast, casing::Casing, engine::EngineState, shell_error::generic::GenericError,
     shell_error::io::IoError,
 };
 use rusqlite::{
@@ -14,6 +15,7 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     cmp::Ordering,
     collections::BTreeMap,
     fmt::Write,
@@ -77,11 +79,30 @@ pub fn init_shared_memory_db() -> Result<(), ShellError> {
     shared_mem_mutex().map(|_| ())
 }
 
+thread_local! {
+    static STOR_IMPORT: Cell<Option<Span>> = const { Cell::new(None) };
+}
+
+/// An import into the stor URI holds the shared connection for its transaction.
+/// A lazy row or a custom value can try to acquire it again on the same thread.
+/// Other threads should still wait for the transaction to finish.
+pub(in crate::database) fn guard_stor_import(span: Span) -> impl Drop {
+    STOR_IMPORT.set(Some(span));
+    scopeguard::guard((), |()| STOR_IMPORT.set(None))
+}
+
 /// Returns a lock guard for the single shared in-memory SQLite connection.
 ///
 /// Prefer [`open_sqlite_db`] for path-based access so file and memory DBs share
 /// one call site. Available crate-wide for `stor` commands that always target memdb.
 pub(crate) fn get_shared_mem_conn() -> Result<MutexGuard<'static, Connection>, ShellError> {
+    if let Some(span) = STOR_IMPORT.get() {
+        return Err(ShellError::Generic(GenericError::new(
+            "Cannot read from stor during an in-memory SQLite import",
+            "the input tried to use the same connection as this import",
+            span,
+        )));
+    }
     shared_mem_mutex()?.lock().map_err(map_lock_error)
 }
 
@@ -601,6 +622,164 @@ fn run_sql_query(
     prepared_statement_to_nu_list(stmt, params, sql.span, signals, column_adapters)
 }
 
+/// Serialize columns containing custom values before taking the stor lock.
+/// Their JSON conversion can query stor, even through another custom value.
+/// Keep the first row for schema inference if its types would change.
+pub(crate) fn prepare_stor_rows(
+    engine_state: &EngineState,
+    rows: &mut [Record],
+    span: Span,
+) -> Option<Record> {
+    let mut original = None;
+    for (index, row) in rows.iter_mut().enumerate() {
+        if index == 0 && row.values().any(contains_custom_value) {
+            original = Some(row.clone());
+        }
+        for (_, value) in row.iter_mut() {
+            if contains_custom_value(value) {
+                let value_span = value.span();
+                let input = std::mem::replace(value, Value::nothing(value_span));
+                *value = match value_to_sql_json(engine_state, input, span) {
+                    Ok(json) => Value::string(json, value_span),
+                    // Report errors at insertion time, after any earlier rows.
+                    Err(err) => Value::error(err, value_span),
+                };
+            }
+        }
+    }
+    original
+}
+
+fn contains_custom_value(value: &Value) -> bool {
+    match value {
+        Value::Custom { .. } => true,
+        Value::List { vals, .. } => vals.iter().any(contains_custom_value),
+        Value::Record { val, .. } => val.values().any(contains_custom_value),
+        _ => false,
+    }
+}
+
+/// Infer the schema from the first record only when SQLite cannot resolve the table.
+pub(crate) fn create_table_if_missing(
+    engine_state: &EngineState,
+    conn: &Connection,
+    table_name: &str,
+    record: &Record,
+    span: Span,
+) -> Result<(), ShellError> {
+    // An unqualified INSERT can also resolve to a temporary table or writable view.
+    let exists = conn
+        .prepare(&format!(
+            "PRAGMA table_list({})",
+            quote_sqlite_identifier(table_name)
+        ))
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(|err| {
+            ShellError::Generic(GenericError::new(
+                "Failed to check for table",
+                err.to_string(),
+                span,
+            ))
+        })?;
+    if exists {
+        return Ok(());
+    }
+
+    if record.is_empty() {
+        return Err(ShellError::Generic(GenericError::new(
+            "Failed to create table",
+            "Cannot create table without columns",
+            span,
+        )));
+    }
+
+    let columns = get_columns_with_sqlite_types(record, span)?;
+    if record.values().any(Value::is_nothing) {
+        let _ = nu_protocol::write_all_and_flush(
+            "Warning: The first row contains a null value, which has an \
+unknown SQL type. Null values will be assumed to be TEXT columns. \
+If this is undesirable, you can create the table first with your desired schema.\n",
+            &mut engine_state.job_output_writer(std::io::stderr()),
+            "stderr",
+            Some(span),
+            engine_state.signals(),
+        );
+    }
+
+    let create_statement = format!(
+        "CREATE TABLE {} ({})",
+        quote_sqlite_identifier(table_name),
+        columns
+            .into_iter()
+            .map(|(col_name, sql_type)| format!("{col_name} {sql_type}"))
+            .join(", ")
+    );
+    conn.execute(&create_statement, []).map_err(|err| {
+        ShellError::Generic(GenericError::new(
+            "Failed to create table",
+            err.to_string(),
+            span,
+        ))
+    })?;
+    Ok(())
+}
+
+// Each value stored in an SQLite database (or manipulated by the database engine) has one of the following storage classes:
+// NULL. The value is a NULL value.
+// INTEGER. The value is a signed integer, stored in 0, 1, 2, 3, 4, 6, or 8 bytes depending on the magnitude of the value.
+// REAL. The value is a floating point value, stored as an 8-byte IEEE floating point number.
+// TEXT. The value is a text string, stored using the database encoding (UTF-8, UTF-16BE or UTF-16LE).
+// BLOB. The value is a blob of data, stored exactly as it was input.
+fn nu_value_to_sqlite_type(val: &Value, dst_span: Span) -> Result<&'static str, ShellError> {
+    match val.get_type() {
+        Type::String => Ok("TEXT"),
+        Type::Int => Ok("INTEGER"),
+        Type::Float => Ok("REAL"),
+        Type::Number => Ok("REAL"),
+        Type::Binary => Ok("BLOB"),
+        Type::Bool => Ok("BOOLEAN"),
+        Type::Date => Ok("DATETIME"),
+        Type::Duration => Ok("BIGINT"),
+        Type::Filesize => Ok("INTEGER"),
+        Type::List(_) | Type::Record(_) | Type::Table(_) => Ok("JSONB"),
+
+        // [NOTE] On null values, we just assume TEXT. This could end up
+        // creating a table where the column type is wrong in the table schema.
+        // This means the table could end up with the wrong schema.
+        Type::Nothing => Ok("TEXT"),
+
+        // intentionally enumerated so that any future types get handled
+        Type::Any
+        | Type::Block
+        | Type::CellPath
+        | Type::Closure
+        | Type::OneOf(_)
+        | Type::Custom(_)
+        | Type::Error
+        | Type::Range
+        | Type::Glob => Err(ShellError::OnlySupportsThisInputType {
+            exp_input_type: "sql".into(),
+            wrong_type: val.get_type().to_string(),
+            dst_span,
+            src_span: val.span(),
+        }),
+    }
+}
+
+fn get_columns_with_sqlite_types(
+    record: &Record,
+    dst_span: Span,
+) -> Result<Vec<(String, &'static str)>, ShellError> {
+    let mut columns = Vec::with_capacity(record.len());
+
+    for (c, v) in record {
+        let sql_type = nu_value_to_sqlite_type(v, dst_span)?;
+        columns.push((quote_sqlite_identifier(c), sql_type));
+    }
+
+    Ok(columns)
+}
+
 // This is taken from to text local_into_string but tweaks it a bit so that certain formatting does not happen
 pub fn value_to_sql(
     engine_state: &EngineState,
@@ -627,21 +806,24 @@ pub fn value_to_sql(
         Value::String { val, .. } => Ok(Box::new(val)),
         Value::Binary { val, .. } => Ok(Box::new(val.into_owned())),
         Value::Nothing { .. } => Ok(Box::new(rusqlite::types::Null)),
-        val => {
-            let span = val.span();
-            let ty = val.get_type();
-            let json_value = crate::value_to_json_value(engine_state, val, call_span, false)?;
-            match nu_json::to_string_raw(&json_value) {
-                Ok(s) => Ok(Box::new(s)),
-                Err(err) => Err(ShellError::CantConvert {
-                    to_type: "JSON".into(),
-                    from_type: ty.to_string(),
-                    span,
-                    help: Some(err.to_string()),
-                }),
-            }
-        }
+        val => Ok(Box::new(value_to_sql_json(engine_state, val, call_span)?)),
     }
+}
+
+fn value_to_sql_json(
+    engine_state: &EngineState,
+    value: Value,
+    call_span: Span,
+) -> Result<String, ShellError> {
+    let span = value.span();
+    let ty = value.get_type();
+    let json_value = crate::value_to_json_value(engine_state, value, call_span, false)?;
+    nu_json::to_string_raw(&json_value).map_err(|err| ShellError::CantConvert {
+        to_type: "JSON".into(),
+        from_type: ty.to_string(),
+        span,
+        help: Some(err.to_string()),
+    })
 }
 
 pub fn values_to_sql(
