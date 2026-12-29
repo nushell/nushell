@@ -567,6 +567,8 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        // A progress bar would be drawn over the prompt.
+        let _hidden = engine_state.job_output.hide_status_line();
         let head = call.head;
         // `RawModeGuard` below enables raw mode; check the detached-stack
         // precondition first so a completion thread declines before drawing.
