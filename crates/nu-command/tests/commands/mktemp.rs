@@ -90,8 +90,8 @@ fn list_argument_to_template_has_no_spread_hint() -> Result {
 
 #[test]
 fn error_points_at_the_command() -> Result {
-    let code = "mktemp file.XX";
-    let err = match test().run(code).expect_shell_error()? {
+    let mut tester = test();
+    let err = match tester.run("mktemp file.XX").expect_shell_error()? {
         ShellError::Generic(err) => err,
         other => panic!("expected a generic error, got: {other:?}"),
     };
@@ -100,6 +100,6 @@ fn error_points_at_the_command() -> Result {
     let ErrorSite::Span(span) = err.site else {
         panic!("expected a span in the command, got: {:?}", err.site);
     };
-    assert_eq!(span.end - span.start, "mktemp".len());
+    assert_eq!(tester.engine_state.get_span_contents(span), b"mktemp");
     Ok(())
 }
