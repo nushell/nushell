@@ -1105,28 +1105,27 @@ impl<'a> WorkingSetCatalog<'a> {
         if aliases.is_empty() {
             return aliases;
         }
-        let mut seen = HashSet::new();
         self.0.traverse_commands(|name, id| {
-            let name = String::from_utf8_lossy(name);
-            let mut heads = name.match_indices(' ').map(|(end, _)| &name[..end]);
-            let Some(head) = heads.find(|head| aliases.contains_key(*head)) else {
+            // Only an unshadowed alias of a subcommand can add a route. Resolve
+            // visibility for aliases alone, without copying every command name.
+            let Some(alias) = self.0.get_decl(id).as_alias() else {
                 return;
             };
-            if !seen.insert(name.to_string()) {
+            let Ok(text) = std::str::from_utf8(name) else {
                 return;
-            }
-            // Only an alias that names a command and gives it nothing is another name of it.
-            let Some(alias) = self.0.get_decl(id).as_alias() else {
+            };
+            let Some((head, _)) = text.split_once(' ') else {
+                return;
+            };
+            let Some(routes) = aliases.get_mut(head) else {
                 return;
             };
             let nu_protocol::ast::Expr::Call(call) = &alias.wrapped_call.expr else {
                 return;
             };
-            if call.arguments.is_empty()
-                && let Some(of_head) = aliases.get_mut(head)
-            {
-                of_head.push(RouteAlias {
-                    name: words(&name),
+            if call.arguments.is_empty() && self.0.find_decl(name) == Some(id) {
+                routes.push(RouteAlias {
+                    name: words(text),
                     target: words(self.0.get_decl(call.decl_id).name()),
                 });
             }

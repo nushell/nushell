@@ -1438,6 +1438,21 @@ fn a_strict_call_is_checked_against_the_externs_in_sight() {
         (&wrapped("wrap --b"), unknown),
         (&wrapped("wrap s --b"), &[]),
         (&wrapped("wrap s --x"), unknown),
+        // The same alias suffix belongs to two distinct families in the block.
+        // Neither alias is in scope by the time the wrappers are declared.
+        (
+            r#"def f [] {
+                   extern --strict "one sub" [--x]
+                   extern --strict "two sub" [--y]
+                   alias "one s" = one sub
+                   alias "two s" = two sub
+                   first-wrapper s --x
+                   second-wrapper s --x
+               }
+               extern --strict first-wrapper [...args: string@(argv-of one)]
+               extern --strict second-wrapper [...args: string@(argv-of two)]"#,
+            unknown,
+        ),
     ] {
         let errors = parse_source(source).1;
         let codes = Vec::from_iter(errors.iter().map(|error| {
