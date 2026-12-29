@@ -612,16 +612,10 @@ fn tee_forwards_errors_back_immediately() {
 
 #[test]
 fn tee_waits_for_the_other_thread() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-    use std::time::Duration;
-    let waited = Arc::new(AtomicBool::new(false));
-    let waited_clone = waited.clone();
-    let iter = tee(0..100, None, move |_| {
-        std::thread::sleep(Duration::from_millis(10));
-        waited_clone.store(true, Ordering::Relaxed);
+    let mut iter = tee(0..100, None, |input| {
+        // Only closing the channel can let the worker finish. This forces the
+        // join at end of input even if the consumer is descheduled.
+        assert!(input.into_iter().eq(0..100));
         Err(ShellError::Io(IoError::new_with_additional_context(
             shell_error::io::ErrorKind::from_std(std::io::ErrorKind::Other),
             Span::test_data(),
@@ -630,12 +624,11 @@ fn tee_waits_for_the_other_thread() {
         )))
     })
     .expect("io error");
-    let last = iter.last();
-    assert!(waited.load(Ordering::Relaxed), "failed to wait");
-    assert!(
-        last.is_some_and(|res| res.is_err()),
-        "failed to return error from wait"
-    );
+    for expected in 0..100 {
+        assert!(matches!(iter.next(), Some(Ok(value)) if value == expected));
+    }
+    assert!(matches!(iter.next(), Some(Err(ShellError::Io(_)))));
+    assert!(iter.next().is_none());
 }
 
 // avoid regression for bug https://github.com/nushell/nushell/issues/17792
