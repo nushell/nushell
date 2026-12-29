@@ -3,6 +3,8 @@ mod command_context;
 mod config_files;
 mod experimental_options;
 mod ide;
+#[cfg(target_os = "linux")]
+mod locale;
 mod logger;
 mod run;
 mod signals;
@@ -171,6 +173,11 @@ fn main() -> Result<()> {
         report_shell_error(None, &engine_state, &err.into());
         std::process::exit(1)
     });
+    #[cfg(target_os = "linux")]
+    if parsed.nu.login_shell.is_some() {
+        // SAFETY: Nu hasn't started a thread yet.
+        unsafe { locale::load_system_locale() };
+    }
     let mut run_mode = parsed.run_mode();
     // Read this before Nu starts to handle Ctrl+C, so that Ctrl+C can end a wait for the input.
     if run_mode.is_repl() && parsed.nu.runs_stdin() {
