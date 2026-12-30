@@ -115,9 +115,9 @@ fn create_command_registry() -> CommandRegistry {
 fn create_commands(registry: &mut CommandRegistry) {
     registry.register_command_view(NuCmd::new(), true);
     registry.register_command_view(TableCmd::new(), true);
+    registry.register_command_view(TryCmd::new(), true);
 
     registry.register_command_view(ExpandCmd::new(), false);
-    registry.register_command_view(TryCmd::new(), false);
     registry.register_command_view(HelpCmd::default(), false);
 
     registry.register_command_reactive(QuitCmd);

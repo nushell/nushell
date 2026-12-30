@@ -299,7 +299,8 @@ impl View for TryView {
             let result = table.handle_input(engine_state, stack, layout, info, key);
 
             return match result {
-                Transition::Ok | Transition::Cmd { .. } => Transition::Ok,
+                Transition::Ok => Transition::Ok,
+                Transition::Cmd(cmd) => Transition::Cmd(cmd),
                 Transition::Exit => {
                     self.view_mode = false;
                     Transition::Ok
@@ -426,7 +427,7 @@ mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
     use nu_color_config::StyleComputer;
-    use nu_protocol::Config;
+    use nu_protocol::{Config, record};
     use ratatui::{Terminal, backend::TestBackend};
 
     struct TryHarness {
@@ -438,11 +439,15 @@ mod tests {
 
     impl TryHarness {
         fn new(config: ExploreConfig) -> Self {
+            Self::with_input(Value::test_nothing(), config)
+        }
+
+        fn with_input(input: Value, config: ExploreConfig) -> Self {
             Self {
                 engine_state: EngineState::new(),
                 stack: Stack::new(),
                 info: ViewInfo::default(),
-                view: TryView::new(Value::test_nothing(), config),
+                view: TryView::new(input, config),
             }
         }
 
@@ -650,5 +655,73 @@ mod tests {
             view.visible_command(12),
             ("x 👨\u{200d}👩\u{200d}👧 abcdef", 11)
         );
+    }
+
+    #[test]
+    fn expand_key_in_table_mode_propagates_command() {
+        let mut h = TryHarness::with_input(
+            Value::test_list(vec![
+                Value::test_record(record! {
+                    "a" => Value::test_string("long cell value to expand"),
+                    "b" => Value::test_int(2),
+                }),
+                Value::test_record(record! {
+                    "a" => Value::test_string("second"),
+                    "b" => Value::test_int(4),
+                }),
+            ]),
+            ExploreConfig {
+                try_reactive: true,
+                ..Default::default()
+            },
+        );
+
+        // In command mode, pressing 'e' edits the command text rather than triggering expand.
+        assert!(matches!(h.press(KeyCode::Char('e')), Transition::Ok));
+        assert_eq!(h.view.command, "e");
+        h.press(KeyCode::Backspace);
+
+        // Reactive evaluation populates the results table.
+        h.type_str("[$in.0]");
+        assert!(h.view.table.is_some());
+
+        // Focus results table and trigger expand in view mode (whole filtered table).
+        assert!(matches!(h.press(KeyCode::Down), Transition::Ok));
+        assert!(h.view.view_mode);
+        assert!(matches!(
+            h.press(KeyCode::Char('e')),
+            Transition::Cmd(cmd) if cmd == "expand"
+        ));
+        assert_eq!(
+            h.view.exit(),
+            Some(Value::test_list(vec![Value::test_record(record! {
+                "a" => Value::test_string("long cell value to expand"),
+                "b" => Value::test_int(2),
+            })]))
+        );
+
+        // Enter cell selection (cursor mode) and trigger expand on the selected cell.
+        assert!(matches!(h.press(KeyCode::Enter), Transition::Ok));
+        assert!(matches!(
+            h.press(KeyCode::Char('e')),
+            Transition::Cmd(cmd) if cmd == "expand"
+        ));
+        assert_eq!(
+            h.view.exit(),
+            Some(Value::test_string("long cell value to expand"))
+        );
+
+        // Move to the next column and verify expand targets that cell too.
+        assert!(matches!(h.press(KeyCode::Right), Transition::Ok));
+        assert!(matches!(
+            h.press(KeyCode::Char('e')),
+            Transition::Cmd(cmd) if cmd == "expand"
+        ));
+        assert_eq!(h.view.exit(), Some(Value::test_int(2)));
+
+        // Command text, cursor, and table focus remain intact.
+        assert_eq!(h.view.command, "[$in.0]");
+        assert_eq!(h.view.cursor_pos, 7);
+        assert!(h.view.view_mode);
     }
 }

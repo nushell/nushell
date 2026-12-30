@@ -1138,11 +1138,121 @@ impl CmdResult {
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandBuf, cmd_input_key_event};
+    use super::super::{create_command_registry, views::RecordView};
+    use super::{
+        CommandBuf, CommandRegistry, ExploreConfig, Layout, LsColors, NuConfig, Page, Pager,
+        PagerConfig, Report, StyleComputer, ViewInfo, ViewStack, cmd_input_key_event, draw_frame,
+        handle_event, pager_run_command, react_to_event_result,
+    };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use nu_protocol::{
+        Value,
+        engine::{EngineState, Stack},
+        record,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
 
     fn press(buf: &mut CommandBuf, code: KeyCode) {
         cmd_input_key_event(buf, &KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    struct PagerHarness<'a> {
+        engine_state: &'a EngineState,
+        stack: Stack,
+        pager: Pager<'a>,
+        commands: CommandRegistry,
+        view_stack: ViewStack,
+        info: ViewInfo,
+    }
+
+    impl PagerHarness<'_> {
+        /// Dispatches `code` through the pager and returns `true` if the pager exited.
+        fn send_key(&mut self, code: KeyCode) -> bool {
+            let transition = handle_event(
+                self.engine_state,
+                &mut self.stack,
+                &Layout::default(),
+                &mut self.info,
+                &mut self.pager.search_buf,
+                &mut self.pager.cmd_buf,
+                self.view_stack.curr_view.as_mut().map(|p| &mut p.view),
+                KeyEvent::new(code, KeyModifiers::NONE),
+            );
+
+            let (exit, _) = react_to_event_result(
+                transition,
+                self.engine_state,
+                &self.commands,
+                &mut self.pager,
+                &mut self.view_stack,
+                &mut self.stack,
+                &mut self.info,
+            );
+            if exit.is_some() {
+                return true;
+            }
+
+            if self.pager.cmd_buf.run_cmd {
+                let args = self.pager.cmd_buf.buf_cmd2.clone();
+                self.pager.cmd_buf.run_cmd = false;
+                self.pager.cmd_buf.buf_cmd2.clear();
+
+                match pager_run_command(
+                    self.engine_state,
+                    &mut self.stack,
+                    &mut self.pager,
+                    &mut self.view_stack,
+                    &self.commands,
+                    args,
+                ) {
+                    Ok(result) if result.exit => return true,
+                    Ok(_) => {}
+                    Err(err) => self.info.report = Some(Report::error(err)),
+                }
+            }
+
+            false
+        }
+
+        fn type_str(&mut self, s: &str) {
+            for c in s.chars() {
+                assert!(!self.send_key(KeyCode::Char(c)));
+            }
+        }
+
+        fn current_value(&mut self) -> Option<Value> {
+            self.view_stack
+                .curr_view
+                .as_mut()
+                .and_then(|page| page.view.exit())
+        }
+
+        fn render(&mut self, width: u16, height: u16) -> String {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let mut layout = Layout::default();
+            let info = self.info.clone();
+            terminal
+                .draw(|f| {
+                    draw_frame(
+                        f,
+                        &mut self.view_stack.curr_view,
+                        &mut self.pager,
+                        &mut layout,
+                        info,
+                    )
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf.cell((x, y)).map_or(" ", |c| c.symbol()))
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
     }
 
     #[test]
@@ -1184,5 +1294,149 @@ mod tests {
         press(&mut buf, KeyCode::Down);
         assert_eq!(buf.buf_cmd2, "é");
         assert_eq!(buf.cursor_pos, 1);
+    }
+
+    #[test]
+    fn try_view_expand_round_trip_preserves_state() {
+        let mut explore_config = ExploreConfig {
+            try_reactive: true,
+            ..Default::default()
+        };
+        explore_config.table.show_header = true;
+        explore_config.table.show_index = true;
+        let long_cell = "alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda_mu";
+
+        let engine_state = EngineState::new();
+        let style_stack = Stack::new();
+        let nu_config = NuConfig::default();
+        let style_computer = StyleComputer::new(&engine_state, &style_stack, Default::default());
+        let lscolors = LsColors::default();
+        let config = PagerConfig::new(
+            &nu_config,
+            &explore_config,
+            &style_computer,
+            &lscolors,
+            false,
+            false,
+            "",
+        );
+        let initial_view = RecordView::new(
+            vec!["a".to_string(), "b".to_string()],
+            vec![
+                vec![Value::test_string(long_cell), Value::test_int(2)],
+                vec![Value::test_string("second"), Value::test_int(4)],
+            ],
+            explore_config.clone(),
+        );
+        let mut h = PagerHarness {
+            engine_state: &engine_state,
+            stack: Stack::new(),
+            pager: Pager::new(config),
+            commands: create_command_registry(),
+            view_stack: ViewStack::new(Some(Page::new(initial_view, true)), Vec::new()),
+            info: ViewInfo::default(),
+        };
+
+        // Open :try from the initial table view.
+        h.type_str(":try");
+        assert!(!h.send_key(KeyCode::Enter));
+        assert_eq!(h.view_stack.stack.len(), 1);
+        assert!(
+            h.view_stack
+                .curr_view
+                .as_ref()
+                .is_some_and(|page| page.stackable)
+        );
+
+        // Filter reactively, then position the command cursor before ']'.
+        h.type_str("[$in.0]");
+        assert!(!h.send_key(KeyCode::Left));
+
+        // Focus results, select the first cell, and expand it with 'e'.
+        assert!(!h.send_key(KeyCode::Tab));
+        assert!(!h.send_key(KeyCode::Enter));
+        assert_eq!(h.current_value(), Some(Value::test_string(long_cell)));
+
+        assert!(!h.send_key(KeyCode::Char('e')));
+        assert_eq!(h.view_stack.stack.len(), 2);
+        assert!(
+            h.view_stack
+                .curr_view
+                .as_ref()
+                .is_some_and(|page| !page.stackable)
+        );
+        let expanded_screen = h.render(80, 20);
+        assert!(expanded_screen.contains(long_cell), "{expanded_screen}");
+        assert!(!expanded_screen.contains("Command"), "{expanded_screen}");
+
+        // Esc from expand returns to :try with command, cursor, results, and focus intact.
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(h.view_stack.stack.len(), 1);
+        assert!(
+            h.view_stack
+                .curr_view
+                .as_ref()
+                .is_some_and(|page| page.stackable)
+        );
+        let returned_screen = h.render(80, 20);
+        assert!(returned_screen.contains("❯ [$in.0]"), "{returned_screen}");
+        assert!(returned_screen.contains("Results ◂"), "{returned_screen}");
+        assert_eq!(h.current_value(), Some(Value::test_string(long_cell)));
+
+        // Cursor mode in the results table is still active: move right and expand again.
+        assert!(!h.send_key(KeyCode::Right));
+        assert_eq!(h.current_value(), Some(Value::test_int(2)));
+        assert!(!h.send_key(KeyCode::Char('e')));
+        assert_eq!(h.view_stack.stack.len(), 2);
+        let second_expanded_screen = h.render(80, 20);
+        assert_eq!(
+            second_expanded_screen.lines().nth(1).map(str::trim),
+            Some("2"),
+            "{second_expanded_screen}"
+        );
+        assert!(
+            !second_expanded_screen.contains("Command"),
+            "{second_expanded_screen}"
+        );
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(h.view_stack.stack.len(), 1);
+        assert_eq!(h.current_value(), Some(Value::test_int(2)));
+
+        // Esc exits cursor mode -> Esc returns to command bar (preserving cursor_pos).
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(
+            h.current_value(),
+            Some(Value::test_list(vec![Value::test_record(record! {
+                "a" => Value::test_string(long_cell),
+                "b" => Value::test_int(2),
+            })]))
+        );
+        assert!(!h.send_key(KeyCode::Esc));
+        assert!(!h.send_key(KeyCode::Char(' ')));
+        let cmd_screen = h.render(80, 20);
+        assert!(cmd_screen.contains("Command ▸"), "{cmd_screen}");
+        assert!(cmd_screen.contains("❯ [$in.0 ]"), "{cmd_screen}");
+
+        // Esc in the command bar exits :try back to the original table view.
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(h.view_stack.stack.len(), 0);
+        let outer_screen = h.render(80, 20);
+        assert!(!outer_screen.contains("Command"), "{outer_screen}");
+        assert_eq!(
+            h.current_value(),
+            Some(Value::test_list(vec![
+                Value::test_record(record! {
+                    "a" => Value::test_string(long_cell),
+                    "b" => Value::test_int(2),
+                }),
+                Value::test_record(record! {
+                    "a" => Value::test_string("second"),
+                    "b" => Value::test_int(4),
+                }),
+            ]))
+        );
+
+        // Esc in the root view exits the pager.
+        assert!(h.send_key(KeyCode::Esc));
     }
 }
