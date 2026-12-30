@@ -241,7 +241,6 @@ pub(crate) fn run_file(
     );
 }
 
-/// Evaluate a script with `evaluate`, and exit if it fails.
 /// Apply the `--table-mode` and `--error-style` flags, which win over the config files.
 fn apply_cli_config_overrides(
     engine_state: &mut EngineState,
@@ -273,6 +272,7 @@ fn apply_cli_config_overrides(
     }
 }
 
+/// Evaluate a script with `evaluate`, and exit if it fails.
 fn run_script(
     engine_state: &mut EngineState,
     mut stack: Stack,
