@@ -27,7 +27,10 @@ impl ProgressWidget {
             .total
             .unwrap_or(if raw > 1.0 { 100.0 } else { 1.0 })
             .max(f64::EPSILON);
-        ((raw / total).clamp(0.0, 1.0), raw)
+        let fraction = (raw / total).clamp(0.0, 1.0);
+        // `f64::clamp` leaves NaN untouched because both comparisons fail,
+        // but `LineGauge::ratio` asserts the ratio is within `0.0..=1.0`.
+        (if fraction.is_nan() { 0.0 } else { fraction }, raw)
     }
 }
 

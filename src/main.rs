@@ -3,6 +3,8 @@ mod command_context;
 mod config_files;
 mod experimental_options;
 mod ide;
+#[cfg(target_os = "linux")]
+mod locale;
 mod logger;
 mod run;
 mod signals;
@@ -37,9 +39,15 @@ use nu_protocol::{
 };
 use nu_std::load_standard_library;
 use nu_utils::perf;
-use run::{run_commands, run_file, run_repl};
+use run::{run_commands, run_file, run_repl, run_stdin_script};
 use signals::ctrlc_protection;
-use std::{borrow::Cow, io::Write, path::PathBuf, str::FromStr, sync::Arc};
+use std::{
+    borrow::Cow,
+    io::{Read, Write},
+    path::PathBuf,
+    str::FromStr,
+    sync::Arc,
+};
 
 /// Get the directory where the Nushell executable is located.
 fn current_exe_directory() -> PathBuf {
@@ -165,13 +173,30 @@ fn main() -> Result<()> {
         report_shell_error(None, &engine_state, &err.into());
         std::process::exit(1)
     });
-    let run_mode = parsed.run_mode();
+    let mut run_mode = parsed.run_mode();
+    // Read this before Nu starts to handle Ctrl+C, so that Ctrl+C can end a wait for the input.
+    if run_mode.is_repl() && parsed.nu.runs_stdin() {
+        let mut script = Vec::new();
+        if let Err(err) = std::io::stdin().read_to_end(&mut script) {
+            let err = nu_protocol::shell_error::io::IoError::new_internal(
+                err,
+                "Could not read the script from stdin",
+            );
+            report_shell_error(None, &engine_state, &err.into());
+            std::process::exit(1)
+        }
+        run_mode = RunMode::StdinScript(script);
+    }
     let is_repl = run_mode.is_repl();
     let parsed_nu_cli_args = parsed.nu;
     let script_name = parsed.script_name;
     let args_to_script = parsed.args_to_script;
 
-    experimental_options::load(&engine_state, &parsed_nu_cli_args, !script_name.is_empty());
+    // A login shell loads the config for a script from stdin, so it keeps the options too, like `-c`.
+    let has_script = !script_name.is_empty()
+        || (matches!(run_mode, RunMode::StdinScript(_))
+            && parsed_nu_cli_args.login_shell.is_none());
+    experimental_options::load(&engine_state, &parsed_nu_cli_args, has_script);
 
     let mut engine_state = command_context::add_command_context(engine_state);
     // Logged once the logger exists, below.
@@ -252,14 +277,18 @@ fn main() -> Result<()> {
                 report_shell_error(None, &engine_state, &err);
             }
             ConfigWarning::OldConfigDirHasFiles { .. } => {
-                // Commands and scripts leave the config directory alone unless `--login` loads it
-                // (except `plugin add` and `history import`). Every other mode can put files there,
-                // and then the warning never comes back.
-                let is_command_or_script =
-                    matches!(run_mode, RunMode::Commands(_) | RunMode::Script);
+                // Commands and scripts leave the config directory alone unless `--login` or
+                // `--interactive` loads it (except `plugin add` and `history import`). Every other
+                // mode can put files there, and then the warning never comes back.
+                let is_command_or_script = matches!(
+                    run_mode,
+                    RunMode::Commands(_) | RunMode::Script | RunMode::StdinScript(_)
+                );
+                let loads_user_config = parsed_nu_cli_args.login_shell.is_some()
+                    || parsed_nu_cli_args.interactive_shell.is_some();
                 if is_repl
                     || (parsed_nu_cli_args.no_config_file.is_none()
-                        && (!is_command_or_script || parsed_nu_cli_args.login_shell.is_some()))
+                        && (!is_command_or_script || loads_user_config))
                 {
                     eprintln!("{w}");
                 }
@@ -433,6 +462,13 @@ fn main() -> Result<()> {
     start_time = nu_utils::time::Instant::now();
     // First, set up env vars as strings only
     gather_parent_env_vars(&mut engine_state, init_cwd.as_ref());
+    #[cfg(target_os = "linux")]
+    if engine_state.is_login {
+        // A later line of the file replaces an earlier one.
+        for (name, value) in locale::system_locale() {
+            engine_state.add_env_var(name.to_string(), Value::string(value, Span::unknown()));
+        }
+    }
     perf!("gather env vars", start_time, use_color);
 
     let mut stack = Stack::new();
@@ -744,6 +780,7 @@ fn main() -> Result<()> {
             // The REPL exits Nu itself, so this only returns when the REPL can't keep running (for
             // example, when stdin isn't a terminal), with no prompt left to warn about jobs at.
             kill_all_jobs(&engine_state.jobs);
+            engine_state.temp_files.delete_all();
             result
         }
         RunMode::Commands(commands) => {
@@ -777,6 +814,17 @@ fn main() -> Result<()> {
             );
 
             // Scripts exit when done, even with `-i`: their jobs must not outlive Nu.
+            kill_jobs_and_exit(&engine_state, 0)
+        }
+        RunMode::StdinScript(script) => {
+            run_stdin_script(
+                &mut engine_state,
+                stack,
+                parsed_nu_cli_args,
+                use_color,
+                &script,
+            );
+
             kill_jobs_and_exit(&engine_state, 0)
         }
     }

@@ -3402,6 +3402,7 @@ fn command_watch_with_filecompletion() {
         "test_b\\",
         ".hidden_file",
         ".hidden_folder\\",
+        "watch time",
     ];
     #[cfg(not(windows))]
     let expected_paths: Vec<_> = vec![
@@ -3414,6 +3415,7 @@ fn command_watch_with_filecompletion() {
         "test_b/",
         ".hidden_file",
         ".hidden_folder/",
+        "watch time",
     ];
 
     match_suggestions(&expected_paths, &suggestions)
@@ -3448,6 +3450,35 @@ fn subcommand_vs_external_completer() {
     let prefix = "foot bar";
     let suggestions = subcommand_completer.complete_blocking(prefix, prefix.len());
     match_suggestions(&vec!["external", "foo-test-command bar"], &suggestions);
+}
+
+/// Regression test for #16982.
+#[test]
+#[serial]
+fn external_commands_in_tilde_path_entry() -> std::io::Result<()> {
+    let dir = tempfile::tempdir_in(expand_tilde("~"))?;
+    let (source, command) = if cfg!(windows) {
+        ("sleep.exe", "tilde-command.exe")
+    } else {
+        ("sleep", "tilde-command")
+    };
+    let fixture = FIXTURES.join("external_completions/path").join(source);
+    std::fs::copy(fixture, dir.path().join(command))?;
+
+    let dir_name = dir.path().file_name().unwrap().to_string_lossy();
+    let mut engine = new_external_engine();
+    engine.add_env_var(
+        "PATH".into(),
+        Value::test_list(vec![Value::test_string(format!("~/{dir_name}"))]),
+    );
+
+    let mut completer = NuCompleter::new(
+        Arc::new(engine),
+        Arc::new(nu_protocol::engine::Stack::new()),
+    );
+    let suggestions = completer.complete_blocking("tilde-com", 9);
+    match_suggestions(&vec![command], &suggestions);
+    Ok(())
 }
 
 #[rstest]
@@ -4223,6 +4254,19 @@ fn table_cell_path_completions(#[case] input: &str, #[case] expected: Vec<&str>)
     match_suggestions(&expected, &suggestions);
 }
 
+#[rstest]
+#[case("$foo.", "a")]
+#[case("$foo.a.", "b")]
+fn optional_field_cell_path_completions(#[case] cell_path: &str, #[case] expected: &str) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    // A parameter has no value yet, so the completions come from its type.
+    let input = format!("def f [foo: record<a?: record<b: int>>] {{ {cell_path}");
+    let suggestions = completer.complete_blocking(&input, input.len());
+    match_suggestions(&vec![expected], &suggestions);
+}
+
 #[test]
 fn custom_value_cell_path_completions() {
     let (_, _, mut engine, mut stack) = new_engine();
@@ -4663,9 +4707,10 @@ fn filecompletions_for_redirection_target() {
     let sep = std::path::MAIN_SEPARATOR;
     let expected = [format!("`dir with space{sep}`"), format!("path{sep}")];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-    let command = "echo 'foo' o> ";
-    let suggestions = completer.complete_blocking(command, command.len());
-    match_suggestions(&expected, &suggestions);
+    for command in ["echo 'foo' o> ", "(echo 'foo' o> "] {
+        let suggestions = completer.complete_blocking(command, command.len());
+        match_suggestions(&expected, &suggestions);
+    }
 }
 
 #[rstest]
@@ -5313,4 +5358,18 @@ fn variables_complete_in_unfinished_module_example() {
     let input = "module mymod {\nexport def sub [] {}\n@example 'x' { let foo_bar = 1; do { $foo_";
     let suggestions = completer.complete_blocking(input, input.len());
     match_suggestions(&vec!["$foo_bar"], &suggestions);
+}
+
+#[rstest]
+#[case::encode_utf(r#""abc" | encode utf-"#, vec!["utf-16be", "utf-16le", "utf-8"])]
+#[case::decode_utf("0x[61] | decode utf-", vec!["utf-16", "utf-16be", "utf-16le", "utf-8"])]
+#[case::decode_oem_code_pages("0x[61] | decode 85", vec!["850", "852", "855", "858"])]
+#[case::encode_no_oem_code_pages(r#""abc" | encode 85"#, vec![])]
+#[case::encode_koi8(r#""abc" | encode koi"#, vec!["koi8-r", "koi8-u"])]
+fn encode_and_decode_encoding_completions(#[case] input: &str, #[case] expected: Vec<&str>) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    let suggestions = completer.complete_blocking(input, input.len());
+    match_suggestions(&expected, &suggestions);
 }

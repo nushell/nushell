@@ -1,4 +1,6 @@
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 use std::fs;
 
 #[test]
@@ -85,6 +87,51 @@ fn ignore_show_errors_allows_external_failures_and_sets_exit_code() -> Result {
     test()
         .run("try { fail 42 | ignore --show-errors } catch { $env.LAST_EXIT_CODE }")
         .expect_value_eq(42)
+}
+
+#[test]
+#[deps(TESTBIN_FAIL)]
+fn ignore_show_errors_points_at_failed_external() -> Result {
+    let mut tester = test();
+    let err = tester
+        .run("fail 42 | ignore --show-errors")
+        .expect_shell_error()?;
+
+    let ShellError::NonZeroExitCode { span, .. } = err else {
+        return Err(err.into());
+    };
+    assert_eq!(tester.engine_state.get_span_contents(span), b"fail");
+    Ok(())
+}
+
+#[rstest]
+#[case::do_ignore_errors("do -i { fail 42 } | ignore --show-errors")]
+#[case::plain_try("try { fail 42 } | ignore --show-errors")]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL)]
+fn ignore_show_errors_respects_ignored_failures(#[case] pipeline: &str) -> Result {
+    test()
+        .run(format!("try {{ fail }}; {pipeline}; $env.LAST_EXIT_CODE"))
+        .expect_value_eq(0)
+}
+
+// Termination by a signal is a different error than a non-zero exit code.
+#[cfg(unix)]
+#[test]
+fn ignore_show_errors_respects_ignored_signals() -> Result {
+    test()
+        .inherit_path()
+        .run("try { ^sh -c 'exit 1' }; do -i { ^sh -c 'kill -TERM $$' } | ignore --show-errors; $env.LAST_EXIT_CODE")
+        .expect_value_eq(0)
+}
+
+#[test]
+#[deps(NU)]
+fn ignore_stderr_with_show_errors_passes_on_stdout_of_ignored_failure() -> Result {
+    test()
+        .run("do -i { nu -n -c 'print foo; exit 42' } | ignore --stderr --show-errors | lines")
+        .expect_value_eq(["foo"])
 }
 
 #[test]

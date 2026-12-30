@@ -637,7 +637,7 @@ fn take_exit_of_signal(ctx: &EvalContext<'_>, span: Span) -> Option<Unwind> {
 /// Collect a value that is being returned from a `try`, like `try-collect` does at the end of the
 /// `try` body.
 fn collect_returned(
-    ctx: &EvalContext<'_>,
+    #[cfg_attr(not(feature = "os"), allow(unused_variables))] ctx: &EvalContext<'_>,
     data: PipelineExecutionData,
     span: Span,
 ) -> Result<PipelineExecutionData, Spanned<ShellError>> {
@@ -1088,13 +1088,14 @@ fn eval_instruction<D: DebugContext>(
             };
             match src.body.write_stdout_to(file.as_ref()) {
                 Ok(rest) => {
-                    let mut rest = PipelineExecutionData::from(rest);
-                    // Keep the exit statuses even when nothing is left to pass on, so that pipefail
-                    // still checks the externals before this command.
-                    #[cfg(feature = "os")]
-                    {
-                        rest.exit = src.exit;
-                    }
+                    let rest = PipelineExecutionData {
+                        body: rest,
+                        // Keep the exit statuses even when nothing is left to pass on, so that
+                        // pipefail still checks the externals before this command.
+                        #[cfg(feature = "os")]
+                        exit: src.exit,
+                        early_return: false,
+                    };
                     ctx.put_reg(*src_reg, rest);
                     Ok(Continue)
                 }
@@ -2631,10 +2632,14 @@ fn get_var_with_origin(
     var_id: VarId,
     span: Span,
 ) -> Result<Value, ShellError> {
-    let value = ctx
-        .stack
-        .get_var_with_origin(var_id, span)
-        .or_else(|err| ctx.engine_state.get_constant(var_id).cloned().ok_or(err))?;
+    let value = ctx.stack.get_var_with_origin(var_id, span).or_else(|err| {
+        if var_id == nu_protocol::NU_VARIABLE_ID {
+            ctx.engine_state.get_nu_constant(ctx.stack)
+        } else {
+            ctx.engine_state.get_constant(var_id).cloned()
+        }
+        .ok_or(err)
+    })?;
     let origin = value.span().fallback(span);
     Ok(value.with_span(origin))
 }
@@ -2642,6 +2647,12 @@ fn get_var_with_origin(
 /// Get variable from [`Stack`] or [`EngineState`]
 fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value, ShellError> {
     match var_id {
+        // $nu
+        nu_protocol::NU_VARIABLE_ID => ctx
+            .engine_state
+            .get_nu_constant(ctx.stack)
+            .map(|val| val.with_span(span))
+            .ok_or(ShellError::VariableNotFoundAtRuntime { span }),
         // $env
         ENV_VARIABLE_ID => {
             let env_vars = ctx.stack.get_env_vars(ctx.engine_state);
@@ -2663,7 +2674,6 @@ fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value
             ctx.stack.get_var(var_id, span)
         }
         _ => ctx.stack.get_var(var_id, span).or_else(|err| {
-            // $nu is handled by getting constant
             if let Some(const_val) = ctx.engine_state.get_constant(var_id).cloned() {
                 Ok(const_val.with_span(span))
             } else {

@@ -39,7 +39,7 @@ impl Command for Find {
             )
             .switch(
                 "dotall",
-                "Dotall regex mode: allow a dot . to match newlines \\n; equivalent to (?s).",
+                "Dotall regex mode: allow a dot . to match newlines \\n; equivalent to (?s). Implies --multiline.",
                 Some('s'),
             )
             .named(
@@ -215,6 +215,11 @@ impl Command for Find {
                 )),
             },
             Example {
+                description: "Match a regex across lines. With --dotall, a . also matches a newline.",
+                example: r#""One\nTwo" | find --dotall --regex "One.*Two""#,
+                result: Some(Value::test_string("One\nTwo")),
+            },
+            Example {
                 description: "Find and highlight the last occurrence in a string.",
                 example: "'hello world hello' | find --rfind hello",
                 result: Some(Value::test_string("hello world hello")),
@@ -264,21 +269,29 @@ impl Command for Find {
         let pattern = get_match_pattern_from_arguments(engine_state, stack, call)?;
 
         let multiline = call.has_flag(engine_state, stack, "multiline")?;
+        // Matching newlines only makes sense if the text isn't split at them.
+        let dotall = call.has_flag(engine_state, stack, "dotall")?;
 
         let columns_to_search: Vec<_> = call
             .get_flag(engine_state, stack, "columns")?
             .unwrap_or_default();
 
-        let input = if multiline {
-            if let PipelineData::ByteStream(..) = input {
-                // ByteStream inputs are processed by iterating over the lines, which necessarily
-                // breaks the multi-line text being streamed into a list of lines.
-                return Err(ShellError::IncompatibleParametersSingle {
-                    msg: "Flag `--multiline` currently doesn't work for byte stream inputs. Consider using `collect`".into(),
-                    span: call.get_flag_span(stack, "multiline").expect("has flag"),
-                });
-            };
-            input
+        let input = if multiline || dotall {
+            match input {
+                // `find_in_pipelinedata` would read a byte stream line by line.
+                PipelineData::ByteStream(stream, ..) => {
+                    // A stream marked as text can contain invalid UTF-8 as well.
+                    match stream.with_type(ByteStreamType::Unknown).into_value()? {
+                        // Like the search by line, replace invalid UTF-8 instead of failing.
+                        Value::Binary {
+                            val, internal_span, ..
+                        } => Value::string(String::from_utf8_lossy(&val), internal_span),
+                        value => value,
+                    }
+                    .into_pipeline_data()
+                }
+                input => input,
+            }
         } else {
             split_string_if_multiline(input, call.head)
         };
