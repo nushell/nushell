@@ -223,6 +223,8 @@ fn char_devices() -> HashMap<u64, String> {
 /// Name of the controlling terminal relative to `/dev/`, such as `pts/0` or `tty1`.
 fn tty_name(stat: &Stat, devices: &HashMap<u64, String>) -> Option<String> {
     match stat.tty_nr() {
+        // No controlling terminal.
+        (0, 0) => None,
         // Named after its number. One from a container has no node in our `/dev/pts`.
         (136, minor) => Some(format!("pts/{minor}")),
         _ => devices.get(&u64::from(stat.tty_nr as u32)).cloned(),
