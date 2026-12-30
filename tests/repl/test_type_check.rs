@@ -715,6 +715,7 @@ fn body_has_to_give_one_of_the_outputs(#[case] types: &str, #[case] body: &str) 
 #[case::whole_record("mut x = {a: null, b: 1}; $x = {a: 5, b: 2}; $x.a", 5)]
 #[case::list_item("mut x = [null]; $x = [5]; $x.0", 5)]
 #[case::table_column("mut x = [[a]; [null]]; $x = [[a]; [5]]; $x.0.a", 5)]
+#[case::destructured("mut {a: $a} = {a: null}; $a = 5; $a", 5)]
 #[nu_test_support::test]
 fn null_in_mut_takes_other_values(#[case] code: &str, #[case] expected: i64) -> Result {
     test().run(code).expect_value_eq(expected)

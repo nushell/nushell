@@ -435,6 +435,10 @@ pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline 
                         && explicit_type.is_none()
                     {
                         check_binding_type(working_set, pattern, &rhs_type, rvalue_span);
+                        for var_id in pattern.variables() {
+                            let ty = type_from_default(&working_set.get_variable(var_id).ty);
+                            working_set.set_variable_type(var_id, ty);
+                        }
                     }
 
                     if let Some(explicit_type) = &explicit_type
