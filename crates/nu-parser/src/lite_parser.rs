@@ -445,10 +445,11 @@ pub fn lite_parse(
                         if type_angle_depth == 0 {
                             // Handle `[Command] [Pipe] ([Comment] | [Eol])+ [Command]`
                             //
-                            // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
-                            // and so `[Comment] | [Eol]` should be ignore to make it work
+                            // `[Eol]` branch checks if previous token is a pipe (or pipe
+                            // redirection) to construct pipeline and so `[Comment] | [Eol]`
+                            // should be ignored to make it work
                             let actual_token = last_non_comment_token(tokens, idx);
-                            if actual_token != Some(TokenContents::Pipe) {
+                            if !actual_token.is_some_and(TokenContents::is_pipe) {
                                 mode = Mode::Normal;
                                 pipeline.push(&mut command);
                                 block.push(&mut pipeline);
@@ -654,10 +655,11 @@ pub fn lite_parse(
                         TokenContents::Eol => {
                             // Handle `[Command] [Pipe] ([Comment] | [Eol])+ [Command]`
                             //
-                            // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
-                            // and so `[Comment] | [Eol]` should be ignore to make it work
+                            // `[Eol]` branch checks if previous token is a pipe (or pipe
+                            // redirection) to construct pipeline and so `[Comment] | [Eol]`
+                            // should be ignored to make it work
                             let actual_token = last_non_comment_token(tokens, idx);
-                            if actual_token != Some(TokenContents::Pipe) {
+                            if !actual_token.is_some_and(TokenContents::is_pipe) {
                                 pipeline.push(&mut command);
                                 block.push(&mut pipeline);
                             }
@@ -705,15 +707,20 @@ pub fn lite_parse(
     pipeline.push(&mut command);
     block.push(&mut pipeline);
 
-    // Newlines after the last `|` don't end the pipeline either.
+    // Newlines after the last `|` (or pipe redirection) don't end the pipeline either.
     let end = tokens
         .iter()
         .rposition(|token| token.contents != TokenContents::Eol)
         .map_or(0, |idx| idx + 1);
     let error = error.or(empty_pipe_error).or_else(|| {
-        (last_non_comment_token(tokens, end) == Some(TokenContents::Pipe)).then(|| {
-            ParseError::UnexpectedEof("pipeline missing end".into(), tokens[tokens.len() - 1].span)
-        })
+        last_non_comment_token(tokens, end)
+            .is_some_and(TokenContents::is_pipe)
+            .then(|| {
+                ParseError::UnexpectedEof(
+                    "pipeline missing end".into(),
+                    tokens[tokens.len() - 1].span,
+                )
+            })
     });
     (block, error)
 }

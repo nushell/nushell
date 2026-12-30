@@ -7814,3 +7814,124 @@ fn non_type_less_than_at_eol_does_not_absorb_next_line() {
     let block = parse(&mut ws, None, b"let x = 1 <\nlet y = 2", false);
     assert_eq!(block.pipelines.len(), 2);
 }
+
+#[rstest]
+#[case::err("e>|", RedirectionSource::Stderr)]
+#[case::out_err("o+e>|", RedirectionSource::StdoutAndStderr)]
+fn multiline_pipe_redirection_continuation(
+    #[case] redir: &str,
+    #[case] expected_source: RedirectionSource,
+    #[values(
+        "git branch {redir}\n    next",
+        "git branch {redir}\r\n    next",
+        "git branch {redir} # comment\n    # line 2\n    next"
+    )]
+    layout: &str,
+) {
+    let source = layout.replace("{redir}", redir);
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, source.as_bytes(), true);
+
+    assert!(
+        ws.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        ws.parse_errors
+    );
+    assert_eq!(
+        block.pipelines.len(),
+        1,
+        "expected single pipeline for `{source}`"
+    );
+    let pipeline = &block.pipelines[0];
+    assert_eq!(
+        pipeline.elements.len(),
+        2,
+        "expected two pipeline elements for `{source}`"
+    );
+    assert!(
+        pipeline.elements[0].pipe.is_some(),
+        "expected pipe span on first element for `{source}`"
+    );
+    assert!(
+        matches!(
+            pipeline.elements[0].redirection.as_ref(),
+            Some(PipelineRedirection::Single {
+                source,
+                target: RedirectionTarget::Pipe { .. },
+            }) if *source == expected_source
+        ),
+        "unexpected redirection for `{source}`: {:?}",
+        pipeline.elements[0].redirection
+    );
+}
+
+#[rstest]
+#[case::let_out_err("let x = git branch o+e>|\n    next")]
+#[case::let_out_err_comment("let x = git branch o+e>| # comment\n    # line 2\n    next")]
+#[case::mut_err("mut x = git branch e>|\n    next")]
+fn multiline_pipe_redirection_in_assignments(#[case] source: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, source.as_bytes(), true);
+    assert!(
+        ws.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        ws.parse_errors
+    );
+    assert_eq!(block.pipelines.len(), 1);
+    assert_eq!(block.pipelines[0].elements.len(), 1);
+    let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+        panic!("expected Call for `{source}`");
+    };
+    let rvalue = call.positional_iter().nth(1).expect("missing rvalue");
+    let rvalue_block = ws.get_block(rvalue.as_block().expect("rvalue block"));
+    assert_eq!(rvalue_block.pipelines.len(), 1);
+    assert_eq!(rvalue_block.pipelines[0].elements.len(), 2);
+    assert!(matches!(
+        rvalue_block.pipelines[0].elements[0].redirection.as_ref(),
+        Some(PipelineRedirection::Single {
+            target: RedirectionTarget::Pipe { .. },
+            ..
+        })
+    ));
+}
+
+#[rstest]
+#[case::err(b"git branch e>|")]
+#[case::out_err(b"git branch o+e>|")]
+#[case::before_comment_and_newline(b"git branch o+e>| # comment\n")]
+#[case::in_let_assignment(b"let x = git branch o+e>|")]
+#[case::in_subexpression(b"(git branch o+e>|)")]
+fn trailing_pipe_redirection_is_unexpected_eof(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    ws.add_decl(Box::new(Let));
+    let _ = parse(&mut ws, None, text, true);
+    assert!(
+        matches!(ws.parse_errors.first(), Some(ParseError::UnexpectedEof(..))),
+        "expected UnexpectedEof for {:?}, got: {:?}",
+        String::from_utf8_lossy(text),
+        ws.parse_errors
+    );
+}
+
+#[rstest]
+#[case::leading_after_newline_out_err(b"cmd\n    o+e>| next")]
+#[case::leading_after_newline_err(b"cmd\n    e>| next")]
+#[case::after_semicolon_at_eof(b"cmd; o+e>|")]
+#[case::after_pipe_at_eof(b"cmd | e>|")]
+fn multiline_pipe_redirection_preserves_unexpected_redirection(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, text, true);
+    assert!(
+        matches!(
+            ws.parse_errors.first(),
+            Some(ParseError::UnexpectedRedirection { .. })
+        ),
+        "expected UnexpectedRedirection for {:?}, got: {:?}",
+        String::from_utf8_lossy(text),
+        ws.parse_errors
+    );
+}

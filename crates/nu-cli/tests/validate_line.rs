@@ -41,6 +41,10 @@ fn is_incomplete(engine: EngineState, line: &str) -> bool {
 #[case::def_output_type_generic("def f []: nothing -> record<")]
 #[case::def_input_type_generic("def f []: record<")]
 #[case::extern_output_type_generic("extern f []: nothing -> record<")]
+#[case::trailing_err_pipe("^git e>|")]
+#[case::trailing_out_err_pipe("^git o+e>|")]
+#[case::trailing_out_err_pipe_comment("^git o+e>| # comment\n")]
+#[case::let_trailing_out_err_pipe("let x = ^git o+e>|")]
 fn unfinished_line_is_incomplete(#[case] line: &str) {
     assert!(is_incomplete(engine(), line));
 }
@@ -50,6 +54,9 @@ fn unfinished_line_is_incomplete(#[case] line: &str) {
 #[case::complete_multiline_let("let x: record<\n  a: int\n> = {a: 1}")]
 #[case::complete_multiline_def("def f []: nothing -> record<\n  a: int\n> { {a: 1} }")]
 #[case::incomplete_comparison_not_type("let x = 1 <")]
+#[case::complete_multiline_out_err_pipe_trailing("^git branch o+e>|\n  lines")]
+#[case::leading_out_err_pipe_is_error("o+e>|")]
+#[case::leading_err_pipe_is_error("e>|")]
 fn complete_or_non_type_lines_are_not_incomplete(#[case] line: &str) {
     assert!(!is_incomplete(engine(), line));
 }
