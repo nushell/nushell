@@ -127,10 +127,16 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     let signature_pos = signature_pos?;
 
     let mut allow_unknown_args = false;
+    let mut redirect_env = false;
 
     for span in spans {
-        if working_set.get_span_contents(*span) == b"--wrapped" && !is_extern {
+        let contents = working_set.get_span_contents(*span);
+        if contents == b"--wrapped" && !is_extern {
             allow_unknown_args = true;
+        } else if contents == b"--env" && !is_extern {
+            // Remembered on the predeclaration so a `string@comp` signature parsed before
+            // `comp` is defined still knows it is a `def --env` command.
+            redirect_env = true;
         }
     }
 
@@ -173,7 +179,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
         CommandType::Custom
     };
 
-    let decl = signature.predeclare_with_command_type(command_type);
+    let decl = signature.predeclare_with_command_type(command_type, redirect_env);
 
     if working_set.add_predecl(decl).is_some() {
         working_set.error(ParseError::DuplicateCommandDef(spans[name_pos]));
@@ -1037,10 +1043,13 @@ fn handle_special_attributes(
             },
             "complete" => match <Spanned<String>>::from_value(value) {
                 Ok(Spanned { item, span }) => {
-                    if let Some(decl) = working_set.find_command_decl(item.as_bytes(), span, &[]) {
-                        signature.complete = Some(CommandWideCompleter::Command(decl));
-                    } else {
-                        working_set.error(ParseError::UnknownCommand(span));
+                    match crate::parse_shape_specs::resolve_completer_command(
+                        working_set,
+                        &item,
+                        span,
+                    ) {
+                        Ok(decl) => signature.complete = Some(CommandWideCompleter::Command(decl)),
+                        Err(err) => working_set.error(err),
                     }
                 }
                 Err(_) => {

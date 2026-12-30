@@ -232,20 +232,9 @@ pub fn parse_completer(
             .map(|vals| Completion::List(NuCow::Owned(vals))),
 
         // Command completions
-        Value::String { val, .. } => working_set
-            .find_command_decl(val.as_bytes(), span, &[])
-            .ok_or(ParseError::UnknownCommand(span))
-            .and_then(|decl_id| {
-                if command_block_uses_env(working_set, decl_id) {
-                    Err(ParseError::IncorrectValue(
-                        "`def --env` completer".into(),
-                        span,
-                        "Environment changes made by a completion function are discarded; declare the completer with `def` instead of `def --env`.".into(),
-                    ))
-                } else {
-                    Ok(Completion::Command(decl_id))
-                }
-            }),
+        Value::String { val, .. } => {
+            resolve_completer_command(working_set, &val, span).map(Completion::Command)
+        }
 
         val => Err(ParseError::OperatorUnsupportedType {
             op: "parameter completer",
@@ -271,12 +260,36 @@ pub fn parse_completer(
     }
 }
 
+/// Resolve the command named as a completer (in `string@comp` or `@complete comp`), rejecting
+/// `def --env` commands whose environment changes a completion can never keep.
+pub(crate) fn resolve_completer_command(
+    working_set: &mut StateWorkingSet,
+    name: &str,
+    span: Span,
+) -> Result<nu_protocol::DeclId, ParseError> {
+    let decl_id = working_set
+        .find_command_decl(name.as_bytes(), span, &[])
+        .ok_or(ParseError::UnknownCommand(span))?;
+    if command_block_uses_env(working_set, decl_id) {
+        Err(ParseError::IncorrectValue(
+            "`def --env` completer".into(),
+            span,
+            "Environment changes made by a completion function are discarded; declare the completer with `def` instead of `def --env`.".into(),
+        ))
+    } else {
+        Ok(decl_id)
+    }
+}
+
 /// Whether the command a completer names is (or aliases) a `def --env` custom command.
 fn command_block_uses_env(working_set: &StateWorkingSet, decl_id: nu_protocol::DeclId) -> bool {
     let mut command = working_set.get_decl(decl_id);
     loop {
         if let Some(block_id) = command.block_id() {
             return working_set.get_block(block_id).redirect_env;
+        }
+        if command.redirects_env() {
+            return true;
         }
         let Some(alias) = command.as_alias() else {
             return false;
