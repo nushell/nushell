@@ -101,9 +101,7 @@ On Windows based systems, Nushell will wait for the command to finish and then e
         // depending on platform.
         #[cfg(unix)]
         {
-            use std::os::unix::process::CommandExt;
-
-            let err = command.exec();
+            let err = nu_system::exec_with_default_signals(&mut command);
             Err(ShellError::ExternalCommand {
                 label: "Failed to exec into new process".into(),
                 help: err.to_string(),

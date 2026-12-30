@@ -15,7 +15,7 @@ use crate::ExitStatus;
 use std::io::IsTerminal;
 
 #[cfg(unix)]
-pub use child_pgroup::stdin_fd;
+pub use child_pgroup::{exec_with_default_signals, stdin_fd};
 
 /// Tracks the active foreground process group for a pipeline.
 ///
@@ -541,7 +541,8 @@ mod before_fork {
 mod child_pgroup {
     use nix::{
         errno::Errno,
-        sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
+        libc,
+        sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, sigaction},
         unistd::{self, Pid},
     };
     use std::{
@@ -591,25 +592,81 @@ mod child_pgroup {
         // SAFETY: `sigaction` is async-signal-safe, see `prepare_command`.
         unsafe {
             command.pre_exec(|| {
-                reset_signals();
+                reset_signals(false);
                 Ok(())
             });
         }
     }
 
     /// `terminal.rs` makes the shell process ignore some signals, so we set them to their default
-    /// behavior for our child. Async-signal-safe.
-    fn reset_signals() {
+    /// behavior for our child. Background jobs keep ignoring terminal signals so that a terminal
+    /// read fails instead of freezing the job. Async-signal-safe.
+    fn reset_signals(background: bool) {
         let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-        for signal in [
-            Signal::SIGQUIT,
-            Signal::SIGTSTP,
-            Signal::SIGTTIN,
-            Signal::SIGTTOU,
-            Signal::SIGTERM,
-        ] {
+        for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
             let _ = unsafe { sigaction(signal, &default) };
         }
+        if !background {
+            for signal in [Signal::SIGTTIN, Signal::SIGTTOU] {
+                let _ = unsafe { sigaction(signal, &default) };
+            }
+        }
+    }
+
+    /// Replace this process with `command`, restoring signal actions if the exec fails.
+    ///
+    /// The signal dispositions are process-wide, so other threads also see the defaults until
+    /// the exec succeeds or the original actions are restored.
+    pub fn exec_with_default_signals(command: &mut Command) -> io::Error {
+        // CommandExt::exec also resets SIGPIPE before it can fail. Query its current action
+        // without changing it, so a failed exec can restore it along with the job-control signals.
+        let mut sigpipe = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+        // SAFETY: a null action queries the existing disposition into the valid output pointer.
+        let result =
+            unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), sigpipe.as_mut_ptr()) };
+        if let Err(err) = Errno::result(result) {
+            return err.into();
+        }
+        // SAFETY: a successful sigaction query initialized the output.
+        let sigpipe = unsafe { sigpipe.assume_init() };
+
+        let signals = [
+            Signal::SIGQUIT,
+            Signal::SIGTSTP,
+            Signal::SIGTERM,
+            Signal::SIGTTIN,
+            Signal::SIGTTOU,
+        ];
+        let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        let mut previous = [None; 5];
+        let mut error = None;
+
+        for (signal, slot) in signals.into_iter().zip(&mut previous) {
+            // SAFETY: the default disposition installs no callback.
+            match unsafe { sigaction(signal, &default) } {
+                Ok(action) => *slot = Some(action),
+                Err(err) => {
+                    error = Some(io::Error::from(err));
+                    break;
+                }
+            }
+        }
+
+        let error = error.unwrap_or_else(|| command.exec());
+        for (signal, action) in signals.into_iter().zip(previous) {
+            // SAFETY: restore the action that was installed before this call.
+            if let Some(action) = action
+                && let Err(err) = unsafe { sigaction(signal, &action) }
+            {
+                log::error!("Failed to restore {signal:?} after exec: {err}");
+            }
+        }
+        // SAFETY: restore the complete action returned by the successful query above.
+        let result = unsafe { libc::sigaction(libc::SIGPIPE, &sigpipe, std::ptr::null_mut()) };
+        if let Err(err) = Errno::result(result) {
+            log::error!("Failed to restore SIGPIPE after exec: {err}");
+        }
+        error
     }
 
     /// Returned from `pre_exec` if the group to join has no processes left. `exec` never fails with
@@ -642,7 +699,7 @@ mod child_pgroup {
                 // group as well.
                 join_group(group.load(Ordering::Relaxed), background)?;
 
-                reset_signals();
+                reset_signals(background);
 
                 Ok(())
             });
@@ -678,7 +735,13 @@ mod child_pgroup {
 
     /// Reset the foreground process group to the shell
     pub fn reset() {
-        if let Err(e) = unistd::tcsetpgrp(unsafe { stdin_fd() }, unistd::getpgrp()) {
+        // This shell may be in the background, where tcsetpgrp would send it SIGTTOU.
+        let old_mask = SigSet::from(Signal::SIGTTOU).thread_swap_mask(SigmaskHow::SIG_BLOCK);
+        let result = unistd::tcsetpgrp(unsafe { stdin_fd() }, unistd::getpgrp());
+        if let Ok(old_mask) = old_mask {
+            let _ = old_mask.thread_set_mask();
+        }
+        if let Err(e) = result {
             // Use write_all instead of eprintln! to avoid panicking (and
             // subsequently aborting due to a double-panic) when stderr is
             // unavailable — e.g. the terminal has already been torn down.

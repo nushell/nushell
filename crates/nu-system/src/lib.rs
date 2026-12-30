@@ -37,12 +37,12 @@ mod windows;
 
 pub use self::exit_status::ExitStatus;
 pub use self::foreground::prepare_background_command;
-#[cfg(unix)]
-pub use self::foreground::stdin_fd;
 pub use self::foreground::{
     ForegroundChild, ForegroundGuard, ForegroundState, ForegroundWaitStatus, UnfreezeHandle,
     settle_before_fork, spawn_detached,
 };
+#[cfg(unix)]
+pub use self::foreground::{exec_with_default_signals, stdin_fd};
 
 pub use self::util::*;
 
