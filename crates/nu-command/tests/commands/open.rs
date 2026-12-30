@@ -408,6 +408,7 @@ fn error_if_file_not_found() -> Result {
 #[case::variable("let file = 'nope[1].json'; open $file")]
 #[case::raw("open --raw nope*.json")]
 #[case::after_a_file("open sample.url nope*.json")]
+#[case::after_a_database("open sample.db nope*.json")]
 #[nu_test_support::test]
 fn error_if_nothing_matches(#[case] code: &str) -> Result {
     let err = test()
