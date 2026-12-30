@@ -104,22 +104,24 @@ impl PersistentPlugin {
             let result = self.clone().spawn(&envs, &mut mutable);
 
             // Check if we were using an alternate communication mode and may need to fall back to
-            // stdio.
-            if result.is_err()
-                && !matches!(
+            // stdio. Otherwise, propagate the original spawn error.
+            result.or_else(|err| {
+                if !matches!(
                     mutable.preferred_mode,
                     Some(PreferredCommunicationMode::Stdio)
-                )
-            {
-                log::warn!(
-                    "{}: Trying again with stdio communication because mode {:?} failed with {result:?}",
-                    self.identity.name(),
-                    mutable.preferred_mode
-                );
-                // Reset to stdio and try again, but this time don't catch any error
-                mutable.preferred_mode = Some(PreferredCommunicationMode::Stdio);
-                self.clone().spawn(&envs, &mut mutable)?;
-            }
+                ) {
+                    log::warn!(
+                        "{}: Trying again with stdio communication because mode {:?} failed with {err:?}",
+                        self.identity.name(),
+                        mutable.preferred_mode
+                    );
+                    // Reset to stdio and try again, but this time don't catch any error
+                    mutable.preferred_mode = Some(PreferredCommunicationMode::Stdio);
+                    self.clone().spawn(&envs, &mut mutable)
+                } else {
+                    Err(err)
+                }
+            })?;
 
             Ok(mutable
                 .running
@@ -372,5 +374,41 @@ impl GetPlugin for PersistentPlugin {
 
             Ok(envs.unwrap_or_default())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_plugin() -> Arc<PersistentPlugin> {
+        Arc::new(PersistentPlugin::new(
+            PluginIdentity::new_fake("missing"),
+            PluginGcConfig::default(),
+        ))
+    }
+
+    #[test]
+    fn propagates_spawn_error_without_stdio_fallback() {
+        let plugin = fake_plugin();
+        // A stopped stdio plugin keeps its preferred mode, so there is no fallback to try.
+        plugin.mutable.lock().unwrap().preferred_mode = Some(PreferredCommunicationMode::Stdio);
+
+        let err = plugin.get(|| Ok(HashMap::new())).unwrap_err();
+        assert!(
+            matches!(err, ShellError::PluginFailedToLoad { .. }),
+            "expected the real spawn error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn propagates_spawn_error_after_stdio_fallback() {
+        let plugin = fake_plugin();
+        // With no preferred mode, the failed spawn is retried with stdio.
+        let err = plugin.get(|| Ok(HashMap::new())).unwrap_err();
+        assert!(
+            matches!(err, ShellError::PluginFailedToLoad { .. }),
+            "expected the real spawn error, got: {err:?}"
+        );
     }
 }
