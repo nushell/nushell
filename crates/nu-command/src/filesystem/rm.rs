@@ -104,7 +104,7 @@ impl Command for Rm {
             .switch("recursive", "Delete subdirectories recursively.", Some('r'))
             .switch(
                 "force",
-                "Suppress error when no file. Overrides `--interactive` and `--interactive-once`.",
+                "Suppress error when no file. When given last, overrides `--interactive` and `--interactive-once`.",
                 Some('f'),
             )
             .switch("verbose", "Return a table for each processed path.", Some('v'))
@@ -163,12 +163,12 @@ impl Command for Rm {
     }
 }
 
-/// `--force` removes without asking, even when an alias or wrapper also passes an
-/// interactive flag (`rm -i -f`, `rm -I -f`).
-fn interaction_flags(interactive: bool, interactive_once: bool, force: bool) -> (bool, bool) {
-    let interactive = interactive && !force;
-    let interactive_once = interactive_once && !interactive && !force;
-    (interactive, interactive_once)
+/// Whether `--force` comes after both interactive flags, so the last one wins like in GNU `rm`.
+fn force_is_last(call: &Call, stack: &Stack) -> bool {
+    call.named_iter(stack)
+        .filter(|(name, _)| matches!(name.item, "force" | "interactive" | "interactive-once"))
+        .last()
+        .is_some_and(|(name, _)| name.item == "force")
 }
 
 fn rm(
@@ -181,11 +181,13 @@ fn rm(
     let recursive = call.has_flag(engine_state, stack, "recursive")?;
     let force = call.has_flag(engine_state, stack, "force")?;
     let verbose = call.has_flag(engine_state, stack, "verbose")?;
-    let (interactive, interactive_once) = interaction_flags(
-        call.has_flag(engine_state, stack, "interactive")?,
-        call.has_flag(engine_state, stack, "interactive-once")?,
-        force,
-    );
+    // The last of `--force` and the interactive flags wins, e.g. `rm -i -f`, `rm -f -i`,
+    // `alias rm = rm -i` followed by `rm -f` (force wins) or `alias rm = rm -f` followed by
+    // `rm -i` (interactive wins).
+    let force_last = force && force_is_last(call, stack);
+    let interactive = call.has_flag(engine_state, stack, "interactive")? && !force_last;
+    let interactive_once =
+        call.has_flag(engine_state, stack, "interactive-once")? && !interactive && !force_last;
     if interactive || interactive_once {
         stack.require_stdin(call.head)?;
     }
@@ -258,7 +260,7 @@ fn rm(
     if unique_argument_check.is_some() && !(interactive_once || interactive) {
         return Err(ShellError::Generic(GenericError::new(
             "You are trying to remove your home dir",
-            "If you really want to remove your home dir, please use -I or -i",
+            "If you really want to remove your home dir, please use -I or -i without -f",
             unique_argument_check.unwrap_or(call.head),
         )));
     }
@@ -739,21 +741,5 @@ mod tests {
     #[test]
     fn not_found_on_first_call_is_an_error() {
         assert_eq!(run(&[Err(NotFound)]), (Err(NotFound), 1));
-    }
-
-    #[test]
-    fn force_disables_interactive_prompts() {
-        assert_eq!(interaction_flags(false, false, false), (false, false));
-        assert_eq!(interaction_flags(true, false, false), (true, false));
-        assert_eq!(interaction_flags(false, true, false), (false, true));
-        // `-i` takes precedence over `-I` when both are present without `-f`.
-        assert_eq!(interaction_flags(true, true, false), (true, false));
-        // `--force` wins over both interactive flags, e.g. `alias rm = rm -i` + `rm -f`.
-        for (interactive, interactive_once) in [(true, false), (false, true), (true, true)] {
-            assert_eq!(
-                interaction_flags(interactive, interactive_once, true),
-                (false, false)
-            );
-        }
     }
 }
