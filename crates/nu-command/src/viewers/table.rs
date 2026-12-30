@@ -854,7 +854,7 @@ fn handle_row_stream(
                 if let Value::Record { val: record, .. } = &mut value {
                     for (rec_col, rec_val) in record.to_mut().iter_mut() {
                         // Every column in the HTML theme table except 'name' is colored
-                        if rec_col != "name" {
+                        if rec_col == "name" {
                             continue;
                         }
                         // Simple routine to grab the hex code, convert to a style,
