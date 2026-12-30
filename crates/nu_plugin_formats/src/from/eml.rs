@@ -134,8 +134,31 @@ fn headerfieldvalue_to_value(head: Span, value: &HeaderFieldValue) -> Value {
     }
 }
 
+/// Join folded header lines (RFC 5322, section 2.2.3), which `eml_parser` otherwise keeps as
+/// part of the value. The body is left as it is.
+fn unfold_headers(eml: &str) -> String {
+    let mut unfolded = String::with_capacity(eml.len());
+    let mut in_headers = true;
+
+    for line in eml.split_inclusive('\n') {
+        if in_headers && line.starts_with([' ', '\t']) && unfolded.ends_with('\n') {
+            unfolded.pop();
+            if unfolded.ends_with('\r') {
+                unfolded.pop();
+            }
+            unfolded.push(' ');
+            unfolded.push_str(line.trim_start_matches([' ', '\t']));
+        } else {
+            in_headers &= line != "\n" && line != "\r\n";
+            unfolded.push_str(line);
+        }
+    }
+
+    unfolded
+}
+
 fn from_eml(input: &Value, body_preview: usize, head: Span) -> Result<Value, LabeledError> {
-    let value = input.coerce_string()?;
+    let value = unfold_headers(&input.coerce_string()?);
 
     let eml = EmlParser::from_string(value)
         .with_body_preview(body_preview)
@@ -177,4 +200,41 @@ fn test_examples() -> Result<(), nu_protocol::ShellError> {
     use nu_plugin_test_support::PluginTest;
 
     PluginTest::new("formats", crate::FormatCmdsPlugin.into())?.test_command_examples(&FromEml)
+}
+
+#[test]
+fn test_folded_headers() {
+    for (newline, indent) in [("\n", "\t"), ("\r\n", "        ")] {
+        let eml = [
+            "From: Microsoft account team",
+            &format!("{indent}<account@example.com>"),
+            "Subject: a long",
+            &format!("{indent}subject"),
+            "",
+            "body",
+            "  indented",
+        ]
+        .join(newline);
+
+        let parsed = from_eml(&Value::test_string(eml), 50, Span::test_data())
+            .expect("valid eml")
+            .into_record()
+            .expect("record");
+
+        assert_eq!(
+            parsed.get("From"),
+            Some(&Value::test_record(record! {
+                "Name" => Value::test_string("Microsoft account team"),
+                "Address" => Value::test_string("account@example.com"),
+            }))
+        );
+        assert_eq!(
+            parsed.get("Subject"),
+            Some(&Value::test_string("a long subject"))
+        );
+        assert_eq!(
+            parsed.get("Body"),
+            Some(&Value::test_string(["body", "  indented"].join(newline)))
+        );
+    }
 }
