@@ -69,10 +69,17 @@ If a message is received while this command is executing, it may also be discard
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "job flush",
-            description: "Clear the mailbox of the current job.",
-            result: None,
-        }]
+        vec![
+            Example {
+                example: "job flush",
+                description: "Clear the mailbox of the current job.",
+                result: None,
+            },
+            Example {
+                description: "Discard only the messages of the current job that carry tag 1.",
+                example: "job flush --tag 1",
+                result: None,
+            },
+        ]
     }
 }

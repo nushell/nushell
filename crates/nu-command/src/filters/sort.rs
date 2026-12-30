@@ -17,6 +17,7 @@ impl Command for Sort {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("sort")
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

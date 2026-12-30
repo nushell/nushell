@@ -38,6 +38,7 @@ use it in your pipeline."
 
     fn signature(&self) -> Signature {
         Signature::build("tee")
+            .follows(Follows::Input)
             .input_output_type(Type::Any, Type::Any)
             .switch(
                 "stderr",

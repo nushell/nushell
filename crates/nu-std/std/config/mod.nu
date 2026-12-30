@@ -1,4 +1,7 @@
 # Returns a dark-mode theme that can be assigned to $env.config.color_config
+@example "assign the dark theme to the current config" {
+    $env.config.color_config = (dark-theme)
+}
 export def dark-theme [] {
     {
         # color for nushell primitives
@@ -74,6 +77,9 @@ export def dark-theme [] {
 }
 
 # Returns a light-mode theme that can be assigned to $env.config.color_config
+@example "assign the light theme to the current config" {
+    $env.config.color_config = (light-theme)
+}
 export def light-theme [] {
     {
         # color for nushell primitives
@@ -149,6 +155,9 @@ export def light-theme [] {
 }
 
 # Returns helper closures that can be used for ENV_CONVERSIONS and other purposes
+@example "assign the conversions to the current environment" {
+    $env.ENV_CONVERSIONS = (env-conversions)
+}
 export def env-conversions [] {
     {
         "path": {

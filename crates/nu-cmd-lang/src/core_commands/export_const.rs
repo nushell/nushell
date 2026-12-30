@@ -55,7 +55,7 @@ impl Command for ExportConst {
             example: "module spam { export const foo = 3; }
     module eggs { export use spam foo }
     use eggs foo
-    foo
+    $foo
             ",
             result: Some(Value::test_int(3)),
         }]

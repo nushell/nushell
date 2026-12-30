@@ -24,7 +24,8 @@ impl Command for DebugTrace {
     fn extra_description(&self) -> &str {
         "This shows what a script is doing while it runs, for example to find out where it fails or
 hangs. If the arguments of an external command contain variables or subexpressions, the command is
-also printed with their values.
+also printed with their values. To trace a script, use `debug trace { source script.nu }` with
+the path to your script.
 
 The commands and closures that the closure calls are traced too, but not the standard library. The
 result of the closure is returned. A stream is collected first, because its closures only run when
@@ -87,9 +88,9 @@ and the output of an external command still stream."
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Show what a script does.",
-                example: "debug trace { source script.nu }",
-                result: None,
+                description: "Trace a call to a custom command.",
+                example: "debug trace { def double [n: int] { $n * 2 }; double 21 }",
+                result: Some(Value::test_int(42)),
             },
             Example {
                 description: "Print the statements of a closure and use its result.",
