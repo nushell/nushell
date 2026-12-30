@@ -657,23 +657,19 @@ mod tests {
         );
     }
 
-    fn sample_table() -> Value {
-        Value::test_list(vec![
-            Value::test_record(record! {
-                "a" => Value::test_string("long cell value to expand"),
-                "b" => Value::test_int(2),
-            }),
-            Value::test_record(record! {
-                "a" => Value::test_string("second"),
-                "b" => Value::test_int(4),
-            }),
-        ])
-    }
-
     #[test]
     fn expand_key_in_table_mode_propagates_command() {
         let mut h = TryHarness::with_input(
-            sample_table(),
+            Value::test_list(vec![
+                Value::test_record(record! {
+                    "a" => Value::test_string("long cell value to expand"),
+                    "b" => Value::test_int(2),
+                }),
+                Value::test_record(record! {
+                    "a" => Value::test_string("second"),
+                    "b" => Value::test_int(4),
+                }),
+            ]),
             ExploreConfig {
                 try_reactive: true,
                 ..Default::default()
