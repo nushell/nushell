@@ -356,22 +356,45 @@ fn external_command_expand_tilde_with_back_quotes(
     Ok(())
 }
 
-#[apply(run_external_prefixes)]
-#[nu_test_support::test]
-#[deps(TESTBIN_RELAY)]
-fn external_command_receives_plain_values_as_text(prefix: &str) -> Result {
-    for (input, expected) in [
-        ("5", "5"),
-        ("-3", "-3"),
-        ("5.12", "5.12"),
-        ("true", "true"),
-        ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05.000Z"),
-    ] {
+// rstest names each `#[values]` case after its text, e.g. `input_1___1kb__`,
+// which `non_snake_case` rejects; the lint is allowed for the whole module.
+#[allow(
+    non_snake_case,
+    reason = "rstest names the cases after the piped values"
+)]
+mod piped_values {
+    use super::*;
+
+    #[apply(run_external_prefixes)]
+    #[nu_test_support::test]
+    #[deps(TESTBIN_RELAY)]
+    fn external_command_receives_plain_values_as_text(
+        prefix: &str,
+        #[values(
+            ("5", "5"),
+            ("-3", "-3"),
+            ("5.12", "5.12"),
+            ("true", "true"),
+            ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05.000Z"),
+        )]
+        (input, expected): (&str, &str),
+    ) -> Result {
         test()
             .run(format!("{input} | {prefix}relay"))
-            .expect_value_eq(expected)?;
+            .expect_value_eq(expected)
     }
-    Ok(())
+
+    #[apply(run_external_prefixes)]
+    #[nu_test_support::test]
+    #[deps(TESTBIN_RELAY)]
+    fn external_command_receives_no_input_for_values_without_text_form(
+        prefix: &str,
+        #[values("1kb", "1hr")] input: &str,
+    ) -> Result {
+        test()
+            .run(format!("{input} | {prefix}relay"))
+            .expect_value_eq("")
+    }
 }
 
 #[apply(run_external_prefixes)]
@@ -381,18 +404,6 @@ fn external_command_receives_null_as_no_input(prefix: &str) -> Result {
     test()
         .run(format!("null | {prefix}relay"))
         .expect_value_eq("")
-}
-
-#[apply(run_external_prefixes)]
-#[nu_test_support::test]
-#[deps(TESTBIN_RELAY)]
-fn external_command_receives_no_input_for_values_without_text_form(prefix: &str) -> Result {
-    for input in ["1kb", "1hr"] {
-        test()
-            .run(format!("{input} | {prefix}relay"))
-            .expect_value_eq("")?;
-    }
-    Ok(())
 }
 
 // `nonu` never reads its input, so a value it can't be given as text must not fail it.
