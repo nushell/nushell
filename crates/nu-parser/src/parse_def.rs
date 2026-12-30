@@ -11,6 +11,7 @@ use crate::{
         parse_full_signature, parse_internal_call, parse_string,
     },
     type_check::check_block_input_output,
+    type_check::type_compatible,
 };
 
 use itertools::Itertools;
@@ -52,7 +53,9 @@ fn rest_param_is_type_annotated(signature_source: &[u8], rest_name: &str) -> boo
     false
 }
 
-pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
+/// Predeclare the `def` or `extern` in `spans`, so that calls above the definition can see it.
+/// Returns the id of the predeclared command.
+pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> Option<DeclId> {
     let mut pos = 0;
 
     // This runs for every pipeline of every block, so decide on the borrowed head bytes
@@ -78,12 +81,12 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
                     let name = working_set.get_span_contents(name).to_vec();
                     working_set.add_type_predecl(name, Span::concat(spans));
                 }
-                return;
+                return None;
             }
-            _ => return,
+            _ => return None,
         }
     } else {
-        return;
+        return None;
     };
 
     while pos < spans.len() && working_set.get_span_contents(spans[pos]).starts_with(b"-") {
@@ -91,23 +94,21 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
     }
 
     if pos >= spans.len() {
-        return;
+        return None;
     }
 
     let name_pos = pos;
 
-    let Some(name) = parse_string(working_set, spans[name_pos]).as_string() else {
-        return;
-    };
+    let name = parse_string(working_set, spans[name_pos]).as_string()?;
 
     // A name that could never be called is rejected where it is defined.
     if is_uncallable_name(working_set, &name, spans[name_pos]) {
         working_set.error(ParseError::CommandDefNotValid(spans[name_pos]));
-        return;
+        return None;
     }
 
     if reject_parser_keyword_name(working_set, &name, "command", spans[name_pos]) {
-        return;
+        return None;
     }
 
     let mut signature_pos = None;
@@ -123,9 +124,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
         pos += 1;
     }
 
-    let Some(signature_pos) = signature_pos else {
-        return;
-    };
+    let signature_pos = signature_pos?;
 
     let mut allow_unknown_args = false;
 
@@ -138,13 +137,21 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
     let starting_error_count = working_set.parse_errors.len();
 
     working_set.enter_scope();
-    let sig = parse_full_signature(working_set, &spans[signature_pos..], is_extern);
+    // Leave out the body. It would be read as a type, and a type with an unknown name is looked up
+    // in the signatures of all commands, which takes several milliseconds the first time.
+    let signature_spans = match &spans[signature_pos..] {
+        [signature @ .., body]
+            if !is_extern && working_set.get_span_contents(*body).starts_with(b"{") =>
+        {
+            signature
+        }
+        signature => signature,
+    };
+    let sig = parse_full_signature(working_set, signature_spans, is_extern);
     working_set.parse_errors.truncate(starting_error_count);
     working_set.exit_scope();
 
-    let Some(mut signature) = sig.as_signature() else {
-        return;
-    };
+    let mut signature = sig.as_signature()?;
 
     signature.name = name;
 
@@ -171,6 +178,9 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
     if working_set.add_predecl(decl).is_some() {
         working_set.error(ParseError::DuplicateCommandDef(spans[name_pos]));
     }
+
+    // `add_predecl` pushes the command as the last declaration.
+    Some(DeclId::new(working_set.num_decls() - 1))
 }
 
 pub fn parse_for(working_set: &mut StateWorkingSet, lite_command: &LiteCommand) -> Expression {
@@ -289,7 +299,26 @@ pub fn parse_for(working_set: &mut StateWorkingSet, lite_command: &LiteCommand) 
     }
 
     if let (Some(var_id), Some(block_id)) = (var_decl.as_var(), block_expr.as_block()) {
-        working_set.set_variable_type(var_id, var_type.clone());
+        // Like for `let`, the type of an annotation is the type of the variable.
+        let var_type = match working_set.get_variable(var_id).ty.clone() {
+            Type::Any => {
+                working_set.set_variable_type(var_id, var_type.clone());
+                var_type
+            }
+            annotation => {
+                if !type_compatible(&annotation, &var_type) {
+                    let value_span = iteration_expr
+                        .as_keyword()
+                        .map_or(iteration_expr.span, |expr| expr.span);
+                    working_set.error(ParseError::TypeMismatch(
+                        annotation.clone(),
+                        var_type,
+                        value_span,
+                    ));
+                }
+                annotation
+            }
+        };
 
         let block = working_set.get_block_mut(block_id);
         block.signature.required_positional.insert(
@@ -536,16 +565,21 @@ fn parse_def_inner(
     }
 
     let call_span = Span::concat(spans);
-    let decl = working_set.get_decl(decl_id);
-    let sig = decl.signature();
 
     match call.positional_iter().nth(2) {
         Some(Expression {
             expr: Expr::Closure(block_id),
             ..
         }) => {
+            // The compiler looks at the parameters.
+            if let Some(signature) = call
+                .positional_iter()
+                .nth(1)
+                .and_then(Expression::as_signature)
+            {
+                working_set.get_block_mut(*block_id).signature = signature;
+            }
             compile_block_with_id(working_set, *block_id);
-            *working_set.get_block_mut(*block_id).signature = sig;
         }
         Some(arg) => working_set.error(ParseError::Expected(
             "definition body closure { ... }",
@@ -1003,7 +1037,7 @@ fn handle_special_attributes(
             },
             "complete" => match <Spanned<String>>::from_value(value) {
                 Ok(Spanned { item, span }) => {
-                    if let Some(decl) = working_set.find_decl(item.as_bytes()) {
+                    if let Some(decl) = working_set.find_command_decl(item.as_bytes(), span, &[]) {
                         signature.complete = Some(CommandWideCompleter::Command(decl));
                     } else {
                         working_set.error(ParseError::UnknownCommand(span));

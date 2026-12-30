@@ -147,6 +147,152 @@ fn eval_rendered_matches(#[case] source: &str, #[case] regex: &str) -> Result {
     Ok(())
 }
 
+/// A stream of `1`, `2` and then an error, made only when the third item is read.
+const STREAM_THEN_ERROR: &str = "def s [] { 1..3 | each {|i| if $i == 3 { 1 / 0 } else { $i } } }";
+
+/// A `$in` read once, at the head of the first statement that uses it, takes the block's input as
+/// it streams. Statements before it are setup and get no input. `first 2` stops before the third
+/// item is made, so its error never happens. Collecting `$in` first would read all three items
+/// and fail.
+#[rstest]
+#[case::do_block("s | do { $in | first 2 }")]
+#[case::after_setup("s | do { let n = 2; $in | first $n }")]
+#[case::after_a_value("s | do { null; $in | first 2 }")]
+#[case::custom_command_after_setup("def f [] { let n = 2; $in | first $n }; s | f")]
+#[case::closure("s | do {|| $in | first 2 }")]
+#[case::if_body("s | if true { $in | first 2 }")]
+#[case::custom_command("def f [] { $in | first 2 }; s | f")]
+#[case::bare_in("def f [] { $in }; s | f | first 2")]
+#[case::mid_pipeline("s | $in | first 2")]
+#[case::parentheses("s | do { ($in | first 2) }")]
+#[case::nested_parentheses("def f [] { (($in | first 2)) | each {|x| $x } }; s | f")]
+#[case::parentheses_mid_pipeline("s | ($in | first 2)")]
+fn in_at_head_streams_its_input(#[case] code: &str) -> Result {
+    test()
+        .run_multiple([STREAM_THEN_ERROR, code])
+        .expect_value_eq([1, 2])
+}
+
+/// Any other read of `$in` still collects the input, so every read sees all of it.
+#[rstest]
+#[case::read_twice("s | do { $in | first 2; $in | first 2 }")]
+#[case::read_twice_after_setup("s | do { let n = 2; $in | first $n; $in | length }")]
+#[case::not_at_head_in_parentheses("s | do { ([$in] | flatten | first 2) }")]
+#[case::not_at_head("s | do { [$in] | flatten | first 2 }")]
+#[case::cell_path("s | do { $in.0 }")]
+fn other_in_reads_still_collect(#[case] code: &str) -> Result {
+    test()
+        .run_multiple([STREAM_THEN_ERROR, code])
+        .expect_error_code_eq("nu::shell::division_by_zero")
+}
+
+/// A `$in` that passes an external's output on leaves it as it is, so the commands after it get
+/// what they get with no `$in`. Collecting the output as bytes keeps its last newline; collecting
+/// it into a string drops just that one, both as without `$in`.
+#[rstest]
+#[case::bytes(
+    "0x[61 62 63 0a] | relay | do { $in | into binary | bytes length }",
+    "0x[61 62 63 0a] | relay | do { into binary | bytes length }",
+    4
+)]
+#[case::crlf(
+    "0x[61 62 63 0d 0a] | relay | do { $in | into binary | bytes length }",
+    "0x[61 62 63 0d 0a] | relay | do { into binary | bytes length }",
+    5
+)]
+#[case::hash(
+    "0x[61 62 63 0a] | relay | do { $in | hash md5 }",
+    "0x[61 62 63 0a] | relay | do { hash md5 }",
+    "0bee89b07a248e27c83fc3d5951213c1"
+)]
+#[case::string(
+    "0x[61 62 63 0a 0a] | relay | do { $in | str length }",
+    "0x[61 62 63 0a 0a] | relay | do { str length }",
+    4
+)]
+#[case::lines(
+    "0x[61 0a 0a 62 0a 0a] | relay | do { $in | lines }",
+    "0x[61 0a 0a 62 0a 0a] | relay | do { lines }",
+    test_value!(["a", "", "b", ""])
+)]
+#[case::to_an_external(
+    "0x[61 62 63 0a] | relay | do { $in | relay } | into binary | bytes length",
+    "0x[61 62 63 0a] | relay | do { relay } | into binary | bytes length",
+    4
+)]
+#[case::block_result(
+    "0x[61 62 63 0a] | relay | do { $in } | into binary | bytes length",
+    "0x[61 62 63 0a] | relay | into binary | bytes length",
+    4
+)]
+#[case::do_capture_errors(
+    "0x[61 62 63 0a] | relay | do -c { $in } | into binary | bytes length",
+    "0x[61 62 63 0a] | relay | into binary | bytes length",
+    4
+)]
+#[nu_test_support::test]
+#[deps(TESTBIN_RELAY)]
+fn in_at_head_passes_an_externals_output_as_is(
+    #[case] with_in: &str,
+    #[case] without_in: &str,
+    #[case] expected: impl IntoValue + Clone,
+) -> Result {
+    test().run(without_in).expect_value_eq(expected.clone())?;
+    test().run(with_in).expect_value_eq(expected)
+}
+
+/// A block that uses `$in` gives its input to the first statement that uses `$in`. The statements
+/// before it get none, and the statement that uses `$in` gets it as before, so its head and the
+/// bodies of an `if` or `match` there still see the input. A command at the head of a later
+/// statement gets the input too, whether or not it reads it, and an external there reads it on
+/// stdin.
+#[rstest]
+#[case::setup_gets_none("[1 2 3] | do { let n = length; [$n ($in | length)] }", test_value!([0, 3]))]
+#[case::first_statement_keeps_it("[1 2] | do { append $in }", test_value!([1, 2, 1, 2]))]
+#[case::command_after_setup("[1 2] | do { let n = 1; append $in }", test_value!([1, 2, 1, 2]))]
+#[case::command_ignoring_input_after_setup("5 | do { let n = 2; seq $n $in }", test_value!([2, 3, 4, 5]))]
+#[case::custom_command_after_setup(
+    "def f [] { let n = 2; seq 1 $in | first $n }; 5 | f",
+    test_value!([1, 2])
+)]
+#[case::command_after_a_value("[1 2] | do { 1; append $in }", test_value!([1, 2, 1, 2]))]
+#[case::command_after_an_external("[1 2] | do { cococo x; append $in }", test_value!([1, 2, 1, 2]))]
+#[case::if_body_with_setup(
+    "[1 2] | if true { let n = 1; append $in }",
+    test_value!([1, 2, 1, 2])
+)]
+#[case::external_after_setup("'abc' | do { let n = 1; cococo $in }", "abc")]
+#[case::external_reads_it_after_setup("'relay' | do { let n = 1; ^$in }", "relay")]
+#[case::if_body_keeps_it("[1 2] | do { if ($in | is-empty) { 0 } else { length } }", 2)]
+#[case::no_in_keeps_it("[1 2 3] | do { length }", 3)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO, TESTBIN_RELAY)]
+fn in_block_input_goes_to_first_statement_using_in(
+    #[case] code: &str,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn in_at_head_compiles_without_collect() -> Result {
+    let ir: String = test().run("view ir { $in | first 3 }")?;
+    assert_contains_not("collect", ir.as_str());
+    assert_contains_not("store-variable", ir.as_str());
+    let ir: String = test().run("view ir { let n = 3; $in | first $n }")?;
+    assert_contains_not("collect", ir.as_str());
+    Ok(())
+}
+
+/// The input passed through takes the span of `$in`, as loading a collected `$in` gives it, so
+/// errors and `metadata` still point at `$in` rather than at where the value came from.
+#[test]
+fn in_at_head_keeps_the_span_of_in() -> Result {
+    test()
+        .run("'abc' | do { $in | metadata | get span | view span $in.start $in.end }")
+        .expect_value_eq("$in")
+}
+
 #[test]
 fn binary_op_rhs_collects_in_variable() -> Result {
     // Regression test for #18323: a binary op whose RHS collects `$in` (e.g. through `not`,
@@ -331,4 +477,57 @@ fn early_return_in_module_export_env_does_not_abort_caller(playground: Playgroun
         .cwd(playground.path())
         .run("def foo [] { use mod.nu *; hi }; foo")
         .expect_value_eq("hi")
+}
+
+/// `$in` is the same everywhere in the body of a command, also in the blocks of `if`, `for` and so
+/// on. Closures and later elements of a pipeline have their own.
+#[rstest]
+#[case::if_("let x = 1; if true { $in }", ["a", "b"])]
+#[case::else_("let x = 1; if false { } else if true { $in }", ["a", "b"])]
+#[case::match_("let x = 1; match 1 { _ => { $in } }", ["a", "b"])]
+#[case::try_("let x = 1; try { $in }", ["a", "b"])]
+#[case::nested("let x = 1; if true { let y = 1; if true { $in } }", ["a", "b"])]
+#[case::used_before("let x = $in; if true { $in }", ["a", "b"])]
+#[case::used_after("if true { print -n ($in | length) }; $in", ["a", "b"])]
+#[case::let_("let x = 1; let y = if true { $in }; $y", ["a", "b"])]
+#[case::assignment("mut x = []; $x = if true { $in }; $x", ["a", "b"])]
+#[case::in_a_list("[...(if true { $in })]", ["a", "b"])]
+#[case::for_("mut x = []; for i in 1..2 { $x ++= [($in | get ($i - 1))] }; $x", ["a", "b"])]
+#[case::while_("mut x = []; while ($x | length) < 2 { $x ++= [($in | get ($x | length))] }; $x", ["a", "b"])]
+#[case::loop_("loop { return $in }", ["a", "b"])]
+#[case::nested_loops("for i in [1] { for j in [1] { return $in } }", ["a", "b"])]
+#[case::alias_after("let x = 1; let y = if true { $in }; alias z = ls; $y", ["a", "b"])]
+#[case::alias_statement("let y = collect; alias z = if true { $in }; $y", ["a", "b"])]
+#[case::closure("[c d] | each { let x = 1; if true { $in } }", ["c", "d"])]
+#[case::own_input("let x = 1; [c d] | if true { $in }", ["c", "d"])]
+#[case::own_input_in_a_list("let x = 1; [c d] | [...(if true { $in })]", ["c", "d"])]
+#[nu_test_support::test]
+fn in_is_the_same_in_nested_blocks(#[case] body: &str, #[case] expected: [&str; 2]) -> Result {
+    test()
+        .run(format!("def f [] {{ {body} }}; [a b] | f"))
+        .expect_value_eq(expected)
+}
+
+/// All uses of an alias share its blocks, so they keep their own `$in`.
+#[rstest]
+#[case::after_a_statement("let x = 1; a")]
+#[case::in_a_loop("for i in [1] { a }")]
+#[case::after_a_statement_in_the_same_source("alias b = if true { $in }; let x = 1; b")]
+#[nu_test_support::test]
+fn in_of_an_alias_is_left_alone(#[case] code: &str) -> Result {
+    test()
+        .run_multiple(["alias a = if true { $in }", code])
+        .expect_value_eq(())
+}
+
+/// A parenthesized `if` with a cell path after it still streams its input.
+#[test]
+fn if_with_a_cell_path_streams_its_input() -> Result {
+    test()
+        .run(
+            "[1 2]
+            | each {|x| if $x == 2 { error make {msg: boom} }; $x }
+            | (if true { $in | first 1 }).0",
+        )
+        .expect_value_eq(1)
 }

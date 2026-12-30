@@ -1,4 +1,5 @@
 use nu_path::AbsolutePath;
+use nu_protocol::shell_error::ErrorSite;
 use nu_test_support::prelude::*;
 
 #[test]
@@ -67,5 +68,38 @@ fn relative_absolute(playground: Playground) -> Result {
 
     assert_eq!(playground.path(), loc.parent().unwrap());
 
+    Ok(())
+}
+
+#[test]
+fn list_argument_to_template_has_no_spread_hint() -> Result {
+    // `mktemp` is declared with an optional `template`, not a rest parameter,
+    // so a list there must not be told to spread itself.
+    let err = test()
+        .run("def m [x] { mktemp --dry $x }; m [file.XXX]")
+        .expect_shell_error()?;
+
+    match err {
+        ShellError::CantConvert { help, .. } => {
+            assert!(help.is_none(), "no spread hint for an optional parameter")
+        }
+        other => panic!("expected a conversion error, got: {other:?}"),
+    }
+    Ok(())
+}
+
+#[test]
+fn error_points_at_the_command() -> Result {
+    let mut tester = test();
+    let err = match tester.run("mktemp file.XX").expect_shell_error()? {
+        ShellError::Generic(err) => err,
+        other => panic!("expected a generic error, got: {other:?}"),
+    };
+
+    assert_contains("too few X's in template", &err.error);
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected a span in the command, got: {:?}", err.site);
+    };
+    assert_eq!(tester.engine_state.get_span_contents(span), b"mktemp");
     Ok(())
 }

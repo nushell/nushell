@@ -14,6 +14,20 @@ fn returns_path_joined_from_list() -> Result {
 }
 
 #[test]
+fn custom_separator_applies_to_split_paths_and_appended_parts() -> Result {
+    #[cfg(windows)]
+    let (path, expected) = (r"C:\Users\me", "C:/Users/me/notes.txt");
+    #[cfg(not(windows))]
+    let (path, expected) = (r"/home/a\b", r"/home/a\b/notes.txt");
+
+    test()
+        .run(format!(
+            "const result = ('{path}' | path split | path join --separator '/' notes.txt); $result"
+        ))
+        .expect_value_eq(expected)
+}
+
+#[test]
 fn drop_one_path_join() -> Result {
     let code = "[a, b, c] | drop 1 | path join
             ";
@@ -48,4 +62,11 @@ fn const_path_join() -> Result {
     let code = "const name = ('spam' | path join 'eggs.txt'); $name";
     let expected = join_path_sep(&["spam", "eggs.txt"]);
     test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn invalid_structured_path_in_a_list_is_a_catchable_error() -> Result {
+    let code =
+        "try { [{ scheme: 'file', host: '' }] | path join; 'not caught' } catch { 'caught' }";
+    test().run(code).expect_value_eq("caught")
 }

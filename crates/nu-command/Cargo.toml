@@ -24,6 +24,7 @@ harness = false
 workspace = true
 
 [dependencies]
+ron = { workspace = true }
 ansiopt = { workspace = true, features = ["render"] }
 nu-ansi-term.workspace = true
 nu-cmd-base.workspace = true
@@ -34,6 +35,7 @@ nu-glob.workspace = true
 nu-json = { workspace = true, features = ["nu-protocol", "preserve_order"] }
 nu-parser.workspace = true
 ndarray = { workspace = true }
+same-file = { workspace = true }
 semver = { workspace = true }
 typetag = "0.2"
 nu-path.workspace = true
@@ -51,6 +53,7 @@ alphanumeric-sort = { workspace = true }
 base64 = { workspace = true }
 bracoxide = { workspace = true }
 brotli = { workspace = true }
+bytemuck = { workspace = true }
 byteorder = { workspace = true }
 bytesize = { workspace = true }
 calamine = { workspace = true }
@@ -76,6 +79,7 @@ lscolors = { workspace = true, default-features = false, features = [
 	"nu-ansi-term",
 ] }
 md5 = { workspace = true }
+memchr = { workspace = true }
 mime = { workspace = true }
 mime_guess = { workspace = true }
 mq-markdown = { workspace = true }
@@ -91,7 +95,6 @@ parse_datetime = { workspace = true, optional = true }
 pathdiff = { workspace = true }
 percent-encoding = { workspace = true }
 pure-rust-locales = { workspace = true }
-print-positions = { workspace = true }
 quick-xml = { workspace = true }
 rand = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
@@ -103,7 +106,7 @@ rusqlite = { workspace = true, features = [
 	"backup",
 	"column_decltype",
 ], optional = true }
-rustls = { workspace = true, optional = true, features = ["ring"] }
+rustls = { workspace = true, optional = true, features = ["aws_lc_rs"] }
 rustls-native-certs = { workspace = true, optional = true }
 rmp = { workspace = true }
 scopeguard = { workspace = true }
@@ -125,6 +128,7 @@ ureq = { workspace = true, default-features = false, features = [
 	"platform-verifier",
 ], optional = true }
 url = { workspace = true }
+tempfile = { workspace = true, optional = true }
 uu_cp = { workspace = true, optional = true }
 uu_mkdir = { workspace = true, optional = true }
 uu_mktemp = { workspace = true, optional = true }
@@ -141,6 +145,7 @@ uuid = { workspace = true, features = [
 v_htmlescape = { workspace = true }
 wax = { workspace = true }
 which = { workspace = true, optional = true }
+zip = { workspace = true }
 unicode-width = { workspace = true }
 data-encoding = { version = "2.11.0", features = ["alloc"] }
 
@@ -156,8 +161,6 @@ arboard = { version = "3.6.0", default-features = false, features = ["wayland-da
 # enables rustix/process for that feature, so also enable `fs` (rustix/fs).
 uucore = { workspace = true, features = ["fs", "mode"] }
 fff-search = { workspace = true, optional = true, default-features = false }
-# Version pin for fff-search's notify dependency; see the workspace Cargo.toml.
-notify = { workspace = true, optional = true, default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 umask = { workspace = true }
@@ -175,6 +178,7 @@ workspace = true
 [target.'cfg(windows)'.dependencies.windows]
 features = [
 	"Win32_Foundation",
+	"Win32_Globalization",
 	"Win32_Networking_WinSock",
 	"Win32_NetworkManagement_IpHelper",
 	"Win32_Security",
@@ -195,7 +199,6 @@ os = [
 	"nu-protocol/os",
 	"nu-utils/os",
 	"dep:fff-search",
-	"dep:notify",
 
 	# os-dependant dependencies
 	"crossterm",
@@ -204,6 +207,7 @@ os = [
 	"os_pipe",
 	"dep:parse_datetime",
 	"reedline",
+	"dep:tempfile",
 	"uu_cp",
 	"uu_mkdir",
 	"uu_mktemp",

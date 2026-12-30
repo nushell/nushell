@@ -43,10 +43,13 @@ pub struct Module {
     pub submodules: IndexMap<Vec<u8>, ModuleId>,
     pub constants: IndexMap<Vec<u8>, VarId>,
     pub type_aliases: IndexMap<Vec<u8>, TypeAliasId>,
-    pub env_block: Option<BlockId>, // `export-env { ... }` block
-    pub main: Option<DeclId>,       // `export def main`
+    /// `export-env` blocks in declaration order.
+    pub env_blocks: Vec<BlockId>,
+    pub main: Option<DeclId>, // `export def main`
     pub span: Option<Span>,
     pub imported_modules: Vec<ModuleId>, // use other_module.nu
+    /// Declarations imported under their bare names, including private imports.
+    pub bare_imports: Vec<DeclId>,
     pub file: Option<(ParserPath, FileId)>,
 }
 
@@ -58,10 +61,11 @@ impl Module {
             submodules: IndexMap::new(),
             constants: IndexMap::new(),
             type_aliases: IndexMap::new(),
-            env_block: None,
+            env_blocks: Vec::new(),
             main: None,
             span: None,
             imported_modules: vec![],
+            bare_imports: vec![],
             file: None,
         }
     }
@@ -73,10 +77,11 @@ impl Module {
             submodules: IndexMap::new(),
             constants: IndexMap::new(),
             type_aliases: IndexMap::new(),
-            env_block: None,
+            env_blocks: Vec::new(),
             main: None,
             span: Some(span),
             imported_modules: vec![],
+            bare_imports: vec![],
             file: None,
         }
     }
@@ -102,7 +107,7 @@ impl Module {
     }
 
     pub fn add_env_block(&mut self, block_id: BlockId) {
-        self.env_block = Some(block_id);
+        self.env_blocks.push(block_id);
     }
 
     /// The file the module was read from, unless that's a virtual file.
@@ -193,9 +198,26 @@ impl Module {
 
         match head {
             ImportPatternMember::Name { name, span } => {
+                // When further members follow, `name` must traverse into a submodule even if the
+                // parent module also exports a command, constant, or `main` under the same name
+                // (e.g. via `export use submodule`).
+                if !rest.is_empty()
+                    && let Some(submodule_id) = self.submodules.get(name)
+                {
+                    let submodule = working_set.get_module(*submodule_id);
+                    return submodule.resolve_import_pattern(
+                        working_set,
+                        *submodule_id,
+                        rest,
+                        None,
+                        self.span.unwrap_or(backup_span),
+                        imported_modules,
+                    );
+                }
+
                 // raise errors if user wants to do something like this:
                 // `use a b c`: but b is not a sub-module of a.
-                let errors = if !rest.is_empty() && self.submodules.get(name).is_none() {
+                let errors = if !rest.is_empty() {
                     vec![ParseError::WrongImportPattern(
                         format!(
                             "Trying to import something but the parent `{}` is not a module, maybe you want to try `use <module> [<name1>, <name2>]`",
@@ -249,6 +271,17 @@ impl Module {
                             not_found(errors),
                         )
                     }
+                } else if let Some(submodule_id) = self.submodules.get(name) {
+                    let (mut definitions, errors) = self.resolve_named_submodule(
+                        working_set,
+                        *submodule_id,
+                        name,
+                        backup_span,
+                        imported_modules,
+                    );
+
+                    definitions.type_aliases.extend(type_aliases);
+                    (definitions, errors)
                 } else if let Some(decl_id) = self.decls.get(name) {
                     (
                         ResolvedImportPattern::new(
@@ -277,20 +310,6 @@ impl Module {
                             vec![err],
                         ),
                     }
-                } else if let Some(submodule_id) = self.submodules.get(name) {
-                    let submodule = working_set.get_module(*submodule_id);
-                    let (mut definitions, errors) = submodule.resolve_import_pattern(
-                        working_set,
-                        *submodule_id,
-                        rest,
-                        None,
-                        self.span.unwrap_or(backup_span),
-                        imported_modules,
-                    );
-                    if rest.is_empty() {
-                        definitions.type_aliases.extend(type_aliases);
-                    }
-                    (definitions, errors)
                 } else {
                     (
                         ResolvedImportPattern::new(vec![], vec![], vec![], vec![], type_aliases),
@@ -373,21 +392,12 @@ impl Module {
                         } else if type_alias.is_none() {
                             errors.push(ParseError::ExportNotFound(*span));
                         }
-                    } else if let Some(decl_id) = self.decls.get(name) {
-                        decls.push((name.clone(), *decl_id));
-                    } else if let Some(var_id) = self.constants.get(name) {
-                        match working_set.get_constant(*var_id) {
-                            Ok(_) => constants.push((name.clone(), *var_id)),
-                            Err(err) => errors.push(err),
-                        }
                     } else if let Some(submodule_id) = self.submodules.get(name) {
-                        let submodule = working_set.get_module(*submodule_id);
-                        let (sub_results, sub_errors) = submodule.resolve_import_pattern(
+                        let (sub_results, sub_errors) = self.resolve_named_submodule(
                             working_set,
                             *submodule_id,
-                            rest,
-                            None,
-                            self.span.unwrap_or(backup_span),
+                            name,
+                            backup_span,
                             imported_modules,
                         );
 
@@ -396,6 +406,13 @@ impl Module {
                         constants.extend(sub_results.constants);
                         constant_values.extend(sub_results.constant_values);
                         errors.extend(sub_errors);
+                    } else if let Some(decl_id) = self.decls.get(name) {
+                        decls.push((name.clone(), *decl_id));
+                    } else if let Some(var_id) = self.constants.get(name) {
+                        match working_set.get_constant(*var_id) {
+                            Ok(_) => constants.push((name.clone(), *var_id)),
+                            Err(err) => errors.push(err),
+                        }
                     } else if type_alias.is_none() {
                         errors.push(ParseError::ExportNotFound(*span));
                     }
@@ -413,6 +430,43 @@ impl Module {
                 )
             }
         }
+    }
+
+    /// Resolve a submodule imported by name, including any declaration or constant the parent
+    /// module exports under the same name (for example, the `main` command of an `export use`d
+    /// module).
+    fn resolve_named_submodule(
+        &self,
+        working_set: &StateWorkingSet,
+        submodule_id: ModuleId,
+        name: &[u8],
+        backup_span: Span,
+        imported_modules: &mut Vec<ModuleId>,
+    ) -> (ResolvedImportPattern, Vec<ParseError>) {
+        let submodule = working_set.get_module(submodule_id);
+        let (mut definitions, errors) = submodule.resolve_import_pattern(
+            working_set,
+            submodule_id,
+            &[],
+            None,
+            self.span.unwrap_or(backup_span),
+            imported_modules,
+        );
+
+        if let Some(decl_id) = self.decls.get(name) {
+            definitions.decls.push((name.to_vec(), *decl_id));
+        }
+        if let Some(var_id) = self.constants.get(name) {
+            // `parse_use` binds `constant_values` after `constants`, so the submodule's `$name`
+            // record would shadow the parent's constant.
+            let record_name = normalize_module_name(name);
+            definitions
+                .constant_values
+                .retain(|(const_name, _)| const_name != name && const_name != &record_name);
+            definitions.constants.push((name.to_vec(), *var_id));
+        }
+
+        (definitions, errors)
     }
 
     pub fn decl_name_with_head(&self, name: &[u8], head: &[u8]) -> Option<Vec<u8>> {

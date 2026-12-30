@@ -1,10 +1,11 @@
+use super::utils::push_unique_cell_path;
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
 use nu_engine::command_prelude::*;
 use nu_protocol::{
     PipelineIterator, ast::PathMember, casing::Casing, shell_error::generic::GenericError,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone)]
 pub struct Select;
@@ -172,6 +173,13 @@ produce a table, a list will produce a list, and a record will produce a record.
                 result: None,
             },
             Example {
+                description: "Select a column from one row.",
+                example: "[[a b]; [1 2] [3 4]] | select 1.a",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "a" => Value::test_int(3),
+                })])),
+            },
+            Example {
                 description: "Select multiple columns.",
                 example: "[[name type size]; [Cargo.toml toml 1kb] [Cargo.lock toml 2kb]] | select name type",
                 result: Some(Value::test_list(vec![
@@ -210,29 +218,38 @@ fn select(
     mut input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
     let mut unique_rows: BTreeSet<usize> = BTreeSet::new();
+    let mut row_path_span = None;
 
     let mut new_columns: Vec<CellPath> = vec![];
+    let mut seen_columns = HashSet::with_capacity(columns.len());
 
     for column in columns {
-        let CellPath { ref members } = column;
-        match members.first() {
-            Some(PathMember::Int { val, span, .. }) => {
-                if members.len() > 1 {
-                    return Err(ShellError::Generic(GenericError::new(
-                        "Select only allows row numbers for rows",
-                        "extra after row number",
-                        *span,
-                    )));
-                }
+        let column = match column.members.split_first() {
+            Some((PathMember::Int { val, span, .. }, rest)) => {
                 unique_rows.insert(*val);
-            }
-            _ => {
-                if !new_columns.iter().any(|c| c.eq_ignore_casing(&column)) {
-                    new_columns.push(column)
+                if rest.is_empty() {
+                    continue;
+                }
+                row_path_span.get_or_insert(*span);
+                CellPath {
+                    members: rest.to_vec(),
                 }
             }
+            _ => column,
         };
+        push_unique_cell_path(&mut new_columns, &mut seen_columns, column);
     }
+
+    if let Some(span) = row_path_span
+        && unique_rows.len() > 1
+    {
+        return Err(ShellError::Generic(GenericError::new(
+            "Select can only combine columns with a single row number",
+            "row number with columns",
+            span,
+        )));
+    }
+
     let columns = new_columns;
 
     let input = if !unique_rows.is_empty() {
@@ -254,12 +271,13 @@ fn select(
     };
 
     #[cfg(feature = "sqlite")]
-    // Pushdown optimization: handle 'select' via QueryPlan for lazy column selection
-    if let PipelineData::Value(Value::Custom { val, .. }, ..) = &input
+    let input = if !columns.is_empty()
+        && let PipelineData::Value(Value::Custom { val, .. }, ..) = &input
         && let Some(plan) = QueryPlan::try_from_any(val.as_any())
     {
-        // Push down only simple single-segment string paths; everything else
-        // falls back to the generic in-memory selection path below.
+        // SQLite can project column names it finds under exactly the requested name.
+        // Other paths, and names it can't find, use Nushell's cell-path rules on the
+        // query's rows.
         let select_columns: Option<Vec<String>> = columns
             .iter()
             .map(|column| match column.members.as_slice() {
@@ -268,12 +286,21 @@ fn select(
             })
             .collect();
 
-        if let Some(select_columns) = select_columns.filter(|selected| !selected.is_empty())
+        if let Some(select_columns) = select_columns
             && let Some(new_plan) = plan.project_output_columns(&select_columns)
         {
-            return Ok(new_plan.into_value(call_span).into_pipeline_data());
+            return Ok(new_plan
+                .into_value(call_span)
+                .into_pipeline_data_with_metadata(input.metadata_ref().cloned()));
         }
-    }
+
+        plan.execute(call_span)?
+            .set_metadata(input.metadata_ref().cloned())
+    } else {
+        input
+    };
+
+    let column_names: Vec<String> = columns.iter().map(CellPath::to_column_name).collect();
 
     match input {
         PipelineData::Value(v, metadata, ..) => {
@@ -285,11 +312,11 @@ fn select(
                     .into_iter()
                     .map(move |input_val| {
                         if !columns.is_empty() {
-                            let mut record = Record::new();
-                            for path in &columns {
+                            let mut record = Record::with_capacity(columns.len());
+                            for (path, name) in columns.iter().zip(&column_names) {
                                 match input_val.follow_cell_path(&path.members) {
                                     Ok(fetcher) => {
-                                        record.push(path.to_column_name(), fetcher.into_owned());
+                                        record.push(name.clone(), fetcher.into_owned());
                                     }
                                     Err(e) => return Value::error(e, call_span),
                                 }
@@ -307,11 +334,11 @@ fn select(
                     )),
                 _ => {
                     if !columns.is_empty() {
-                        let mut record = Record::new();
+                        let mut record = Record::with_capacity(columns.len());
 
-                        for cell_path in columns {
+                        for (cell_path, name) in columns.into_iter().zip(column_names) {
                             let result = v.follow_cell_path(&cell_path.members)?;
-                            record.push(cell_path.to_column_name(), result.into_owned());
+                            record.push(name, result.into_owned());
                         }
 
                         Ok(Value::record(record, call_span)
@@ -325,11 +352,11 @@ fn select(
         PipelineData::ListStream(stream, metadata, ..) => Ok(stream
             .map(move |x| {
                 if !columns.is_empty() {
-                    let mut record = Record::new();
-                    for path in &columns {
+                    let mut record = Record::with_capacity(columns.len());
+                    for (path, name) in columns.iter().zip(&column_names) {
                         match x.follow_cell_path(&path.members) {
                             Ok(value) => {
-                                record.push(path.to_column_name(), value.into_owned());
+                                record.push(name.clone(), value.into_owned());
                             }
                             Err(e) => return Value::error(e, call_span),
                         }

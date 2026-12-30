@@ -1,5 +1,6 @@
 mod csv;
 mod dotenv;
+mod file;
 mod html;
 mod json;
 mod markdown;
@@ -7,6 +8,7 @@ mod msgpack;
 mod msgpackz;
 mod nuon;
 mod ods;
+mod ron;
 mod ssv;
 mod toml;
 mod tsv;

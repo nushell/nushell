@@ -4,8 +4,8 @@
 
 use fff_search::{
     FFFMode, FilePicker, FilePickerOptions, FuzzySearchOptions, GitRecencyConfig, GrepConfig,
-    GrepMode, GrepSearchOptions, MixedItemRef, PaginationArgs, QueryParser, SharedFilePicker,
-    SharedFrecency,
+    GrepMode, GrepSearchOptions, LayerSnapshot, MixedItemRef, PaginationArgs, QueryParser,
+    SESSION_LAYER, SharedFilePicker, SharedFrecency,
     watch::{WatchEvent, WatchId, WatchOptions},
 };
 use nu_engine::command_prelude::*;
@@ -26,6 +26,8 @@ use std::time::Duration;
 pub struct IdxRuntime {
     pub base_path: PathBuf,
     pub watch: bool,
+    /// Whether the index came from `idx load` instead of a directory scan.
+    pub from_snapshot: bool,
     pub shared_picker: SharedFilePicker,
     pub scan_start_time: Instant,
     pub scan_completed: Arc<AtomicBool>,
@@ -206,7 +208,6 @@ fn wait_for_scan_completion(
     timeout: Duration,
     span: Span,
 ) -> Result<(), ShellError> {
-    let poll_interval = Duration::from_millis(10);
     let startup_grace = Duration::from_millis(250);
     let wait_start = Instant::now();
     let mut saw_active_scan = false;
@@ -237,7 +238,7 @@ fn wait_for_scan_completion(
             )));
         }
 
-        std::thread::sleep(poll_interval);
+        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -290,6 +291,57 @@ pub fn current_status() -> IdxStatus {
         .unwrap_or_default()
 }
 
+/// How long `idx init --wait` and `idx save` wait for a scan of a large repository to finish.
+const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How often idx waits check the picker.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// How many rescans `idx save` starts before it gives up on a directory where files keep appearing.
+const SAVE_RESCAN_LIMIT: usize = 3;
+
+/// Picker options shared by `idx init` and `idx load`.
+fn picker_options(
+    path: &Path,
+    watch: bool,
+    follow_symlinks: bool,
+    enable_content_indexing: bool,
+) -> FilePickerOptions {
+    FilePickerOptions {
+        base_path: path.display().to_string(),
+        cache_budget: None,
+        enable_content_indexing,
+        enable_fs_root_scanning: false, // FFF rejects `/` when root scanning is disabled.
+        enable_home_dir_scanning: true,
+        enable_mmap_cache: false,
+        follow_symlinks,
+        // Boost files touched by recent commits on the current branch (fff-search defaults).
+        git_recency: GitRecencyConfig::default(),
+        mode: FFFMode::Ai,
+        watch,
+    }
+}
+
+/// Make `new_runtime` the active idx runtime and shut down the one it replaces.
+fn install_runtime(new_runtime: IdxRuntime, span: Span) -> Result<(), ShellError> {
+    let mut guard = runtime().lock().map_err(|_| {
+        ShellError::Generic(GenericError::new(
+            "idx runtime lock failed",
+            "idx runtime lock poisoned",
+            span,
+        ))
+    })?;
+    let previous = guard.replace(new_runtime);
+
+    // Drop the lock before shutting down so background workers of either picker never wait on it.
+    drop(guard);
+
+    if let Some(old_runtime) = previous {
+        let _ = shutdown_shared_picker(&old_runtime.shared_picker, span);
+    }
+    Ok(())
+}
+
 /// Initialize a live idx runtime backed by `fff-search`.
 ///
 /// When `wait` is true this blocks until the initial filesystem scan finishes.
@@ -306,51 +358,26 @@ pub fn init_runtime(
     FilePicker::new_with_shared_state(
         shared_picker.clone(),
         SharedFrecency::noop(),
-        FilePickerOptions {
-            base_path: path.display().to_string(),
-            cache_budget: None,
-            enable_content_indexing,
-            enable_fs_root_scanning: false, // FFF rejects `/` when root scanning is disabled.
-            enable_home_dir_scanning: true,
-            enable_mmap_cache: false,
-            follow_symlinks,
-            // Boost files touched by recent commits on the current branch (fff-search defaults).
-            git_recency: GitRecencyConfig::default(),
-            mode: FFFMode::Ai,
-            watch,
-        },
+        picker_options(path, watch, follow_symlinks, enable_content_indexing),
     )
     .map_err(|err| fff_error(err, span))?;
 
     // Store the runtime immediately: background scan and watcher threads are already running, and `idx status` exposes their progress.
-    let mut guard = runtime().lock().map_err(|_| {
-        ShellError::Generic(GenericError::new(
-            "idx runtime lock failed",
-            "idx runtime lock poisoned",
-            span,
-        ))
-    })?;
-
-    let previous = guard.replace(IdxRuntime {
-        base_path: path.to_path_buf(),
-        watch,
-        shared_picker: shared_picker.clone(),
-        scan_start_time: Instant::now(),
-        scan_completed: Arc::new(AtomicBool::new(false)),
-        scan_duration_ns: Arc::new(AtomicU64::new(0)),
-    });
-
-    // Drop the lock before potentially blocking on --wait so the background scanner can update the shared picker.
-    drop(guard);
-
-    // If there was an existing runtime, shut down its watcher cleanly.
-    if let Some(old_runtime) = previous {
-        let _ = shutdown_shared_picker(&old_runtime.shared_picker, span);
-    }
+    install_runtime(
+        IdxRuntime {
+            base_path: path.to_path_buf(),
+            watch,
+            from_snapshot: false,
+            shared_picker: shared_picker.clone(),
+            scan_start_time: Instant::now(),
+            scan_completed: Arc::new(AtomicBool::new(false)),
+            scan_duration_ns: Arc::new(AtomicU64::new(0)),
+        },
+        span,
+    )?;
 
     // Give large repositories up to five minutes to complete when scripts request --wait.
     if wait {
-        const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
         wait_for_scan_completion(&shared_picker, WAIT_TIMEOUT, span)?;
         if watch && !shared_picker.wait_for_watcher(WAIT_TIMEOUT) {
             return Err(ShellError::Generic(GenericError::new(
@@ -360,6 +387,186 @@ pub fn init_runtime(
             )));
         }
     }
+    Ok(current_status())
+}
+
+/// Whether the watcher indexed files or directories after the last scan.
+///
+/// fff keeps them in its session layer, which the saved base leaves out; a rescan moves them into the base. A directory
+/// counts on its own because it stays listed after the new files in it are gone.
+fn has_session_entries(picker: &FilePicker) -> bool {
+    picker
+        .files_in_layer(SESSION_LAYER)
+        .iter()
+        .any(|file| !file.is_deleted())
+        || picker
+            .dirs_in_layer(SESSION_LAYER)
+            .iter()
+            .any(|dir| !dir.is_deleted())
+}
+
+/// Poll until `done` holds for the picker, for `idx save`.
+///
+/// Fails once the save has waited [`WAIT_TIMEOUT`] since `wait_start`, or when the user presses Ctrl-C.
+fn wait_during_save(
+    shared_picker: &SharedFilePicker,
+    wait_start: Instant,
+    signals: &Signals,
+    span: Span,
+    done: impl Fn(&FilePicker) -> bool,
+) -> Result<(), ShellError> {
+    loop {
+        {
+            let guard = read_picker_guard(shared_picker, span)?;
+            if done(picker_from_guard(&guard, span)?) {
+                return Ok(());
+            }
+        }
+
+        signals.check(&span)?;
+        if wait_start.elapsed() >= WAIT_TIMEOUT {
+            return Err(ShellError::Generic(GenericError::new(
+                "idx save timed out",
+                "the index was still scanning or indexing after 300 s, so nothing was saved",
+                span,
+            )));
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Save the base scan of the active index to `file` for a later `idx load`.
+///
+/// Entries the watcher added after the scan live in fff's session layer, which the saved base leaves out, so a full
+/// rescan moves them into the base first.
+pub fn save_runtime(
+    file: Spanned<&Path>,
+    signals: &Signals,
+    span: Span,
+) -> Result<Value, ShellError> {
+    let runtime = require_runtime(span)?;
+    let shared_picker = &runtime.shared_picker;
+
+    {
+        let guard = read_picker_guard(shared_picker, span)?;
+        let picker = picker_from_guard(&guard, span)?;
+        // fff installs the watcher after the initial scan, so a scan while it is ready is a rescan, which the loop below
+        // waits for.
+        if picker.is_scan_active() && !picker.is_watcher_ready() {
+            return Err(ShellError::Generic(GenericError::new(
+                "idx scan still running",
+                "wait until `idx status` reports `scanning: false`, or initialize with `idx init --wait`",
+                span,
+            )));
+        }
+    }
+
+    let wait_start = Instant::now();
+    let mut rescans = 0;
+    let snapshot = loop {
+        let needs_rescan = {
+            let guard = read_picker_guard(shared_picker, span)?;
+            let picker = picker_from_guard(&guard, span)?;
+            // A scan replaces the session layer when it finishes, so only an idle picker answers whether one is needed.
+            let scanning = picker.is_scan_active();
+            if !scanning && !has_session_entries(picker) {
+                // Copy the base under the read lock that saw the session layer empty: the watcher needs the write lock to
+                // add entries, so none can arrive in between. The file is written after the lock is released.
+                break picker.export_layer(0);
+            }
+            !scanning
+        };
+
+        if needs_rescan {
+            if rescans == SAVE_RESCAN_LIMIT {
+                return Err(ShellError::Generic(GenericError::new(
+                    "idx save gave up",
+                    format!(
+                        "new files kept appearing in the indexed directory during {SAVE_RESCAN_LIMIT} rescans, so nothing was saved"
+                    ),
+                    span,
+                )));
+            }
+            rescans += 1;
+            // fff only queues a rescan requested while a scan or its content indexing runs, so start it once both are done.
+            wait_during_save(shared_picker, wait_start, signals, span, |picker| {
+                !picker.is_scan_active() && !picker.is_post_scan_active()
+            })?;
+            shared_picker
+                .trigger_full_rescan_async(&SharedFrecency::noop())
+                .map_err(|err| fff_error(err, span))?;
+        }
+
+        // Let the rescan, or a scan the watcher started, finish before checking the session layer again. Its content
+        // indexing doesn't change the file list, so the export doesn't wait for it.
+        wait_during_save(shared_picker, wait_start, signals, span, |picker| {
+            !picker.is_scan_active()
+        })?;
+    }
+    .ok_or_else(|| {
+        ShellError::Generic(GenericError::new(
+            "idx has nothing to save",
+            "the directory scan did not finish; run `idx init <path> --wait` again",
+            span,
+        ))
+    })?;
+    let bytes = snapshot
+        .save(file.item)
+        .map_err(|err| fff_error(err, file.span))?;
+
+    Ok(Value::record(
+        record! {
+            "path" => Value::string(file.item.display().to_string(), span),
+            "files" => Value::int(usize_to_i64(snapshot.file_count()), span),
+            "dirs" => Value::int(usize_to_i64(snapshot.dir_count()), span),
+            "size" => Value::filesize(i64::try_from(bytes).unwrap_or(i64::MAX), span),
+        },
+        span,
+    ))
+}
+
+/// Replace the active index with one read from `file`, a file written by `idx save`, rooted at `path`.
+///
+/// The loaded index does not scan or watch `path` and has no content index.
+pub fn load_runtime(
+    file: Spanned<&Path>,
+    path: Spanned<&Path>,
+    span: Span,
+) -> Result<IdxStatus, ShellError> {
+    // fff reads the whole file, which would block on a FIFO and never end on a device like /dev/zero.
+    if std::fs::metadata(file.item).is_ok_and(|meta| !meta.is_file()) {
+        return Err(ShellError::Generic(GenericError::new(
+            "idx load needs a regular file",
+            "this path is not a regular file",
+            file.span,
+        )));
+    }
+
+    let load_start = Instant::now();
+    // `load` checks every record; fff's faster `map` trusts the file and is undefined behavior on a damaged one.
+    let snapshot = LayerSnapshot::load(file.item).map_err(|err| fff_error(err, file.span))?;
+    let shared_picker = SharedFilePicker::default();
+    FilePicker::new_from_snapshot(
+        shared_picker.clone(),
+        &SharedFrecency::noop(),
+        picker_options(path.item, false, false, false),
+        snapshot,
+    )
+    .map_err(|err| fff_error(err, path.span))?;
+
+    let load_duration_ns = u64::try_from(load_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    install_runtime(
+        IdxRuntime {
+            base_path: path.item.to_path_buf(),
+            watch: false,
+            from_snapshot: true,
+            shared_picker,
+            scan_start_time: load_start,
+            scan_completed: Arc::new(AtomicBool::new(true)),
+            scan_duration_ns: Arc::new(AtomicU64::new(load_duration_ns)),
+        },
+        span,
+    )?;
     Ok(current_status())
 }
 
@@ -850,9 +1057,14 @@ pub fn stream_watch(options: WatchStreamOptions) -> Result<PipelineData, ShellEr
     let runtime = require_runtime(options.span)?;
 
     if !runtime.watch {
+        let msg = if runtime.from_snapshot {
+            "indexes loaded with `idx load` do not watch the filesystem; run `idx init <path>` to build a watched index"
+        } else {
+            "re-run `idx init` without `--no-watch` to enable filesystem watching"
+        };
         return Err(ShellError::Generic(GenericError::new(
             "idx watching is disabled",
-            "re-run `idx init` without `--no-watch` to enable filesystem watching",
+            msg,
             options.span,
         )));
     }

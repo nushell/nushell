@@ -201,6 +201,18 @@ fn does_not_error_on_empty_list_when_no_rows_given() -> Result {
 }
 
 #[test]
+fn does_not_error_on_empty_byte_stream() -> Result {
+    test()
+        .run("[0x[]] | bytes collect | first | describe")
+        .expect_value_eq("nothing")
+}
+
+#[test]
+fn error_on_empty_byte_stream_in_strict_mode() -> Result {
+    assert_empty_content_diagnostic("[0x[]] | bytes collect | first --strict")
+}
+
+#[test]
 fn error_on_empty_list_when_no_rows_given_in_strict_mode() -> Result {
     assert_empty_content_diagnostic("[] | first --strict")
 }

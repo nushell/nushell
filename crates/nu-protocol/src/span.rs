@@ -287,7 +287,7 @@ impl Span {
         Span::point(contents.len())
     }
 
-    /// Like [`from_row_column`] but checks for signal interruption during scanning.
+    /// Like [`from_row_column`](Self::from_row_column) but checks for signal interruption during scanning.
     ///
     /// Signal check interval: every 16384 bytes.
     /// Returns a span covering at least one byte so it is visible in error diagnostics.

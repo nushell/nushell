@@ -76,6 +76,13 @@ def assert_length [] {
     assert error { assert length [0, 0] 3 }
 }
 
+@test
+def assert_str_contains [] {
+    assert str contains "arst" "rs"
+    let error = try { assert str contains "arst" "k" } catch {|err| $err.msg }
+    assert equal $error "`$left` does not contain `$right`"
+}
+
 @ignore
 def assert_skip [] {
     assert true # This test case is skipped on purpose

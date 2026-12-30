@@ -82,8 +82,8 @@ impl Command for PathDirname {
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let args = Arguments {
-            replace: call.get_flag_const(working_set, stack, "replace")?,
-            num_levels: call.get_flag_const(working_set, stack, "num-levels")?,
+            replace: call.get_flag_const(stack, "replace")?,
+            num_levels: call.get_flag_const(stack, "num-levels")?,
         };
 
         // This doesn't match explicit nulls

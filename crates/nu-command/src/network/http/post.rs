@@ -28,20 +28,20 @@ impl Command for HttpPost {
             )
             .named(
                 "user",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The username when authenticating.",
                 Some('u'),
             )
             .named(
                 "password",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The password when authenticating.",
                 Some('p'),
             )
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of content to post.")
                     .completion(Completion::new_list(&[
                         "application/json",
@@ -105,7 +105,7 @@ impl Command for HttpPost {
     }
 
     fn extra_description(&self) -> &str {
-        "Performs HTTP POST operation."
+        "For multipart/form-data, a file field can be binary data or a record with binary or string `data` and optional `filename` and `content_type`. These default to the field name and application/octet-stream."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -155,6 +155,11 @@ impl Command for HttpPost {
                 result: None,
             },
             Example {
+                description: "Upload a file with a specific filename and content type.",
+                example: "http post --content-type multipart/form-data https://www.example.com { file: { data: (open --raw report.pdf | into binary), filename: 'report.pdf', content_type: 'application/pdf' } }",
+                result: None,
+            },
+            Example {
                 description: "Upload a binary file to example.com.",
                 example: "http post --content-type multipart/form-data https://www.example.com { file: (open -r file.mp3) }",
                 result: None,
@@ -201,16 +206,7 @@ pub fn run_post(
     call: &Call,
     input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
-    let (data, maybe_metadata) = call
-        .opt::<Value>(engine_state, stack, 1)?
-        .map(|v| (Some(HttpBody::Value(v)), None))
-        .unwrap_or_else(|| match input {
-            PipelineData::Value(v, metadata) => (Some(HttpBody::Value(v)), metadata),
-            PipelineData::ByteStream(byte_stream, metadata) => {
-                (Some(HttpBody::ByteStream(byte_stream)), metadata)
-            }
-            _ => (None, None),
-        });
+    let (data, maybe_metadata) = HttpBody::from_input(call.opt(engine_state, stack, 1)?, input)?;
     let content_type = call
         .get_flag(engine_state, stack, "content-type")?
         .or_else(|| maybe_metadata.and_then(|m| m.content_type));

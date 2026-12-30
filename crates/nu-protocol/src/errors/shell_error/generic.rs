@@ -50,6 +50,9 @@ pub struct GenericError {
 
     /// Optional error source.
     pub source: Option<ErrorSource>,
+
+    /// Whether this error has already been reported to the user.
+    pub already_reported: bool,
 }
 
 impl GenericError {
@@ -78,6 +81,7 @@ impl GenericError {
             help: None,
             inner: Vec::new(),
             source: None,
+            already_reported: false,
         }
     }
 
@@ -99,6 +103,7 @@ impl GenericError {
             help: None,
             inner: Vec::new(),
             source: None,
+            already_reported: false,
         }
     }
 
@@ -120,6 +125,7 @@ impl GenericError {
             help: None,
             inner: Vec::new(),
             source: None,
+            already_reported: false,
         }
     }
 
@@ -151,6 +157,15 @@ impl GenericError {
     pub fn with_source(self, source: impl StdError + Send + Sync + 'static) -> Self {
         Self {
             source: Some(ErrorSource(Arc::new(source))),
+            ..self
+        }
+    }
+
+    /// Marks this error as already reported so [`report_shell_error`](crate::report_shell_error)
+    /// does not print a duplicate diagnostic.
+    pub fn with_already_reported(self, already_reported: bool) -> Self {
+        Self {
+            already_reported,
             ..self
         }
     }

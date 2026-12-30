@@ -59,13 +59,13 @@ impl Command for Du {
             .named(
                 "exclude",
                 SyntaxShape::GlobPattern,
-                "Exclude these file names.",
+                "Exclude matching files and skip matching directory trees.",
                 Some('x'),
             )
             .named(
                 "max-depth",
                 SyntaxShape::Int,
-                "Directory recursion limit.",
+                "How many levels of subdirectories `--long` lists. Sizes always cover the whole tree.",
                 Some('d'),
             )
             .named(
@@ -264,6 +264,10 @@ fn du_for_one_pattern(
 
     Ok(paths.filter_map(move |p| match p {
         Ok(a) => {
+            // This also covers entries found by the implicit `*` when no path is given.
+            if params.is_excluded(&a) {
+                return None;
+            }
             let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
             if a.is_dir() {
                 match DirInfo::new(a, &params, max_depth, span, &signals, &mut seen) {
@@ -291,14 +295,15 @@ fn du_for_one_pattern(
 }
 
 fn build_exclude_glob(pattern: &str, span: Span) -> Result<ExcludeGlob, ShellError> {
+    let pattern = super::util::collapse_repeated_separators(pattern);
     match nu_experimental::DC_GLOB.get() {
-        true => nu_glob::dc_glob::DcPattern::new(pattern)
+        true => nu_glob::dc_glob::DcPattern::new(pattern.as_ref())
             .map(ExcludeGlob::DcGlob)
             .map_err(|e| ShellError::InvalidGlobPattern {
                 msg: e.to_string(),
                 span,
             }),
-        false => nu_glob::Pattern::new(pattern)
+        false => nu_glob::Pattern::new(pattern.as_ref())
             .map(ExcludeGlob::Legacy)
             .map_err(|e| ShellError::InvalidGlobPattern {
                 msg: e.msg.into(),

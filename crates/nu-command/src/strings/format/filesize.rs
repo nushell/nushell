@@ -72,7 +72,7 @@ impl Command for FormatFilesize {
         let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         // Read runtime config so `$env.config.float_precision` changes are honored.
-        let float_precision = stack.get_config(engine_state).float_precision.max(0) as usize;
+        let float_precision = stack.get_config(engine_state).float_format_precision();
         let arg = Arguments {
             unit,
             float_precision,
@@ -94,11 +94,13 @@ impl Command for FormatFilesize {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let unit =
-            parse_filesize_unit(call.req_const::<Spanned<String>>(working_set, stack, 0)?)?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 1)?;
+        let unit = parse_filesize_unit(call.req_const::<Spanned<String>>(stack, 0)?)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let float_precision = working_set.permanent().get_config().float_precision.max(0) as usize;
+        let float_precision = working_set
+            .permanent()
+            .get_config()
+            .float_format_precision();
         let arg = Arguments {
             unit,
             float_precision,

@@ -38,15 +38,10 @@ impl Command for Match {
         &self,
         _engine_state: &EngineState,
         _stack: &mut Stack,
-        _call: &Call,
+        call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        // This is compiled specially by the IR compiler. The code here is never used when
-        // running in IR mode.
-        eprintln!(
-            "Tried to execute 'run' for the 'match' command: this code path should never be reached in IR mode"
-        );
-        unreachable!()
+        Err(super::indirect_keyword_call(self.name(), call.head))
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -67,8 +62,8 @@ impl Command for Match {
                 result: Some(Value::test_string("yes!")),
             },
             Example {
-                description: "A range matches any number between its ends, not only the steps.",
-                example: "match 2.5 { ..0 => 'low', 1..5 => 'middle', _ => 'high' }",
+                description: "A range matches any number between its ends, as `in` does, not only the numbers it counts through.",
+                example: "match 2.5 { 0..<1 => 'low', 1..<5 => 'middle', _ => 'high' }",
                 result: Some(Value::test_string("middle")),
             },
             Example {

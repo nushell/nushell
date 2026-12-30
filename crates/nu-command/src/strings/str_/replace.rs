@@ -1,4 +1,5 @@
-use fancy_regex::{Captures, NoExpand, Regex};
+use super::Matcher;
+use fancy_regex::{Captures, NoExpand};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::{ClosureEval, command_prelude::*};
 use std::sync::Arc;
@@ -19,32 +20,6 @@ struct Arguments {
 impl CmdArgument for Arguments {
     fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
         self.cell_paths.take()
-    }
-}
-
-enum Matcher {
-    Literal(Spanned<String>),
-    Regex(Regex),
-}
-
-impl Matcher {
-    fn new(
-        engine_state: &EngineState,
-        find: Spanned<String>,
-        regex: bool,
-        multiline: bool,
-    ) -> Result<Self, ShellError> {
-        if !regex && !multiline {
-            Ok(Self::Literal(find))
-        } else {
-            let Spanned { item, span } = find;
-            let pattern = if multiline {
-                format!("(?m){item}")
-            } else {
-                item
-            };
-            engine_state.compile_regex(&pattern, span).map(Self::Regex)
-        }
     }
 }
 
@@ -165,9 +140,9 @@ groups as its argument. It must return a string that will be used as a replaceme
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let find: Spanned<String> = call.req_const(working_set, stack, 0)?;
-        let replace: Spanned<String> = call.req_const(working_set, stack, 1)?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 2)?;
+        let find: Spanned<String> = call.req_const(stack, 0)?;
+        let replace: Spanned<String> = call.req_const(stack, 1)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 2)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         let multiline = call.has_flag_const(working_set, stack, "multiline")?;
         let regex = call.has_flag_const(working_set, stack, "regex")?;

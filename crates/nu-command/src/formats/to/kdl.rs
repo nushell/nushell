@@ -1,11 +1,21 @@
 use crate::formats::kdl::{
     KdlFormat, KdlMetadata, KdlSpec, document_to_string, node_rows_to_kdl_document,
-    resolve_non_roundtrip, value_to_jik_document,
+    resolve_non_roundtrip, value_is_node_row, value_to_jik_document,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::engine::named_flags::call_has_flag;
 
 #[derive(Clone)]
 pub struct ToKdl;
+
+/// Whether `value` still has the shape of `from kdl` output: a list of records, or one node
+/// row. Records with a missing or extra column stay on `nodes` and get its error.
+fn is_node_rows(value: &Value) -> bool {
+    match value {
+        Value::List { vals, .. } => vals.iter().all(|v| matches!(v, Value::Record { .. })),
+        _ => value_is_node_row(value),
+    }
+}
 
 impl Command for ToKdl {
     fn name(&self) -> &str {
@@ -51,70 +61,34 @@ impl Command for ToKdl {
         vec!["convert", "export", "config"]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.to_kdl(
+            working_set.permanent(),
+            Some(working_set),
+            stack,
+            call,
+            input,
+        )
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        mut input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let call_span = input.span().unwrap_or(call.head);
-        let mut metadata = input.take_metadata().unwrap_or_default();
-
-        let from_meta = KdlMetadata::read_from(&metadata);
-        KdlMetadata::clear(&mut metadata);
-        let metadata = metadata.with_content_type(Some("application/x-kdl".to_owned()));
-
-        let format = match call.get_flag::<String>(engine_state, stack, "format")? {
-            Some(s) => {
-                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
-                KdlFormat::parse(&s, flag_span)?
-            }
-            None => from_meta
-                .as_ref()
-                .map(|m| m.format)
-                .unwrap_or(KdlFormat::Jik),
-        };
-
-        let spec = match call.get_flag::<i64>(engine_state, stack, "spec")? {
-            Some(n) => {
-                let flag_span = call.get_flag_span(stack, "spec").unwrap_or(call.head);
-                KdlSpec::from_i64(n, flag_span)?
-            }
-            None => from_meta.as_ref().map(|m| m.spec).unwrap_or_default(),
-        };
-
-        let non_roundtrip_flag =
-            call.get_flag::<Spanned<String>>(engine_state, stack, "non-roundtrip")?;
-        let serialize = call.has_flag(engine_state, stack, "serialize")?;
-
-        // Match YAML mutual exclusion for --serialize vs --non-roundtrip when both set with non-lossy.
-        if serialize
-            && let Some(nr) = non_roundtrip_flag.as_ref()
-            && nr.item != "lossy"
-        {
-            return Err(ShellError::IncompatibleParameters {
-                left_message: "this is a shorthand to".into(),
-                left_span: call.get_flag_span(stack, "serialize").unwrap_or(call.head),
-                right_message: "this with `lossy`".into(),
-                right_span: nr.span,
-            });
-        }
-
-        let non_roundtrip = resolve_non_roundtrip(serialize, non_roundtrip_flag, engine_state)?;
-
-        let value = input.into_value(call_span)?;
-
-        let document = match format {
-            KdlFormat::Jik => value_to_jik_document(&value, &non_roundtrip, call_span)?,
-            KdlFormat::Nodes => node_rows_to_kdl_document(&value, &non_roundtrip, call_span)?,
-        };
-
-        let output_string = document_to_string(document, spec);
-
-        Ok(output_string
-            .into_value(call_span)
-            .into_pipeline_data_with_metadata(metadata))
+        self.to_kdl(engine_state, None, stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -228,6 +202,70 @@ impl Command for ToKdl {
     }
 }
 
+impl ToKdl {
+    fn to_kdl(
+        &self,
+        engine_state: &EngineState,
+        working_set: Option<&StateWorkingSet>,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let call_span = input.span().unwrap_or(call.head);
+        let mut metadata = input.take_metadata().unwrap_or_default();
+
+        let from_meta = KdlMetadata::read_from(&metadata);
+        KdlMetadata::clear(&mut metadata);
+        let metadata = metadata.with_content_type(Some("application/x-kdl".to_owned()));
+
+        let spec = match call.get_flag::<i64>(engine_state, stack, "spec")? {
+            Some(n) => {
+                let flag_span = call.get_flag_span(stack, "spec").unwrap_or(call.head);
+                KdlSpec::from_i64(n, flag_span)?
+            }
+            None => from_meta.as_ref().map(|m| m.spec).unwrap_or_default(),
+        };
+
+        let non_roundtrip_flag =
+            call.get_flag::<Spanned<String>>(engine_state, stack, "non-roundtrip")?;
+        let serialize_span = call_has_flag(call, stack, self, "serialize")?
+            .then(|| call.get_flag_span(stack, "serialize").unwrap_or(call.head));
+        let non_roundtrip = resolve_non_roundtrip(
+            serialize_span,
+            non_roundtrip_flag,
+            engine_state,
+            working_set,
+        )?;
+
+        let value = input.into_value(call_span)?;
+
+        let format = match call.get_flag::<String>(engine_state, stack, "format")? {
+            Some(s) => {
+                let flag_span = call.get_flag_span(stack, "format").unwrap_or(call.head);
+                KdlFormat::parse(&s, flag_span)?
+            }
+            // `from kdl` asks for `nodes`, but a command in between may have changed the shape.
+            None if from_meta.is_some_and(|m| m.format == KdlFormat::Nodes)
+                && is_node_rows(&value) =>
+            {
+                KdlFormat::Nodes
+            }
+            None => KdlFormat::Jik,
+        };
+
+        let document = match format {
+            KdlFormat::Jik => value_to_jik_document(&value, &non_roundtrip, call_span)?,
+            KdlFormat::Nodes => node_rows_to_kdl_document(&value, &non_roundtrip, call_span)?,
+        };
+
+        let output_string = document_to_string(document, spec);
+
+        Ok(output_string
+            .into_value(call_span)
+            .into_pipeline_data_with_metadata(metadata))
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -238,6 +276,8 @@ mod test {
     use crate::{Get, Metadata};
     use nu_cmd_lang::eval_pipeline_without_terminal_expression;
     use nu_protocol::PipelineMetadata;
+    use nu_test_support::TestResultExt;
+    use rstest::rstest;
 
     fn eval_kdl(cmd: &str) -> Value {
         let mut engine_state = Box::new(EngineState::new());
@@ -483,5 +523,120 @@ mod test {
             document_to_string(doc, KdlSpec::V2),
             "item 1 enabled=#true\n"
         );
+    }
+
+    #[test]
+    fn pipeline_jik_preserves_plain_value_type_records() {
+        let span = Span::test_data();
+
+        // Plain nested record with `value` and `type` must not be corrupted into a typed scalar.
+        let nested = eval_kdl(
+            r#"{item: {value: 1024, type: "filesize"}} | to kdl | from kdl --format jik | $in"#,
+        );
+        assert_eq!(
+            nested,
+            Value::test_record(record! {
+                "item" => Value::test_record(record! {
+                    "value" => Value::int(1024, span),
+                    "type" => Value::string("filesize", span),
+                }),
+            })
+        );
+
+        // List element shaped like `{value, type}` must serialize as a plain record in JiK mode.
+        let in_list =
+            eval_kdl(r#"[{value: 42, type: "custom"}] | to kdl | from kdl --format jik | $in"#);
+        assert_eq!(
+            in_list,
+            Value::test_list(vec![Value::test_record(record! {
+                "value" => Value::int(42, span),
+                "type" => Value::string("custom", span),
+            })])
+        );
+    }
+
+    #[test]
+    fn pipeline_nodes_still_unwraps_wrapped_typed_values() {
+        let rendered = eval_kdl(
+            r#"'node (custom)42 k=(custom)"x"' | from kdl --format nodes | to kdl --format nodes | $in"#,
+        );
+        assert_eq!(rendered.as_str().unwrap(), "node (custom)42 k=(custom)x\n");
+    }
+
+    #[test]
+    fn metadata_nodes_format_falls_back_to_jik_when_reshaped() -> nu_test_support::Result {
+        // `chunk-by` preserves `from kdl`'s `nu_kdl` metadata while changing the value shape
+        // from node rows to nested lists, so `to kdl` must fall back to JiK.
+        let chunked: String = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | chunk-by {|r| $r.name} | to kdl")?;
+        let chunked_jik: String = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | chunk-by {|r| $r.name} | to kdl --format jik")?;
+        assert_eq!(chunked, chunked_jik);
+
+        // Same shape as `from kdl | group-by name | to kdl` once `group-by` preserves metadata.
+        let grouped: String = nu_test_support::test().run(
+            "let rows = ('a 1; b x=2' | from kdl);              let meta = ($rows | metadata);              $rows | group-by name | metadata set {|| merge $meta} | to kdl",
+        )?;
+        let grouped_jik: String = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | group-by name | to kdl --format jik")?;
+        assert_eq!(grouped, grouped_jik);
+
+        // Broken/edited node-row tables must stay on `nodes` and keep erroring rather than
+        // silently serializing as JiK.
+        for cmd in [
+            "'a 1; b x=2' | from kdl | append {name: c, args: [3]} | to kdl",
+            "'a 1; b x=2' | from kdl | insert note x | to kdl",
+            "'a 1; b x=2' | from kdl | update args 5 | to kdl",
+        ] {
+            let err: nu_test_support::Result<String> = nu_test_support::test().run(cmd);
+            assert!(err.is_err(), "expected nodes error for: {cmd}");
+        }
+
+        // Explicit `--format nodes` still rejects non-node-row values.
+        let err: nu_test_support::Result<String> = nu_test_support::test()
+            .run("'a 1; b x=2' | from kdl | chunk-by {|r| $r.name} | to kdl --format nodes");
+        assert!(err.is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn const_to_and_from_kdl() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(
+                "const text = {a: 1, b: [2, 3]} | to kdl --spec 1; const data = $text | from kdl --spec 1 --format jik; $data.b.1",
+            )
+            .expect_value_eq(3)?;
+
+        nu_test_support::test()
+            .run("const rows = 'node (filesize)1024' | from kdl --ignore-types; $rows.0.args.0")
+            .expect_value_eq(1024)
+    }
+
+    #[test]
+    fn const_to_kdl_closure_modes() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(
+                "const text = attr structured [-x] { from json } | to kdl --serialize; $text == (attr structured [-x] { from json } | to kdl --serialize)",
+            )
+            .expect_value_eq(true)?;
+
+        nu_test_support::test()
+            .run(
+                "const data = attr structured [-x] { from json } | to kdl --non-roundtrip 'null' | from kdl --format jik; $data.decode == null",
+            )
+            .expect_value_eq(true)
+    }
+
+    #[rstest]
+    #[case::unclosed_node("const x = 'node {' | from kdl; 'unused'")]
+    #[case::unserialized_closure("const x = attr structured [-x] { from json } | to kdl; 'unused'")]
+    #[case::incompatible_serialize_and_error(
+        "const x = {a: 1} | to kdl --serialize --non-roundtrip error; 'unused'"
+    )]
+    fn const_kdl_errors_fail_at_parse_time(#[case] code: &str) -> nu_test_support::Result {
+        let err = nu_test_support::test().run(code).expect_parse_error()?;
+        assert!(matches!(err, nu_protocol::ParseError::ParseTimeEval { .. }));
+        Ok(())
     }
 }

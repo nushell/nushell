@@ -18,7 +18,7 @@ impl Command for TuiSearch {
     }
 
     fn extra_description(&self) -> &str {
-        "`--bind` focuses this search box from anywhere except a text field (for example `--bind /` or `--bind ctrl+r`). Esc clears the query; Esc again leaves the box. Enter submits the selection of the list it filters: its highlighted row, or its checked rows with `--multi`. The highlight and checks stay on their rows while the query changes (when the query hides the highlighted row, the highlight moves to the next row shown, else the last), and checked rows the query hides are still submitted.\n\
+        "`--bind` focuses this search box from anywhere except a text field (for example `--bind /` or `--bind ctrl+r`). Esc clears the query; Esc again leaves the box. Enter submits the selection of the list it filters: its highlighted row, or its checked rows with `--multi`. Up, Down, PageUp, and PageDown move that highlight while the focus stays in the box, so you can keep typing; a `tui preview` or other follower without `--from` shows that list's row. The highlight and checks stay on their rows while the query changes (when the query hides the highlighted row, the highlight moves to the next row shown, else the last), and checked rows the query hides are still submitted.\n\
          \n\
          Matching is a case-insensitive substring over every field by default. `--fuzzy` uses the same matcher as `input list --fuzzy`, `--case-sensitive` respects case, and `--columns [name]` matches only those columns.\n\
          \n\
@@ -58,6 +58,11 @@ impl Command for TuiSearch {
             Example {
                 description: "Filter a table from a search box",
                 example: r#"[{name: alpha},{name: beta}] | tui search --placeholder "filter" --bind / | tui table | tui debug --keys "/,type:be,tab,enter" | get selected.name"#,
+                result: None,
+            },
+            Example {
+                description: "Type to filter and move through the matches without leaving the box",
+                example: r#"[apple banana cherry date] | tui search --focus | tui table | tui debug --keys "type:e,down,enter" | get selected"#,
                 result: None,
             },
             Example {

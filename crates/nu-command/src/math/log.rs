@@ -73,8 +73,8 @@ impl Command for MathLog {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let base = require_valid_base(call.req_const(working_set, stack, 0)?, call.head)?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 1)?;
+        let base = require_valid_base(call.req_const(stack, 0)?, call.head)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let head = call.head;
         run_with_elementwise(
             input,

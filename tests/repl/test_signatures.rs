@@ -108,7 +108,7 @@ fn list_annotations_space_within_3() -> TestResult {
 #[test]
 fn list_annotations_space_before() -> TestResult {
     let input = "def my_run [list: list <int>] {$list | length}; my_run [2 5 4]";
-    let expected = "expected valid variable name for this parameter";
+    let expected = "`<` is not allowed in a variable name";
     fail_test(input, expected)
 }
 
@@ -270,6 +270,15 @@ fn record_annotations_with_extra_characters() -> TestResult {
     fail_test(input, expected)
 }
 
+#[rstest]
+#[case::space_before_extra(r#"let x: record<"<": int> >extra = 1"#)]
+#[case::adjacent_extra(r#"let x: record<"<": int>extra = 1"#)]
+fn record_annotation_with_quoted_angle_bracket_and_extra_characters(
+    #[case] input: &str,
+) -> TestResult {
+    fail_test(input, "Extra characters in the parameter name")
+}
+
 #[test]
 fn table_annotations_none() -> TestResult {
     let input = "def my_run [t: table] { $t }; my_run [[]; []] | describe";
@@ -396,7 +405,6 @@ fn oneof_annotations(
 #[case::closure_closure_with_bars("oneof<cell-path, closure>", "{|| get foo }", Type::Closure)]
 #[case::closure_closure_without_bars("oneof<cell-path, closure>", "{ get foo }", Type::Closure)]
 #[case::closure_closure_empty_with_bars("oneof<cell-path, closure>", "{|| }", Type::Closure)]
-#[ignore = "not fixed yet"]
 #[case::closure_closure_empty_without_bars("oneof<cell-path, closure>", "{ }", Type::Closure)]
 fn oneof_positional_named(
     #[values(("value", ""), ("--value", "--value"))] (param_definition, arg_prefix): (&str, &str),

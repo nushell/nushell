@@ -8,9 +8,9 @@ fn const_abs() -> Result {
 
 #[test]
 fn can_abs_range_into_list() -> Result {
-    let expected: String = test().run("1.5..10.5 | to text")?;
+    let expected: String = test().run("1.5..10.5 | reverse | to text")?;
     test()
-        .run("-1.5..-10.5 | math abs | to text")
+        .run("-10.5..-1.5 | math abs | to text")
         .expect_value_eq(expected)
 }
 

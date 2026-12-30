@@ -81,7 +81,10 @@ fn spread_in_record() -> Result {
         .expect_value_eq(test_record! {})?;
     test()
         .run("{foo: bar ...{a: {x: 1}} b: 3}")
-        .expect_value_eq(test_value!({ foo: "bar", a: { x: 1 }, b: 3 }))
+        .expect_value_eq(test_value!({ foo: "bar", a: { x: 1 }, b: 3 }))?;
+    test()
+        .run("let a = 1..33 | each {|i| [$'a($i)' $i] } | into record; {...$a, ...{b: 0}} | columns | [$in.0 ($in | last) ($in | length)]")
+        .expect_value_eq(test_value!(["a1", "b", 34]))
 }
 
 /// `second` and `first` are the source text the "field redefined here" and "field first defined
@@ -122,6 +125,18 @@ fn spread_in_record() -> Result {
 )]
 #[case::dynamic_key("let k = 'a'; {$k: 1, $k: 2}", "$k: 2", "$k: 1", false)]
 #[case::table_header("let k = 'a'; [[$k $k]; [1 2]]", "2", "1", false)]
+#[case::large_spread_after_spread(
+    "let a = 1..33 | each {|i| [$'a($i)' $i] } | into record; {...$a, ...{a5: 1}}",
+    "...{a5: 1}",
+    "...$a",
+    true
+)]
+#[case::repeated_key_in_large_spread(
+    "let a = 1..33 | each {|i| [$'a($i)' $i] } | into record; let d = '1 2' | parse '{x} {x}' | first; {...$a, ...$d}",
+    "...$d",
+    "parse",
+    true
+)]
 fn duplicate_cols(
     #[case] code: &str,
     #[case] second: &str,
@@ -675,4 +690,34 @@ fn named_flag_record_spread_without_named_params_is_parse_error() -> Result {
         .expect_parse_error()?;
     assert_matches!(err, ParseError::UnexpectedSpreadArg(_, _));
     Ok(())
+}
+
+// A bounded range spreads as the numbers it counts through.
+#[rstest]
+#[case::list("[...(1..5)]", [1, 2, 3, 4, 5])]
+#[case::list_between_items("[0 ...(1..3) 9]", [0, 1, 2, 3, 9])]
+#[case::const_list("const c = [...(1..3)]; $c", [1, 2, 3])]
+#[case::custom_rest_args("def f [...x] { $x }; f ...(1..3)", [1, 2, 3])]
+#[case::builtin_rest_args("[a b c d e] | drop nth ...(1..2)", ["a", "d", "e"])]
+fn spread_range(#[case] code: &str, #[case] expected: impl IntoValue) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::list("[...(1..)]")]
+#[case::rest_args("def f [...x] { $x }; f ...(1..)")]
+fn spread_unbounded_range_errors(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::incorrect_value")
+}
+
+// Outside a slice, a negative end is a plain number, so `0..-1` counts nothing, like a range
+// whose end is below its start.
+#[rstest]
+#[case::list("[...(0..-1)]")]
+#[case::rest_args("def f [...x] { $x }; f ...(0..-1)")]
+#[case::descending("[...(5..1)]")]
+fn spread_range_ending_below_its_start_is_empty(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(Value::test_list(vec![]))
 }

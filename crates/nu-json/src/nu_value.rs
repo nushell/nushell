@@ -5,7 +5,7 @@ use nu_protocol::{
     engine::{Closure, EngineState},
 };
 use serde::{
-    Serialize, Serializer,
+    Deserialize, Serialize, Serializer,
     de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor},
     ser::{self, SerializeMap, SerializeSeq},
 };
@@ -43,11 +43,52 @@ impl IntoValue for JsonValue {
 ///
 /// The result is the same as deserializing a [`JsonValue`] (with the `preserve_order` feature,
 /// which keeps keys in input order) and calling [`IntoValue::into_value`] on it, without building
-/// the [`JsonValue`] tree in between. Use it with [`from_slice_seed`](crate::from_slice_seed) or
-/// any other serde deserializer.
+/// the [`JsonValue`] tree in between. Only [`Self::read`] follows `large_ints_as_strings`: other serde
+/// deserializers don't pass on the digits.
 #[derive(Clone, Copy)]
 pub struct NuValueSeed {
     pub span: Span,
+    /// Whether an integer that doesn't fit in an `int` becomes a string with all digits. Otherwise
+    /// it is an error, unless a float can hold it.
+    pub large_ints_as_strings: bool,
+}
+
+impl NuValueSeed {
+    /// Reads the JSON or Hjson in `text`.
+    pub fn read(self, text: &str) -> crate::Result<NuValue> {
+        crate::de::from_slice_seed_with(text.as_bytes(), self, true)
+    }
+
+    /// The value of an integer that doesn't fit in an `i64`.
+    fn large_integer(self, digits: String) -> NuValue {
+        if self.large_ints_as_strings {
+            return NuValue::string(digits, self.span);
+        }
+        match digits.parse::<f64>() {
+            Ok(float) if is_same_number(float, &digits) => NuValue::float(float, self.span),
+            _ => NuValue::error(
+                ShellError::CantConvert {
+                    to_type: "int".into(),
+                    from_type: digits,
+                    span: self.span,
+                    help: Some(
+                        "it is too large for `int`, and a float would change its digits. \
+                        `from json --large-ints-as-strings` on the JSON text reads it as a string"
+                            .into(),
+                    ),
+                },
+                self.span,
+            ),
+        }
+    }
+}
+
+/// Whether `float` holds the integer in `digits` without changing it.
+///
+/// This is also true for a float that was written with the fewest digits needed to tell it from
+/// other floats, as JavaScript does: `123456789012345680000` is 123456789012345683968.
+fn is_same_number(float: f64, digits: &str) -> bool {
+    format!("{float}") == digits || format!("{float:.0}") == digits
 }
 
 impl<'de> DeserializeSeed<'de> for NuValueSeed {
@@ -87,6 +128,11 @@ impl<'de> Visitor<'de> for NuValueSeed {
 
     fn visit_string<E>(self, value: String) -> Result<NuValue, E> {
         Ok(NuValue::string(value, self.span))
+    }
+
+    /// An integer that doesn't fit in an `i64`, from [`Self::read`].
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, digits: D) -> Result<NuValue, D::Error> {
+        String::deserialize(digits).map(|digits| self.large_integer(digits))
     }
 
     fn visit_none<E>(self) -> Result<NuValue, E> {
@@ -373,6 +419,13 @@ mod tests {
     use crate::{from_slice, from_slice_seed, to_string, to_string_raw};
     use nu_protocol::record;
 
+    fn seed(span: Span) -> NuValueSeed {
+        NuValueSeed {
+            span,
+            large_ints_as_strings: false,
+        }
+    }
+
     /// Debug output keeps record key order, which `==` on records ignores.
     fn same(a: &NuValue, b: &NuValue) {
         assert_eq!(format!("{a:?}"), format!("{b:?}"));
@@ -392,8 +445,7 @@ mod tests {
             "{}",
         ];
         for input in inputs {
-            let direct = from_slice_seed(input.as_bytes(), NuValueSeed { span })
-                .expect("valid input parses");
+            let direct = from_slice_seed(input.as_bytes(), seed(span)).expect("valid input parses");
             let tree = from_slice::<JsonValue>(input.as_bytes())
                 .expect("valid input parses")
                 .into_value(span);
@@ -404,7 +456,7 @@ mod tests {
     #[test]
     fn seed_keeps_last_duplicate_at_its_last_position() {
         let span = Span::test_data();
-        let value = from_slice_seed(br#"{"a": 1, "b": 2, "a": 3}"#, NuValueSeed { span })
+        let value = from_slice_seed(br#"{"a": 1, "b": 2, "a": 3}"#, seed(span))
             .expect("valid input parses");
         same(
             &value,
@@ -419,8 +471,8 @@ mod tests {
     fn seed_reports_the_same_error() {
         let span = Span::test_data();
         for input in ["[1, 2", r#"{"a" 1}"#, "[1] x"] {
-            let direct = from_slice_seed(input.as_bytes(), NuValueSeed { span })
-                .expect_err("invalid input fails");
+            let direct =
+                from_slice_seed(input.as_bytes(), seed(span)).expect_err("invalid input fails");
             let tree = from_slice::<JsonValue>(input.as_bytes()).expect_err("invalid input fails");
             assert_eq!(direct.to_string(), tree.to_string());
         }

@@ -16,8 +16,8 @@ use nu_protocol::{
 };
 use nu_utils::time::Instant;
 use reedline::{
-    AutoPairs, CwdAwareHinter, DefaultPrompt, EditCommand, Emacs, FileBackedHistory, Hinter,
-    History, HistoryItem, Reedline, Signal,
+    AutoPairs, CwdAwareHinter, DefaultPrompt, DefaultPromptSegment, EditCommand, Emacs,
+    FileBackedHistory, Hinter, History, HistoryItem, Reedline, Signal,
 };
 
 use super::ExternalHinter;
@@ -42,6 +42,8 @@ fn reedline_hint_closers_pty() {
         return;
     }
 
+    // With the whole hint accepted there is none left to see, and the painter writes only the cells
+    // that changed, not the line again. The query and the result carry the accepted text.
     let mut cwd = spawn_pty_child("cwd");
     send_and_expect(&mut cwd, b"", "(gs", 3, "tat).branch");
     send_and_expect(&mut cwd, b"\x1b[1;5C", "(gstat", 6, ").branch");
@@ -51,7 +53,7 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         "(gstat).branch",
         "(gstat).branch".len(),
-        "(gstat).branch",
+        "",
     );
     send_and_wait(&mut cwd, b"\r", "__REEDLINE_RESULT__(gstat).branch");
     cwd.wait_success();
@@ -63,18 +65,21 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         "(gstat).branch",
         "(gstat).branch".len(),
-        "(gstat).branch",
+        "",
     );
     send_and_wait(&mut cwd_whole, b"\r", "__REEDLINE_RESULT__(gstat).branch");
     cwd_whole.wait_success();
 
-    // A hinter that does not continue the text before the cursor keeps the whole buffer, its
-    // hint is not inserted before the closers, and it can only be accepted at the buffer end.
-    let mut external = spawn_pty_child("external");
-    send_and_expect(&mut external, b"", "f()", 2, r#"")").field"#);
-    send_and_expect(&mut external, b"\x06", "f()", 3, ".field");
-    send_and_expect(&mut external, b"\x06", "f().field", 9, "");
-    send_and_wait(&mut external, b"\r", "__REEDLINE_RESULT__f().field");
+    // A hint from the external closure continues the text before the cursor, so it can replace
+    // an auto-paired closer after it and insert its own closing quote instead.
+    let mut external = spawn_pty_child("external-quote");
+    send_and_expect(&mut external, b"", r#"print "pa"#, 9, r#"ir test one""#);
+    send_and_expect(&mut external, b"\x06", "print \"pair test one\"", 21, "");
+    send_and_wait(
+        &mut external,
+        b"\r",
+        "__REEDLINE_RESULT__print \"pair test one\"",
+    );
     external.wait_success();
 
     let mut interpolation_array = spawn_pty_child("interpolation-array");
@@ -90,7 +95,7 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         r#"echo $"([1 2] | length)""#,
         r#"echo $"([1 2] | length)""#.len(),
-        r#"echo $"([1 2] | length)""#,
+        "",
     );
     send_and_wait(
         &mut interpolation_array,
@@ -112,7 +117,7 @@ fn reedline_hint_closers_pty() {
         b"\x06",
         r#"echo $"([{x: 1, y: 2}] | length)""#,
         r#"echo $"([{x: 1, y: 2}] | length)""#.len(),
-        r#"echo $"([{x: 1, y: 2}] | length)""#,
+        "",
     );
     send_and_wait(
         &mut interpolation_record,
@@ -130,7 +135,7 @@ fn reedline_hint_closers_pty() {
         send_and_expect(&mut child, &[], &prefix, prefix.len(), &hint);
         match index {
             0 => {
-                send_and_expect(&mut child, b"\x06", &result, result.len(), &result);
+                send_and_expect(&mut child, b"\x06", &result, result.len(), "");
             }
             1 => {
                 let with_text = format!("echo {quote}hello");
@@ -141,7 +146,7 @@ fn reedline_hint_closers_pty() {
                     with_text.len(),
                     &quote.to_string(),
                 );
-                send_and_expect(&mut child, b"\x1b[1;5C", &result, result.len(), &result);
+                send_and_expect(&mut child, b"\x1b[1;5C", &result, result.len(), "");
             }
             _ => {
                 let with_text = format!("echo {quote}hello");
@@ -152,7 +157,7 @@ fn reedline_hint_closers_pty() {
                     with_text.len(),
                     &quote.to_string(),
                 );
-                send_and_expect(&mut child, b"\x06", &result, result.len(), &result);
+                send_and_expect(&mut child, b"\x06", &result, result.len(), "");
             }
         }
         send_and_wait(&mut child, b"\r", &format!("__REEDLINE_RESULT__{result}"));
@@ -164,7 +169,7 @@ fn run_read_line_child(scenario: &str) {
     let mut history = FileBackedHistory::new(16).expect("in-memory history");
     let (source, cursor, candidate, external) = match scenario {
         "cwd" | "cwd-whole" => ("(gs)".to_owned(), 3, "(gstat).branch".to_owned(), false),
-        "external" => ("f()".to_owned(), 2, String::new(), true),
+        "external-quote" => ("print \"pa\"".to_owned(), 9, String::new(), true),
         "interpolation-array" => (
             r#"echo $"([1])""#.to_owned(),
             10,
@@ -215,8 +220,13 @@ fn run_read_line_child(scenario: &str) {
         },
     ]);
 
+    // No path in the prompt: in a deep checkout it would wrap the hint, and the painter moves the
+    // cursor where a line wraps, in the middle of the text this looks for.
     let signal = editor
-        .read_line(&DefaultPrompt::default())
+        .read_line(&DefaultPrompt::new(
+            DefaultPromptSegment::Empty,
+            DefaultPromptSegment::Empty,
+        ))
         .expect("read line through the PTY");
     let Signal::Success(buffer) = signal else {
         panic!("expected successful submission, got {signal:?}");
@@ -229,8 +239,8 @@ fn run_read_line_child(scenario: &str) {
         "cwd-whole" => {
             assert_eq!(buffer, "(gstat).branch");
         }
-        "external" => {
-            assert_eq!(buffer, "f().field");
+        "external-quote" => {
+            assert_eq!(buffer, "print \"pair test one\"");
         }
         "interpolation-array" => {
             assert_eq!(buffer, r#"echo $"([1 2] | length)""#);
@@ -263,12 +273,10 @@ fn make_external_hinter() -> ExternalHinter {
     let closure = parse_closure(
         &mut engine_state,
         r#"{|ctx|
-            if $ctx.line == 'f()' and $ctx.pos == 2 {
-                {hint: '")").field', next_token: '")"'}
-            } else if $ctx.line == 'f()' and $ctx.pos == 3 {
-                {hint: '.field', next_token: '.field'}
+            if $ctx.line == 'print "pa' and $ctx.pos == 9 {
+                'ir test one"'
             } else {
-                {hint: '', next_token: ''}
+                ''
             }
         }"#,
     );

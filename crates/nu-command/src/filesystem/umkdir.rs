@@ -7,17 +7,6 @@ use uucore::{localized_help_template, translate};
 pub struct UMkdir;
 
 const IS_RECURSIVE: bool = true;
-const DEFAULT_MODE: u32 = 0o777;
-
-#[cfg(target_family = "unix")]
-fn get_mode() -> u32 {
-    !crate::get_umask() & DEFAULT_MODE
-}
-
-#[cfg(not(target_family = "unix"))]
-fn get_mode() -> u32 {
-    DEFAULT_MODE
-}
 
 impl Command for UMkdir {
     fn name(&self) -> &str {
@@ -110,7 +99,7 @@ impl Command for UMkdir {
 
         let config = uu_mkdir::Config {
             recursive: IS_RECURSIVE,
-            mode: Some(get_mode()),
+            mode: None,
             verbose: false,
             set_security_context: false,
             context: None,
@@ -181,7 +170,7 @@ impl Command for UMkdir {
 
             if let Err(error) = mkdir(&dir, &config) {
                 let shell_error = ShellError::Generic(GenericError::new(
-                    format!("{error}"),
+                    error.to_string(),
                     translate!(&error.to_string()),
                     dir_span,
                 ));
@@ -191,7 +180,7 @@ impl Command for UMkdir {
                         record! {
                             "path" => Value::string(dir.display().to_string(), call.head),
                             "created" => Value::bool(false, call.head),
-                            "error" => Value::string(format!("{error}"), call.head),
+                            "error" => Value::string(error.to_string(), call.head),
                         }
                         .into_value(call.head),
                     )

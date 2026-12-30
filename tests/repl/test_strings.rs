@@ -103,6 +103,17 @@ fn raw_string() -> TestResult {
     )
 }
 
+/// The opening quote must not pass for the closing one when the body starts with `#`.
+#[rstest]
+#[case::one_hash("r#'# x'#", "# x")]
+#[case::more_hashes_than_the_delimiter("r#'## x'#", "## x")]
+#[case::two_hash_delimiter("r##'## x'##", "## x")]
+#[case::only_hashes("r#'#'#", "#")]
+#[case::markdown_heading("r#'## Title\nit's text'#", "## Title\nit's text")]
+fn raw_string_starting_with_hash(#[case] code: &str, #[case] expected: &str) -> TestResult {
+    run_test(code, expected)
+}
+
 #[test]
 fn raw_string_inside_parentheses() -> TestResult {
     let (left, right) = ('(', ')');

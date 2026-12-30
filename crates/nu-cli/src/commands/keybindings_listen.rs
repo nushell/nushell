@@ -36,8 +36,10 @@ impl Command for KeybindingsListen {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        _input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        stack.require_stdin(call.head)?;
+        input.wait_for_child(engine_state);
         println!("Type any key combination to see key details. Press ESC to abort.");
 
         match print_events(&stack.get_config(engine_state), call.head) {
@@ -163,7 +165,7 @@ fn print_events_helper(event: Event, span: Span) -> Result<Value, ShellError> {
         match code {
             KeyCode::Char(c) => {
                 let record = record! {
-                    "char" => Value::string(format!("{c}"), span),
+                    "char" => Value::string(c.to_string(), span),
                     "code" => Value::string(format!("{:#08x}", u32::from(c)), span),
                     "modifier" => Value::string(format!("{modifiers:?}"), span),
                     "flags" => Value::string(format!("{modifiers:#08b}"), span),

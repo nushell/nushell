@@ -165,10 +165,10 @@ fn bump_value_with_options(
     let original_build = semver_val.version.build.clone();
 
     let result = match level.item {
-        "major" => semver_val.bump_major(),
-        "minor" => semver_val.bump_minor(),
-        "patch" => semver_val.bump_patch(),
-        "alpha" | "beta" | "rc" => semver_val.bump_prerelease(level.item, level.span)?,
+        "major" => semver_val.bump_major(input.span())?,
+        "minor" => semver_val.bump_minor(input.span())?,
+        "patch" => semver_val.bump_patch(input.span())?,
+        "alpha" | "beta" | "rc" => semver_val.bump_prerelease(level.item, input.span())?,
         "release" => semver_val.bump_release(),
         _ => {
             return Err(ShellError::Generic(
@@ -352,6 +352,39 @@ mod tests {
         let input = create_semver_value("1.2.3+build.1");
         let result = bump(&input, "patch", false, Some("override"), true, false).unwrap();
         assert_eq!(get_semver_from_value(&result), "1.2.4+override");
+    }
+
+    #[test]
+    fn test_bump_prerelease_preserves_build_metadata() {
+        let input = create_semver_value("1.2.3+build.1");
+        let result = bump(&input, "alpha", false, None, true, false).unwrap();
+        assert_eq!(get_semver_from_value(&result), "1.2.3-alpha.1+build.1");
+    }
+
+    #[test]
+    fn test_bump_prerelease_overflow_uses_input_span() {
+        use nu_protocol::shell_error::ErrorSite;
+
+        let input_span = Span::new(0, 32);
+        let input = Value::string(format!("1.2.3-alpha.{}", u64::MAX), input_span);
+        let err = bump_value_with_options(
+            &input,
+            "alpha".into_spanned(Span::new(47, 52)),
+            Span::new(35, 46),
+            false,
+            None,
+            false,
+            false,
+        )
+        .expect_err("prerelease overflow should fail");
+
+        assert!(matches!(
+            err,
+            ShellError::Generic(GenericError {
+                site: ErrorSite::Span(actual),
+                ..
+            }) if actual == input_span
+        ));
     }
 
     #[test]

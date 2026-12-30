@@ -39,6 +39,7 @@ fancy-regex = { workspace = true }
 serde = { workspace = true }
 serde_urlencoded = { workspace = true }
 v_htmlescape = { workspace = true }
+indexmap = { workspace = true }
 itertools = { workspace = true }
 mime = { workspace = true }
 

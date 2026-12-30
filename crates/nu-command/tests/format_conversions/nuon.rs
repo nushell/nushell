@@ -22,6 +22,45 @@ fn nuon_roundtrip() -> Result {
 }
 
 #[test]
+fn const_to_nuon() -> Result {
+    test()
+        .run("const text = [1 2 3] | to nuon --raw; $text")
+        .expect_value_eq("[1,2,3]")
+}
+
+#[test]
+fn const_to_nuon_serializes_closure_source() -> Result {
+    test()
+        .run("const text = attr structured [-x] { from json } | to nuon --serialize; $text | from nuon | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[test]
+fn const_to_nuon_rejects_closures_at_parse_time() -> Result {
+    let err = test()
+        .run("const text = attr structured [-x] { from json } | to nuon; 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}
+
+#[test]
+fn const_from_nuon() -> Result {
+    test()
+        .run("const data = '{a: 1, b: [2, 3]}' | from nuon; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_from_nuon_rejects_invalid_input_at_parse_time() -> Result {
+    let err = test()
+        .run("const data = '{a:' | from nuon; 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}
+
+#[test]
 fn to_nuon_correct_compaction() -> Result {
     let code = "
         open appveyor.yml
@@ -253,12 +292,14 @@ fn to_nuon_rejects_raw_with_no_commas() -> Result {
 
 #[test]
 fn to_nuon_raw_with_no_commas_rejected_for_records_and_tables_too() -> Result {
-    // The same pair loses structure for the other container shapes, so the rejection is
-    // not specific to a list of ints.
+    // The same pair loses structure for the other container shapes, and `--indent 0` and
+    // `--tabs 0` mean `--raw`, so the rejection is not specific to a list of ints or `--raw`.
     for code in [
         "{a: 1, b: 2} | to nuon --raw --no-commas",
         "[[name age]; [Alice 30]] | to nuon --raw --no-commas",
         "[true false null] | to nuon --raw --no-commas",
+        "[1 2 3] | to nuon --indent 0 --no-commas",
+        "[1 2 3] | to nuon --tabs 0 --no-commas",
     ] {
         test()
             .run(code)

@@ -12,7 +12,7 @@ pub use values::{
     values_to_sql,
 };
 
-pub(crate) use values::get_shared_mem_conn;
+pub(crate) use values::{get_shared_mem_conn, quote_sqlite_identifier};
 
 pub fn add_database_decls(working_set: &mut StateWorkingSet) {
     add_commands_decls(working_set);

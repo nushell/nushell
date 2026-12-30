@@ -167,7 +167,7 @@ pub fn version(engine_state: &EngineState, span: Span) -> Result<PipelineData, S
     record.push("branch", Value::string(build::BRANCH, span));
 
     if let Some(commit_hash) = option_env!("NU_COMMIT_HASH") {
-        record.push("commit_hash", Value::string(commit_hash, span));
+        push_non_empty(&mut record, "commit_hash", commit_hash, span);
     }
 
     if let Some(pr) = option_env!("NU_BUILD_PR") {
@@ -244,7 +244,12 @@ pub fn version(engine_state: &EngineState, span: Span) -> Result<PipelineData, S
 }
 
 fn global_allocator() -> &'static str {
-    "standard"
+    let features = VERSION_NU_FEATURES.get().map(Vec::as_slice);
+    if features.is_some_and(|features| features.iter().any(|feature| feature == "mimalloc")) {
+        "mimalloc"
+    } else {
+        "standard"
+    }
 }
 
 #[cfg(test)]
@@ -256,6 +261,13 @@ mod test {
         test()
             .run("version | get -o build_pr")
             .expect_value_eq(option_env!("NU_BUILD_PR"))
+    }
+
+    #[test]
+    fn commit_hash_matches_compile_time_metadata() -> nu_test_support::Result {
+        test()
+            .run("version | get -o commit_hash")
+            .expect_value_eq(option_env!("NU_COMMIT_HASH").filter(|hash| !hash.is_empty()))
     }
 
     #[test]

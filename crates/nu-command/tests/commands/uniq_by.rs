@@ -259,3 +259,45 @@ fn record_missing_column_errors() -> Result {
         err => Err(err.into()),
     }
 }
+
+#[test]
+fn uniq_by_optional_cell_path() -> Result {
+    let code = "[{a: 1}, {a: 2, b: 1}, {a: 3, b: 1}, {a: 4}] | uniq-by b? | get a";
+    test().run(code).expect_value_eq([1, 2])
+}
+
+#[test]
+fn uniq_by_closure_with_param() -> Result {
+    let code = "[{a: 1, b: 2}, {a: 2, b: 1}, {a: 2, b: 2}] | uniq-by {|r| $r.a + $r.b } | length";
+    test().run(code).expect_value_eq(2)
+}
+
+#[test]
+fn uniq_by_mixed_cell_path_and_closure() -> Result {
+    let code = "[{a: 1, b: 2}, {a: 1, b: -2}, {a: 1, b: 3}, {a: 2, b: 2}] | uniq-by a { $in.b * $in.b } | length";
+    test().run(code).expect_value_eq(3)
+}
+
+#[test]
+fn uniq_by_string_variable_names_a_literal_column() -> Result {
+    let code = "let c = 'a.b'; [[a.b]; [1] [1] [2]] | uniq-by $c | length";
+    test().run(code).expect_value_eq(2)
+}
+
+#[test]
+fn uniq_by_rejects_non_cell_path_or_closure() -> Result {
+    let err = test()
+        .run("let x = 123; [1 2 3] | uniq-by $x")
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::TypeMismatch { .. }));
+    Ok(())
+}
+
+#[test]
+fn uniq_by_closure_raises_errors_in_the_input() -> Result {
+    let code =
+        "[1 2] | each {|x| if $x == 2 { error make {msg: boom} } else { $x } } | uniq-by { 1 }";
+    let err = test().run(code).expect_shell_error()?;
+    assert_eq!(err.into_inner()?.into_labeled()?.msg, "boom");
+    Ok(())
+}

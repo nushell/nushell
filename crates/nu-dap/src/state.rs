@@ -68,6 +68,28 @@ pub(crate) struct PauseSnapshot {
     pub config: Arc<nu_protocol::Config>,
     /// Engine-derived rendering facts, for the same reason as `config`.
     pub cache: Arc<RenderCache>,
+    /// Where the stop is in its IR listing, for the extension's IR panel.
+    pub ir: Option<IrView>,
+}
+
+/// An instruction's place in its block's IR listing: what the extension's IR
+/// panel shows, sent as the custom `nuDapIr` event.
+#[derive(Debug, Clone)]
+pub(crate) struct IrView {
+    /// The whole listing, shared by every stop recorded in the same block.
+    pub text: Arc<str>,
+    pub instruction_index: usize,
+    pub instruction_count: usize,
+}
+
+impl IrView {
+    pub(crate) fn event(&self) -> crate::dap::types::DapEvent {
+        crate::dap::types::DapEvent::NuDapIr {
+            text: self.text.to_string(),
+            instruction_index: self.instruction_index,
+            instruction_count: self.instruction_count,
+        }
+    }
 }
 
 /// Rendering facts that need `EngineState` to resolve, computed once after
@@ -102,6 +124,7 @@ impl PauseSnapshot {
             next_ref: 7, // 1..=6 reserved for scope roots
             config: Arc::default(),
             cache: Arc::default(),
+            ir: None,
         }
     }
 
@@ -297,7 +320,7 @@ impl SessionState {
         };
 
         // Positions on the requested line, in column order.
-        let on_line = || positions.range((line, i64::MIN)..(line + 1, i64::MIN));
+        let on_line = || positions.range((line, i64::MIN)..=(line, i64::MAX));
 
         if let Some(&(line, column)) = on_line().find(|(_, c)| *c >= column) {
             return (
@@ -325,11 +348,14 @@ impl SessionState {
     /// Every position on `line..=end_line` that can carry a breakpoint, for
     /// the client's `breakpointLocations` request. Empty before the parse.
     pub(crate) fn positions_in(&self, file: FileId, line: i64, end_line: i64) -> Vec<(i64, i64)> {
+        if end_line < line {
+            return Vec::new();
+        }
         self.valid_positions
             .get(&file)
             .map(|positions| {
                 positions
-                    .range((line, i64::MIN)..(end_line.saturating_add(1), i64::MIN))
+                    .range((line, i64::MIN)..=(end_line, i64::MAX))
                     .copied()
                     .collect()
             })
@@ -407,6 +433,8 @@ pub(crate) struct TimelineEntry {
     pub depth: usize,
     /// Whether execution actually paused here, for reverse-continue.
     pub is_breakpoint: bool,
+    /// Sent again when time travel stops here, so the IR panel follows.
+    pub ir: IrView,
 }
 
 /// Answer to a UI request (QuickPick / InputBox) shown by the client.
@@ -463,12 +491,20 @@ impl ClientCoords {
 
     /// A line as the client numbered it, as a 1-based line.
     pub(crate) fn line_from_client(&self, line: i64) -> i64 {
-        if self.lines_start_at1 { line } else { line + 1 }
+        if self.lines_start_at1 {
+            line
+        } else {
+            line.saturating_add(1)
+        }
     }
 
     /// A 1-based line, numbered the way the client expects to read it.
     pub(crate) fn line_to_client(&self, line: i64) -> i64 {
-        if self.lines_start_at1 { line } else { line - 1 }
+        if self.lines_start_at1 {
+            line
+        } else {
+            line.saturating_sub(1)
+        }
     }
 
     /// A column as the client numbered it, as a 1-based column.
@@ -476,7 +512,7 @@ impl ClientCoords {
         if self.columns_start_at1 {
             column
         } else {
-            column + 1
+            column.saturating_add(1)
         }
     }
 
@@ -485,7 +521,7 @@ impl ClientCoords {
         if self.columns_start_at1 {
             column
         } else {
-            column - 1
+            column.saturating_sub(1)
         }
     }
 }
@@ -513,6 +549,10 @@ pub(crate) struct DebugState {
     /// Interrupt flag for the eval thread's own scratch evaluations
     /// (conditions, logpoints); raised by terminate and restart.
     pub scratch_interrupt: Arc<std::sync::atomic::AtomicBool>,
+    /// The run's own interrupt signal, installed by `engine::prepare_engine`
+    /// and raised by terminate and restart. A run with no debugger
+    /// (`noDebug`) has nothing else to stop it.
+    pub run_interrupt: Arc<std::sync::atomic::AtomicBool>,
     /// Eval thread waits on this while paused; server thread notifies
     /// after setting `resume_requested` + new `run_mode`.
     pub resume_cv: Condvar,
@@ -564,6 +604,7 @@ impl DebugState {
             terminate_flag: std::sync::atomic::AtomicBool::new(false),
             scratch: Mutex::new(None),
             scratch_interrupt: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            run_interrupt: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             resume_cv: Condvar::new(),
             paused_cv: Condvar::new(),
             cache: Mutex::new(Arc::default()),
@@ -599,6 +640,8 @@ impl DebugState {
         drop(session);
         self.terminate_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.run_interrupt
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.interrupt_scratch();
         self.resume_cv.notify_all();
         self.ui.cv.notify_all();
@@ -613,6 +656,8 @@ impl DebugState {
         session.resume_requested = true;
         drop(session);
         self.terminate_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.run_interrupt
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.interrupt_scratch();
         self.resume_cv.notify_all();
@@ -820,5 +865,36 @@ mod tests {
         assert_eq!(session.positions_in(file, 4, 4), LINE4.to_vec());
         assert_eq!(session.positions_in(file, 5, 6), vec![(6, 1)]);
         assert_eq!(session.positions_in(file, 7, 9), Vec::new());
+    }
+
+    #[test]
+    fn positions_in_snap_and_client_coords_handle_reversed_and_max_bounds() {
+        let mut positions = LINE4.to_vec();
+        positions.push((i64::MAX, 1));
+        let (state, file) = parsed(&positions);
+        let session = state.session_state.lock();
+
+        assert_eq!(session.positions_in(file, 6, 4), Vec::<(i64, i64)>::new());
+        assert_eq!(session.positions_in(file, 4, 2), Vec::<(i64, i64)>::new());
+        assert_eq!(
+            session.positions_in(file, i64::MAX, i64::MAX),
+            vec![(i64::MAX, 1)]
+        );
+        assert_eq!(
+            session.snap(file, i64::MAX, Some(1)),
+            (
+                BpPos {
+                    line: i64::MAX,
+                    column: Some(1)
+                },
+                true
+            )
+        );
+
+        let zero_based = ClientCoords::new(Some(false), Some(false));
+        assert_eq!(zero_based.line_from_client(i64::MAX), i64::MAX);
+        assert_eq!(zero_based.column_from_client(i64::MAX), i64::MAX);
+        assert_eq!(zero_based.line_to_client(i64::MIN), i64::MIN);
+        assert_eq!(zero_based.column_to_client(i64::MIN), i64::MIN);
     }
 }

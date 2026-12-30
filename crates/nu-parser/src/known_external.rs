@@ -1,7 +1,7 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
     CustomExample, OutDest,
-    engine::{self, CallImpl, Closure, CommandType, Redirection},
+    engine::{self, Closure, CommandType, Redirection, named_flags::find_signature_flag},
     ir::{self, DataSlice},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
@@ -126,10 +126,18 @@ impl Command for KnownExternal {
             });
         }
 
+        // `--help` asks for the program's own help, which is text to show, not data to decode.
+        // `-h` reaches the call under its short name, as it was typed.
+        let asks_for_help = call.has_flag(engine_state, stack, "help")?
+            || call.arguments(stack).iter().any(|arg| {
+                matches!(arg, engine::Argument::Flag { data, short, .. }
+                    if find_signature_flag(&self.signature, b"", &data[*short])
+                        .is_some_and(|flag| flag.long == "help"))
+            });
         let structured = self
             .structured
             .as_ref()
-            .filter(|structured| structured.applies_to(stack));
+            .filter(|structured| !asks_for_help && structured.applies_to(stack));
         // The structured-output arguments follow the name words, before the user's arguments.
         if let Some(structured) = structured {
             extern_name.extend(structured.args.iter().map(String::as_str));
@@ -145,16 +153,8 @@ impl Command for KnownExternal {
             } else {
                 stack
             };
-            match &call.inner {
-                CallImpl::IrRef(call) => {
-                    let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
-                    command.run(engine_state, stack, &(&extern_call).into(), input)
-                }
-                CallImpl::IrBox(call) => {
-                    let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
-                    command.run(engine_state, stack, &(&extern_call).into(), input)
-                }
-            }
+            let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
+            command.run(engine_state, stack, &extern_call, input)
         }?;
 
         match structured {
@@ -227,18 +227,31 @@ fn ir_call_to_extern_call(
                 short,
                 span,
                 val,
-                ..
+                attached,
             } => {
-                let name_arg = engine::Argument::Positional {
-                    span: *span,
-                    val: Value::string(known_external_option_name(data, *name, *short), *span),
-                };
-                let val_arg = engine::Argument::Positional {
-                    span: *span,
-                    val: val.clone(),
-                };
-                extern_call.add_argument(stack, name_arg);
-                extern_call.add_argument(stack, val_arg);
+                let flag = known_external_option_name(data, *name, *short);
+                // Preserve `--flag=value` as a single argument instead of splitting it into
+                // `--flag` and `value`.
+                if *attached {
+                    let combined = match val {
+                        // `run-external` expands `~` only at the start of a word, so expand the
+                        // value before the `--flag=` prefix goes on.
+                        Value::Glob {
+                            val,
+                            no_expand: false,
+                            ..
+                        } => {
+                            let val = nu_path::dots::expand_ndots_safe(nu_path::expand_tilde(val));
+                            Value::string(format!("{flag}={}", val.to_string_lossy()), *span)
+                        }
+                        val => Value::string(format!("{flag}={}", val.coerce_string()?), *span),
+                    };
+                    extern_call.add_positional(stack, *span, combined);
+                } else {
+                    let (span, val) = (*span, val.clone());
+                    extern_call.add_positional(stack, span, Value::string(flag, span));
+                    extern_call.add_positional(stack, span, val);
+                }
             }
             a @ (engine::Argument::Positional { .. }
             | engine::Argument::Spread { .. }

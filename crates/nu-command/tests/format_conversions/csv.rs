@@ -1,5 +1,6 @@
 use nu_protocol::Type;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn table_to_csv_text_and_from_csv_text_back_into_table() -> Result {
@@ -665,4 +666,44 @@ fn empty_stream_with_explicit_columns_still_writes_header() -> Result {
     ";
 
     test().run(code).expect_value_eq("[a]")
+}
+
+#[test]
+fn uses_runtime_filesize_precision() -> Result {
+    let code = "$env.config.filesize.precision = 3; [[size]; [10.1234MB]] | to csv";
+    test().run(code).expect_value_eq("size\n10.123 MB\n")
+}
+
+#[test]
+fn to_csv_repeated_key_takes_the_last_value() -> Result {
+    // `from url` keeps repeated keys, and `get` returns the last one.
+    let code = "[('a=1&a=2&b=3' | from url)] | to csv";
+    test().run(code).expect_value_eq("a,b\n2,3\n")
+}
+
+#[test]
+fn to_csv_wide_reordered_row_matches_in_order_row() -> Result {
+    let code = "let row = (0..<40 | each {|c| [$'c($c)' $c] } | into record); [$row ($row | reject c0 | insert c0 0)] | to csv | lines | $in.1 == $in.2";
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn const_to_and_from_csv() -> Result {
+    test()
+        .run("const text = [[a b]; [1 2]] | to csv --separator ';'; const rows = $text | from csv --separator ';' --infer; $rows.0.b")
+        .expect_value_eq(2)?;
+
+    test()
+        .run("const rows = \"a,b\\n1,2,3\" | from csv --flexible; $rows.0.column2")
+        .expect_value_eq("3")
+}
+
+#[rstest]
+#[case::ragged_row("const x = \"a,b\\n1,2,3\" | from csv; 'unused'")]
+#[case::infer_and_no_infer("const x = \"a\\n1\" | from csv --infer --no-infer; 'unused'")]
+#[case::nested_list("const x = [{a: [1 2]}] | to csv; 'unused'")]
+fn const_csv_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
 }

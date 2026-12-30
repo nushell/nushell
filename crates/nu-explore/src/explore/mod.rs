@@ -16,14 +16,14 @@ pub use command::Explore;
 use commands::{ExpandCmd, HelpCmd, NuCmd, QuitCmd, TableCmd, TryCmd};
 pub use config::ExploreConfig;
 use crossterm::terminal::size;
-use nu_common::{collect_pipeline, has_simple_value};
+use nu_common::{base_pipeline, collect_pipeline, has_simple_value};
 use nu_protocol::{
     PipelineData, Value,
     engine::{EngineState, Stack},
 };
 use pager::{Page, Pager, PagerConfig};
 use registry::CommandRegistry;
-use views::{BinaryView, Orientation, Preview, RecordView};
+use views::{BinaryView, Preview, RecordView};
 
 pub(crate) fn run_pager(
     engine_state: &EngineState,
@@ -34,6 +34,7 @@ pub(crate) fn run_pager(
     let mut p = Pager::new(config.clone());
     let commands = create_command_registry();
 
+    let input = base_pipeline(input)?;
     let is_record = matches!(input, PipelineData::Value(Value::Record { .. }, ..));
     let is_binary = matches!(
         input,
@@ -75,7 +76,7 @@ fn create_record_view(
 ) -> Option<Page> {
     let mut view = RecordView::new(columns, data, config.explore_config.clone());
     if is_record {
-        view.set_top_layer_orientation(Orientation::Left);
+        view.show_as_record();
     }
 
     if config.tail

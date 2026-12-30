@@ -229,7 +229,11 @@ def fetch-less [
     let url = $'https://github.com/jftuga/less-Windows/releases/download/less-v668/($less_zip)'
     http get https://github.com/jftuga/less-Windows/raw/master/LICENSE | save -rf LICENSE-for-less.txt
     http get $url | save -rf $less_zip
-    unzip $less_zip
+    try {
+        7z x -y $less_zip
+    } catch {
+        unzip -o $less_zip
+    }
     rm $less_zip lesskey.exe
 }
 

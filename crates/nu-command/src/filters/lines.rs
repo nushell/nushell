@@ -83,14 +83,17 @@ impl Command for Lines {
 
                 Ok(PipelineData::list_stream(stream, metadata))
             }
-            PipelineData::ByteStream(stream, ..) => {
+            PipelineData::ByteStream(stream, metadata) => {
                 if let Some(lines) = stream.lines().map(|l| l.strict(strict)) {
+                    // Keep the data source, so `save` can refuse to overwrite the file that the
+                    // lines are still being read from. The content type no longer applies.
                     Ok(lines_to_pipeline_data(
                         lines,
                         skip_empty,
                         head,
                         engine_state.signals().clone(),
-                    ))
+                    )
+                    .set_metadata(metadata.map(|m| m.with_content_type(None))))
                 } else {
                     Ok(PipelineData::empty())
                 }

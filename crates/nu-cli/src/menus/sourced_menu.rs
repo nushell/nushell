@@ -1,4 +1,6 @@
-use reedline::{Completer, Editor, InputMode, Menu, MenuEvent, MenuSettings, Painter, Suggestion};
+use reedline::{
+    Completer, Editor, InputMode, Menu, MenuEvent, MenuPlacement, MenuSettings, Painter, Suggestion,
+};
 use std::sync::Arc;
 
 /// Shared command line for menu source.
@@ -285,6 +287,10 @@ impl<M: Menu> Menu for SourcedMenu<M> {
         self.menu.set_cursor_pos(pos);
     }
 
+    fn placement(&self, use_ansi_coloring: bool) -> MenuPlacement {
+        self.menu.placement(use_ansi_coloring)
+    }
+
     fn selection_at(
         &self,
         column: u16,
@@ -298,6 +304,10 @@ impl<M: Menu> Menu for SourcedMenu<M> {
 
     fn set_selection(&mut self, index: usize) {
         self.menu.set_selection(index);
+    }
+
+    fn set_selection_shown(&mut self, shown: bool) {
+        self.menu.set_selection_shown(shown);
     }
 }
 
@@ -353,6 +363,39 @@ mod tests {
                 },
             ])
         }
+    }
+
+    /// An IDE menu with values asks to be drawn over the lines below the cursor. Wrapped, it
+    /// still does: the frame painter asks the wrapper, and would draw a block otherwise.
+    #[test]
+    fn the_placement_is_the_wrapped_menus() {
+        let mut editor = Editor::default();
+        let mut menu = SourcedMenu::abandoning(reedline::IdeMenu::default());
+        menu.menu_event(MenuEvent::Activate(false));
+        menu.update_values(&mut editor, &mut Recorder::default());
+
+        assert!(matches!(
+            menu.placement(true),
+            MenuPlacement::Anchored { .. }
+        ));
+        assert_eq!(menu.placement(true), menu.menu.placement(true));
+    }
+
+    /// Reedline tells a menu with `preselect` off to draw no entry as selected until one is
+    /// chosen. Lost in the wrapper, the first entry looks selected but Enter does not take it.
+    #[test]
+    fn the_wrapped_menu_is_told_to_hide_its_selection() {
+        let mut editor = Editor::default();
+        let mut menu = SourcedMenu::abandoning(reedline::IdeMenu::default());
+        menu.menu_event(MenuEvent::Activate(false));
+        menu.update_values(&mut editor, &mut Recorder::default());
+        let selected = menu.menu_string(10, false);
+
+        menu.set_selection_shown(false);
+        assert_ne!(menu.menu_string(10, false), selected);
+
+        menu.set_selection_shown(true);
+        assert_eq!(menu.menu_string(10, false), selected);
     }
 
     fn active_menu() -> (Editor, SourcedMenu<ColumnarMenu>) {
@@ -420,13 +463,8 @@ mod tests {
     #[test]
     fn a_diff_menu_leaves_the_line_it_is_on() {
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("ls ".into());
-                buffer.set_insertion_point(3);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("ls ".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(3);
 
         let line = MenuLine::default();
         let mut menu = SourcedMenu::new(
@@ -528,13 +566,8 @@ mod tests {
         }
 
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("bits r".into());
-                buffer.set_insertion_point(6);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("bits r".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(6);
 
         let line = MenuLine::default();
         let mut menu = SourcedMenu::new(
@@ -572,24 +605,22 @@ mod tests {
                 .map(|s| (s.value.clone(), s.span))
                 .collect::<Vec<_>>()
         );
+        // The inner menu keeps `rol` and `ror` over the spliced `o`, which both
+        // extend (nushell/reedline#1359), so only the wrapper asks again.
         assert_eq!(
-            completer.calls, 3,
-            "a Diff splice refreshes pre, post, and wrapper post"
+            completer.calls, 2,
+            "a Diff splice refreshes pre and wrapper post"
         );
     }
 
-    /// Outside `Diff` reedline hands the live buffer, so the inner post-splice
-    /// evaluation already answers against it: no wrapper re-evaluation.
+    /// Outside `Diff` reedline hands the live buffer, and the inner menu keeps
+    /// its values over the spliced prefix: neither it nor the wrapper evaluates
+    /// again.
     #[test]
     fn cursor_prefix_partial_completion_reuses_the_handed_line() {
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("bits r".into());
-                buffer.set_insertion_point(6);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("bits r".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(6);
 
         let line = MenuLine::default();
         let mut menu = SourcedMenu::new(
@@ -624,23 +655,18 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            completer.calls, 2,
-            "a non-Diff splice pays only for the inner pre/post evaluations"
+            completer.calls, 1,
+            "a non-Diff splice pays only for the inner pre evaluation"
         );
     }
 
-    /// Sourceless menus carry no line and already saw the spliced buffer, so a
-    /// splicing Tab must not pay for a third engine evaluation.
+    /// Sourceless menus carry no line and keep their values over the spliced
+    /// prefix, so a splicing Tab must not pay for another engine evaluation.
     #[test]
     fn abandoning_partial_completion_skips_the_third_evaluation() {
         let mut editor = Editor::default();
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("bits r".into());
-                buffer.set_insertion_point(6);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("bits r".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(6);
 
         let mut menu = SourcedMenu::abandoning(ColumnarMenu::default());
         menu.menu_event(MenuEvent::Activate(false));
@@ -655,7 +681,7 @@ mod tests {
         );
         assert_eq!(editor.get_buffer(), "bits ro");
         assert_eq!(
-            completer.calls, 2,
+            completer.calls, 1,
             "abandoning menus must not add a wrapper evaluation"
         );
     }

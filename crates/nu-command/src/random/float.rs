@@ -23,6 +23,10 @@ impl Command for RandomFloat {
         "Generate a random float within a range [min..max]."
     }
 
+    fn extra_description(&self) -> &str {
+        "Any float between the range's ends can come back, not only the numbers iterating the range gives: `random float 0.0..1.0` can return 0.37. A step in the range is ignored. `random int` instead picks one of the numbers the range counts through."
+    }
+
     fn search_terms(&self) -> Vec<&str> {
         vec!["generate"]
     }
@@ -87,16 +91,17 @@ fn float(
                 span: range_span,
             };
 
-            if range.step() < 0.0 {
-                return Err(invalid_range());
-            }
-
             let mut rng = rand::rng();
+            // The range holds the floats between its ends, and an end below the start leaves
+            // none, as in `2.0..1.0`.
             let value = match range.end() {
-                Bound::Included(end) => (start..=end).sample_single(&mut rng),
+                Bound::Included(end) if start <= end => (start..=end).sample_single(&mut rng),
                 Bound::Excluded(end) if start < end => (start..end).sample_single(&mut rng),
                 Bound::Unbounded if start < f64::MAX => (start..f64::MAX).sample_single(&mut rng),
-                Bound::Excluded(_) | Bound::Unbounded => return Err(invalid_range()),
+                Bound::Unbounded => return Err(invalid_range()),
+                Bound::Included(_) | Bound::Excluded(_) => {
+                    return Err(super::empty_range_error(range_span));
+                }
             }
             .map_err(|_| invalid_range())?;
 

@@ -2,7 +2,7 @@ use crate::{
     IntRange, ParseError, Range, Record, ShellError, Span, Value, VarId,
     ast::{MatchPattern, Pattern},
 };
-use std::{cmp::Ordering, ops::Bound};
+use std::ops::Bound;
 
 pub trait Matcher {
     fn match_value(&self, value: &Value, matches: &mut Vec<(VarId, Value)>) -> bool;
@@ -182,24 +182,8 @@ impl Pattern {
                     mismatch(MismatchReason::Unmatched)
                 }
             }
-            Pattern::Interval { low, high } => {
-                let above = match low {
-                    Bound::Included(low) => matches!(
-                        compare_numbers(value, low),
-                        Some(Ordering::Greater | Ordering::Equal)
-                    ),
-                    Bound::Excluded(low) => compare_numbers(value, low) == Some(Ordering::Greater),
-                    Bound::Unbounded => matches!(value, Value::Int { .. } | Value::Float { .. }),
-                };
-                let below = match high {
-                    Bound::Included(high) => matches!(
-                        compare_numbers(value, high),
-                        Some(Ordering::Less | Ordering::Equal)
-                    ),
-                    Bound::Excluded(high) => compare_numbers(value, high) == Some(Ordering::Less),
-                    Bound::Unbounded => true,
-                };
-                if above && below {
+            Pattern::Range(range) => {
+                if range.contains(value) {
                     Ok(())
                 } else {
                     mismatch(MismatchReason::Unmatched)
@@ -388,19 +372,7 @@ impl<'a> ListShape<'a> {
         }
         let start = i128::from(range.start());
         let step = i128::from(range.step());
-        // The last item, or for a range without an end, the last one before `i64` overflows.
-        let last = match range.end() {
-            Bound::Included(end) => i128::from(end),
-            Bound::Excluded(end) => i128::from(end) - step.signum(),
-            Bound::Unbounded if step > 0 => i128::from(i64::MAX),
-            Bound::Unbounded => i128::from(i64::MIN),
-        };
-        let distance = (last - start) * step.signum();
-        let len = if distance < 0 {
-            0
-        } else {
-            usize::try_from(distance / step.abs() + 1).unwrap_or(usize::MAX)
-        };
+        let len = usize::try_from(range.item_count()).unwrap_or(usize::MAX);
         self.check_len(span, len, "range", None)?;
         let after_start = len - self.after.len();
         // Every index below `len` is an item between the start and `last`, so it fits an `i64`.
@@ -504,21 +476,6 @@ fn type_name(value: &Value) -> &'static str {
         Value::CellPath { .. } => "cell-path",
         Value::Custom { .. } => "custom",
         Value::Nothing { .. } => "nothing",
-    }
-}
-
-/// Compare two numbers, ints as ints. `None` when either isn't a number, or for NaN.
-fn compare_numbers(value: &Value, bound: &Value) -> Option<Ordering> {
-    match (value, bound) {
-        (Value::Int { val: lhs, .. }, Value::Int { val: rhs, .. }) => Some(lhs.cmp(rhs)),
-        (Value::Int { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
-            (*lhs as f64).partial_cmp(rhs)
-        }
-        (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
-            lhs.partial_cmp(&(*rhs as f64))
-        }
-        (Value::Float { val: lhs, .. }, Value::Float { val: rhs, .. }) => lhs.partial_cmp(rhs),
-        _ => None,
     }
 }
 

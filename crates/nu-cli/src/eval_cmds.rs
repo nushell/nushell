@@ -1,6 +1,6 @@
 use log::info;
 use nu_engine::{eval_block, exit::kill_jobs_and_exit};
-use nu_parser::{find_main_block_id_in_script, parse};
+use nu_parser::{find_main_block_id_in_script, parse, unquote_data};
 use nu_protocol::{
     PipelineData, ShellError, Spanned, Value,
     debugger::WithoutDebug,
@@ -85,12 +85,8 @@ pub fn evaluate_commands(
             working_set.parse_warnings.clear();
             // The CLI parser has already escaped script arguments via `args_to_script`, so we must not
             // escape them again here or we would double-quote values like `"arg 2"`.
-            output = parse(
-                &mut working_set,
-                None,
-                format!("main {}", args.join(" ")).as_bytes(),
-                false,
-            );
+            let main_call = unquote_data(&mut working_set, format!("main {}", args.join(" ")));
+            output = parse(&mut working_set, None, main_call.as_bytes(), false);
             check_errors(&working_set);
         }
 

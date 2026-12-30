@@ -20,7 +20,8 @@ in a first-in-first-out fashion with `job recv`. When it does so, it may additio
 in which case it will only read messages sent with the exact same filter tag.
 In particular, the id 0 refers to the main/initial nushell thread.
 
-A message can be any nushell value, and streams are always collected before being sent.
+A message can be any nushell value. Streams are not collected before being sent: the receiving job
+reads from the stream as it is produced. Use `collect` before `job send` to send the complete value instead.
 
 This command never blocks.
 "
@@ -78,7 +79,12 @@ This command never blocks.
                     nu_protocol::engine::Job::Thread(thread_job) => {
                         // it is ok to send this value while holding the lock, because
                         // mail channels are always unbounded, so this send never blocks
-                        let _ = thread_job.sender.send((tag, input));
+                        thread_job.sender.send((tag, input)).map_err(|_| {
+                            JobError::MailboxClosed {
+                                span: id_arg.span,
+                                id,
+                            }
+                        })?;
                     }
                     nu_protocol::engine::Job::Frozen(_) => {
                         return Err(JobError::AlreadyFrozen {

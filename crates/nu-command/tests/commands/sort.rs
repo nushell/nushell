@@ -116,3 +116,131 @@ fn sort_empty() -> Result {
 
     test().run(code).expect_value_eq("[]")
 }
+
+#[test]
+fn sort_records_with_prefix_columns() -> Result {
+    let code = "
+        1..7
+        | each { [{a: 3, b: 1}, {a: 1, c: 1}, {a: 2}, {a: 1, c: 1}] }
+        | flatten
+        | append 0
+        | sort
+        | each { to nuon }
+        | uniq
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq(["0", "{a: 2}", "{a: 3, b: 1}", "{a: 1, c: 1}"])
+}
+
+#[test]
+fn sort_records_without_shared_columns() -> Result {
+    let code = "[{b: 1} {a: 2} {} {a: 1}] | sort | each { to nuon }";
+
+    test()
+        .run(code)
+        .expect_value_eq(["{}", "{a: 1}", "{a: 2}", "{b: 1}"])
+}
+
+#[test]
+fn sort_by_records_with_prefix_columns() -> Result {
+    let code = "
+        1..7
+        | each { [{k: {a: 3, b: 1}}, {k: {a: 1, c: 1}}, {k: {a: 2}}, {k: {a: 1, c: 1}}] }
+        | flatten
+        | sort-by k
+        | get k
+        | each { to nuon }
+        | uniq
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq(["{a: 2}", "{a: 3, b: 1}", "{a: 1, c: 1}"])
+}
+
+#[rstest::rstest]
+#[case::list("[$x]")]
+#[case::record("{a: $x}")]
+#[case::record_of_lists("{a: [$x]}")]
+fn sort_by_key_with_nan_inside(#[case] key: &str) -> Result {
+    let code = format!("[3.0 NaN 1.0 2.0] | sort-by {{|x| {key} }} | to nuon");
+
+    test().run(code).expect_value_eq("[1.0, 2.0, 3.0, NaN]")
+}
+
+#[test]
+fn sort_lists_with_nan_next_to_range() -> Result {
+    test()
+        .run("[[NaN] 1..2 [0.5]] | sort | to nuon")
+        .expect_value_eq("[[0.5], 1..2, [NaN]]")
+}
+
+#[test]
+fn sort_lists_with_semver_next_to_string() -> Result {
+    // Text comes before versions, so the second items must not decide.
+    test()
+        .run("[[latest b] [('1.0.0' | into semver) a]] | sort | each { last } | to nuon")
+        .expect_value_eq("[b, a]")
+}
+
+#[test]
+fn sort_versions_next_to_text() -> Result {
+    let code = "
+        [('2.0.0' | into semver) '10.0.0' ('1.0.0' | into semver) '3.0.0']
+        | sort
+        | each { into string }
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq(["10.0.0", "3.0.0", "1.0.0", "2.0.0"])
+}
+
+#[rstest::rstest]
+#[case::plain("$x")]
+#[case::list("[$x]")]
+#[case::record("{a: $x}")]
+fn sort_many_versions_next_to_text_without_panicking(#[case] key: &str) -> Result {
+    // Sorting only panics with more than 20 items.
+    let code = format!(
+        "
+        1..21
+        | each {{|i|
+            let version = $'($i * 11 mod 22).0.0'
+            if $i mod 3 == 0 {{ $version }} else {{ $version | into semver }}
+        }}
+        | sort-by {{|x| {key} }}
+        | length
+    "
+    );
+
+    test().run(code).expect_value_eq(21)
+}
+
+#[test]
+fn sort_float_ranges_next_to_list() -> Result {
+    // 0.1 + 0.2 and 0.3 must compare the same way in ranges and in lists, or sorting this panics.
+    let code = "
+        let values = [((0.1 + 0.2)..2.0) (0.3..2.0) [0.3 1.3]]
+        1..30 | each {|i| $values | get ($i * 5 mod 11 mod 3) } | sort | length
+    ";
+
+    test().run(code).expect_value_eq(30)
+}
+
+#[test]
+fn sort_matrices_with_no_order_between_them() -> Result {
+    // [1 2] and [2 0] have no order as matrices, so they sort like lists. This used to panic.
+    let code = "
+        1..30
+        | each {|i| [[($i * 11 mod 31) ($i mod 3)]] | into matrix }
+        | sort
+        | each { matrix into-nu | get 0.0 | into int }
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq((1..=30).collect::<Vec<i64>>())
+}

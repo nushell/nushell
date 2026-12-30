@@ -56,9 +56,9 @@ impl PluginCommand for AllTrue {
             },
             Example {
                 description: "Checks the result from a comparison",
-                example: r#"let s = ([5 6 2 8] | polars into-df);
+                example: "let s = ([5 6 2 8] | polars into-df);
     let res = ($s > 9);
-    $res | polars all-true"#,
+    $res | polars all-true",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![Column::new(

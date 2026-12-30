@@ -22,6 +22,18 @@ fn source_file_relative_to_file() -> Result {
     Ok(())
 }
 
+/// Code that runs still reads a device it sources; only editing doesn't (#3822).
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn source_stdin_when_run() -> Result {
+    let code = "'def greet [] { \"hello\" }' | nu -n -c 'source /dev/stdin; greet' | complete";
+    let result: CompleteResult = test().run(code)?;
+
+    assert_eq!(result.stdout.trim(), "hello");
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn source_file_relative_to_config() -> Result {
