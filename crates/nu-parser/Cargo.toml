@@ -16,6 +16,7 @@ bench = false
 workspace = true
 
 [dependencies]
+nu-completion.workspace = true
 nu-engine.workspace = true
 nu-path.workspace = true
 nu-plugin-engine = { workspace = true, optional = true }

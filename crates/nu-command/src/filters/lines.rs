@@ -13,6 +13,10 @@ impl Command for Lines {
         "Converts input to lines."
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("lines")
             .input_output_types(vec![(Type::Any, Type::List(Box::new(Type::String)))])

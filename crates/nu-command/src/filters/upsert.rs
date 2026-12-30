@@ -11,8 +11,14 @@ impl Command for Upsert {
         "upsert"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("upsert")
+            .hands_rows()
+            .follows(Follows::Set)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

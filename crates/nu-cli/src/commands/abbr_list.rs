@@ -20,9 +20,12 @@ impl Command for AbbreviationsList {
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
-            description: "List all abbreviations",
-            example: "abbr list",
-            result: None,
+            description: "List the configured abbreviations.",
+            example: r#"$env.config.abbreviations = {gco: "git checkout"}; abbr list"#,
+            result: Some(Value::test_list(vec![Value::test_record(record! {
+                "name" => Value::test_string("gco"),
+                "expansion" => Value::test_string("git checkout"),
+            })])),
         }]
     }
 

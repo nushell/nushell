@@ -11,8 +11,13 @@ impl Command for Skip {
         "skip"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (Type::Binary, Type::Binary),

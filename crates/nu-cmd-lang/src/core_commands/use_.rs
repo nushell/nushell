@@ -27,9 +27,7 @@ impl Command for Use {
                     SyntaxShape::OneOf(vec![SyntaxShape::String, SyntaxShape::Nothing]),
                 )
                 .desc("Module or module file (`null` for no-op).")
-                .completion(Completion::Builtin(BuiltinCompletion::NuFile {
-                    std_virtual_path: true,
-                })),
+                .completion(Completion::nu_file(NuFile::Module)),
             ))
             .param(Parameter::Rest(
                 PositionalArg::new("members", SyntaxShape::Any)

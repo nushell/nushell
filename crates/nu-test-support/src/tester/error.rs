@@ -1,6 +1,6 @@
 use std::{io, panic::Location};
 
-use nu_protocol::{CompileError, ParseError, ShellError, Value};
+use nu_protocol::{CompileError, ParseError, ShellError, Type, Value};
 
 use crate::playground::PlaygroundError;
 
@@ -46,6 +46,11 @@ pub enum TestErrorKind {
     },
     UnexpectedValue {
         expected: Value,
+        got: Value,
+    },
+    /// What completion types some code as is not what it gives.
+    UnexpectedType {
+        ty: Type,
         got: Value,
     },
     NoCode {

@@ -12,6 +12,10 @@ impl Command for StrJoin {
         "str join"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str join")
             .input_output_types(vec![

@@ -28,7 +28,7 @@ impl Command for Extern {
             )
             .switch(
                 "strict",
-                "Reject flags the signature doesn't declare (`--help` still reaches the command).",
+                "Reject flags and positionals the signature doesn't declare (`--help` still reaches the command).",
                 None,
             )
             .category(Category::Core)
@@ -38,7 +38,9 @@ impl Command for Extern {
         "This command is a parser keyword. For details, check:
   https://www.nushell.sh/book/thinking_in_nu.html
 
-`--strict` checks flags when the call is parsed. A count like `-10`, a flag spelled at run time \
+Unless it is `--strict`, an extern takes any words, and its signature is for completions and help. \
+`--strict` checks a call when it is parsed, against the flags, positionals and values the signature \
+declares; a rest parameter (`...args: any`) takes positionals it doesn't name. A count like `-10`, a flag spelled at run time \
 (`-$x`, `--(expr)`) and the items of a list spread (`...$args`) still pass through unchecked."
     }
 
@@ -64,8 +66,8 @@ impl Command for Extern {
                 result: None,
             },
             Example {
-                description: "Make flags the signature doesn't declare a parse error.",
-                example: r#"extern --strict "git status" [--short(-s)]"#,
+                description: "Make flags and positionals the signature doesn't declare a parse error, with a rest for the paths.",
+                example: r#"extern --strict "git status" [--short(-s), ...pathspec: path]"#,
                 result: None,
             },
         ]

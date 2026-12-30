@@ -3,7 +3,7 @@ use lsp_server::{Connection, IoThreads, Message, Response, ResponseError};
 use lsp_textdocument::{FullTextDocument, TextDocuments};
 use lsp_types::{
     InitializeResult, InlayHint, MessageType, OneOf, Position, Range, ReferencesOptions,
-    RenameOptions, SemanticToken, SemanticTokenType, SemanticTokensLegend, SemanticTokensOptions,
+    RenameOptions, SemanticToken, SemanticTokensLegend, SemanticTokensOptions,
     SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SignatureHelpOptions,
     TextDocumentSyncKind, Uri, WorkDoneProgressOptions, WorkspaceFolder,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
@@ -16,7 +16,7 @@ use nu_protocol::{
     engine::{EngineState, StateDelta, StateWorkingSet},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -32,6 +32,7 @@ mod diagnostics;
 mod goto;
 mod hints;
 mod hover;
+mod language;
 mod notification;
 mod semantic_tokens;
 mod signature;
@@ -65,8 +66,12 @@ pub struct LanguageServer {
     )>,
     /// set to true when text changes
     need_parse: bool,
-    /// cache `StateDelta` to avoid repeated parsing
-    cached_state_delta: Option<StateDelta>,
+    /// The `StateDelta` of the file parsed last, and that file, to avoid parsing it again while
+    /// no text changed. It is merged only into the engine of a request about that file.
+    cached_state_delta: Option<(Uri, StateDelta)>,
+    /// The files and directories completions offered, which are all that resolving an item
+    /// previews: a path a client names is read only if the server named it first.
+    offered_paths: HashSet<String>,
 }
 
 pub(crate) fn path_to_uri(path: impl AsRef<Path>) -> Uri {
@@ -117,6 +122,7 @@ impl LanguageServer {
             channels: None,
             need_parse: true,
             cached_state_delta: None,
+            offered_paths: HashSet::new(),
         })
     }
 
@@ -125,7 +131,11 @@ impl LanguageServer {
             work_done_progress: Some(true),
         };
         let server_capabilities = ServerCapabilities {
-            completion_provider: Some(lsp_types::CompletionOptions::default()),
+            completion_provider: Some(lsp_types::CompletionOptions {
+                // documentation is filled in lazily by `completionItem/resolve`
+                resolve_provider: Some(true),
+                ..Default::default()
+            }),
             definition_provider: Some(OneOf::Left(true)),
             document_highlight_provider: Some(OneOf::Left(true)),
             document_symbol_provider: Some(OneOf::Left(true)),
@@ -151,9 +161,10 @@ impl LanguageServer {
             workspace_symbol_provider: Some(OneOf::Left(true)),
             semantic_tokens_provider: Some(
                 SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
-                    // NOTE: only internal command names with space supported for now
+                    // Internal command names with a space, and the parts of the completion
+                    // language in externs and types.
                     legend: SemanticTokensLegend {
-                        token_types: vec![SemanticTokenType::FUNCTION],
+                        token_types: semantic_tokens::TOKEN_TYPES.to_vec(),
                         token_modifiers: vec![],
                     },
                     full: Some(lsp_types::SemanticTokensFullOptions::Bool(true)),
@@ -218,6 +229,11 @@ impl LanguageServer {
                     let resp = match request.method.as_str() {
                         request::Completion::METHOD => {
                             Self::handle_lsp_request(request, |params| self.complete(params))
+                        }
+                        request::ResolveCompletionItem::METHOD => {
+                            Self::handle_lsp_request(request, |item| {
+                                self.resolve_completion_item(item)
+                            })
                         }
                         request::DocumentHighlightRequest::METHOD => {
                             Self::handle_lsp_request(request, |params| {
@@ -368,25 +384,33 @@ impl LanguageServer {
                 }
             }
         }
-        // merge the cached `StateDelta` if text not changed
-        if !self.need_parse {
+        // merge the cached `StateDelta` if text not changed, and it is of this file
+        if let Some(delta) = self.cached_delta(uri) {
             engine_state
-                .merge_delta(
-                    self.cached_state_delta
-                        .to_owned()
-                        .expect("Tried to merge a non-existing state delta"),
-                )
+                .merge_delta(delta.clone())
                 .expect("Failed to merge state delta");
         }
         engine_state
     }
 
-    fn cache_parsed_block(&mut self, working_set: &mut StateWorkingSet, block: Arc<Block>) {
-        if self.need_parse {
+    /// The cached `StateDelta`, while no text changed since it was parsed, when it is of the file
+    /// at `uri`; any file's for a request about none.
+    fn cached_delta(&self, uri: Option<&Uri>) -> Option<&StateDelta> {
+        let (parsed, delta) = self.cached_state_delta.as_ref()?;
+        (!self.need_parse && uri.is_none_or(|uri| uri == parsed)).then_some(delta)
+    }
+
+    fn cache_parsed_block(
+        &mut self,
+        uri: &Uri,
+        working_set: &mut StateWorkingSet,
+        block: Arc<Block>,
+    ) {
+        if self.cached_delta(Some(uri)).is_none() {
             // TODO: incremental parsing
             // add block to working_set for later references
             working_set.add_block(block);
-            self.cached_state_delta = Some(working_set.delta.clone());
+            self.cached_state_delta = Some((uri.clone(), working_set.delta.clone()));
             self.need_parse = false;
         }
     }
@@ -407,18 +431,7 @@ impl LanguageServer {
         pos: Position,
         allow_end: bool,
     ) -> Result<(StateWorkingSet<'a>, Id, Span, Span)> {
-        let (block, file_span, working_set) = self
-            .parse_file(engine_state, uri, false)
-            .ok_or_else(|| miette!("\nFailed to parse current file"))?;
-
-        let docs = match self.docs.lock() {
-            Ok(it) => it,
-            Err(err) => return Err(miette!(err.to_string())),
-        };
-        let file = docs
-            .get_document(uri)
-            .ok_or_else(|| miette!("\nFailed to get document"))?;
-        let location = file.offset_at(pos) as usize + file_span.start;
+        let (working_set, block, location, file_span) = self.parse_at(engine_state, uri, pos)?;
         let at_cursor = ast::find_id(&block, &working_set, &location);
         // Past a parameter name the cursor is still inside the signature, which reads as a value.
         let found = if allow_end
@@ -434,6 +447,30 @@ impl LanguageServer {
         let (id, span) =
             found.ok_or_else(|| miette!("\nNo variable or command found at cursor position."))?;
         Ok((working_set, id, span, file_span))
+    }
+
+    /// Parse the file at `uri`, giving its block, the offset of `pos` in it, and its span.
+    pub(crate) fn parse_at<'a>(
+        &mut self,
+        engine_state: &'a mut EngineState,
+        uri: &Uri,
+        pos: Position,
+    ) -> Result<(StateWorkingSet<'a>, Arc<Block>, usize, Span)> {
+        let (block, file_span, working_set) = self
+            .parse_file(engine_state, uri, false)
+            .ok_or_else(|| miette!("\nFailed to parse current file"))?;
+
+        let docs = match self.docs.lock() {
+            Ok(it) => it,
+            Err(err) => return Err(miette!(err.to_string())),
+        };
+        let file = docs
+            .get_document(uri)
+            .ok_or_else(|| miette!("\nFailed to get document"))?;
+        let content = file.get_content(None);
+        let offset = content.floor_char_boundary((file.offset_at(pos) as usize).min(content.len()));
+        let location = offset + file_span.start;
+        Ok((working_set, block, location, file_span))
     }
 
     pub(crate) fn parse_file<'a>(
@@ -462,7 +499,7 @@ impl LanguageServer {
                 .insert(uri.clone(), file_semantic_tokens);
         }
         drop(docs);
-        self.cache_parsed_block(&mut working_set, block.clone());
+        self.cache_parsed_block(uri, &mut working_set, block.clone());
         Some((block, span, working_set))
     }
 

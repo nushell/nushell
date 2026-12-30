@@ -9,6 +9,10 @@ impl Command for Merge {
         "merge"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn description(&self) -> &str {
         "Merge the input with a record or table, overwriting values in matching columns."
     }
@@ -23,6 +27,7 @@ repeating this process with row 1, and so on."
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("merge")
+            .follows(Follows::Merge)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

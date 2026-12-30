@@ -144,6 +144,11 @@ the 'name' column is missing, the entire record is rendered instead."
                 example: "ls | grid --icons --color name",
                 result: None,
             },
+            Example {
+                description: "Set the terminal width and use a custom separator between items",
+                example: "[1 2 3] | grid --width 20 --separator ', '",
+                result: Some(Value::test_string("1, 2, 3\n")),
+            },
         ]
     }
 }

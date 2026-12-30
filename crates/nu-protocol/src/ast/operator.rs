@@ -239,7 +239,7 @@ impl fmt::Display for Assignment {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, derive_more::From)]
 pub enum Operator {
     Comparison(Comparison),
     Math(Math),

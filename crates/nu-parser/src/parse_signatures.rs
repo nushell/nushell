@@ -8,11 +8,13 @@ use crate::{
     Token, TokenContents,
     lex::lex_signature,
     lex_once::record_bracket_table,
+    literal::short_flag,
     parse_helpers::{
         SPREAD_OPERATOR, earlier_use, garbage, invalid_flag_name, invalid_variable_name,
         is_variable,
     },
-    parse_shape_specs::{completer_position, parse_completer, parse_shape_name, parse_type},
+    parse_sequence::{is_commented_out_parameter, parse_extern_signature},
+    parse_shape_specs::{parse_parameter_type, parse_type},
     type_check::type_compatible,
 };
 use log::trace;
@@ -120,7 +122,7 @@ pub fn parse_import_pattern<'a>(
         }
 
         match &tail_expr.expr {
-            Expr::String(name) => {
+            Expr::String(name) | Expr::RawString(name) => {
                 let span = tail_expr.span;
                 if name == "*" {
                     import_pattern
@@ -183,18 +185,8 @@ fn parse_annotation(
     // signature like record<a: int b: int> is broken into multiple spans due to
     // whitespaces. Collect the rest into one span and work on it
     let full_span = Span::concat(&spans[*spans_idx..]);
-    let type_bytes = working_set.get_span_contents(full_span).to_vec();
-
-    let (tokens, parse_error) = lex_signature(&type_bytes, full_span.start, &[], &[b','], true);
-
-    if let Some(parse_error) = parse_error {
-        working_set.error(parse_error);
-    }
-
-    let type_span = tokens.first().map_or(full_span, |token| token.span);
-    let ty = parse_type(working_set, &type_bytes, type_span);
     *spans_idx = spans.len() - 1;
-    ty
+    parse_type(working_set, full_span)
 }
 
 pub fn parse_var_with_opt_type(
@@ -392,8 +384,7 @@ pub fn parse_input_output_types(
 
     let mut idx = 0;
     while idx < tokens.len() {
-        let type_bytes = working_set.get_span_contents(tokens[idx].span).to_vec();
-        let input_type = parse_type(working_set, &type_bytes, tokens[idx].span);
+        let input_type = parse_type(working_set, tokens[idx].span);
 
         idx += 1;
         if idx >= tokens.len() {
@@ -418,8 +409,7 @@ pub fn parse_input_output_types(
             break;
         }
 
-        let type_bytes = working_set.get_span_contents(tokens[idx].span).to_vec();
-        let output_type = parse_type(working_set, &type_bytes, tokens[idx].span);
+        let output_type = parse_type(working_set, tokens[idx].span);
 
         output.push((input_type, output_type));
 
@@ -487,14 +477,24 @@ pub fn parse_full_signature(
             let input_output_types =
                 parse_input_output_types(working_set, &spans[input_output_types_pos..]);
 
-            if let Expression {
-                expr: Expr::Signature(sig),
-                span: expr_span,
-                ..
-            } = &mut arg_signature
-            {
-                sig.input_output_types = input_output_types;
-                expr_span.end = Span::concat(&spans[input_output_types_pos..]).end;
+            match &mut arg_signature {
+                Expression {
+                    expr: Expr::Signature(sig),
+                    span: expr_span,
+                    ..
+                } => {
+                    sig.input_output_types = input_output_types;
+                    expr_span.end = Span::concat(&spans[input_output_types_pos..]).end;
+                }
+                Expression {
+                    expr: Expr::ExternSignature(decl),
+                    span: expr_span,
+                    ..
+                } => {
+                    Arc::make_mut(decl).input_output_types = input_output_types;
+                    expr_span.end = Span::concat(&spans[input_output_types_pos..]).end;
+                }
+                _ => {}
             }
             arg_signature
         }
@@ -547,6 +547,22 @@ pub fn parse_row_condition(working_set: &mut StateWorkingSet, spans: &[Span]) ->
             expression.ty = Type::Any;
             working_set.exit_scope();
             return expression;
+        }
+        Expr::StringInterpolation(ref items)
+            if working_set.get_span_contents(span).starts_with(b"(")
+                && !working_set.get_span_contents(span).ends_with(b")")
+                && let [sub] = items.as_slice()
+                && let Some(sub_id) = (match &sub.expr {
+                    Expr::Subexpression(id) => Some(*id),
+                    Expr::FullCellPath(fcp) if fcp.tail.is_empty() => match fcp.head.expr {
+                        Expr::Subexpression(id) => Some(id),
+                        _ => None,
+                    },
+                    _ => None,
+                }) =>
+        {
+            working_set.exit_scope();
+            return Expression::new(working_set, Expr::Subexpression(sub_id), span, Type::Any);
         }
         _ => {
             // We have an expression, check that it's compatible with bool
@@ -652,17 +668,16 @@ pub fn parse_signature(
         working_set.error(ParseError::unclosed("] or )", open, Span::new(end, end)));
     }
 
-    let sig = parse_signature_helper(working_set, Span::new(start, end), is_external);
-
-    Expression::new(working_set, Expr::Signature(sig), span, Type::Any)
-}
-
-pub fn parse_signature_helper(
-    working_set: &mut StateWorkingSet,
-    span: Span,
-    is_external: bool,
-) -> Box<Signature> {
-    parse_signature_inner(working_set, span, is_external, None)
+    // An `extern` only describes another program's arguments and binds no variables, so its
+    // names are not checked as a `def`'s are: generated declarations often list a flag twice,
+    // and a real program's last argument may follow a list.
+    if is_external {
+        let decl = parse_extern_signature(working_set, Span::new(start, end));
+        Expression::new(working_set, Expr::ExternSignature(decl), span, Type::Any)
+    } else {
+        let sig = parse_signature_inner(working_set, Span::new(start, end), None);
+        Expression::new(working_set, Expr::Signature(sig), span, Type::Any)
+    }
 }
 
 /// Parse the parameters of a closure, between its `|`s.
@@ -676,16 +691,15 @@ pub fn parse_closure_signature(
     span: Span,
 ) -> (Box<Signature>, Vec<(VarId, MatchPattern)>) {
     let mut patterns = vec![];
-    let signature = parse_signature_inner(working_set, span, false, Some(&mut patterns));
+    let signature = parse_signature_inner(working_set, span, Some(&mut patterns));
     (signature, patterns)
 }
 
-/// [`parse_signature_helper`], with `patterns` collecting the pattern parameters where a
-/// signature can have them (see [`parse_closure_signature`]).
+/// The parameters of a `def` or closure, with `patterns` collecting the pattern parameters
+/// where a signature can have them (see [`parse_closure_signature`]).
 fn parse_signature_inner(
     working_set: &mut StateWorkingSet,
     span: Span,
-    is_external: bool,
     mut patterns: Option<&mut Vec<(VarId, MatchPattern)>>,
 ) -> Box<Signature> {
     let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
@@ -732,6 +746,8 @@ fn parse_signature_inner(
 
     let mut args: Vec<Arg> = vec![];
     let mut parse_mode = ParseMode::Arg;
+    // Whether a `|` after a type joins the next one to it: `x: int | string`.
+    let mut union = false;
 
     // Track variables whose name→VarId mappings have not yet been inserted
     // into the overlay scope
@@ -849,15 +865,10 @@ fn parse_signature_inner(
                          var_name: Vec<u8>,
                          ty: Type,
                          span: Span| {
-                            if is_external {
-                                None
-                            } else {
-                                ensure_not_reserved_variable_name(working_set, &var_name, span);
-                                let var_id =
-                                    working_set.add_variable_without_scope(span, ty, false);
-                                pending_scope_inserts.push((var_name, var_id));
-                                Some(var_id)
-                            }
+                            ensure_not_reserved_variable_name(working_set, &var_name, span);
+                            let var_id = working_set.add_variable_without_scope(span, ty, false);
+                            pending_scope_inserts.push((var_name, var_id));
+                            Some(var_id)
                         };
 
                     match parse_mode {
@@ -866,8 +877,13 @@ fn parse_signature_inner(
                         | ParseMode::AfterType
                         | ParseMode::AfterDefaultValue
                         | ParseMode::AfterError => {
+                            // The completion language's spellings and groups belong to `extern`.
+                            if let Some(what) = extern_only_syntax(&contents) {
+                                working_set.error(ParseError::ExternOnlySyntax { what, span });
+                                parse_mode = ParseMode::AfterError;
+                            }
                             // Long flag with optional short form following with no whitespace, e.g. --output, --age(-a)
-                            if contents.starts_with(b"--") && contents.len() > 2 {
+                            else if contents.starts_with(b"--") && contents.len() > 2 {
                                 // Split the long flag from the short flag with the ( character as delimiter.
                                 // The trailing ) is removed further down.
                                 let flags: Vec<_> = contents.split(|x| x == &b'(').collect();
@@ -1040,8 +1056,7 @@ fn parse_signature_inner(
                                 }
                             }
                             // A destructuring pattern, as in `{|{$name}| ...}`
-                            else if matches!(contents.first(), Some(b'{' | b'[')) && !is_external
-                            {
+                            else if matches!(contents.first(), Some(b'{' | b'[')) {
                                 if let Some(patterns) = patterns.as_deref_mut() {
                                     let pattern = parse_binding_pattern(working_set, span, false);
                                     let var_id = working_set.add_variable_without_scope(
@@ -1166,22 +1181,34 @@ fn parse_signature_inner(
                         }
                         ParseMode::Type => {
                             if let Some(last) = args.last_mut() {
-                                let (syntax_shape, completer) = completer_position(&contents)
-                                    .and_then(|idx| {
-                                        let (shape, completer) = contents.split_at_checked(idx)?;
-                                        let (shape_span, completer_span) = span.split_at(idx)?;
-
-                                        let completer = completer.strip_prefix(b"@")?;
-                                        let (_, completer_span) = completer_span.split_at(1)?;
-
-                                        Some((
-                                            parse_shape_name(working_set, shape, shape_span),
-                                            parse_completer(working_set, completer, completer_span),
-                                        ))
-                                    })
-                                    .unwrap_or_else(|| {
-                                        (parse_shape_name(working_set, &contents, span), None)
-                                    });
+                                let (syntax_shape, completer) =
+                                    parse_parameter_type(working_set, span);
+                                // A type a `|` joins makes a union with the one before it, which
+                                // keeps its completer where this one has none.
+                                let (syntax_shape, completer) = if std::mem::take(&mut union) {
+                                    let (earlier, earlier_completer) = match &*last {
+                                        Arg::Positional { arg, .. } | Arg::RestPositional(arg) => {
+                                            (arg.shape.clone(), arg.completion.clone())
+                                        }
+                                        Arg::Flag { flag, .. } => (
+                                            flag.arg.clone().unwrap_or(SyntaxShape::Any),
+                                            flag.completion.clone(),
+                                        ),
+                                    };
+                                    let variants = match earlier {
+                                        SyntaxShape::OneOf(mut variants) => {
+                                            variants.push(syntax_shape);
+                                            variants
+                                        }
+                                        earlier => vec![earlier, syntax_shape],
+                                    };
+                                    (
+                                        SyntaxShape::OneOf(variants),
+                                        completer.or(earlier_completer),
+                                    )
+                                } else {
+                                    (syntax_shape, completer)
+                                };
 
                                 //TODO check if we're replacing a custom parameter already
                                 match last {
@@ -1196,15 +1223,13 @@ fn parse_signature_inner(
                                         required: _,
                                         type_annotated,
                                     } => {
-                                        if !is_external {
-                                            working_set.set_variable_type(
-                                                var_id.expect(
-                                                    "internal error: all custom parameters must have \
-                                                    var_ids",
-                                                ),
-                                                syntax_shape.to_type(),
-                                            );
-                                        }
+                                        working_set.set_variable_type(
+                                            var_id.expect(
+                                                "internal error: all custom parameters must have \
+                                                var_ids",
+                                            ),
+                                            syntax_shape.to_type(),
+                                        );
                                         *completion = completer;
                                         *shape = syntax_shape;
                                         *type_annotated = true;
@@ -1215,15 +1240,13 @@ fn parse_signature_inner(
                                         completion,
                                         ..
                                     }) => {
-                                        if !is_external {
-                                            working_set.set_variable_type(
-                                                var_id.expect(
-                                                    "internal error: all custom parameters must have \
-                                                    var_ids",
-                                                ),
-                                                Type::List(Box::new(syntax_shape.to_type())),
-                                            );
-                                        }
+                                        working_set.set_variable_type(
+                                            var_id.expect(
+                                                "internal error: all custom parameters must have \
+                                                var_ids",
+                                            ),
+                                            Type::List(Box::new(syntax_shape.to_type())),
+                                        );
                                         *completion = completer;
                                         *shape = syntax_shape;
                                     }
@@ -1237,9 +1260,7 @@ fn parse_signature_inner(
                                             },
                                         type_annotated,
                                     } => {
-                                        if !is_external {
-                                            working_set.set_variable_type(var_id.expect("internal error: all custom parameters must have var_ids"), syntax_shape.to_type());
-                                        }
+                                        working_set.set_variable_type(var_id.expect("internal error: all custom parameters must have var_ids"), syntax_shape.to_type());
                                         if syntax_shape == SyntaxShape::Boolean {
                                             working_set.error(ParseError::LabeledError(
                                                 "Type annotations are not allowed for boolean switches.".to_string(),
@@ -1256,7 +1277,7 @@ fn parse_signature_inner(
                             parse_mode = ParseMode::AfterType;
                         }
                         ParseMode::DefaultValue => {
-                            if !is_external && let Some(last) = args.last_mut() {
+                            if let Some(last) = args.last_mut() {
                                 let shape = match last {
                                     Arg::Positional { arg, .. } => arg.shape.clone(),
                                     Arg::RestPositional(arg) => arg.shape.clone(),
@@ -1357,6 +1378,15 @@ fn parse_signature_inner(
                     }
                 }
             }
+            // A `|` between two types joins them; a closure's parameters are written between
+            // `|`s, which say nothing of their types.
+            Token {
+                contents: TokenContents::Pipe,
+                ..
+            } if matches!(parse_mode, ParseMode::AfterType) && !last_token => {
+                union = true;
+                parse_mode = ParseMode::Type;
+            }
             Token {
                 contents: TokenContents::Comment,
                 span: comment_span,
@@ -1378,13 +1408,7 @@ fn parse_signature_inner(
                 // A comment-only line that starts like a flag or rest parameter is a
                 // commented-out parameter (#7377), so it describes nothing. Any other
                 // comment-only line continues the previous parameter's description.
-                let commented_out_param = ["--", "-", "..."].iter().any(|prefix| {
-                    contents
-                        .strip_prefix(prefix)
-                        .and_then(|rest| rest.chars().next())
-                        .is_some_and(|c| c.is_alphabetic() || c == '$' || c == '_')
-                });
-                if is_standalone && commented_out_param {
+                if is_standalone && is_commented_out_parameter(&contents) {
                     continue;
                 }
 
@@ -1435,49 +1459,41 @@ fn parse_signature_inner(
     };
 
     for arg in args {
-        // An `extern` only describes another program's arguments for completions and binds no
-        // variables, so it is not checked: generated completions often list a flag twice, and
-        // a real program's last argument may follow a list.
-        if !is_external {
-            match &arg {
-                Arg::Positional {
-                    arg: positional, ..
+        match &arg {
+            Arg::Positional {
+                arg: positional, ..
+            }
+            | Arg::RestPositional(positional) => {
+                let at = declaration_span(working_set, positional.var_id);
+                let name = positional.name.trim_start_matches('$');
+                let is_rest = matches!(arg, Arg::RestPositional(_));
+                if name != "_"
+                    && let Some(first) = earlier_use(&mut variable_names, name.to_string(), at)
+                {
+                    let prefix = if is_rest { "..." } else { "" };
+                    let display = format!("{prefix}{}", positional.name);
+                    working_set.error(ParseError::DuplicateParameter(display, at, first));
                 }
-                | Arg::RestPositional(positional) => {
-                    let at = declaration_span(working_set, positional.var_id);
-                    let name = positional.name.trim_start_matches('$');
-                    let is_rest = matches!(arg, Arg::RestPositional(_));
-                    if name != "_"
-                        && let Some(first) = earlier_use(&mut variable_names, name.to_string(), at)
-                    {
-                        let prefix = if is_rest { "..." } else { "" };
-                        let display = format!("{prefix}{}", positional.name);
-                        working_set.error(ParseError::DuplicateParameter(display, at, first));
-                    }
-                    if !is_rest && sig.rest_positional.is_some() {
-                        working_set
-                            .error(ParseError::PositionalAfterRest(positional.name.clone(), at));
-                    }
+                if !is_rest && sig.rest_positional.is_some() {
+                    working_set.error(ParseError::PositionalAfterRest(positional.name.clone(), at));
                 }
-                Arg::Flag { flag, .. } => {
-                    let at = declaration_span(working_set, flag.var_id);
-                    // A long flag binds a variable named after it, with `-` replaced by `_`; a
-                    // flag with only a short form binds one named after its letter.
-                    let (name, display) = match flag.short {
-                        Some(short) if flag.long.is_empty() => {
-                            (short.to_string(), format!("-{short}"))
-                        }
-                        _ => (flag.long.replace('-', "_"), format!("--{}", flag.long)),
-                    };
-                    if let Some(first) = earlier_use(&mut variable_names, name, at) {
-                        working_set.error(ParseError::DuplicateParameter(display, at, first));
-                    }
-                    if let Some(short) = flag.short
-                        && let Some(first) = earlier_use(&mut short_flags, short, at)
-                    {
-                        let display = format!("-{short}");
-                        working_set.error(ParseError::DuplicateParameter(display, at, first));
-                    }
+            }
+            Arg::Flag { flag, .. } => {
+                let at = declaration_span(working_set, flag.var_id);
+                // A long flag binds a variable named after it, with `-` replaced by `_`; a
+                // flag with only a short form binds one named after its letter.
+                let (name, display) = match flag.short {
+                    Some(short) if flag.long.is_empty() => (short.to_string(), format!("-{short}")),
+                    _ => (flag.long.replace('-', "_"), format!("--{}", flag.long)),
+                };
+                if let Some(first) = earlier_use(&mut variable_names, name, at) {
+                    working_set.error(ParseError::DuplicateParameter(display, at, first));
+                }
+                if let Some(short) = flag.short
+                    && let Some(first) = earlier_use(&mut short_flags, short, at)
+                {
+                    let display = format!("-{short}");
+                    working_set.error(ParseError::DuplicateParameter(display, at, first));
                 }
             }
         }
@@ -1547,4 +1563,45 @@ fn parse_signature_inner(
     }
 
     Box::new(sig)
+}
+
+/// What a signature token uses of the completion language, which only `extern` reads: a
+/// spelling such as `--[no-]name`, `-I<dir>`, `-I*` or `-exec`, a group `( a | b )?`, a literal
+/// or a bare `--`.
+fn extern_only_syntax(token: &[u8]) -> Option<&'static str> {
+    let is_flag = token.first() == Some(&b'-');
+    let short_alias = (token
+        .strip_prefix(b"(")
+        .and_then(|token| token.strip_suffix(b")")))
+    .is_some_and(|word| short_flag(word).is_some());
+    Some(match token {
+        b"--" => "Literal `--` terminators",
+        _ if token.starts_with(b"--[") => "Negatable flags (`--[no-]name`)",
+        _ if is_flag && token.windows(3).any(|w| w == b"[=]") => {
+            "Optionally attached values (`--name[=]: T`)"
+        }
+        _ if token.starts_with(b"--")
+            && token.len() > 3
+            && token.trim_ascii_end().ends_with(b"?") =>
+        {
+            "Optional values (`--name?: T`)"
+        }
+        _ if is_flag && token.contains(&b'*') => "Repeatable flags (`-name*`)",
+        _ if is_flag && token.contains(&b'<') => "Glued values (`-I<dir>: T`)",
+        _ if is_flag
+            && !token.starts_with(b"--")
+            && !token.contains(&b'(')
+            && String::from_utf8_lossy(&token[1..])
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(*c, '-' | '_'))
+                .count()
+                > 1 =>
+        {
+            "Single-dash long flags (`-exec`)"
+        }
+        [b'+' | b'/', _, ..] => "Flags spelled with `+` or `/`",
+        [b'(', ..] if !short_alias => "Cardinality groups (`( a | b )?`)",
+        [b'"' | b'\'' | b'`', ..] => "Literals in a signature (`\"@\"`)",
+        _ => return None,
+    })
 }

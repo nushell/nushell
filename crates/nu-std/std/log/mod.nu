@@ -6,6 +6,9 @@ const LOG_ANSI = {
     "DEBUG": (ansi default_dimmed)
 }
 
+@example "look up the color of error messages" {
+    log log-ansi | get ERROR
+}
 export def log-ansi [] {$LOG_ANSI}
 
 const LOG_LEVEL = {
@@ -16,6 +19,9 @@ const LOG_LEVEL = {
     "DEBUG": 10
 }
 
+@example "look up the number for the INFO level" {
+    log log-level | get INFO
+} --result 20
 export def log-level [] {$LOG_LEVEL}
 
 const LOG_PREFIX = {
@@ -26,6 +32,9 @@ const LOG_PREFIX = {
     "DEBUG": "DBG"
 }
 
+@example "look up the prefix for a critical message" {
+    log log-prefix | get CRITICAL
+} --result CRT
 export def log-prefix [] {$LOG_PREFIX}
 
 const LOG_SHORT_PREFIX = {
@@ -36,6 +45,9 @@ const LOG_SHORT_PREFIX = {
     "DEBUG": "D"
 }
 
+@example "look up the short prefix for a warning" {
+    log log-short-prefix | get WARNING
+} --result W
 export def log-short-prefix [] {$LOG_SHORT_PREFIX}
 
 const LOG_FORMATS = {
@@ -184,6 +196,7 @@ def handle-log [
 export def main [] {}
 
 # Log a critical message
+@example "log a critical message" { log critical "Disk failure" }
 export def critical [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -196,6 +209,9 @@ export def critical [
 }
 
 # Log an error message
+@example "log an error message with context" {
+    log error "Request failed" --context {status: 500}
+}
 export def error [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -208,6 +224,9 @@ export def error [
 }
 
 # Log a warning message
+@example "log a warning message with a short prefix" {
+    log warning "Low disk space" --short
+}
 export def warning [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -220,6 +239,9 @@ export def warning [
 }
 
 # Log an info message
+@example "log an info message in a format of its own" {
+    log info "Server started" --format "%LEVEL%|%MSG%"
+}
 export def info [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -232,6 +254,10 @@ export def info [
 }
 
 # Log a debug message
+@example "log a debug message after lowering the log level" {
+    log set-level 10
+    log debug "verbose output"
+}
 export def debug [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -343,6 +369,7 @@ def "nu-complete log-level" [] {
 }
 
 # Change logging level
+@example "show errors and critical messages only" { log set-level 40 }
 export def --env set-level [level: int@"nu-complete log-level"] {
     # Keep it as a string so it can be passed to child processes
     $env.NU_LOG_LEVEL = $level | into string

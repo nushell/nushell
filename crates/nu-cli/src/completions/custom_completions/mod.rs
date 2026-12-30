@@ -1,15 +1,21 @@
 mod input;
 mod output;
 
-pub(crate) use output::report;
-pub(crate) use output::{Returned, SpanClamp, map_value_completions};
+pub(crate) use output::{Returned, Spacing, SpanClamp, map_value_completions, report};
 
 use crate::completions::{
-    Completer, Context, Fetched,
+    Candidates, Context, Origin, SemanticSuggestion,
+    cache::{AnswerKey, is_live},
     completer::{closure_is_interactive, decl_is_interactive},
+    completion_common,
+    quote::unquote,
+    to_reedline_span,
 };
 pub use input::DeclaredInputs;
-pub(crate) use input::{command_tokens, completer_input, legacy_context, legacy_pos};
+pub(crate) use input::{
+    asked_input, command_tokens, command_words, completer_input, given_from, input_record,
+    legacy_context, legacy_pos,
+};
 use nu_engine::compile;
 use nu_protocol::{
     BlockId, DeclId, PipelineData, ReportMode, ShellError, ShellWarning, Signature, Span, Value,
@@ -19,9 +25,10 @@ use nu_protocol::{
     engine::{Closure, Command, EngineState, Stack, StateWorkingSet},
     report_shell_warning,
 };
-pub(crate) use output::CompleterOutput;
+use output::{capturing, read_candidates};
 use std::{
     borrow::Cow,
+    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex},
@@ -71,7 +78,7 @@ impl Narrowing {
 
 /// Borrow the permanent engine state when the completer lives in it (no per-keystroke
 /// clone); otherwise clone it and merge the working-set delta.
-fn engine_state_for_completion<'a>(
+pub(crate) fn engine_state_for_completion<'a>(
     working_set: &'a StateWorkingSet<'_>,
     is_permanent: bool,
 ) -> Cow<'a, EngineState> {
@@ -87,9 +94,9 @@ fn engine_state_for_completion<'a>(
 /// Fields available to a custom completer.
 pub(crate) const INPUT_FIELDS: [&str; 3] = ["token", "place", "buffer"];
 
-/// A legacy positional interface which predates named completion inputs.
+/// The positional interface a completer was written for.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum LegacyInputKind {
+enum LegacyInputKind {
     /// A custom completer attached to one parameter.
     Parameter,
     /// A command-wide or configured external completer.
@@ -99,6 +106,7 @@ pub(crate) enum LegacyInputKind {
 }
 
 impl LegacyInputKind {
+    /// How a completer of this kind moves to the input record.
     fn migration(self) -> &'static str {
         match self {
             Self::Parameter => {
@@ -122,10 +130,13 @@ impl LegacyInputKind {
     }
 }
 
-/// Values supplied to an old positional completer interface.
+/// The values of the positional completer interface, which predates the input record.
 ///
-/// New-style inputs are always selected by name. Only the first two unrecognised positionals
-/// can opt into this bridge, mirroring the two values the old interfaces accepted.
+/// A completer names the inputs it wants (see [`INPUT_FIELDS`]). One whose first two
+/// parameters are not among them is called as completers always were: a parameter completer
+/// with the line and the cursor, a command-wide or external completer with the line's words, a
+/// menu source with its buffer and position. It is told once a session that this goes away:
+/// see [`Self::deprecate`].
 pub(crate) struct LegacyInputs {
     kind: LegacyInputKind,
     values: [Option<Value>; 2],
@@ -134,31 +145,26 @@ pub(crate) struct LegacyInputs {
 }
 
 impl LegacyInputs {
-    /// Construct a bridge only when the signature actually needs it, avoiding legacy parsing
-    /// and allocations for completers that already use named inputs.
-    ///
-    /// `site` locates the completer when its block carries no span of its own.
+    /// The values, read only when the signature asks for them positionally. `site` locates the
+    /// completer when its block carries no span of its own.
     fn when_needed(
         kind: LegacyInputKind,
         block: &Block,
         site: Span,
         values: impl FnOnce() -> [Value; 2],
     ) -> Self {
-        let needs_legacy = block
+        let positional = block
             .signature
             .required_positional
             .iter()
             .chain(&block.signature.optional_positional)
             .take(2)
             .any(|positional| !INPUT_FIELDS.contains(&positional.name.as_str()));
-
-        let values = needs_legacy
-            .then(values)
-            .map(|[first, second]| [Some(first), Some(second)])
-            .unwrap_or([None, None]);
         Self {
             kind,
-            values,
+            values: positional
+                .then(values)
+                .map_or([None, None], |[first, second]| [Some(first), Some(second)]),
             definition: block.span.unwrap_or(site),
         }
     }
@@ -171,7 +177,6 @@ impl LegacyInputs {
 
     pub(crate) fn command(ctx: &Context, block: &Block) -> Self {
         Self::when_needed(LegacyInputKind::Command, block, ctx.span, || {
-            // Command-wide and external completers historically received only `$spans`.
             [command_tokens(ctx), Value::nothing(ctx.span)]
         })
     }
@@ -189,9 +194,9 @@ impl LegacyInputs {
         self.values.get(index).and_then(Clone::clone)
     }
 
-    /// Warn that this completer runs on the bridge. Unlike the mistakes [`report`] logs,
-    /// this one costs nothing today and everything once the bridge is removed, so it is
-    /// raised where a user will actually see it: queued for [`flush_completion_warnings`].
+    /// Warn that this completer runs on the positional interface. Unlike the mistakes [`report`]
+    /// logs, this one costs nothing today and everything once the interface is removed, so it
+    /// is raised where a user will see it: queued for [`flush_completion_warnings`].
     fn deprecate(&self, names: &[String]) {
         let (plural, still) = match names.len() {
             1 => ("", "still receives its old positional value"),
@@ -218,9 +223,9 @@ impl LegacyInputs {
 
 /// Deprecations raised while completing, each with the hash that keeps a duplicate out.
 ///
-/// Completion runs while the line editor owns the terminal — for a background query, on
-/// another thread — so a warning printed here would land in the middle of the line being
-/// typed. They wait here for the next caller that can safely print instead.
+/// Completion runs while the line editor owns the terminal, for a background query on another
+/// thread, so a warning printed here would land in the middle of the line being typed. They
+/// wait here for the next caller that can safely print instead.
 static PENDING: Mutex<Vec<(u64, ShellWarning)>> = Mutex::new(Vec::new());
 
 /// Queue a deprecation, unless the same one is already waiting.
@@ -239,9 +244,9 @@ fn queue(warning: ShellWarning) {
 
 /// Print the deprecations completion raised, now that printing is safe: the REPL calls this
 /// once the line editor hands back the line, and `commandline complete` when it returns.
-/// A completion source calling the latter keeps them queued, since printing would land
-/// on the menu being drawn, and the REPL flush picks them up. Each is still shown only
-/// once a session, through [`ReportMode::FirstUse`].
+/// A completion source calling the latter keeps them queued, since printing would land on the
+/// menu being drawn, and the REPL flush picks them up. Each is still shown only once a
+/// session, through [`ReportMode::FirstUse`].
 pub fn flush_completion_warnings(engine_state: &EngineState, stack: &Stack) {
     if completion_source_is_active() {
         return;
@@ -321,6 +326,14 @@ pub(crate) struct UserCompletion {
     narrowing: Narrowing,
     /// Whether this completer is `@interactive`: it takes the terminal and asks the user.
     interactive: bool,
+    /// What its suggestions report as their source: `custom: <name>` or `external completer`.
+    pub(crate) source: Cow<'static, str>,
+    /// Whether this is the configured external completer, which another program answers for.
+    external: bool,
+    /// Whether it asks for the `token`, and so narrows its own list by it.
+    takes_token: bool,
+    /// What it answered where it was run already, and how: it is not run again.
+    answer: Option<(Value, Origin)>,
 }
 
 impl UserCompletion {
@@ -342,6 +355,28 @@ impl UserCompletion {
             captures: closure.captures.clone(),
             narrowing: Narrowing::Completer,
             interactive: closure_is_interactive(working_set, closure),
+            source: Cow::Borrowed("external completer"),
+            external: true,
+            takes_token: false,
+            answer: None,
+        }
+    }
+
+    /// This completer with the `answer` that it gave where it was run already: an answer kept
+    /// that may be out of date is [`Origin::Cached`].
+    pub(crate) fn answered(mut self, answer: Value, origin: Origin) -> Self {
+        self.answer = Some((answer, origin));
+        self
+    }
+
+    /// Who narrows what this completer lists. One that asks for the `token` is told what is
+    /// typed and narrows its own list, as the completer of a whole command does: whether it
+    /// completes a parameter of a `def` or of an `extern`.
+    fn narrows(&self) -> Narrowing {
+        if self.takes_token {
+            Narrowing::Completer
+        } else {
+            self.narrowing
         }
     }
 
@@ -355,13 +390,75 @@ impl UserCompletion {
         let block_id = (decl_id.get() < working_set.num_decls())
             .then(|| working_set.get_decl(decl_id))
             .and_then(block_of)?;
+        let signature = &working_set.get_block(block_id).signature;
 
         Some(Self {
             block_id,
             captures: vec![],
             narrowing,
             interactive: decl_is_interactive(working_set, decl_id),
+            source: Cow::Owned(format!("custom: {}", working_set.get_decl(decl_id).name())),
+            external: false,
+            takes_token: DeclaredInputs::from_signature(signature).token,
+            answer: None,
         })
+    }
+
+    /// Whether this completer is `@interactive`: it asks the user in the terminal.
+    pub(crate) fn is_interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// What the cache keys this completer's answer by at `ctx`, if the answer may be kept.
+    ///
+    /// The engine narrows a parameter completer's list against the token, so a list that the
+    /// token cannot change is the same one for every token typed after the same line. That
+    /// holds for a completer that declares no input: it is handed nothing, so nothing can
+    /// vary but the environment, which the cache is keyed by too. One that declares `token`,
+    /// `place`, `buffer` or an old positional input is handed the token, and runs every time. So
+    /// does an `@interactive` one, which asks the user, and one defined on this very line, whose
+    /// block is not permanent yet.
+    fn answer_key(&self, ctx: &Context) -> Option<AnswerKey> {
+        let working_set = ctx.working_set;
+        if !matches!(self.narrowing, Narrowing::Engine)
+            || self.interactive
+            || !self.captures.is_empty()
+            || self.block_id.get() >= working_set.permanent_state.num_blocks()
+        {
+            return None;
+        }
+        let signature = &working_set.get_block(self.block_id).signature;
+        if !signature.required_positional.is_empty() || !signature.optional_positional.is_empty() {
+            return None;
+        }
+        let token_start = to_reedline_span(ctx.span, ctx.offset).start;
+        let before = ctx.buffer.get(..token_start)?;
+        if is_live(&ctx.config().completions.cache.live, &command_words(ctx)) {
+            return None;
+        }
+        Some(AnswerKey {
+            block: self.block_id,
+            before: Arc::from(before),
+        })
+    }
+
+    /// [`Self::eval`], or the answer that the cache kept for the same question.
+    fn eval_kept(&self, ctx: &Context) -> Result<(Value, Origin), ShellError> {
+        if let Some(answered) = &self.answer {
+            return Ok(answered.clone());
+        }
+        let Some(key) = self.answer_key(ctx) else {
+            return Ok((self.eval(ctx)?, Origin::Live));
+        };
+        let unanswered = match ctx.cache.answer(key, ctx.trace.as_ref()) {
+            Ok(value) => return Ok((value, Origin::Cached)),
+            Err(unanswered) => unanswered,
+        };
+        let value = self.eval(ctx)?;
+        if keeps(&value) {
+            unanswered.remember(value.clone());
+        }
+        Ok((value, Origin::Live))
     }
 
     /// Call the completer with the record it asked for; panics become `Err`
@@ -385,9 +482,13 @@ impl UserCompletion {
 
         // A completer opts into what it receives through the positional parameters it
         // declares: the input record is overloaded on them, carrying exactly the recognized
-        // fields (`token`, `place`, `buffer`) it names, bound by name. Order is free. The
-        // compatibility bridge retains old positional inputs for one migration cycle.
+        // fields (`token`, `place`, `buffer`) it names, bound by name. Order is free. Any other
+        // name in the first two places is given what completers always were, and warned about
+        // once a session: see [`LegacyInputs`].
         let wanted = DeclaredInputs::from_signature(&block.signature);
+        if let Some(trace) = &ctx.trace {
+            trace.handed(wanted);
+        }
         let legacy = match self.narrowing {
             Narrowing::Engine => LegacyInputs::parameter(ctx, &block),
             Narrowing::Completer => LegacyInputs::command(ctx, &block),
@@ -437,33 +538,98 @@ pub(crate) fn panic_to_shell_error(payload: &(dyn std::any::Any + Send), span: S
     )
 }
 
-impl UserCompletion {
-    /// Empty answer when the block declines (`failed: false`) or errors (`failed: true`):
-    /// interactive pickers answer empty on dismiss, and engine-narrowed (parameter)
-    /// completers answer empty on error since no fallback can serve their slot —
-    /// anything else declines so the next source runs.
-    fn empty(&self, failed: bool) -> Fetched {
-        if self.interactive || (failed && matches!(self.narrowing, Narrowing::Engine)) {
-            Fetched::answering(vec![])
-        } else {
-            Fetched::declining()
-        }
+/// Whether a completer's answer may be kept for later prompts. One that declines (`null`) may
+/// answer once what it reads changes, and one that returns `options: {cache: false}` says that
+/// it reads what the cache is not keyed by.
+fn keeps(value: &Value) -> bool {
+    match value {
+        Value::Nothing { .. } => false,
+        Value::Record { val, .. } => !(val.get("options"))
+            .and_then(|options| options.as_record().ok())
+            .and_then(|options| options.get("cache"))
+            .is_some_and(|cache| matches!(cache, Value::Bool { val: false, .. })),
+        _ => true,
     }
 }
 
-impl Completer for UserCompletion {
-    fn fetch(&mut self, ctx: &Context) -> Fetched {
-        match self.eval(ctx) {
+impl UserCompletion {
+    /// `found`, the answer of this completer for `ctx`'s token, with each file the external
+    /// completer listed offered as Nushell offers that file itself: quoted, coloured and
+    /// previewed as its own are, which a bare name from the completer is not.
+    ///
+    /// The answer stays the completer's: nothing is added to it and its order is kept. A
+    /// completer that lists some of the files of a directory (the changed ones, for `git add`)
+    /// or files of another (a directory jumper) means the rest not to be offered. An offer it
+    /// described, placed elsewhere than the token, or spelled otherwise than the file is (a
+    /// branch named as a directory is, without the `/`) is left as it is.
+    pub(crate) fn with_files_as_listed(&self, mut found: Candidates, ctx: &Context) -> Candidates {
+        if !self.external || found.items.is_empty() {
+            return found;
+        }
+        // A trailing space (carapace leaves one after a file) and a quote are not of the name.
+        fn name(item: &SemanticSuggestion) -> Cow<'_, str> {
+            unquote(item.suggestion.value.trim())
+        }
+        let mut listed: HashMap<String, SemanticSuggestion> = completion_common::paths(ctx, false)
+            .items
+            .into_iter()
+            .map(|(_, file)| (name(&file).into_owned(), file))
+            .collect();
+        for (_, item) in &mut found.items {
+            if item.suggestion.description.is_none()
+                && listed
+                    .get(name(item).as_ref())
+                    .is_some_and(|file| file.suggestion.span == item.suggestion.span)
+                && let Some(file) = listed.remove(name(item).as_ref())
+            {
+                *item = file;
+            }
+        }
+        found
+    }
+
+    /// What the source offers for `ctx`'s token, or `None` where it declines so the next one
+    /// answers. A block that declines (`failed: false`) or errors (`failed: true`) answers
+    /// empty when it is an interactive picker, which answers empty on dismiss, or an
+    /// engine-narrowed (parameter) completer, since no fallback can serve its slot on error.
+    pub(crate) fn candidates(&self, ctx: &Context) -> Option<Candidates> {
+        let mut origin = Origin::Live;
+        let (failed, found) = match self.eval_kept(ctx) {
             Err(err) => {
                 report(format!("failed to eval completer block: {err}"));
-                // A later prompt may no longer fail; do not cache this failure.
-                self.empty(true).without_cache()
+                ctx.notice.fail(format!("the completer failed: {err}"));
+                if let Some(trace) = &ctx.trace {
+                    trace.fail(err);
+                }
+                (true, None)
             }
-            Ok(value) => match CompleterOutput::read(value, ctx, self.narrowing) {
-                // A declining source can answer after its external state changes.
-                None => self.empty(false).without_cache(),
-                Some(output) => output.into_fetched(ctx),
-            },
+            Ok((value, answered)) => {
+                origin = answered;
+                match &ctx.trace {
+                    // A traced answer keeps what came back and the faults found reading it.
+                    Some(trace) => {
+                        trace.raw(value.clone());
+                        let (found, faults) =
+                            capturing(|| read_candidates(value, ctx, self.narrows()));
+                        trace.faults(faults);
+                        (false, found)
+                    }
+                    None => (false, read_candidates(value, ctx, self.narrows())),
+                }
+            }
+        };
+        let mut found = found.or_else(|| {
+            (self.interactive || (failed && matches!(self.narrowing, Narrowing::Engine)))
+                .then(Candidates::default)
+        });
+        // What the cache kept may be out of date, which the panel says of each suggestion.
+        if origin != Origin::Live
+            && let Some(candidates) = &mut found
+        {
+            for (_, item) in &mut candidates.items {
+                item.detail.origin = origin;
+            }
         }
+        found
     }
 }

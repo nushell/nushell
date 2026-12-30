@@ -24,6 +24,26 @@ impl Command for History {
         Signature::build("history")
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
+            // A history kept as plain text has only `command`, and an `index`.
+            .columns(
+                None,
+                [
+                    (fields::START_TIMESTAMP, Type::Date),
+                    (fields::COMMAND_LINE, Type::String),
+                    (fields::CWD, Type::String),
+                    (fields::DURATION, Type::Duration),
+                    (fields::EXIT_STATUS, Type::Int),
+                ],
+            )
+            .columns(
+                Some("long"),
+                [
+                    ("item_id", Type::Int),
+                    (fields::SESSION_ID, Type::Int),
+                    (fields::HOSTNAME, Type::String),
+                    ("idx", Type::Int),
+                ],
+            )
             .switch("clear", "Clears out the history entries.", Some('c'))
             .switch(
                 "long",
@@ -37,22 +57,22 @@ impl Command for History {
         vec![
             Example {
                 example: "history | length",
-                description: "Get current history length",
+                description: "Count the commands in the history.",
                 result: None,
             },
             Example {
                 example: "history | last 5",
-                description: "Show last 5 commands you have ran",
+                description: "Show the five commands you ran most recently.",
                 result: None,
             },
             Example {
                 example: "history --long | last 5",
-                description: "Show last 5 commands with full details",
+                description: "With a SQLite history, also show the session, host and ids of the five most recent commands.",
                 result: None,
             },
             Example {
                 example: "history | where command =~ cargo | get command",
-                description: "Search all the commands from history that contains 'cargo'",
+                description: "Find every command in the history that mentions cargo.",
                 result: None,
             },
         ]

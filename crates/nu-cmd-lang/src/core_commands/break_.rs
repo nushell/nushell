@@ -41,10 +41,20 @@ impl Command for Break {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Break out of a loop.",
-            example: "loop { break }",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Break out of a loop.",
+                example: "loop { break }",
+                result: None,
+            },
+            Example {
+                description: "Collect values until one says to stop.",
+                example: "mut seen = []; for i in 1..10 { if $i == 3 { break }; $seen ++= [$i] }; $seen",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(1),
+                    Value::test_int(2),
+                ])),
+            },
+        ]
     }
 }
