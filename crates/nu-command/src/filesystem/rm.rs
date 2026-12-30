@@ -520,12 +520,7 @@ fn rm(
                     }
                 };
 
-                let descendants = if verbose
-                    && recursive
-                    && metadata.is_dir()
-                    && interaction.is_ok()
-                    && (!interactive || confirmed)
-                {
+                let descendants = if verbose && metadata.is_dir() && (!interactive || confirmed) {
                     match list_descendants(&f, engine_state.signals(), call.head) {
                         Ok(descendants) => descendants,
                         Err(err) => {
