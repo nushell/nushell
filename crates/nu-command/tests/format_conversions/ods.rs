@@ -66,6 +66,19 @@ fn from_ods_file_to_table_select_sheet_with_header() -> Result {
 }
 
 #[test]
+fn from_ods_renames_repeated_headers_without_overwriting_existing_names() -> Result {
+    let code = "
+        [[a b c d e]; [x x x_1 null column3] [1 2 3 4 5]]
+        | to ods --noheaders
+        | from ods --prefer-integers
+        | get Sheet1.0
+    ";
+    test().run(code).expect_value_eq(test_value!({
+        "x": 1, "x_2": 2, "x_1": 3, "column3": 4, "column3_1": 5
+    }))
+}
+
+#[test]
 fn table_to_ods_and_back_with_prefer_integers() -> Result {
     let code = "
         [[name count score]; [Alice 3 9.5] [Bob 7 8.25]]
