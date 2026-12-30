@@ -1,3 +1,4 @@
+use super::unfold_lines;
 use crate::FormatCmdsPlugin;
 
 use ical::{parser::vcard::component::*, property::Property};
@@ -41,19 +42,7 @@ impl SimplePluginCommand for FromVcf {
         let input_string = input.coerce_str()?;
         let head = call.head;
 
-        let input_string = input_string
-            .lines()
-            .enumerate()
-            .map(|(i, x)| {
-                if i == 0 {
-                    x.trim().to_string()
-                } else if x.len() > 1 && (x.starts_with(' ') || x.starts_with('\t')) {
-                    x[1..].trim_end().to_string()
-                } else {
-                    format!("\n{}", x.trim())
-                }
-            })
-            .collect::<String>();
+        let input_string = unfold_lines(&input_string);
 
         let input_bytes = input_string.as_bytes();
         let cursor = std::io::Cursor::new(input_bytes);
@@ -165,4 +154,31 @@ fn test_examples() -> Result<(), nu_protocol::ShellError> {
     use nu_plugin_test_support::PluginTest;
 
     PluginTest::new("formats", crate::FormatCmdsPlugin.into())?.test_command_examples(&FromVcf)
+}
+
+#[test]
+fn test_folded_lines_keep_spaces() -> Result<(), nu_protocol::ShellError> {
+    use nu_plugin_test_support::PluginTest;
+    use nu_protocol::IntoPipelineData;
+
+    // RFC 6350 section 3.2: unfolding removes only the line break and one whitespace,
+    // so a space before the break or after that whitespace is part of the value.
+    let input =
+        "BEGIN:VCARD\r\nNOTE:This is a long \r\n description\r\n  that \r\n\texists\r\nEND:VCARD";
+
+    let output = PluginTest::new("formats", crate::FormatCmdsPlugin.into())?
+        .eval_with("from vcf", Value::test_string(input).into_pipeline_data())?
+        .into_value(Span::test_data())?;
+
+    assert_eq!(
+        output,
+        Value::test_list(vec![Value::test_record(record! {
+            "properties" => Value::test_list(vec![Value::test_record(record! {
+                "name" => Value::test_string("NOTE"),
+                "value" => Value::test_string("This is a long description that exists"),
+                "params" => Value::nothing(Span::test_data()),
+            })]),
+        })])
+    );
+    Ok(())
 }
