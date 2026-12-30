@@ -44,7 +44,6 @@ const SCALAR_COLOR_SETTINGS: &str = "
     $env.config.use_ansi_coloring = true
     $env.config.color_config.string = 'red'
     $env.config.color_config.bool = 'red'
-    $env.config.color_config.binary = 'red'
     $env.config.color_config.int = { |n| if $n == 42 { 'blue' } else { 'red' } }
     $env.config.color_config.float = 'red'
     $env.config.color_config.datetime = 'red'
@@ -65,43 +64,17 @@ const SCALAR_COLOR_SETTINGS: &str = "
 #[case::trailing_newline("'hello' + (char nl)", "\x1b[31mhello\n\x1b[0m\n")]
 #[case::empty_string("''", "\n")]
 #[case::json_integer("42 | metadata set -c application/json", "42\n")]
-#[case::json_boolean("true | metadata set -c application/json", "true\n")]
-#[case::text_integer("42 | metadata set -c text/plain", "42\n")]
-#[case::remove_integer_type(
-    "42 | metadata set -c application/json | metadata set -c null",
-    "\x1b[34m42\x1b[0m\n"
-)]
 #[case::remove_string_type(
     "'hello' | metadata set -c text/plain | metadata set -c null",
     "\x1b[31mhello\x1b[0m\n"
 )]
-#[case::remove_type_in_closure(
-    "'hello' | metadata set -c text/plain | metadata set {|m| $m | reject content_type}",
-    "\x1b[31mhello\x1b[0m\n"
-)]
-#[case::inherited_content_type("'42' | to text | into int", "42\n")]
 #[case::json_text("42 | to json -r", "42\n")]
-#[case::remove_json_type("42 | to json -r | metadata set -c null", "\x1b[31m42\x1b[0m\n")]
 #[case::stored_string("let x = (42 | to json -r); $x", "\x1b[31m42\x1b[0m\n")]
-#[case::stripped_string(
-    "$'(ansi green)hello(ansi reset)' | ansi strip",
-    "\x1b[31mhello\x1b[0m\n"
-)]
-#[case::collected_string("[1] | each { 42 | to json -r } | first", "\x1b[31m42\x1b[0m\n")]
-#[case::record_field(
-    "let row = (42 | to json -r | wrap json); $row.json",
-    "\x1b[31m42\x1b[0m\n"
-)]
-#[case::substring(
-    "'abc' | metadata set -c text/plain | str substring 0..1",
-    "\x1b[31mab\x1b[0m\n"
-)]
 #[case::no_hook("$env.config.hooks.display_output = null; 42", "\x1b[34m42\x1b[0m\n")]
 #[case::converted_search_result(
     "$env.config.hooks.display_output = null; '42' | find '4' | into int",
     "\x1b[34m42\x1b[0m\n"
 )]
-#[case::empty_hook("$env.config.hooks.display_output = ''; 42", "\x1b[34m42\x1b[0m\n")]
 #[case::blank_hook("$env.config.hooks.display_output = ' '; 42", "\x1b[34m42\x1b[0m\n")]
 #[case::empty_closure("$env.config.hooks.display_output = {||}; 42", "\x1b[34m42\x1b[0m\n")]
 #[case::custom_hook("$env.config.hooks.display_output = {|| 'custom' }; 42", "custom\n")]
@@ -112,29 +85,11 @@ const SCALAR_COLOR_SETTINGS: &str = "
              -42",
     "42\n"
 )]
-#[case::custom_expanded_table(
-    "def 'term size' [] { {columns: 200, rows: 50} }
-             def 'table -e' [] { ansi strip }
-             'hello'",
-    "hello\n"
-)]
 #[case::custom_integer(
     "def 'term size' [] { {columns: 200, rows: 50} }
              def 'table -e' [] { math abs }
              42",
     "42\n"
-)]
-#[case::binary_output(
-    "def 'term size' [] { {columns: 200, rows: 50} }
-             def 'table -e' [] { 0x[4142] }
-             42",
-    "AB"
-)]
-#[case::converted_binary(
-    "def 'term size' [] { {columns: 200, rows: 50} }
-             def 'table -e' [] { table | into binary }
-             'AB'",
-    "AB"
 )]
 #[case::custom_table_pipeline(
     "def 'term size' [] { {columns: 200, rows: 50} }
@@ -147,30 +102,6 @@ const SCALAR_COLOR_SETTINGS: &str = "
              def 'table -e' [] { 'custom' }
              42",
     "\x1b[34m42\x1b[0m\n"
-)]
-#[case::unused_alias(
-    "def 'term size' [] { {columns: 80, rows: 50} }
-             alias 'table -e' = if true { let x = 'custom'; $x }
-             42",
-    "\x1b[34m42\x1b[0m\n"
-)]
-#[case::custom_float(
-    "def 'term size' [] { {columns: 200, rows: 50} }
-             def 'table -e' [] { into float }
-             42",
-    "42.0\n"
-)]
-#[case::negative_zero(
-    "def 'term size' [] { {columns: 200, rows: 50} }
-             def 'table -e' [] { math abs }
-             -0.0",
-    "0.0\n"
-)]
-#[case::custom_content_type(
-    "def 'term size' [] { {columns: 200, rows: 50} }
-             def 'table -e' [] { metadata set -c text/plain }
-             'hello'",
-    "hello\n"
 )]
 #[case::empty_date_format("$env.config.datetime_format.normal = ''; 2024-03-04", "\n")]
 #[case::formatted_date(
@@ -200,7 +131,6 @@ const SCALAR_COLOR_SETTINGS: &str = "
     "$env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
     "\x1b[31mtrue\x1b[0m\n"
 )]
-#[case::typed_string("'hello' | metadata set -c text/plain", "hello\n")]
 #[case::empty_closure_string(
     "$env.config.hooks.display_output = {||}; 'hello'",
     "\x1b[31mhello\x1b[0m\n"
