@@ -1796,6 +1796,7 @@ fn update_var_binary_op(
     // type of a field added at runtime walks its whole value, so skip it when the appended items
     // fit an element already in the list: they can't change the list's type.
     let fits_existing = static_assignment_type(ctx, var_id, path).is_none()
+        && runtime_assignment_check_applies(ctx, var_id, path)
         && ctx
             .stack
             .get_var_mut(var_id)
