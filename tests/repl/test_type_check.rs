@@ -706,3 +706,27 @@ fn body_has_to_give_one_of_the_outputs(#[case] types: &str, #[case] body: &str) 
         .run(format!("def f []: {types} {{ {body} }}"))
         .expect_error_code_eq("nu::parser::output_type_mismatch")
 }
+
+/// A `null` in the first value of a `mut` says nothing about the values it takes later.
+#[rstest]
+#[case::whole_value("mut x = null; $x = 5; $x", 5)]
+#[case::field("mut x = {a: null}; $x.a = 5; $x.a", 5)]
+#[case::nested_field("mut x = {a: {b: null}}; $x.a.b = 5; $x.a.b", 5)]
+#[case::whole_record("mut x = {a: null, b: 1}; $x = {a: 5, b: 2}; $x.a", 5)]
+#[case::list_item("mut x = [null]; $x = [5]; $x.0", 5)]
+#[case::table_column("mut x = [[a]; [null]]; $x = [[a]; [5]]; $x.0.a", 5)]
+#[nu_test_support::test]
+fn null_in_mut_takes_other_values(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+/// The type still comes from the parts that aren't `null`, and from an annotation.
+#[rstest]
+#[case::other_field("mut x = {a: null, b: 1}; $x.b = 'c'")]
+#[case::annotated("mut x: record<a: nothing> = {a: null}; $x.a = 5")]
+#[nu_test_support::test]
+fn null_in_mut_keeps_the_rest_of_the_type(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::parser::operator_incompatible_types")
+}

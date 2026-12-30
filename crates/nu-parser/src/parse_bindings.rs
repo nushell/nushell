@@ -3,6 +3,7 @@ use crate::{
     parse_block,
     parse_helpers::{garbage_pipeline, trim_quotes},
     parse_patterns::check_binding_type,
+    parse_signatures::type_from_default,
     parser::{
         ArgumentParsingLevel, ParsedInternalCall, parse_internal_call, parse_var_with_opt_type,
     },
@@ -449,7 +450,7 @@ pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline 
                     if let Some(var_id) = var_id
                         && explicit_type.is_none()
                     {
-                        working_set.set_variable_type(var_id, rhs_type);
+                        working_set.set_variable_type(var_id, type_from_default(&rhs_type));
                     }
 
                     let call = Box::new(Call {

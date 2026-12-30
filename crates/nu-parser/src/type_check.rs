@@ -1052,11 +1052,18 @@ mod tests {
         match math_result_type(&mut working_set, &mut lhs, &mut op, &mut rhs).1? {
             ParseError::OperatorIncompatibleTypes { .. } => Some(Blame::Pair),
             ParseError::OperatorUnsupportedType {
-                unsupported_span, ..
-            } if unsupported_span == LEFT => Some(Blame::Left),
-            ParseError::OperatorUnsupportedType {
-                unsupported_span, ..
-            } if unsupported_span == RIGHT => Some(Blame::Right),
+                unsupported,
+                unsupported_span,
+                ..
+            } => {
+                let (blame, operand) = match unsupported_span {
+                    LEFT => (Blame::Left, &lhs),
+                    RIGHT => (Blame::Right, &rhs),
+                    span => panic!("unexpected span for `{operator}`: {span:?}"),
+                };
+                assert_eq!(unsupported, operand.ty, "type named for `{operator}`");
+                Some(blame)
+            }
             err => panic!("unexpected error for `{operator}`: {err:?}"),
         }
     }
