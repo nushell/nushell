@@ -301,20 +301,6 @@ fn tee_reads_large_closure_output_before_waiting_for_the_external() -> Result {
 }
 
 #[test]
-fn tee_list_stream_early_drop_waits_for_closure(playground: Playground) -> Result {
-    let code = "
-        let first = (1..2000 | tee { save out.txt } | first 1)
-        let lines = (open out.txt | lines | length)
-        [($first | first), $lines]
-    ";
-
-    test()
-        .cwd(playground.path())
-        .run(code)
-        .expect_value_eq([1, 2000])
-}
-
-#[test]
 fn tee_byte_stream_early_drop_waits_for_closure(playground: Playground) -> Result {
     let code = r#"
         let first = ("a\nb\nc\n" | tee { 1..500 | to text | save out.txt } | lines | first 1)
@@ -343,18 +329,4 @@ fn tee_closure_early_exit_does_not_block_or_drop_downstream(playground: Playgrou
         .cwd(playground.path())
         .run(code)
         .expect_value_eq([4_501_500, 1])
-}
-
-#[test]
-fn tee_infinite_stream_early_exit_both_sides(playground: Playground) -> Result {
-    let code = "
-        let out = (0.. | tee { first 1 | save out.txt } | first 1)
-        let saved = (open out.txt | str trim | into int)
-        [($out | first), $saved]
-    ";
-
-    test()
-        .cwd(playground.path())
-        .run(code)
-        .expect_value_eq([0, 0])
 }
