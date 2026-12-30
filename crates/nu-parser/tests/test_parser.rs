@@ -5585,7 +5585,7 @@ fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
 #[case::inside_blocks_and_empty_semicolon_block(
     b"if true { ls; ls } else { ; }",
     &[
-        ("if", "shape_internalcall", 0, 2),
+        ("if", "shape_keyword", 0, 2),
         ("true", "shape_bool", 3, 7),
         ("{ ", "shape_block", 8, 10),
         ("ls", "shape_internalcall", 10, 12),
