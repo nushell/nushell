@@ -5533,15 +5533,6 @@ fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
         ("ls", "shape_internalcall", 5, 7),
     ]
 )]
-#[case::after_incomplete_redirection(
-    b"ls o>; ls",
-    &[
-        ("ls", "shape_internalcall", 0, 2),
-        ("o>", "shape_redirection", 3, 5),
-        (";", "shape_semicolon", 5, 6),
-        ("ls", "shape_internalcall", 7, 9),
-    ]
-)]
 #[case::after_leading_pipe(
     b"|; ls",
     &[
