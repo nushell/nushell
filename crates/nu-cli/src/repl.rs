@@ -1481,6 +1481,7 @@ fn do_run_cmd(
     // Make sure no external command still owns the foreground process group (for example,
     // an upstream stage left running after a downstream error) before reedline enters raw mode.
     engine_state.wait_for_foreground();
+    nu_system::restore_terminal_modes();
 
     // A frozen program can still need its files once it goes on, so keep them until then.
     let has_frozen_job = engine_state
