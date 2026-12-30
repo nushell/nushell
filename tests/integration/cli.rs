@@ -540,6 +540,78 @@ fn error_style_flag_accepts_value() -> TestResult {
 }
 
 #[test]
+fn error_style_plain_applies_to_commands() -> TestResult {
+    let mut cmd = Command::new(cargo_bin!());
+    let output = cmd
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "--error-style",
+            "plain",
+            "-c",
+            "let x = ",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Diagnostic severity: error"),
+        "expected a plain error report, got: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn error_style_plain_applies_to_script_files() -> TestResult {
+    let script_path = unique_temp_script_path("error_style_script");
+    std::fs::write(&script_path, "let x = ")?;
+
+    let mut cmd = Command::new(cargo_bin!());
+    let output = cmd
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "--error-style",
+            "plain",
+            script_path.to_str().unwrap(),
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let _ = std::fs::remove_file(&script_path);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Diagnostic severity: error"),
+        "expected a plain error report, got: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn error_style_plain_applies_to_repl() -> TestResult {
+    let mut cmd = Command::new(cargo_bin!());
+    let output = cmd
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "--error-style",
+            "plain",
+            "--execute",
+            "let x = ",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Diagnostic severity: error"),
+        "expected a plain error report, got: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
 fn error_style_rejects_invalid_value() -> TestResult {
     let mut cmd = Command::new(cargo_bin!());
     let output = cmd

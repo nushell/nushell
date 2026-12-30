@@ -262,6 +262,16 @@ fn run_script(
         engine_state.set_config(config);
     }
 
+    // Apply --error-style CLI flag override before evaluating the file
+    if let Some(ref e_style) = parsed_nu_cli_args.error_style
+        && let Ok(s) = e_style.coerce_str()
+        && let Ok(style) = s.parse()
+    {
+        let mut config = engine_state.get_config().as_ref().clone();
+        config.error_style = style;
+        engine_state.set_config(config);
+    }
+
     let start_time = Instant::now();
     let result = evaluate(engine_state, &mut stack);
     perf!("evaluate_file", start_time, use_color);
@@ -314,6 +324,16 @@ pub(crate) fn run_repl(
     {
         let mut config = engine_state.get_config().as_ref().clone();
         config.table.mode = mode;
+        engine_state.set_config(config);
+    }
+
+    // Apply --error-style CLI flag override before starting the REPL
+    if let Some(ref e_style) = parsed_nu_cli_args.error_style
+        && let Ok(s) = e_style.coerce_str()
+        && let Ok(style) = s.parse()
+    {
+        let mut config = engine_state.get_config().as_ref().clone();
+        config.error_style = style;
         engine_state.set_config(config);
     }
 
