@@ -97,7 +97,7 @@ fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
     })
 }
 
-fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<String> {
+fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<()> {
     let mut buf = String::new();
     let mut chunk = [0u8; 4096];
 
@@ -114,7 +114,7 @@ fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Resul
         buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
     }
 
-    Ok(buf)
+    Ok(())
 }
 
 fn has_line(text: &str, expected: &str) -> bool {
@@ -342,12 +342,12 @@ fn rm_recursive_interactive_verbose_lists_confirmed_tree_and_skips_declined() ->
     );
 
     with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
-        let prompt1 = read_until(output, |buf| buf.contains("[Y/N]: "))?;
-        let first_is_a = prompt1.contains("/a'");
-        terminal.write_all(if first_is_a { b"y" } else { b"n" })?;
+        // `b` comes first, because the arguments are handled in reverse order.
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"n")?;
 
         read_until(output, |buf| buf.contains("[Y/N]: "))?;
-        terminal.write_all(if first_is_a { b"n" } else { b"y" })?;
+        terminal.write_all(b"y")?;
 
         let mut rest = String::new();
         output.read_to_string(&mut rest)?;
@@ -385,15 +385,9 @@ fn ctrl_c_at_recursive_verbose_rm_prompt_prints_removed_children() -> Result {
     let code =
         format!("cd '{path}'; try {{ rm --permanent -r -i -v d1 d2 }} catch {{|e| print $e.msg }}");
 
-    let mut confirmed = "";
-    let mut kept = "";
     with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
-        let prompt1 = read_until(output, |buf| buf.contains("[Y/N]: "))?;
-        (confirmed, kept) = if prompt1.contains("/d1'") {
-            ("d1", "d2")
-        } else {
-            ("d2", "d1")
-        };
+        // `d2` comes first, because the arguments are handled in reverse order.
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
         terminal.write_all(b"y")?;
 
         read_until(output, |buf| buf.contains("[Y/N]: "))?;
@@ -402,17 +396,17 @@ fn ctrl_c_at_recursive_verbose_rm_prompt_prints_removed_children() -> Result {
         let mut rest = String::new();
         output.read_to_string(&mut rest)?;
         assert!(
-            rest.contains("rm: removed '") && rest.contains(&format!("{confirmed}/x.txt")),
+            rest.contains("rm: removed '") && rest.contains("d2/x.txt"),
             "{rest:?}"
         );
-        assert!(rest.contains(&format!("{confirmed}/sub/y.txt")), "{rest:?}");
-        assert!(!rest.contains(&format!("{kept}/x.txt")), "{rest:?}");
+        assert!(rest.contains("d2/sub/y.txt"), "{rest:?}");
+        assert!(!rest.contains("d1/x.txt"), "{rest:?}");
         assert!(rest.contains("Operation interrupted"), "{rest:?}");
         Ok(())
     })?;
 
-    assert!(!dir.path().join(confirmed).exists());
-    assert!(dir.path().join(kept).join("sub/y.txt").exists());
+    assert!(!dir.path().join("d2").exists());
+    assert!(dir.path().join("d1/sub/y.txt").exists());
     Ok(())
 }
 

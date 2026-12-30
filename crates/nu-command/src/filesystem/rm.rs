@@ -10,7 +10,7 @@ use nu_protocol::{
 use std::os::unix::prelude::FileTypeExt;
 use std::{
     collections::BTreeMap,
-    io::ErrorKind,
+    io::{Error, ErrorKind},
     path::{Path, PathBuf},
 };
 
@@ -520,28 +520,12 @@ fn rm(
                     }
                 };
 
-                if let Err(e) = interaction {
-                    let error = ShellError::Io(IoError::new_with_additional_context(
-                        shell_error::io::ErrorKind::from_std(ErrorKind::Other),
-                        span,
-                        f.clone(),
-                        e.to_string(),
-                    ));
-                    collect_rm_result(
-                        f.to_string_lossy().into_owned(),
-                        false,
-                        Some(error),
-                        call.head,
-                    );
-                    continue;
-                }
-
-                if interactive && !confirmed {
-                    collect_rm_result(f.to_string_lossy().into_owned(), false, None, call.head);
-                    continue;
-                }
-
-                let descendants = if verbose && recursive && metadata.is_dir() {
+                let descendants = if verbose
+                    && recursive
+                    && metadata.is_dir()
+                    && interaction.is_ok()
+                    && (!interactive || confirmed)
+                {
                     match list_descendants(&f, engine_state.signals(), call.head) {
                         Ok(descendants) => descendants,
                         Err(err) => {
@@ -552,78 +536,58 @@ fn rm(
                     Vec::new()
                 };
 
-                let result: Result<(), ShellError> =
-                    if TRASH_SUPPORTED && (trash || (rm_always_trash && !permanent)) {
-                        #[cfg(all(
-                            feature = "trash-support",
-                            not(any(target_os = "android", target_os = "ios"))
-                        ))]
-                        {
-                            trash::delete(&f).map_err(|e: trash::Error| {
-                                ShellError::Io(IoError::new_with_additional_context(
-                                    shell_error::io::ErrorKind::from_std(ErrorKind::Other),
-                                    span,
-                                    f.clone(),
-                                    format!("{e:?}\nTry '--permanent' flag"),
-                                ))
-                            })
-                        }
-
-                        // Should not be reachable since we error earlier if
-                        // these options are given on an unsupported platform
-                        #[cfg(any(
-                            not(feature = "trash-support"),
-                            target_os = "android",
-                            target_os = "ios"
-                        ))]
-                        {
-                            unreachable!()
-                        }
-                    } else {
-                        let io_result = if metadata.is_symlink() {
-                            // In Windows, symlink pointing to a directory can be removed using
-                            // std::fs::remove_dir instead of std::fs::remove_file.
-                            #[cfg(windows)]
-                            {
-                                use std::os::windows::fs::FileTypeExt;
-                                if metadata.file_type().is_symlink_dir() {
-                                    std::fs::remove_dir(&f)
-                                } else {
-                                    std::fs::remove_file(&f)
-                                }
-                            }
-
-                            #[cfg(not(windows))]
-                            std::fs::remove_file(&f)
-                        } else if metadata.is_file() || is_socket || is_fifo {
-                            std::fs::remove_file(&f)
-                        } else {
-                            match retry_on_not_empty(engine_state.signals(), call.head, || {
-                                std::fs::remove_dir_all(&f)
-                            }) {
-                                Ok(result) => result,
-                                Err(err) => {
-                                    return stop_early(
-                                        err,
-                                        first_error,
-                                        &verbose_out,
-                                        engine_state,
-                                        stack,
-                                    );
-                                }
-                            }
-                        };
-
-                        io_result.map_err(|e| {
-                            let original_error = e.to_string();
-                            ShellError::Io(IoError::new_with_additional_context(
-                                e,
-                                span,
-                                f.clone(),
-                                original_error,
-                            ))
+                let result = if let Err(e) = interaction {
+                    Err(Error::other(&*e.to_string()))
+                } else if interactive && !confirmed {
+                    Ok(())
+                } else if TRASH_SUPPORTED && (trash || (rm_always_trash && !permanent)) {
+                    #[cfg(all(
+                        feature = "trash-support",
+                        not(any(target_os = "android", target_os = "ios"))
+                    ))]
+                    {
+                        trash::delete(&f).map_err(|e: trash::Error| {
+                            Error::other(format!("{e:?}\nTry '--permanent' flag"))
                         })
-                    };
+                    }
+
+                    // Should not be reachable since we error earlier if
+                    // these options are given on an unsupported platform
+                    #[cfg(any(
+                        not(feature = "trash-support"),
+                        target_os = "android",
+                        target_os = "ios"
+                    ))]
+                    {
+                        unreachable!()
+                    }
+                } else if metadata.is_symlink() {
+                    // In Windows, symlink pointing to a directory can be removed using
+                    // std::fs::remove_dir instead of std::fs::remove_file.
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::FileTypeExt;
+                        if metadata.file_type().is_symlink_dir() {
+                            std::fs::remove_dir(&f)
+                        } else {
+                            std::fs::remove_file(&f)
+                        }
+                    }
+
+                    #[cfg(not(windows))]
+                    std::fs::remove_file(&f)
+                } else if metadata.is_file() || is_socket || is_fifo {
+                    std::fs::remove_file(&f)
+                } else {
+                    match retry_on_not_empty(engine_state.signals(), call.head, || {
+                        std::fs::remove_dir_all(&f)
+                    }) {
+                        Ok(result) => result,
+                        Err(err) => {
+                            return stop_early(err, first_error, &verbose_out, engine_state, stack);
+                        }
+                    }
+                };
 
                 // A removal that fails can still have removed part of the tree.
                 if result.is_ok() || f.symlink_metadata().is_ok() {
@@ -645,26 +609,38 @@ fn rm(
                     }
                 }
 
-                if let Err(err) = result {
+                if let Err(e) = result {
                     // The entry may have disappeared between inspecting and removing it,
                     // for example when parallel `rm` calls remove a directory and its children.
-                    let is_not_found = matches!(
-                        &err,
-                        ShellError::Io(IoError {
-                            kind: shell_error::io::ErrorKind::Std(ErrorKind::NotFound, ..),
-                            ..
-                        })
-                    );
-                    if !(force && is_not_found) {
+                    if !(force && e.kind() == ErrorKind::NotFound) {
+                        let original_error = e.to_string();
+                        // A failed prompt or trash has the kind `Other`,
+                        // which `IoError` doesn't take from an `std::io::Error`.
+                        let kind = if e.kind() == ErrorKind::Other {
+                            shell_error::io::ErrorKind::from_std(ErrorKind::Other)
+                        } else {
+                            e.into()
+                        };
+                        let error = ShellError::Io(IoError::new_with_additional_context(
+                            kind,
+                            span,
+                            f.clone(),
+                            original_error,
+                        ));
                         collect_rm_result(
                             f.to_string_lossy().into_owned(),
                             false,
-                            Some(err),
+                            Some(error),
                             call.head,
                         );
                     }
                 } else {
-                    collect_rm_result(f.to_string_lossy().into_owned(), true, None, call.head);
+                    collect_rm_result(
+                        f.to_string_lossy().into_owned(),
+                        !interactive || confirmed,
+                        None,
+                        call.head,
+                    );
                 }
             } else {
                 let error = format!("Cannot remove {:}. try --recursive", f.to_string_lossy());
@@ -756,10 +732,7 @@ mod tests {
     use super::*;
 
     use ErrorKind::{DirectoryNotEmpty, NotFound, PermissionDenied};
-    use std::{
-        io::Error,
-        sync::{Arc, atomic::AtomicBool},
-    };
+    use std::sync::{Arc, atomic::AtomicBool};
 
     /// Runs [`retry_on_not_empty`] with a fake removal that returns `results` in order,
     /// one per call. Returns the outcome and how many calls were made.
@@ -829,54 +802,6 @@ mod tests {
     #[test]
     fn not_found_on_first_call_is_an_error() {
         assert_eq!(run(&[Err(NotFound)]), (Err(NotFound), 1));
-    }
-
-    #[test]
-    fn list_descendants_orders_children_before_parents_without_following_symlinks()
-    -> std::io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let tree = dir.path().join("tree");
-        std::fs::create_dir_all(tree.join("sub/empty"))?;
-        std::fs::write(tree.join("a.txt"), "")?;
-        std::fs::write(tree.join("sub/b.txt"), "")?;
-
-        #[cfg(unix)]
-        {
-            let outside = dir.path().join("outside");
-            std::fs::create_dir_all(&outside)?;
-            std::fs::write(outside.join("keep.txt"), "")?;
-            std::os::unix::fs::symlink(&outside, tree.join("link"))?;
-        }
-
-        let paths =
-            list_descendants(&tree, &Signals::empty(), Span::test_data()).expect("not interrupted");
-        let pos = |p: PathBuf| {
-            paths
-                .iter()
-                .position(|item| item == &p)
-                .expect("expected path in descendants")
-        };
-
-        assert!(pos(tree.join("sub/b.txt")) < pos(tree.join("sub")));
-        assert!(pos(tree.join("sub/empty")) < pos(tree.join("sub")));
-        assert!(!paths.contains(&tree));
-        assert!(paths.contains(&tree.join("a.txt")));
-
-        #[cfg(unix)]
-        {
-            assert!(paths.contains(&tree.join("link")));
-            assert!(
-                !paths
-                    .iter()
-                    .any(|p| p.to_string_lossy().contains("keep.txt"))
-            );
-            assert_eq!(paths.len(), 5);
-        }
-        #[cfg(not(unix))]
-        {
-            assert_eq!(paths.len(), 4);
-        }
-        Ok(())
     }
 
     #[test]

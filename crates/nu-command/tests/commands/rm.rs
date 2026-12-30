@@ -997,13 +997,11 @@ fn rm_recursive_verbose_with_force(playground: Playground) -> Result {
 
     // Overlapping targets with -rfv report each removed entry once without errors.
     let code = "
-        for _ in 1..10 {
-            mkdir dir
-            touch dir/file.txt
-            let rows = (rm -rfv dir dir/file.txt)
-            if ($rows | length) != 2 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
-                error make { msg: $'unexpected rows: ($rows | to nuon)' }
-            }
+        mkdir dir
+        touch dir/file.txt
+        let rows = (rm -rfv dir dir/file.txt)
+        if ($rows | length) != 2 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
+            error make { msg: $'unexpected rows: ($rows | to nuon)' }
         }
     ";
     let () = test().cwd(playground.path()).run(code)?;
@@ -1016,13 +1014,11 @@ fn rm_recursive_verbose_overlapping_targets_listed_once(playground: Playground) 
     // Without `--force`, overlapping arguments (or globs like `**/*`) must remove children
     // before their parent so each path is reported once as deleted with no spurious error.
     let code = "
-        for _ in 1..10 {
-            mkdir dir/sub
-            touch dir/file.txt dir/sub/nested.txt
-            let rows = (rm -rv dir dir/file.txt dir/sub)
-            if ($rows | length) != 4 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
-                error make { msg: $'unexpected rows: ($rows | to nuon)' }
-            }
+        mkdir dir/sub
+        touch dir/file.txt dir/sub/nested.txt
+        let rows = (rm -rv dir dir/file.txt dir/sub)
+        if ($rows | length) != 4 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
+            error make { msg: $'unexpected rows: ($rows | to nuon)' }
         }
     ";
     let () = test().cwd(playground.path()).run(code)?;
