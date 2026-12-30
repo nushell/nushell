@@ -381,34 +381,20 @@ impl GetPlugin for PersistentPlugin {
 mod tests {
     use super::*;
 
-    fn fake_plugin() -> Arc<PersistentPlugin> {
-        Arc::new(PersistentPlugin::new(
+    #[test]
+    fn repeated_spawn_failure_reports_spawn_error() {
+        let plugin = Arc::new(PersistentPlugin::new(
             PluginIdentity::new_fake("missing"),
             PluginGcConfig::default(),
-        ))
-    }
-
-    #[test]
-    fn propagates_spawn_error_without_stdio_fallback() {
-        let plugin = fake_plugin();
-        // A stopped stdio plugin keeps its preferred mode, so there is no fallback to try.
-        plugin.mutable.lock().unwrap().preferred_mode = Some(PreferredCommunicationMode::Stdio);
-
-        let err = plugin.get(|| Ok(HashMap::new())).unwrap_err();
-        assert!(
-            matches!(err, ShellError::PluginFailedToLoad { .. }),
-            "expected the real spawn error, got: {err:?}"
-        );
-    }
-
-    #[test]
-    fn propagates_spawn_error_after_stdio_fallback() {
-        let plugin = fake_plugin();
-        // With no preferred mode, the failed spawn is retried with stdio.
-        let err = plugin.get(|| Ok(HashMap::new())).unwrap_err();
-        assert!(
-            matches!(err, ShellError::PluginFailedToLoad { .. }),
-            "expected the real spawn error, got: {err:?}"
-        );
+        ));
+        // The first call falls back to stdio and keeps that mode, so the second call has no
+        // fallback to try.
+        for _ in 0..2 {
+            let err = plugin.clone().get(|| Ok(HashMap::new())).unwrap_err();
+            assert!(
+                matches!(err, ShellError::PluginFailedToLoad { .. }),
+                "expected the real spawn error, got: {err:?}"
+            );
+        }
     }
 }
