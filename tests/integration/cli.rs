@@ -669,6 +669,31 @@ fn error_style_flag_accepts_value() -> TestResult {
     Ok(())
 }
 
+#[rstest::rstest]
+#[case::commands(&["-c", "let x = "])]
+#[case::script_file(&["script.nu"])]
+#[case::repl(&["--execute", "let x = "])]
+#[case::repl_after_config_update(&["--execute", "$env.config.show_banner = false; error make {msg: boom}"])]
+fn error_style_plain_applies_to(
+    #[case] args: &[&str],
+    #[ignore] playground: Playground,
+) -> TestResult {
+    playground.file("script.nu", "let x = ")?;
+    let output = Command::new(cargo_bin!())
+        .current_dir(playground.path())
+        .args(["--no-config-file", "--no-std-lib", "--error-style", "plain"])
+        .args(args)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Diagnostic severity: error"),
+        "expected a plain error report, got: {stderr}"
+    );
+    Ok(())
+}
+
 #[test]
 fn error_style_rejects_invalid_value() -> TestResult {
     let mut cmd = Command::new(cargo_bin!());
