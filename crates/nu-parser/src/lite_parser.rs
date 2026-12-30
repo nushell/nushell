@@ -210,6 +210,8 @@ impl LitePipeline {
 #[derive(Debug, Clone, Default)]
 pub struct LiteBlock {
     pub block: Vec<LitePipeline>,
+    /// Spans of `;` tokens seen at block level, in source order.
+    pub semicolons: Vec<Span>,
 }
 
 impl LiteBlock {
@@ -418,6 +420,9 @@ pub fn lite_parse(
                     TokenContents::Eol | TokenContents::Semicolon => {
                         command.attribute_idx.push(command.parts.len());
                         mode = Mode::Normal;
+                        if matches!(token.contents, TokenContents::Semicolon) {
+                            block.semicolons.push(token.span);
+                        }
                         if let TokenContents::Eol | TokenContents::Semicolon = last_token {
                             // Clear out the comment as we're entering a new comment
                             curr_comment = None;
@@ -460,6 +465,7 @@ pub fn lite_parse(
                         type_angle_depth = 0;
                         pipeline.push(&mut command);
                         block.push(&mut pipeline);
+                        block.semicolons.push(token.span);
                     }
                     TokenContents::Comment => {
                         // Comments inside a multiline type annotation stay in the source range for
@@ -664,6 +670,7 @@ pub fn lite_parse(
                         TokenContents::Semicolon => {
                             pipeline.push(&mut command);
                             block.push(&mut pipeline);
+                            block.semicolons.push(token.span);
                         }
                         TokenContents::Comment => {
                             // Comment is beside something

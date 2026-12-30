@@ -112,6 +112,7 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("shape_range", str("yellow_bold")),
         ("shape_record", str("cyan_bold")),
         ("shape_redirection", str("purple_bold")),
+        ("shape_semicolon", str("default")),
         ("shape_signature", str("green_bold")),
         ("shape_string", str("green")),
         ("shape_string_interpolation", str("cyan_bold")),

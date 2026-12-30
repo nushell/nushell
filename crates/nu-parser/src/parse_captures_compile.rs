@@ -739,7 +739,9 @@ pub(crate) fn unbind_in_variable_of_nested_blocks(
         let mut contents = Block::clone(working_set.get_block(block.contents));
         withdraw_input_warning(working_set, &contents);
         contents.replace_variable(working_set, block.var_id, IN_VARIABLE_ID);
-        working_set.get_block_mut(block.block_id).pipelines = contents.pipelines;
+        let target = working_set.get_block_mut(block.block_id);
+        target.pipelines = contents.pipelines;
+        target.semicolons = contents.semicolons;
     }
 }
 

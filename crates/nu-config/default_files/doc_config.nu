@@ -1406,6 +1406,10 @@ $env.config.color_config.shape_closure = "green_bold"
 # Default: purple_bold
 $env.config.color_config.shape_redirection = "purple_bold"
 
+# color_config.shape_semicolon: Style for semicolon (;) statement separators.
+# Default: default
+$env.config.color_config.shape_semicolon = "default"
+
 # color_config.shape_flag: Style for flags and switches (--flag, -f).
 # Default: blue_bold
 $env.config.color_config.shape_flag = "blue_bold"

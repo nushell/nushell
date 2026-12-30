@@ -542,6 +542,7 @@ fn parse_module_block_inner(
 
     let mut block = Block::new_with_capacity(output.block.len());
     block.span = Some(span);
+    block.semicolons = output.semicolons;
     working_set.module_imports_stack.push(Vec::new());
 
     for pipeline in output.block.iter() {
