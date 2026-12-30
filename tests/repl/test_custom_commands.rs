@@ -658,3 +658,41 @@ fn argument_of_a_fitting_type_is_accepted(
         .run_multiple([HIDDEN, code])
         .expect_value_eq(expected)
 }
+
+/// A `null` default says nothing about the values a parameter takes.
+#[rstest]
+#[case::positional("def f [x = null] { $x }; f 5", 5)]
+#[case::flag("def f [--x = null] { 7 - $x }; f --x 5", 2)]
+#[case::nested_field("def f [x = {a: {b: null}}] { $x.a.b }; f {a: {b: 5}}", 5)]
+#[case::list_item("def f [x = [null]] { $x.0 }; f [5]", 5)]
+#[case::table_column("def f [x = [[a]; [null]]] { $x.0.a }; f [[a]; [5]]", 5)]
+#[case::closure_pattern("do {|{$a} = {a: null}| 7 - $a } {a: 5}", 2)]
+#[nu_test_support::test]
+fn null_default_takes_other_values(#[case] code: &str, #[case] expected: impl IntoValue) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+/// The type still comes from the parts of the default that aren't `null`, and from an annotation.
+#[rstest]
+#[case::other_field(
+    "def f [x = {a: null, b: 1}] { $x }; f {a: 5, b: c}",
+    "record<a: any, b: int>"
+)]
+#[case::mixed_list(
+    "def f [x = {a: [null 1]}] { $x }; f {a: [b]}",
+    "record<a: list<oneof<nothing, int>>>"
+)]
+#[case::members_become_one_type(
+    "def f [x = {a: [[null] [1]]}] { $x }; f {a: [b]}",
+    "record<a: list<list<any>>>"
+)]
+#[case::annotated(
+    "def f [x: record<a: nothing> = {a: null}] { $x }; f {a: 5}",
+    "record<a: nothing>"
+)]
+#[nu_test_support::test]
+fn null_default_keeps_the_rest_of_the_type(#[case] code: &str, #[case] expected: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(err, ParseError::TypeMismatch(ty, ..) if ty.to_string() == expected);
+    Ok(())
+}

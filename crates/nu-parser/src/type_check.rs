@@ -5,6 +5,15 @@ use nu_protocol::{
     engine::StateWorkingSet,
 };
 
+/// Whether `is_supported` accepts `ty` or, if it is a `oneof`, any of its members. An operator
+/// takes a `oneof` as soon as one member works, see [`type_combinations`].
+fn supports_type(ty: &Type, is_supported: impl Fn(&Type) -> bool) -> bool {
+    match ty {
+        Type::OneOf(types) => types.iter().any(is_supported),
+        ty => is_supported(ty),
+    }
+}
+
 fn type_error(
     op: Operator,
     op_span: Span,
@@ -12,7 +21,11 @@ fn type_error(
     rhs: &Expression,
     is_supported: fn(&Type) -> bool,
 ) -> (Type, Option<ParseError>) {
-    let is_supported = |ty| is_supported(ty) || matches!(ty, Type::Any | Type::Custom(_));
+    let is_supported = |ty| {
+        supports_type(ty, |ty| {
+            is_supported(ty) || matches!(ty, Type::Any | Type::Custom(_))
+        })
+    };
     let err = match (is_supported(&lhs.ty), is_supported(&rhs.ty)) {
         (true, true) => ParseError::OperatorIncompatibleTypes {
             op: op.as_str(),
@@ -369,6 +382,14 @@ fn has_op(lhs: &Type, rhs: &Type) -> Option<Type> {
     in_op(rhs, lhs)
 }
 
+/// Whether `ty` can be on the right of `in` or on the left of `has`.
+fn is_container(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::List(_) | Type::Range | Type::String | Type::Record(_) | Type::Custom(_) | Type::Any
+    )
+}
+
 // Custom math/boolean ops still return the custom type. Comparison-class ops
 // use `custom_comparison_type` (`oneof<bool, custom>`).
 pub fn math_result_type(
@@ -481,16 +502,19 @@ pub fn math_result_type(
             Some(ty) => (ty, None),
             None => {
                 *op = Expression::garbage(working_set, op.span);
-                let is_supported = |ty: &Type| {
-                    matches!(
-                        ty,
-                        Type::List(_)
-                            | Type::Table(_)
-                            | Type::String
-                            | Type::Binary
-                            | Type::Any
-                            | Type::Custom(_)
-                    )
+                let is_supported = |ty| {
+                    supports_type(ty, |ty| {
+                        matches!(
+                            ty,
+                            Type::List(_)
+                                | Type::Table(_)
+                                | Type::Range
+                                | Type::String
+                                | Type::Binary
+                                | Type::Any
+                                | Type::Custom(_)
+                        )
+                    })
                 };
                 let help = if matches!(lhs.ty, Type::List(_) | Type::Table(_))
                     || matches!(rhs.ty, Type::List(_) | Type::Table(_))
@@ -611,15 +635,7 @@ pub fn math_result_type(
         Operator::Comparison(Comparison::In | Comparison::NotIn) => match in_op(&lhs.ty, &rhs.ty) {
             Some(ty) => (ty, None),
             None => {
-                let err = if matches!(
-                    &rhs.ty,
-                    Type::List(_)
-                        | Type::Range
-                        | Type::String
-                        | Type::Record(_)
-                        | Type::Custom(_)
-                        | Type::Any
-                ) {
+                let err = if supports_type(&rhs.ty, is_container) {
                     ParseError::OperatorIncompatibleTypes {
                         op: operator.as_str(),
                         lhs: lhs.ty.clone(),
@@ -647,15 +663,7 @@ pub fn math_result_type(
                 Some(ty) => (ty, None),
                 None => {
                     *op = Expression::garbage(working_set, op.span);
-                    let err = if matches!(
-                        &lhs.ty,
-                        Type::List(_)
-                            | Type::Range
-                            | Type::String
-                            | Type::Record(_)
-                            | Type::Custom(_)
-                            | Type::Any
-                    ) {
+                    let err = if supports_type(&lhs.ty, is_container) {
                         ParseError::OperatorIncompatibleTypes {
                             op: operator.as_str(),
                             lhs: lhs.ty.clone(),
@@ -972,5 +980,135 @@ fn compound_assignment_result_type(
             };
             (Type::Nothing, Some(err))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::{
+        ast::{Bits, Boolean},
+        engine::EngineState,
+    };
+    use strum::IntoEnumIterator;
+
+    const LEFT: Span = Span { start: 0, end: 1 };
+    const OPERATOR: Span = Span { start: 2, end: 3 };
+    const RIGHT: Span = Span { start: 4, end: 5 };
+
+    #[derive(Debug, PartialEq)]
+    enum Blame {
+        Left,
+        Right,
+        Pair,
+    }
+
+    fn operators() -> impl Iterator<Item = Operator> {
+        Comparison::iter()
+            .map(Operator::Comparison)
+            .chain(Math::iter().map(Operator::Math))
+            .chain(Boolean::iter().map(Operator::Boolean))
+            .chain(Bits::iter().map(Operator::Bits))
+    }
+
+    fn operand_types() -> Vec<Type> {
+        vec![
+            Type::Int,
+            Type::Float,
+            Type::Number,
+            Type::String,
+            Type::Bool,
+            Type::Date,
+            Type::Duration,
+            Type::Filesize,
+            Type::Binary,
+            Type::Nothing,
+            Type::list(Type::Int),
+            Type::list(Type::Any),
+            Type::record(),
+            Type::table(),
+            Type::Range,
+            Type::CellPath,
+            Type::Glob,
+            Type::Closure,
+            Type::one_of([Type::Float, Type::table()]),
+            Type::one_of([Type::Int, Type::String]),
+            Type::one_of([Type::Nothing, Type::Bool]),
+            Type::one_of([Type::list(Type::Int), Type::String]),
+            Type::one_of([Type::Duration, Type::String]),
+        ]
+    }
+
+    /// The operand that the error for `lhs operator rhs` points at, or `None` without an error.
+    fn blame(operator: Operator, lhs: &Type, rhs: &Type) -> Option<Blame> {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let mut new =
+            |expr, span, ty: &Type| Expression::new(&mut working_set, expr, span, ty.clone());
+        let mut lhs = new(Expr::Nothing, LEFT, lhs);
+        let mut op = new(Expr::Operator(operator), OPERATOR, &Type::Any);
+        let mut rhs = new(Expr::Nothing, RIGHT, rhs);
+
+        match math_result_type(&mut working_set, &mut lhs, &mut op, &mut rhs).1? {
+            ParseError::OperatorIncompatibleTypes { .. } => Some(Blame::Pair),
+            ParseError::OperatorUnsupportedType {
+                unsupported_span, ..
+            } if unsupported_span == LEFT => Some(Blame::Left),
+            ParseError::OperatorUnsupportedType {
+                unsupported_span, ..
+            } if unsupported_span == RIGHT => Some(Blame::Right),
+            err => panic!("unexpected error for `{operator}`: {err:?}"),
+        }
+    }
+
+    /// An operand is at fault if the operator takes its type with no other type. If each operand
+    /// works with some other type, the pair is at fault.
+    #[test]
+    fn operator_errors_blame_the_operand_at_fault() {
+        let types = operand_types();
+        // Some operators take `nothing` with any type, which says nothing about that type.
+        let is_partner = |partner: &Type, ty: &Type| {
+            *ty == Type::Nothing || !supports_type(partner, |ty| *ty == Type::Nothing)
+        };
+        let mut wrong = vec![];
+
+        for operator in operators() {
+            let blamed: Vec<Vec<Option<Blame>>> = types
+                .iter()
+                .map(|lhs| types.iter().map(|rhs| blame(operator, lhs, rhs)).collect())
+                .collect();
+
+            for (lhs, row) in types.iter().zip(&blamed) {
+                let fits_left = (types.iter().zip(row))
+                    .any(|(rhs, blamed)| is_partner(rhs, lhs) && blamed.is_none());
+                for (right, rhs) in types.iter().enumerate() {
+                    let Some(blame) = &row[right] else {
+                        continue;
+                    };
+                    let fits_right = (types.iter().zip(&blamed))
+                        .any(|(lhs, row)| is_partner(lhs, rhs) && row[right].is_none());
+                    let at_fault: &[Blame] = match (fits_left, fits_right) {
+                        (true, true) => &[Blame::Pair],
+                        (true, false) => &[Blame::Right],
+                        (false, true) => &[Blame::Left],
+                        (false, false) => &[Blame::Left, Blame::Right],
+                    };
+                    // A pair with a hint of its own, such as to swap the operands, is blamed as one.
+                    let has_hint = operator.incompatible_types_help(lhs, rhs).is_some();
+                    if !at_fault.contains(blame) && !(has_hint && *blame == Blame::Pair) {
+                        wrong.push(format!(
+                            "{lhs} {operator} {rhs}: blames {blame:?}, expected {at_fault:?}"
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 }

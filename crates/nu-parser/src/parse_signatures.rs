@@ -680,6 +680,28 @@ pub fn parse_closure_signature(
     (signature, patterns)
 }
 
+/// The type of a parameter without an annotation, from the type of its default value.
+///
+/// A `null` default stands for a value that isn't there yet, and a parameter of type `nothing`
+/// couldn't take any other. So `nothing` becomes `any`, on its own and as the type of a field, a
+/// column or a list item. As a member of a `oneof` it stays, since the other members already name
+/// the other values.
+fn type_from_default(ty: &Type) -> Type {
+    match ty {
+        Type::Nothing => Type::Any,
+        Type::List(item) => Type::list(type_from_default(item)),
+        Type::Record(fields) => Type::Record(fields.map(type_from_default)),
+        Type::Table(columns) => Type::Table(columns.map(type_from_default)),
+        // Members can become the same type, so take their union instead of a `oneof` of one type.
+        Type::OneOf(types) => Type::supertype_of(types.iter().map(|ty| match ty {
+            Type::Nothing => Type::Nothing,
+            ty => type_from_default(ty),
+        }))
+        .unwrap_or(Type::Any),
+        ty => ty.clone(),
+    }
+}
+
 /// [`parse_signature_helper`], with `patterns` collecting the pattern parameters where a
 /// signature can have them (see [`parse_closure_signature`]).
 fn parse_signature_inner(
@@ -1266,6 +1288,7 @@ fn parse_signature_inner(
                                 };
 
                                 let expression = parse_value(working_set, span, &shape, None);
+                                let inferred_type = type_from_default(&expression.ty);
 
                                 //TODO check if we're replacing a custom parameter already
                                 match last {
@@ -1284,7 +1307,7 @@ fn parse_signature_inner(
                                         let var_type = &working_set.get_variable(var_id).ty;
                                         if var_type == &Type::Any && !*type_annotated {
                                             working_set
-                                                .set_variable_type(var_id, expression.ty.clone());
+                                                .set_variable_type(var_id, inferred_type.clone());
                                         }
 
                                         *default_value = if let Ok(constant) =
@@ -1299,7 +1322,7 @@ fn parse_signature_inner(
                                         };
 
                                         if !*type_annotated {
-                                            *shape = expression.ty.to_shape();
+                                            *shape = inferred_type.to_shape();
                                         }
                                         *required = false;
                                     }
@@ -1334,15 +1357,14 @@ fn parse_signature_inner(
                                         };
 
                                         let var_id = var_id.expect("internal error: all custom parameters must have var_ids");
-                                        let expression_ty = expression.ty.clone();
 
                                         // Flags without type annotations are present/not-present
                                         // switches *except* when they have a default value
                                         // assigned. In that case they are regular flags and take
                                         // on the type of their default value.
                                         if !*type_annotated {
-                                            *arg = Some(expression_ty.to_shape());
-                                            working_set.set_variable_type(var_id, expression_ty);
+                                            *arg = Some(inferred_type.to_shape());
+                                            working_set.set_variable_type(var_id, inferred_type);
                                         }
                                     }
                                 }

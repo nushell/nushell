@@ -180,6 +180,17 @@ fn generate_allows_pipeline_input() -> Result {
 }
 
 #[test]
+fn generate_state_starts_as_null() -> Result {
+    let code = "
+        [1 3 6] | generate {|e, state = {last: null}|
+            let step = if $state.last != null { $e - $state.last }
+            {out: $step, next: {last: $e}}
+        }
+    ";
+    test().run(code).expect_value_eq(((), 2, 3))
+}
+
+#[test]
 fn generate_with_input_is_streaming() -> Result {
     let code = "
         let id = job id
