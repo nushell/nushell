@@ -5272,6 +5272,7 @@ dependencies = [
  "rstest",
  "rustc-hash",
  "stacker",
+ "strum",
 ]
 
 [[package]]

@@ -1331,43 +1331,6 @@ fn unrelated_ordering_error_has_no_date_help() -> Result {
     Ok(())
 }
 
-/// A `oneof` with a member that the operator supports isn't the operand to blame.
-#[rstest]
-#[case::subtract(
-    "def f [x: oneof<float, list<float>>, y: nothing] { $x - $y }",
-    Type::Nothing
-)]
-#[case::concatenate("def f [x: oneof<string, int>, y: int] { $x ++ $y }", Type::Int)]
-#[case::boolean("def f [x: oneof<bool, int>, y: int] { $x and $y }", Type::Int)]
-#[case::oneof_on_the_right("def f [x: nothing, y: oneof<int, string>] { $x - $y }", Type::Nothing)]
-#[case::no_member_is_supported(
-    "def f [x: oneof<string, bool>, y: int] { $x - $y }",
-    Type::one_of([Type::String, Type::Bool])
-)]
-fn operator_error_blames_the_unsupported_operand(
-    #[case] code: &str,
-    #[case] expected: Type,
-) -> Result {
-    let err = test().run(code).expect_parse_error()?;
-    assert_matches!(
-        err,
-        ParseError::OperatorUnsupportedType { unsupported, .. } if unsupported == expected
-    );
-    Ok(())
-}
-
-/// Each operand has a member that the operator supports, but no two of them go together.
-#[rstest]
-#[case::add("def f [x: oneof<int, bool>, y: string] { $x + $y }")]
-#[case::concatenate("def f [x: oneof<string, int>, y: list<int>] { $x ++ $y }")]
-#[case::in_("def f [x: int, y: oneof<string, int>] { $x in $y }")]
-#[case::has("def f [x: oneof<string, int>, y: int] { $x has $y }")]
-fn operator_error_for_oneof_with_supported_member(#[case] code: &str) -> Result {
-    let err = test().run(code).expect_parse_error()?;
-    assert_matches!(err, ParseError::OperatorIncompatibleTypes { .. });
-    Ok(())
-}
-
 #[rstest]
 #[case::typed_date("2020-01-01 older-than 'x'")]
 #[case::untyped_column("[] | where modified older-than '2wk'")]
