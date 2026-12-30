@@ -586,7 +586,9 @@ fn parse_module_block_inner(
                         match exportable {
                             Exportable::Decl { name, id } => {
                                 if &name == b"main" {
-                                    if module.main.is_some() {
+                                    // Additional readings of `export extern main` share the same
+                                    // `DeclId`; only a distinct `main` declaration is a duplicate.
+                                    if module.main.is_some_and(|main| main != id) {
                                         let err_span = if !pipe.elements.is_empty() {
                                             if let Expr::Call(call) = &pipe.elements[0].expr.expr {
                                                 call.head
@@ -725,6 +727,7 @@ fn parse_module_block_inner(
     module.track_imported_modules(&nested_imports);
 
     recheck_module_examples(working_set);
+    crate::parse_sequence::finish_block(working_set);
 
     working_set.bracket_tables.truncate(bracket_tables);
     working_set.module_example_decls = outer_example_decls;

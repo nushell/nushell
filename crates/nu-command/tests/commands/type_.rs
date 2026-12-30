@@ -156,16 +156,12 @@ fn missing_equals_help_shows_the_alias_form(
     Ok(())
 }
 
+/// A source on the right is the alias's: a parameter of that type completes from it.
 #[test]
-fn completer_on_the_right_is_an_error() -> Result {
-    let err = test()
-        .run("type Color = string@[red green blue]")
-        .expect_parse_error()?;
-    assert!(
-        matches!(&err, ParseError::LabeledErrorWithHelp { error, .. } if error == "Unexpected custom completer in type spec"),
-        "unexpected error: {err:?}"
-    );
-    Ok(())
+fn completer_on_the_right_belongs_to_the_alias() -> Result {
+    test()
+        .run("type Color = string@[red green blue]; def f [c: Color] { $c }; f red")
+        .expect_value_eq("red")
 }
 
 #[test]

@@ -29,6 +29,8 @@ fn warnings(code: &str) -> Result<String> {
 #[case::variable_in_braces("^make -a${HOME}/x", "-a($env.HOME)/x")]
 #[case::nu_variable("let a = 1; ^echo --a=$a", "--a=($a)")]
 #[case::two_variables("^echo a$HOME/b$USER", "a($env.HOME)/b($env.USER)")]
+// Known externals pass even declared flags verbatim.
+#[case::declared_flag("let a = 'x'; known --prefix=$a", "--prefix=($a)")]
 #[case::undeclared_flag("let a = 1; known --other=$a", "--other=($a)")]
 #[case::env_variable("^echo --a=$env.HOME/x", "--a=($env.HOME)/x")]
 #[case::lowercase_env_variable("^echo --a=$lower_env", "--a=($env.lower_env)")]
@@ -54,7 +56,6 @@ fn warns_about_syntax_of_other_shells(#[case] code: &str, #[case] hint: &str) ->
 #[case::comparison("1 > 2")]
 #[case::quoted_variable("^echo 'a$HOME' \"a$HOME\" a'$HOME'")]
 #[case::interpolated_variable("^echo $\"a($env.HOME)\" a($env.HOME)")]
-#[case::flag_of_known_external("let a = 'x'; known --prefix=$a")]
 #[case::spread("let a = [1]; ^echo ...$a")]
 #[case::dollar_sign("^echo a$ a$1 a$|b")]
 #[nu_test_support::test]

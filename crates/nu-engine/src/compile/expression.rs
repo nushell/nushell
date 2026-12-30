@@ -611,7 +611,7 @@ fn compile_expression_inner(
         }
         Expr::ImportPattern(_) => Err(unexpected("ImportPattern")),
         Expr::Overlay(_) => Err(unexpected("Overlay")),
-        Expr::Signature(_) => ignore(builder), // no effect
+        Expr::Signature(_) | Expr::ExternSignature(_) | Expr::TypeAlias(_) => ignore(builder), // no effect
         Expr::StringInterpolation(exprs) | Expr::GlobInterpolation(exprs, _) => {
             let mut exprs_iter = exprs.iter().peekable();
 

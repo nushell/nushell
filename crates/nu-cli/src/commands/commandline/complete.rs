@@ -217,12 +217,9 @@ completions, which is the supported way to develop and test a completer from ins
             },
             Example {
                 description: "List completions for flags for a command.",
-                example: "def cmd [--flag(-f): string] {}; 'cmd -' | commandline complete",
+                example: "def cmd [--flag(-f): string] {}; 'cmd --f' | commandline complete",
                 result: Some(Value::list(
-                    vec![
-                        Value::string("--flag", Span::test_data()),
-                        Value::string("-f", Span::test_data()),
-                    ],
+                    vec![Value::string("--flag", Span::test_data())],
                     Span::test_data(),
                 )),
             },

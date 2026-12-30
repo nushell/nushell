@@ -18,6 +18,7 @@ impl Command for Select {
     // FIXME: also add support for --skip
     fn signature(&self) -> Signature {
         Signature::build("select")
+            .follows(Follows::Select)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
@@ -205,6 +206,14 @@ produce a table, a list will produce a list, and a record will produce a record.
                         "name" => Value::test_string("Cargo.lock"),
                         "type" => Value::test_string("toml")
                     }),
+                ])),
+            },
+            Example {
+                description: "Select a column whose name differs only in case.",
+                example: "[{A: a0} {A: a1}] | select --ignore-case a",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "a" => Value::test_string("a0") }),
+                    Value::test_record(record! { "a" => Value::test_string("a1") }),
                 ])),
             },
         ]

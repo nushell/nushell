@@ -58,7 +58,7 @@ impl<T> CollectionColumns<T> {
             .map(|(_, val)| val)
     }
 
-    pub fn map<U>(&self, f: impl Fn(&T) -> U) -> CollectionColumns<U> {
+    pub fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> CollectionColumns<U> {
         CollectionColumns {
             fields: self.iter().map(|(k, v)| (k.clone(), f(v))).collect(),
             optional: self.optional.clone(),

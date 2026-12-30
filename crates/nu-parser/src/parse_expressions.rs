@@ -11,11 +11,11 @@ use crate::{
         extract_spread_record, garbage, garbage_pipeline,
     },
     parse_keywords::{
-        is_unaliasable_parser_keyword, parse_alias, parse_attribute_block, parse_const, parse_def,
-        parse_export_env, parse_export_in_block, parse_extern, parse_for, parse_hide,
-        parse_keyword, parse_let, parse_module, parse_mut, parse_overlay_hide, parse_overlay_new,
-        parse_overlay_use, parse_run, parse_run_expr, parse_source, parse_type_alias, parse_use,
-        parse_where, parse_where_expr,
+        parse_alias, parse_attribute_block, parse_const, parse_def, parse_export_env,
+        parse_export_in_block, parse_extern, parse_for, parse_hide, parse_keyword, parse_let,
+        parse_module, parse_mut, parse_overlay_hide, parse_overlay_new, parse_overlay_use,
+        parse_run, parse_run_expr, parse_source, parse_type_alias, parse_use, parse_where,
+        parse_where_expr,
     },
     parse_literals::{has_range_operator, is_unmatched_paren},
     parse_patterns::{
@@ -126,6 +126,14 @@ pub(crate) fn is_env_variable_name(bytes: &[u8]) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the word `bytes` is a `NAME=value` environment shorthand.
+pub(crate) fn is_env_shorthand(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .position(|&b| b == b'=')
+        .is_some_and(|equals| is_env_variable_name(&bytes[..equals]))
 }
 
 pub fn parse_list_expression(
@@ -1058,6 +1066,7 @@ pub fn parse_value(
     input_type: Option<&Type>,
 ) -> Expression {
     trace!("parsing: value: {shape}");
+    let shape = shape.strip_completion();
 
     let bytes = working_set.get_span_contents(span);
 
@@ -1106,6 +1115,9 @@ pub fn parse_value(
             | SyntaxShape::ExternalSignature
             | SyntaxShape::Filepath
             | SyntaxShape::String
+            | SyntaxShape::Sequence(_)
+            | SyntaxShape::TypeRef(_)
+            | SyntaxShape::Text
             | SyntaxShape::GlobPattern
             | SyntaxShape::ExternalArgument => {}
 
@@ -1154,6 +1166,7 @@ pub fn parse_value(
         // it forbids usage like `foo true`, have to call it explicitly with `foo "true"`.
         // On the other hand, given current `SyntaxShape` based `parse_value`, `foo 10.0` doesn't raise any error.
         // We want to fix this discrepancy in the future.
+        | SyntaxShape::Sequence(_) | SyntaxShape::TypeRef(_) | SyntaxShape::Text
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
@@ -1162,7 +1175,8 @@ pub fn parse_value(
         SyntaxShape::Filepath => parse_filepath(working_set, span),
         SyntaxShape::Directory => parse_directory(working_set, span),
         SyntaxShape::GlobPattern => parse_glob_pattern(working_set, span),
-        SyntaxShape::String => parse_string(working_set, span),
+        SyntaxShape::String | SyntaxShape::Sequence(_) | SyntaxShape::TypeRef(_)
+        | SyntaxShape::Text => parse_string(working_set, span),
         SyntaxShape::Binary => parse_binary(working_set, span),
         SyntaxShape::Signature if bytes.starts_with(b"[") => parse_signature(working_set, span, false),
         SyntaxShape::ExternalSignature if bytes.starts_with(b"[") => parse_signature(working_set, span, true),
@@ -1413,7 +1427,7 @@ pub fn parse_assignment_expression(
 
 /// The binary operator spelled by `bytes`, if it is one. Unlike [`parse_operator`], this reports
 /// nothing, so it can look ahead at tokens.
-fn operator_from_bytes(bytes: &[u8]) -> Option<Operator> {
+pub fn operator_from_bytes(bytes: &[u8]) -> Option<Operator> {
     Some(match bytes {
         b"==" => Operator::Comparison(Comparison::Equal),
         b"!=" => Operator::Comparison(Comparison::NotEqual),
@@ -1701,26 +1715,27 @@ pub fn parse_math_expression(
     expr_stack.push(lhs);
 
     while idx < spans.len() {
-        let op = parse_operator(working_set, spans[idx]);
+        let mut op = parse_operator(working_set, spans[idx]);
 
         let op_prec = op.precedence();
 
+        // Parsing power must be right-associative unlike most operations which are left
+        // Hence, we should not collapse if the last and current operations are both power
+        let is_left_associative =
+            op.expr != Expr::Operator(Operator::Math(Math::Pow)) && op_prec <= last_prec;
+
         idx += 1;
 
-        if idx == spans.len() {
-            // The final fold reports IncompleteMathExpression for the garbage operator.
-            // Keep the missing operand's span separate for editor tooling.
-            expr_stack.push(Expression::garbage(working_set, spans[idx - 1]));
+        let rhs = if idx == spans.len() {
+            // Use the operator's precedence even when its operand is missing, so the editor
+            // sees `a == 1 and` as `(a == 1) and _`. The final fold reports the error at
+            // the operator. Keep a separate empty span for the missing operand.
+            op = Expression::garbage(working_set, spans[idx - 1]);
             let missing_span = Span::new(spans[idx - 1].end, spans[idx - 1].end);
-            expr_stack.push(Expression::garbage(working_set, missing_span));
-
-            break;
-        }
-
-        let content = working_set.get_span_contents(spans[idx]);
-        // `if` and `match` consume the rest of the expression, but must still go through the
-        // precedence-collapse loop below so higher- or equal-precedence operations fold first.
-        let rhs = if content == b"if" || content == b"match" {
+            Expression::garbage(working_set, missing_span)
+        } else if let b"if" | b"match" = working_set.get_span_contents(spans[idx]) {
+            // `if` and `match` consume the rest of the expression, but must still go through the
+            // precedence-collapse loop below so higher- or equal-precedence operations fold first.
             let rhs = parse_call(working_set, &spans[idx..], spans[0], None);
             idx = spans.len();
             rhs
@@ -1732,11 +1747,6 @@ pub fn parse_math_expression(
             };
             rhs
         };
-
-        // Parsing power must be right-associative unlike most operations which are left
-        // Hence, we should not collapse if the last and current operations are both power
-        let is_left_associative =
-            op.expr != Expr::Operator(Operator::Math(Math::Pow)) && op_prec <= last_prec;
 
         while is_left_associative && expr_stack.len() > 1 {
             // Collapse the right associated operations first
@@ -2027,44 +2037,6 @@ pub fn parse_builtin_commands(
     input_type: Option<&Type>,
 ) -> Pipeline {
     trace!("parsing: builtin commands");
-    if !is_math_expression_like(working_set, lite_command.parts[0])
-        && !is_unaliasable_parser_keyword(working_set, &lite_command.parts)
-    {
-        trace!("parsing: not math expression or unaliasable parser keyword");
-        let name = working_set.get_span_contents(lite_command.parts[0]);
-        if let Some(decl_id) = working_set.find_decl(name) {
-            let cmd = working_set.get_decl(decl_id);
-            if cmd.is_alias() {
-                // Parse keywords that can be aliased. Note that we check for "unaliasable" keywords
-                // because alias can have any name, therefore, we can't check for "aliasable" keywords.
-                let call_expr = parse_call(
-                    working_set,
-                    &lite_command.parts,
-                    lite_command.parts[0],
-                    None,
-                );
-
-                if let Expression {
-                    expr: Expr::Call(call),
-                    ..
-                } = call_expr
-                    && !call
-                        .parser_info
-                        .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
-                {
-                    // Apply parse keyword side effects
-                    let cmd = working_set.get_decl(call.decl_id);
-                    match cmd.name() {
-                        "overlay hide" => return parse_overlay_hide(working_set, call),
-                        "overlay new" => return parse_overlay_new(working_set, call),
-                        "overlay use" => return parse_overlay_use(working_set, call),
-                        _ => { /* this alias is not a parser keyword */ }
-                    }
-                }
-            }
-        }
-    }
-
     trace!("parsing: checking for keywords");
     let name = lite_command
         .command_parts()
@@ -2132,8 +2104,8 @@ pub fn parse_builtin_commands(
             let element =
                 parse_pipeline_element(working_set, lite_command, input_type.unwrap_or(&Type::Any));
 
-            // There is still a chance to make `parse_pipeline_element` parse into
-            // some keyword that should apply side effects first, Example:
+            // An alias has no keyword's name, so a call of one is parsed here, and may be of a
+            // keyword that should apply its side effects. Example:
             //
             // module a { export alias b = overlay use first.nu };
             // use a
