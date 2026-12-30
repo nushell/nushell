@@ -277,16 +277,18 @@ fn main() -> Result<()> {
                 report_shell_error(None, &engine_state, &err);
             }
             ConfigWarning::OldConfigDirHasFiles { .. } => {
-                // Commands and scripts leave the config directory alone unless `--login` loads it
-                // (except `plugin add` and `history import`). Every other mode can put files there,
-                // and then the warning never comes back.
+                // Commands and scripts leave the config directory alone unless `--login` or
+                // `--interactive` loads it (except `plugin add` and `history import`). Every other
+                // mode can put files there, and then the warning never comes back.
                 let is_command_or_script = matches!(
                     run_mode,
                     RunMode::Commands(_) | RunMode::Script | RunMode::StdinScript(_)
                 );
+                let loads_user_config = parsed_nu_cli_args.login_shell.is_some()
+                    || parsed_nu_cli_args.interactive_shell.is_some();
                 if is_repl
                     || (parsed_nu_cli_args.no_config_file.is_none()
-                        && (!is_command_or_script || parsed_nu_cli_args.login_shell.is_some()))
+                        && (!is_command_or_script || loads_user_config))
                 {
                     eprintln!("{w}");
                 }
