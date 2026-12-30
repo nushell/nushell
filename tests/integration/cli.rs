@@ -539,67 +539,20 @@ fn error_style_flag_accepts_value() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn error_style_plain_applies_to_commands() -> TestResult {
-    let mut cmd = Command::new(cargo_bin!());
-    let output = cmd
-        .args([
-            "--no-config-file",
-            "--no-std-lib",
-            "--error-style",
-            "plain",
-            "-c",
-            "let x = ",
-        ])
-        .output()?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(!output.status.success());
-    assert!(
-        stderr.contains("Diagnostic severity: error"),
-        "expected a plain error report, got: {stderr}"
-    );
-    Ok(())
-}
-
-#[test]
-fn error_style_plain_applies_to_script_files() -> TestResult {
-    let script_path = unique_temp_script_path("error_style_script");
-    std::fs::write(&script_path, "let x = ")?;
-
-    let mut cmd = Command::new(cargo_bin!());
-    let output = cmd
-        .args([
-            "--no-config-file",
-            "--no-std-lib",
-            "--error-style",
-            "plain",
-            script_path.to_str().unwrap(),
-        ])
-        .output()?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let _ = std::fs::remove_file(&script_path);
-
-    assert!(!output.status.success());
-    assert!(
-        stderr.contains("Diagnostic severity: error"),
-        "expected a plain error report, got: {stderr}"
-    );
-    Ok(())
-}
-
-#[test]
-fn error_style_plain_applies_to_repl() -> TestResult {
-    let mut cmd = Command::new(cargo_bin!());
-    let output = cmd
-        .args([
-            "--no-config-file",
-            "--no-std-lib",
-            "--error-style",
-            "plain",
-            "--execute",
-            "let x = ",
-        ])
+#[rstest::rstest]
+#[case::commands(&["-c", "let x = "])]
+#[case::script_file(&["script.nu"])]
+#[case::repl(&["--execute", "let x = "])]
+#[case::repl_after_config_update(&["--execute", "$env.config.show_banner = false; error make {msg: boom}"])]
+fn error_style_plain_applies_to(
+    #[case] args: &[&str],
+    #[ignore] playground: Playground,
+) -> TestResult {
+    playground.file("script.nu", "let x = ")?;
+    let output = Command::new(cargo_bin!())
+        .current_dir(playground.path())
+        .args(["--no-config-file", "--no-std-lib", "--error-style", "plain"])
+        .args(args)
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
 

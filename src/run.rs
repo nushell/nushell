@@ -12,7 +12,7 @@ use nu_cli::{
 use nu_config::ConfigFileKind;
 use nu_engine::exit::kill_jobs_and_exit;
 use nu_protocol::{
-    PipelineData, ShellError,
+    IntoValue, PipelineData, ShellError, Span,
     engine::{EngineState, Stack},
     report_shell_error,
 };
@@ -242,6 +242,37 @@ pub(crate) fn run_file(
 }
 
 /// Evaluate a script with `evaluate`, and exit if it fails.
+/// Apply the `--table-mode` and `--error-style` flags, which win over the config files.
+fn apply_cli_config_overrides(
+    engine_state: &mut EngineState,
+    stack: &mut Stack,
+    args: &command::NushellCliArgs,
+) {
+    let mut config = engine_state.get_config().as_ref().clone();
+    let mut changed = false;
+
+    if let Some(ref t_mode) = args.table_mode
+        && let Ok(s) = t_mode.coerce_str()
+        && let Ok(mode) = s.parse()
+    {
+        config.table.mode = mode;
+        changed = true;
+    }
+
+    if let Some(ref e_style) = args.error_style
+        && let Ok(s) = e_style.coerce_str()
+        && let Ok(style) = s.parse()
+    {
+        config.error_style = style;
+        changed = true;
+    }
+
+    if changed {
+        stack.add_env_var("config".into(), config.clone().into_value(Span::unknown()));
+        engine_state.set_config(config);
+    }
+}
+
 fn run_script(
     engine_state: &mut EngineState,
     mut stack: Stack,
@@ -252,25 +283,7 @@ fn run_script(
     // Startup ends when the script starts running.
     engine_state.finish_startup();
 
-    // Apply --table-mode / -m CLI flag override before evaluating the file
-    if let Some(ref t_mode) = parsed_nu_cli_args.table_mode
-        && let Ok(s) = t_mode.coerce_str()
-        && let Ok(mode) = s.parse()
-    {
-        let mut config = engine_state.get_config().as_ref().clone();
-        config.table.mode = mode;
-        engine_state.set_config(config);
-    }
-
-    // Apply --error-style CLI flag override before evaluating the file
-    if let Some(ref e_style) = parsed_nu_cli_args.error_style
-        && let Ok(s) = e_style.coerce_str()
-        && let Ok(style) = s.parse()
-    {
-        let mut config = engine_state.get_config().as_ref().clone();
-        config.error_style = style;
-        engine_state.set_config(config);
-    }
+    apply_cli_config_overrides(engine_state, &mut stack, &parsed_nu_cli_args);
 
     let start_time = Instant::now();
     let result = evaluate(engine_state, &mut stack);
@@ -317,25 +330,7 @@ pub(crate) fn run_repl(
         .get(engine_state);
     perf!("setup_config", start_time, use_color);
 
-    // Apply --table-mode / -m CLI flag override before starting the REPL
-    if let Some(ref t_mode) = parsed_nu_cli_args.table_mode
-        && let Ok(s) = t_mode.coerce_str()
-        && let Ok(mode) = s.parse()
-    {
-        let mut config = engine_state.get_config().as_ref().clone();
-        config.table.mode = mode;
-        engine_state.set_config(config);
-    }
-
-    // Apply --error-style CLI flag override before starting the REPL
-    if let Some(ref e_style) = parsed_nu_cli_args.error_style
-        && let Ok(s) = e_style.coerce_str()
-        && let Ok(style) = s.parse()
-    {
-        let mut config = engine_state.get_config().as_ref().clone();
-        config.error_style = style;
-        engine_state.set_config(config);
-    }
+    apply_cli_config_overrides(engine_state, &mut stack, &parsed_nu_cli_args);
 
     let start_time = Instant::now();
     let ret_val = evaluate_repl(
