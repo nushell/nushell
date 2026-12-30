@@ -185,9 +185,13 @@ fn parse_iso_datetime(datetime_str: &str, tz: &TimeZone) -> Option<DateTime> {
     DateTime::from_civil_in(civil, tz)
 }
 
-/// An ISO duration cell written `PT01H02M03.5S`, with hours, minutes and seconds under a day, in
-/// nanoseconds.
+/// ODS time values are elapsed durations, so hours can exceed 23 and the sign can be negative.
 fn iso_duration_nanos(duration_str: &str) -> Option<i64> {
+    if let Ok(duration) = jiff::fmt::temporal::SpanParser::new().parse_duration(duration_str) {
+        return duration.as_nanos().try_into().ok();
+    }
+
+    // Keep accepting space-padded fields such as `PT 1H02M03S` as before.
     let time = jiff::fmt::strtime::parse("PT%HH%MM%S%.fS", duration_str)
         .ok()?
         .to_time()
@@ -224,5 +228,15 @@ fn excel_datetime_to_value(excel_datetime: &ExcelDateTime, tz: &TimeZone, span: 
     } else {
         // not great, but better than just returning `null`
         excel_datetime.as_f64().into_value(span)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_space_padded_time_fields() {
+        assert_eq!(iso_duration_nanos("PT 0H00M01S"), Some(1_000_000_000));
     }
 }
