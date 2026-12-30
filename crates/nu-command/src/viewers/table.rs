@@ -493,6 +493,14 @@ impl<'a> CmdInput<'a> {
 }
 
 fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
+    // An alias can call table as an intermediate step on the same stack.
+    // Only count a renderer from the default display hook itself.
+    let files = input.engine_state.get_file_contents();
+    let index = files.partition_point(|file| file.covered_span.end <= input.call.head.start);
+    input.stack.table_called = files.get(index).is_some_and(|file| {
+        file.covered_span.contains_span(input.call.head)
+            && file.content.as_ref() == nu_protocol::Hooks::DEFAULT_DISPLAY_OUTPUT.as_bytes()
+    });
     let span = input.data.span().unwrap_or(input.call.head);
     match input.data {
         // Binary streams should behave as if they really are `binary` data, and printed as hex

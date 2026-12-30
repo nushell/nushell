@@ -1,5 +1,8 @@
 use super::{ConfigErrors, ConfigPath, IntoValue, ShellError, UpdateFromValue, Value};
-use crate::{self as nu_protocol, FromValue, engine::EngineState};
+use crate::{
+    self as nu_protocol, FromValue,
+    engine::{EngineState, Stack},
+};
 use serde::{Deserialize, Serialize};
 use std::io::IsTerminal;
 
@@ -47,6 +50,18 @@ impl UseAnsiColoring {
     /// `is_terminal` says whether where it goes is a terminal, which decides
     /// `Auto` in place of stdout.
     pub fn get_for(self, engine_state: &EngineState, is_terminal: bool) -> bool {
+        self.get_for_with_stack(engine_state, None, is_terminal)
+    }
+
+    /// Like [`get_for`](Self::get_for), respecting variables hidden in the current stack.
+    /// Call after [`EngineState::merge_env`] so case-insensitive lookup can see
+    /// all spellings in the engine's active overlays.
+    pub fn get_for_with_stack(
+        self,
+        engine_state: &EngineState,
+        stack: Option<&Stack>,
+        is_terminal: bool,
+    ) -> bool {
         let is_terminal = match self {
             Self::Auto => is_terminal,
             Self::True => return true,
@@ -55,15 +70,21 @@ impl UseAnsiColoring {
 
         // `FORCE_COLOR`, `NO_COLOR` and `CLICOLOR` are read in any case on every platform, also
         // where names are case-sensitive. There the exact name wins over another spelling.
+        let env_var = |name: &str| match stack {
+            Some(stack) => stack.get_env_var(engine_state, name),
+            None => engine_state.get_env_var(name),
+        };
         let color_var = |name: &str| {
-            engine_state.get_env_var(name).or_else(|| {
+            env_var(name).or_else(|| {
                 engine_state
                     .env_overlay_names()
                     .rev()
                     .filter_map(|overlay| engine_state.env_vars.get(overlay.as_ref()))
                     .flatten()
-                    .find_map(|(key, value)| {
-                        key.as_str().eq_ignore_ascii_case(name).then_some(value)
+                    .filter(|(key, _)| key.as_str().eq_ignore_ascii_case(name))
+                    .find_map(|(key, value)| match stack {
+                        Some(stack) => stack.get_env_var(engine_state, key.as_str()),
+                        None => Some(value),
                     })
             })
         };
@@ -88,7 +109,7 @@ impl UseAnsiColoring {
         }
 
         // If the TERM environment variable is set to "dumb", disable ANSI colors
-        if let Some(term) = engine_state.get_env_var("TERM")
+        if let Some(term) = env_var("TERM")
             && term.as_str().ok() == Some("dumb")
         {
             return false;
