@@ -19,5 +19,10 @@ def random_choice_zero_elements [] {
 
 @test
 def random_choice_negative_n_errors [] {
-    assert error { [a b c] | random choice -1 }
+    try {
+        [a b c] | random choice -1
+        assert false
+    } catch {|err|
+        assert ($err.msg has "negative number of elements")
+    }
 }

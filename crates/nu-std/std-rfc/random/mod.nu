@@ -29,10 +29,7 @@ export def choice [
 	# XXX: this collects the stream
 	let input = $in
 
-	let return_list = $n != null;
-	let n = $n | default 1;
-
-	if $n < 0 {
+	if $n != null and $n < 0 {
 		error make {
 			msg: "Can't sample a negative number of elements"
 			label: {
@@ -41,6 +38,9 @@ export def choice [
 			}
 		}
 	}
+
+	let return_list = $n != null;
+	let n = $n | default 1;
 
 	if $n == 0 {
 		return []
