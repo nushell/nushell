@@ -680,13 +680,14 @@ pub fn parse_closure_signature(
     (signature, patterns)
 }
 
-/// The type of a parameter without an annotation, from the type of its default value.
+/// The type of a parameter or a `mut` without an annotation, from the type of its default or first
+/// value.
 ///
-/// A `null` default stands for a value that isn't there yet, and a parameter of type `nothing`
+/// A `null` there stands for a value that isn't known yet, and a variable of type `nothing`
 /// couldn't take any other. So `nothing` becomes `any`, on its own and as the type of a field, a
 /// column or a list item. As a member of a `oneof` it stays, since the other members already name
 /// the other values.
-fn type_from_default(ty: &Type) -> Type {
+pub(crate) fn type_from_default(ty: &Type) -> Type {
     match ty {
         Type::Nothing => Type::Any,
         Type::List(item) => Type::list(type_from_default(item)),

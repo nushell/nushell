@@ -5009,7 +5009,7 @@ fn assignment_operator_completions(mut custom_completer: NuCompleter) {
 
     // default operators for all mutables
     let expected: Vec<_> = vec!["!=", "=", "==", "in", "not-in"];
-    let suggestions = custom_completer.complete_blocking("mut foo = null; $foo ", 21);
+    let suggestions = custom_completer.complete_blocking("mut foo: nothing = null; $foo ", 30);
     match_suggestions(&expected, &suggestions);
 
     // $env should be considered mutable
