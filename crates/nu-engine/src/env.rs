@@ -244,10 +244,20 @@ pub fn env_to_string(
         Err(ConversionError::CellPathError) => match value.coerce_string() {
             Ok(s) => Ok(s),
             Err(_) => {
-                if env_var_eq(env_name, var::PATH)
-                    || (cfg!(windows) && env_var_eq(env_name, "PATHEXT"))
+                // After $env.PATHEXT | append '.NU', one item may hold several
+                // extensions. join_paths would quote that whole item.
+                #[cfg(windows)]
+                if env_var_eq(env_name, "PATHEXT")
+                    && let Value::List { vals, .. } = value
                 {
-                    // PATH and Windows PATHEXT can both be lists in the shell.
+                    return Ok(vals
+                        .iter()
+                        .filter_map(|v| v.coerce_str().ok())
+                        .collect::<Vec<_>>()
+                        .join(";"));
+                }
+                if env_var_eq(env_name, var::PATH) {
+                    // Try to convert PATH/Path list to a string
                     match value {
                         Value::List { vals, .. } => {
                             let paths: Vec<String> = vals

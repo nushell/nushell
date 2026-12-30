@@ -324,123 +324,78 @@ pub(crate) fn prepare_external_command(
 
     let paths = nu_engine::env::path_str(engine_state, stack, head).unwrap_or_default();
 
-    // Resolve the executable path once and reuse it below. `which` is
-    // expensive, especially on Windows where it probes every PATHEXT
-    // extension in every PATH directory, so repeating it for each check
-    // below tripled that cost per external command.
     let sys = crate::NuWhichSys::from_env(engine_state, stack)?;
-    let executable_path = sys.which(&expanded_name, &paths, cwd.as_ref());
-
-    // Upper-cased extension of the resolved path, shared by both Windows
-    // checks below.
-    let ext = executable_path
-        .as_ref()
-        .and_then(|path| path.extension())
-        .map(|ext| ext.to_string_lossy().to_uppercase());
-
-    // On Windows, the user could have run the cmd.exe built-in commands "assoc"
-    // and "ftype" to create a file association for an arbitrary file extension.
-    // They then could have added that extension to the PATHEXT environment variable.
-    // For example, a nushell script with extension ".nu" can be set up with
-    // "assoc .nu=nuscript" and "ftype nuscript=C:\path\to\nu.exe '%1' %*",
-    // and then by adding ".NU" to PATHEXT. In this case we use the which command,
-    // which will find the executable with or without the extension. If "which"
-    // returns true, that means that we've found the script and we believe the
-    // user wants to use the windows association to run the script. The only
-    // easy way to do this is to run cmd.exe with the script as an argument.
-    // File extensions of .COM, .EXE, .BAT, and .CMD are ignored because Windows
-    // can run those files directly. PS1 files are also ignored and that
-    // extension is handled in a separate block below.
-    let pathext_script_in_windows = cfg!(windows)
-        && executable_path.is_some()
-        && ext
-            .as_deref()
-            .is_none_or(|ext| !matches!(ext, "COM" | "EXE" | "BAT" | "CMD" | "PS1"));
-
-    // let's make sure it's a .ps1 script, but only on Windows
-    let potential_powershell_script = cfg!(windows) && ext.as_deref() == Some("PS1");
-    let path_to_ps1_executable = if potential_powershell_script {
-        executable_path.clone()
+    let executable = if cfg!(windows) && is_cmd_internal_command(&name_str) {
+        expanded_name.clone()
     } else {
-        None
+        sys.which(&expanded_name, &paths, cwd.as_ref())
+            .ok_or_else(|| command_not_found(&name_str, head, engine_state, stack, &cwd))?
     };
 
-    // Find the absolute path to the executable. On Windows, set the
-    // executable to "cmd.exe" if it's a CMD internal command. If the
-    // command is not found, display a helpful error message.
-    let executable =
-        if cfg!(windows) && (is_cmd_internal_command(&name_str) || pathext_script_in_windows) {
-            PathBuf::from("cmd.exe")
-        } else if cfg!(windows) && potential_powershell_script && path_to_ps1_executable.is_some() {
-            // If we're on Windows and we're trying to run a PowerShell script, we'll use
-            // `powershell.exe` to run it. We shouldn't have to check for powershell.exe because
-            // it's automatically installed on all modern windows systems.
-            PathBuf::from("powershell.exe")
-        } else {
-            // Use the path resolved above - though this has no effect if it's
-            // an absolute path already
-            let Some(executable) = executable_path else {
-                return Err(command_not_found(
-                    &name_str,
-                    head,
-                    engine_state,
-                    stack,
-                    &cwd,
-                ));
-            };
-            executable
-        };
-
-    // Create the command.
-    let mut command = std::process::Command::new(&executable);
-
-    // Configure PWD.
-    command.current_dir(&cwd);
-
-    // Configure environment variables.
     let envs = sys.child_env(engine_state, stack)?;
-    command.env_clear();
-    command.envs(envs);
-
-    // Configure args.
     let args = eval_external_arguments(engine_state, stack, call_args)?;
-    #[cfg(windows)]
-    if is_cmd_internal_command(&name_str) || pathext_script_in_windows {
-        // For a script run through its file association, normalize the name as
-        // typed so that `./script.nu` isn't parsed as the command `.` (#19584).
-        // Only the typed name is handed to CMD, never the cwd or a PATH dir, so
-        // characters such as spaces or `&` in those directories can't reach
-        // CMD's parser.
-        let cmd_target = if pathext_script_in_windows && !is_cmd_internal_command(&name_str) {
-            cmd_script_path(&expanded_name)
-        } else {
-            expanded_name.clone()
-        };
-        // The /D flag disables execution of AutoRun commands from registry.
-        // The /C flag followed by a command name instructs CMD to execute
-        // that command and quit.
-        command.args(["/D", "/C", &cmd_target.to_string_lossy()]);
-        for arg in &args {
-            command.raw_arg(escape_cmd_argument(arg)?);
-        }
-    } else if potential_powershell_script {
-        command.args([
-            "-File",
-            &path_to_ps1_executable.unwrap_or_default().to_string_lossy(),
-        ]);
-        command.args(args.into_iter().map(|s| s.item));
-    } else {
-        command.args(args.into_iter().map(|s| s.item));
-    }
-    #[cfg(not(windows))]
-    command.args(args.into_iter().map(|s| s.item));
+    let mut command = command_with_args(&executable, &expanded_name, args)?;
+    command.current_dir(&cwd).env_clear().envs(envs);
 
     Ok(PreparedCommand {
+        executable: command.get_program().into(),
         command,
         name: name_str.into_owned(),
-        executable,
         cwd,
     })
+}
+
+/// Prepare a resolved program with the interpreter its extension requires.
+/// Windows file associations keep the directory as typed, without a PATH or cwd
+/// prefix that could contain characters special to CMD (#19584).
+pub(crate) fn command_with_args(
+    executable: &Path,
+    typed_name: &Path,
+    args: impl IntoIterator<Item = Spanned<OsString>>,
+) -> Result<std::process::Command, ShellError> {
+    #[cfg(windows)]
+    let mut command = match executable
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_uppercase)
+        .as_deref()
+    {
+        Some("COM" | "EXE" | "BAT" | "CMD") => std::process::Command::new(executable),
+        Some("PS1") => {
+            let mut command = std::process::Command::new("powershell.exe");
+            command.arg("-File").arg(executable);
+            command
+        }
+        _ => {
+            // Preserve the selected suffix and quote script names even without
+            // spaces. Otherwise CMD can treat dir.vbs on PATH as its builtin dir.
+            let script = executable.extension().is_some();
+            let mut target = cmd_script_path(typed_name);
+            if let Some(file) = executable.file_name() {
+                target.set_file_name(file);
+            }
+            // /S strips the outer pair of quotes. Keep any quotes required by
+            // the script name and its arguments inside that pair.
+            let mut line = OsString::from("\"");
+            let target = target.into_os_string().into_spanned(Span::unknown());
+            line.push(escape_cmd_argument(&target, script)?);
+            for arg in args {
+                line.push(" ");
+                line.push(escape_cmd_argument(&arg, script && arg.item.is_empty())?);
+            }
+            line.push("\"");
+            let mut command = std::process::Command::new("cmd.exe");
+            command.args(["/D", "/V:OFF", "/S", "/C"]).raw_arg(line);
+            return Ok(command);
+        }
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let _ = typed_name;
+        std::process::Command::new(executable)
+    };
+    command.args(args.into_iter().map(|arg| arg.item));
+    Ok(command)
 }
 
 /// The error for a program that was found, but that the OS couldn't start.
@@ -909,19 +864,6 @@ fn suggestion_signatures(engine_state: &EngineState, command_span: Span) -> Vec<
         .collect()
 }
 
-/// Searches for the absolute path of an executable by name. `.bat` and `.cmd`
-/// files are recognized as executables on Windows.
-///
-/// This is a wrapper around `which::which_in()` except that, on Windows, it
-/// also searches the current directory before any PATH entries.
-///
-/// Uses the process PATHEXT. Commands resolve programs with the shell environment.
-pub fn which(name: impl AsRef<OsStr>, paths: &str, cwd: &Path) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let paths = format!("{};{}", cwd.display(), paths);
-    which::which_in(name, Some(paths), cwd).ok()
-}
-
 /// Returns true if `name` is a (somewhat useful) CMD internal command. The full
 /// list can be found at <https://ss64.com/nt/syntax-internal.html>
 fn is_cmd_internal_command(name: &str) -> bool {
@@ -950,9 +892,9 @@ fn has_cmd_special_character(s: impl AsRef<[u8]>) -> bool {
         .any(|b| matches!(b, b'<' | b'>' | b'&' | b'|' | b'^'))
 }
 
-/// Escape an argument for CMD internal commands. The result can be safely passed to `raw_arg()`.
+/// Escape one argument for CMD, optionally forcing quotes for script names and empty arguments.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn escape_cmd_argument(arg: &Spanned<OsString>) -> Result<Cow<'_, OsStr>, ShellError> {
+fn escape_cmd_argument(arg: &Spanned<OsString>, quote: bool) -> Result<Cow<'_, OsStr>, ShellError> {
     let Spanned { item: arg, span } = arg;
     let bytes = arg.as_encoded_bytes();
     if bytes.iter().any(|b| matches!(b, b'\r' | b'\n' | b'%')) {
@@ -980,7 +922,7 @@ fn escape_cmd_argument(arg: &Spanned<OsString>) -> Result<Cow<'_, OsStr>, ShellE
                 span: *span,
             })
         }
-    } else if bytes.contains(&b' ') || has_cmd_special_character(bytes) {
+    } else if quote || bytes.contains(&b' ') || has_cmd_special_character(bytes) {
         // If `arg` contains space or special characters, quote the entire argument by double quotes.
         let mut new_str = OsString::new();
         new_str.push("\"");
@@ -988,7 +930,6 @@ fn escape_cmd_argument(arg: &Spanned<OsString>) -> Result<Cow<'_, OsStr>, ShellE
         new_str.push("\"");
         Ok(Cow::Owned(new_str))
     } else {
-        // FIXME?: what if `arg.is_empty()`?
         Ok(Cow::Borrowed(arg))
     }
 }

@@ -73,16 +73,12 @@ On Windows based systems, Nushell will wait for the command to finish and then e
             executable
         };
 
-        // Create the command.
-        let mut command = std::process::Command::new(executable);
-
-        // Configure PWD.
-        command.current_dir(cwd);
-
-        // Configure environment variables.
         let envs = sys.child_env(engine_state, stack)?;
-        command.env_clear();
-        command.envs(envs);
+        let args = crate::eval_external_arguments(engine_state, stack, call_args.to_vec())?;
+        let mut command =
+            crate::command_with_args(&executable, std::path::Path::new(&*name_str), args)?;
+        command.current_dir(cwd).env_clear().envs(envs);
+
         // Decrement SHLVL as removing the current shell from the stack
         // (only works in interactive mode, same as initialization)
         if engine_state.is_interactive {
@@ -93,10 +89,6 @@ On Windows based systems, Nushell will wait for the command to finish and then e
                 .saturating_sub(1);
             command.env("SHLVL", shlvl.to_string());
         }
-
-        // Configure args.
-        let args = crate::eval_external_arguments(engine_state, stack, call_args.to_vec())?;
-        command.args(args.into_iter().map(|s| s.item));
 
         // Execute the child process, replacing/terminating the current process
         // depending on platform.

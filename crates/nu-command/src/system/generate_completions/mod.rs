@@ -13,11 +13,7 @@ use nu_engine::command_prelude::*;
 use nu_path::AbsolutePathBuf;
 use nu_protocol::{engine::CommandType, shell_error::generic::GenericError};
 use spec::{CommandSpec, is_command_word};
-use std::{
-    collections::HashMap,
-    io::Read,
-    process::{Command as Process, Stdio},
-};
+use std::{collections::HashMap, io::Read, process::Stdio};
 
 #[derive(Clone)]
 pub struct GenerateCompletions;
@@ -664,8 +660,11 @@ impl Runner {
     /// writing to stdout is killed.
     fn stdout(&self, program: &str, args: &[&str], envs: &[(&str, &str)]) -> Option<String> {
         let executable = self.sys.which(program, &self.paths, self.cwd.as_ref())?;
-        let mut child = Process::new(executable)
-            .args(args)
+        let args = args
+            .iter()
+            .map(|arg| std::ffi::OsString::from(arg).into_spanned(Span::unknown()));
+        let mut child = crate::command_with_args(&executable, program.as_ref(), args)
+            .ok()?
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&self.envs)

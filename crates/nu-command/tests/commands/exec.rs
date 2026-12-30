@@ -12,15 +12,35 @@ fn exec_uses_converted_pathext_once(playground: Playground) -> Result {
         .cwd(playground.path())
         .run(
             r#"nu -n -c '
-            $env.ENV_CONVERSIONS = {PATHEXT: {
-                from_string: {|v| $v}
-                to_string: {|_| print -e converted; ".CMD;.BAT"}
-            }}
+            hide-env PATHEXT
+            overlay new ext_test
+            load-env {PathExt: ".BAT;.CMD"}
+            $env.ENV_CONVERSIONS = {
+                PATHEXT: {from_string: {|v| $v}, to_string: {|v| $v}}
+                PathExt: {from_string: {|v| $v}, to_string: {|_| print -e converted; ".CMD;.BAT"}}
+            }
             exec nu_lookup
         ' | complete"#,
         )?;
     assert_eq!(result.exit_code, 23, "{}", result.stderr);
     assert_eq!(result.stderr.trim(), "converted");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[deps(NU)]
+fn exec_launches_powershell_script_selected_by_pathext(playground: Playground) -> Result {
+    playground.file("nu_lookup.cmd", "@exit /b 17")?;
+    playground.file("nu_lookup.ps1", "Write-Output $args[0]; exit 23")?;
+    let result: CompleteResult = test()
+        .inherit_path()
+        .inherit_env_if_set("SystemRoot")
+        .env("PATHEXT", ".EXE;.CMD")
+        .cwd(playground.path())
+        .run(r#"nu -n -c '$env.PATHEXT = ".PS1;.CMD"; exec nu_lookup "two words"' | complete"#)?;
+    assert_eq!(result.exit_code, 23, "{}", result.stderr);
+    assert_eq!(result.stdout.trim(), "two words");
     Ok(())
 }
 

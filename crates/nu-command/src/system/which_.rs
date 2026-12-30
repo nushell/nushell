@@ -175,11 +175,16 @@ fn env_path_ext(engine_state: &EngineState, stack: &Stack) -> Result<Option<OsSt
         return Ok(None);
     }
     if let Some(value) = stack.get_env_var(engine_state, "PATHEXT") {
-        // A conversion with the exact spelling of the exported key wins on Windows.
+        // Only conflicting spellings in ENV_CONVERSIONS need the exported key.
         let key = stack
             .get_env_var(engine_state, env::var::ENV_CONVERSIONS)
             .and_then(|v| v.as_record().ok())
-            .filter(|r| r.columns().any(|k| k.eq_ignore_ascii_case("PATHEXT")))
+            .filter(|r| {
+                r.columns()
+                    .filter(|k| k.eq_ignore_ascii_case("PATHEXT"))
+                    .nth(1)
+                    .is_some()
+            })
             .and_then(|_| {
                 stack
                     .get_env_var_names(engine_state)
@@ -284,7 +289,14 @@ impl NuWhichSys {
     ) -> Option<PathBuf> {
         #[cfg(windows)]
         let paths = format!("{};{paths}", cwd.display());
-        first_in_path(name.as_ref(), cwd, paths.into(), self.path_ext.clone())
+        // Only launching a program falls back to the process PATHEXT. The
+        // which command and the child environment still respect hide-env.
+        let path_ext = self.path_ext.clone();
+        #[cfg(windows)]
+        let path_ext = path_ext
+            .filter(|ext| !ext.is_empty())
+            .or_else(|| std::env::var_os("PATHEXT"));
+        first_in_path(name.as_ref(), cwd, paths.into(), path_ext)
     }
 
     /// Convert the rest of the environment only after the program has been found.

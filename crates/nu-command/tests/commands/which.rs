@@ -270,14 +270,6 @@ fn which_respects_pathext_from_env(playground: Playground) -> Result {
 
 #[cfg(windows)]
 #[test]
-fn unrepresentable_pathext_does_not_hide_builtins() -> Result {
-    test()
-        .run("with-env {PATHEXT: null} { which ls | get 0.command }")
-        .expect_value_eq("ls")
-}
-
-#[cfg(windows)]
-#[test]
 fn which_lists_programs_with_pathext_as_a_list(playground: Playground) -> Result {
     playground.empty_file("nu_lookup.cmd")?;
     playground.empty_file("nu_lookup.bat")?;

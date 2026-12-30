@@ -91,19 +91,14 @@ pub(super) fn start_editor(
     editor_command.args(editor_args);
     let editor_command = reedline::EditorCommand::new(editor_command);
 
-    // Create the command.
-    let mut command = std::process::Command::new(editor_executable);
-
-    // Configure PWD.
-    command.current_dir(cwd);
-
-    // Configure environment variables.
-    let envs = sys.child_env(engine_state, stack)?;
-    command.env_clear();
-    command.envs(envs);
-
     let args = editor_command.render(config_path, 1, 1);
-    command.args(args);
+    let mut command = crate::command_with_args(
+        &editor_executable,
+        editor_name.as_ref(),
+        args.into_iter().map(|arg| arg.into_spanned(call.head)),
+    )?;
+    let envs = sys.child_env(engine_state, stack)?;
+    command.current_dir(cwd).env_clear().envs(envs);
 
     // Spawn the child process. On Unix, also put the child process to
     // foreground if we're in an interactive session.
