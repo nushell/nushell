@@ -177,20 +177,7 @@ Using `save file.ods` automatically converts structured data with `to ods`."
 
         if let Some(sheet) = &mut sheet_flag {
             sheet.item = sanitize_xml_text(&sheet.item).into_owned();
-            if sheet.item.is_empty() {
-                return Err(ShellError::IncorrectValue {
-                    msg: "sheet name cannot be empty".to_string(),
-                    val_span: sheet.span,
-                    call_span: head,
-                });
-            }
-            if let Err(msg) = validate_sheet_name(&sheet.item) {
-                return Err(ShellError::IncorrectValue {
-                    msg,
-                    val_span: sheet.span,
-                    call_span: head,
-                });
-            }
+            validate_sheet_name(&sheet.item, sheet.span, head)?;
         }
 
         let sheets = collect_sheets(input, sheet_flag, head)?;
@@ -280,20 +267,7 @@ fn collect_record_sheets(
     let mut sheets = Vec::with_capacity(record.len());
     for (raw_name, value) in record {
         let name = sanitize_xml_text(&raw_name).into_owned();
-        if name.is_empty() {
-            return Err(ShellError::IncorrectValue {
-                msg: "sheet name cannot be empty".to_string(),
-                val_span: record_span,
-                call_span: head,
-            });
-        }
-        if let Err(msg) = validate_sheet_name(&name) {
-            return Err(ShellError::IncorrectValue {
-                msg,
-                val_span: record_span,
-                call_span: head,
-            });
-        }
+        validate_sheet_name(&name, record_span, head)?;
         if !seen_names.insert(name.clone()) {
             return Err(ShellError::Generic(GenericError::new(
                 "Duplicate sheet name in ODS input",
@@ -697,24 +671,26 @@ fn sanitize_xml_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(sanitized)
 }
 
-/// Rejects sheet names spreadsheet applications cannot round-trip: Calc and
-/// Excel disallow `: \ / ? * [ ]` anywhere in a sheet name and a leading or
-/// trailing `'`. Returns an error message naming the offending name.
-fn validate_sheet_name(name: &str) -> Result<(), String> {
-    if let Some(c) = name
+/// Rejects empty sheet names and names spreadsheet applications cannot round-trip: Calc and
+/// Excel disallow `: \ / ? * [ ]` anywhere in a sheet name and a leading or trailing `'`.
+fn validate_sheet_name(name: &str, val_span: Span, call_span: Span) -> Result<(), ShellError> {
+    let msg = if name.is_empty() {
+        "sheet name cannot be empty".to_string()
+    } else if let Some(c) = name
         .chars()
         .find(|c| matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']'))
     {
-        return Err(format!(
-            "sheet name '{name}' contains '{c}', which is not allowed in sheet names"
-        ));
-    }
-    if name.starts_with('\'') || name.ends_with('\'') {
-        return Err(format!(
-            "sheet name '{name}' must not start or end with a single quote"
-        ));
-    }
-    Ok(())
+        format!("sheet name '{name}' contains '{c}', which is not allowed in sheet names")
+    } else if name.starts_with('\'') || name.ends_with('\'') {
+        format!("sheet name {name:?} must not start or end with a single quote")
+    } else {
+        return Ok(());
+    };
+    Err(ShellError::IncorrectValue {
+        msg,
+        val_span,
+        call_span,
+    })
 }
 
 /// Writes a single line inside `<text:p>`, preserving tabs and leading, trailing, or repeated
@@ -842,26 +818,35 @@ mod tests {
     use super::*;
     use crate::{Get, Metadata};
     use nu_cmd_lang::eval_pipeline_without_terminal_expression;
+    use rstest::rstest;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(ToOds)
     }
 
-    #[test]
-    fn test_validate_sheet_name() {
-        for bad in ["a:b", "a\\b", "a/b", "a?b", "a*b", "a[b", "a]b", "'a", "a'"] {
-            assert!(
-                validate_sheet_name(bad).is_err(),
-                "{bad:?} should be rejected"
-            );
-        }
-        for good in ["Sheet1", "my sheet", "シート 1", "it's fine"] {
-            assert!(
-                validate_sheet_name(good).is_ok(),
-                "{good:?} should be accepted"
-            );
-        }
+    #[rstest]
+    #[case::empty("")]
+    #[case::colon("a:b")]
+    #[case::backslash("a\\b")]
+    #[case::slash("a/b")]
+    #[case::question_mark("a?b")]
+    #[case::asterisk("a*b")]
+    #[case::open_bracket("a[b")]
+    #[case::close_bracket("a]b")]
+    #[case::leading_quote("'a")]
+    #[case::trailing_quote("a'")]
+    fn validate_sheet_name_rejects(#[case] name: &str) {
+        assert!(validate_sheet_name(name, Span::test_data(), Span::test_data()).is_err());
+    }
+
+    #[rstest]
+    #[case::ascii("Sheet1")]
+    #[case::space("my sheet")]
+    #[case::unicode("シート 1")]
+    #[case::inner_quote("it's fine")]
+    fn validate_sheet_name_accepts(#[case] name: &str) {
+        assert!(validate_sheet_name(name, Span::test_data(), Span::test_data()).is_ok());
     }
 
     #[test]
