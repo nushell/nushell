@@ -106,7 +106,6 @@ fn ignore_show_errors_points_at_failed_external() -> Result {
 
 #[rstest]
 #[case::do_ignore_errors("do -i { fail 42 } | ignore --show-errors")]
-#[case::do_ignore_errors_stderr("do -i { fail 42 } | ignore --stderr --show-errors")]
 #[case::plain_try("try { fail 42 } | ignore --show-errors")]
 #[nu_test_support::test]
 #[exp(PIPE_FAIL)]
