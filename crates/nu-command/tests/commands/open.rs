@@ -408,6 +408,7 @@ fn error_if_file_not_found() -> Result {
 #[case::variable("let file = 'nope[1].json'; open $file")]
 #[case::raw("open --raw nope*.json")]
 #[case::after_a_file("open sample.url nope*.json")]
+#[case::after_a_database("open sample.db nope*.json")]
 #[nu_test_support::test]
 fn error_if_nothing_matches(#[case] code: &str) -> Result {
     let err = test()
@@ -905,4 +906,17 @@ fn open_follows_sqlite_symlink(playground: Playground) -> Result {
         .cwd(playground.path())
         .run("open linked.db | describe")
         .expect_value_eq("SQLiteDatabase")
+}
+
+#[cfg(feature = "sqlite")]
+#[rstest]
+#[case::two_sqlite_files("open sample.db sample.db | length", 2)]
+#[case::two_sqlite_files_first_columns("open sample.db sample.db | get 0 | columns | length", 3)]
+#[case::sqlite_then_toml("open sample.db cargo_sample.toml | length", 2)]
+#[case::toml_then_sqlite("open cargo_sample.toml sample.db | length", 2)]
+fn open_multiple_paths_including_sqlite(#[case] command: &str, #[case] expected: i64) -> Result {
+    test()
+        .cwd("tests/fixtures/formats")
+        .run(command)
+        .expect_value_eq(expected)
 }
