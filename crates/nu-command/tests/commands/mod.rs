@@ -26,7 +26,6 @@ mod date;
 mod debug_info;
 mod def;
 mod default;
-mod describe;
 mod detect_columns;
 mod detect_type;
 mod do_;
