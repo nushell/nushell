@@ -272,6 +272,17 @@ fn table_theme_arg() -> Result {
 }
 
 #[test]
+fn table_html_themes_color_swatches() -> Result {
+    let output: String =
+        test().run("$env.config.use_ansi_coloring = true; to html --list | table --width 240")?;
+    assert!(
+        output.contains("\u{1b}[38;2;"),
+        "expected truecolor color swatches for the hex columns of the HTML theme table"
+    );
+    Ok(())
+}
+
+#[test]
 fn table_markup_themes_ignore_header_on_separator() -> Result {
     let cmd = |theme: &str| {
         format!(
