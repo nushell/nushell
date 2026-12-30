@@ -33,7 +33,8 @@ pub enum FlatShape {
     GlobPattern,
     Int,
     InternalCall(DeclId),
-    Keyword,
+    /// A keyword word. Some when it is the head of a keyword command.
+    Keyword(Option<DeclId>),
     List,
     Literal,
     MatchPattern,
@@ -74,7 +75,7 @@ impl FlatShape {
             FlatShape::GlobPattern => "shape_globpattern",
             FlatShape::Int => "shape_int",
             FlatShape::InternalCall(_) => "shape_internalcall",
-            FlatShape::Keyword => "shape_keyword",
+            FlatShape::Keyword(_) => "shape_keyword",
             FlatShape::List => "shape_list",
             FlatShape::Literal => "shape_literal",
             FlatShape::MatchPattern => "shape_match_pattern",
@@ -383,7 +384,12 @@ fn flatten_expression_into(
 
             if call.head.end != 0 {
                 // Make sure we don't push synthetic calls
-                output.push((call.head, FlatShape::InternalCall(call.decl_id)));
+                let shape = if decl.is_keyword() {
+                    FlatShape::Keyword(Some(call.decl_id))
+                } else {
+                    FlatShape::InternalCall(call.decl_id)
+                };
+                output.push((call.head, shape));
             }
 
             // Follow positional arguments from the signature.
@@ -406,7 +412,7 @@ fn flatten_expression_into(
                             && let Some(alias) =
                                 working_set.get_decl(DeclId::new(*id as usize)).as_alias()
                         {
-                            output.push((kw.span, FlatShape::Keyword));
+                            output.push((kw.span, FlatShape::Keyword(None)));
                             flatten_expression_into(working_set, &alias.wrapped_call, output);
                             continue;
                         }
@@ -523,7 +529,7 @@ fn flatten_expression_into(
                             .iter()
                             .find(|token| working_set.get_span_contents(token.span) == b"if")
                         {
-                            push_segment(vec![(token.span, FlatShape::Keyword)]);
+                            push_segment(vec![(token.span, FlatShape::Keyword(None))]);
                         }
                     }
                     push_segment(flatten_expression(working_set, guard));
@@ -760,7 +766,7 @@ fn flatten_expression_into(
                 // expression that reuses the keyword's span. Flatten that span once, as garbage,
                 // so the highlighter still marks the incomplete call.
                 if !(matches!(kw.expr.expr, Expr::Garbage) && kw.expr.span == kw.span) {
-                    output.push((kw.span, FlatShape::Keyword));
+                    output.push((kw.span, FlatShape::Keyword(None)));
                 }
                 flatten_expression_into(working_set, &kw.expr, output);
             }

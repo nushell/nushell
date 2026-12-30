@@ -99,6 +99,7 @@ fn nu_highlight_aliased_external_unresolved() -> Result {
 #[case::env_shorthand("E=ENV ^env", "external", "env")]
 #[case::command_defined_later("alias foo = bar 1; def bar [a] {}", "external", "bar")]
 #[case::equals_argument("alias foo = ^echo a = b", "externalarg", "=")]
+#[case::alias_keyword("alias foo = ls", "keyword", "alias")]
 fn nu_highlight_alias_call(#[case] cmd: &str, #[case] shape: &str, #[case] text: &str) -> Result {
     let code = format!(
         r#"

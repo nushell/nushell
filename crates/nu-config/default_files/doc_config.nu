@@ -1394,7 +1394,7 @@ $env.config.color_config.shape_block = "blue_bold"
 # Default: green_bold
 $env.config.color_config.shape_signature = "green_bold"
 
-# color_config.shape_keyword: Style for keywords (reserved for future use).
+# color_config.shape_keyword: Style for keyword commands such as if, let, def and where, and for keywords inside them such as else and in.
 # Default: cyan_bold
 $env.config.color_config.shape_keyword = "cyan_bold"
 

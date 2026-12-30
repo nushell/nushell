@@ -88,7 +88,7 @@ fn flatten_alias_from_sourced_file_has_no_position_for_its_body(playground: Play
         .cwd(playground.path())
         .run("ast 'source aliases.nu; l -a' --flatten")
         .expect_value_eq(test_value!([
-            {content: "source", shape: "shape_internalcall", span: {start: 0, end: 6}},
+            {content: "source", shape: "shape_keyword", span: {start: 0, end: 6}},
             {content: "aliases.nu", shape: "shape_filepath", span: {start: 7, end: 17}},
             {content: ";", shape: "shape_semicolon", span: {start: 17, end: 18}},
             {content: "l", shape: "shape_internalcall", span: {start: 19, end: 20}},
@@ -113,15 +113,15 @@ fn flatten_preserves_semicolons_in_module() -> Result {
     test()
         .run("ast 'module m { export def a [] {}; export def b [] {} }' --flatten")
         .expect_value_eq(test_value!([
-            {content: "module", shape: "shape_internalcall", span: {start: 0, end: 6}},
+            {content: "module", shape: "shape_keyword", span: {start: 0, end: 6}},
             {content: "m", shape: "shape_string", span: {start: 7, end: 8}},
             {content: "{ ", shape: "shape_block", span: {start: 9, end: 11}},
-            {content: "export def", shape: "shape_internalcall", span: {start: 11, end: 21}},
+            {content: "export def", shape: "shape_keyword", span: {start: 11, end: 21}},
             {content: "a", shape: "shape_string", span: {start: 22, end: 23}},
             {content: "[]", shape: "shape_signature", span: {start: 24, end: 26}},
             {content: "{}", shape: "shape_closure", span: {start: 27, end: 29}},
             {content: ";", shape: "shape_semicolon", span: {start: 29, end: 30}},
-            {content: "export def", shape: "shape_internalcall", span: {start: 31, end: 41}},
+            {content: "export def", shape: "shape_keyword", span: {start: 31, end: 41}},
             {content: "b", shape: "shape_string", span: {start: 42, end: 43}},
             {content: "[]", shape: "shape_signature", span: {start: 44, end: 46}},
             {content: "{}", shape: "shape_closure", span: {start: 47, end: 49}},
@@ -134,7 +134,7 @@ fn flatten_preserves_semicolons_in_loop_with_in() -> Result {
     test()
         .run("ast 'for x in [1] { $in; ls }' --flatten")
         .expect_value_eq(test_value!([
-            {content: "for", shape: "shape_internalcall", span: {start: 0, end: 3}},
+            {content: "for", shape: "shape_keyword", span: {start: 0, end: 3}},
             {content: "x", shape: "shape_vardecl", span: {start: 4, end: 5}},
             {content: "in", shape: "shape_keyword", span: {start: 6, end: 8}},
             {content: "[", shape: "shape_list", span: {start: 9, end: 10}},
@@ -173,7 +173,7 @@ fn flatten_semicolon_precedes_env_shorthand_alias_expansion() -> Result {
     test()
         .run("ast 'alias l = ls -l; FOO=bar l -a' --flatten")
         .expect_value_eq(test_value!([
-            {content: "alias", shape: "shape_internalcall", span: {start: 0, end: 5}},
+            {content: "alias", shape: "shape_keyword", span: {start: 0, end: 5}},
             {content: "l", shape: "shape_string", span: {start: 6, end: 7}},
             {content: "=", shape: "shape_keyword", span: {start: 8, end: 9}},
             {content: "ls", shape: "shape_internalcall", span: {start: 10, end: 12}},

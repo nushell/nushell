@@ -38,7 +38,7 @@ fn find_id(
                     FlatShape::Variable(var_id) | FlatShape::VarDecl(var_id) => {
                         return Some((Id::Variable(*var_id), offset, item.0));
                     }
-                    FlatShape::InternalCall(decl_id) => {
+                    FlatShape::InternalCall(decl_id) | FlatShape::Keyword(Some(decl_id)) => {
                         return Some((Id::Declaration(*decl_id), offset, item.0));
                     }
                     _ => return Some((Id::Value(item.1), offset, item.0)),
@@ -524,7 +524,7 @@ pub fn hover(engine_state: &mut EngineState, file_path: &str, location: &Value) 
                     }
                 })
             ),
-            FlatShape::Keyword => println!(
+            FlatShape::Keyword(_) => println!(
                 "{}",
                 json!({
                     "hover": "keyword",
