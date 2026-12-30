@@ -54,7 +54,7 @@ pub fn strip_ansi_string_unlikely(string: String) -> String {
     if string
         .as_str()
         .bytes()
-        .any(|x| matches!(x, 0..=8 | 11..=31))
+        .any(|x| matches!(x, 0..=9 | 11..=31))
         && let Ok(stripped) = String::from_utf8(strip_ansi_escapes::strip(&string))
     {
         return stripped;
@@ -79,4 +79,16 @@ pub fn strip_ansi_string_likely(string: String) -> String {
     }
     // Else case includes failures to parse!
     string
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{strip_ansi_string_unlikely, strip_ansi_unlikely};
+
+    #[test]
+    fn unlikely_variants_strip_tab() {
+        assert_eq!(strip_ansi_string_unlikely(String::from("a\tb")), "ab");
+        assert_eq!(strip_ansi_unlikely("a\tb"), "ab");
+        assert_eq!(strip_ansi_string_unlikely(String::from("a\nb")), "a\nb");
+    }
 }
