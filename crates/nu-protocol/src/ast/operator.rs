@@ -1,5 +1,5 @@
 use super::{Expr, Expression};
-use crate::{ShellError, Span, Type};
+use crate::{CompareTypes, ShellError, Span, Type};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use strum_macros::{EnumIter, EnumMessage};
@@ -316,6 +316,9 @@ impl Operator {
         let Self::Comparison(comparison) = self else {
             return None;
         };
+        // `older-than` and `newer-than` take a `oneof` with a datetime in it, so in an error for a
+        // `oneof` with a duration, the duration is on the wrong side.
+        let duration_on_left = Type::Duration.is_subtype_of(lhs);
         match (comparison, lhs, rhs) {
             (Comparison::LessThan, Type::Date, Type::Duration) => Some(
                 "to check that a datetime is before now minus a duration, use `older-than`: `$date older-than 2wk`",
@@ -339,10 +342,10 @@ impl Operator {
             ) => Some(
                 "put the datetime on the left and use `older-than` or `newer-than`: `$date older-than 2wk`",
             ),
-            (Comparison::OlderThan, Type::Duration, _) => {
+            (Comparison::OlderThan, _, _) if duration_on_left => {
                 Some("the datetime goes on the left: `$date older-than 2wk`")
             }
-            (Comparison::NewerThan, Type::Duration, _) => {
+            (Comparison::NewerThan, _, _) if duration_on_left => {
                 Some("the datetime goes on the left: `$date newer-than 2wk`")
             }
             _ => None,
