@@ -541,7 +541,6 @@ mod before_fork {
 mod child_pgroup {
     use nix::{
         errno::Errno,
-        libc,
         sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, sigaction},
         unistd::{self, Pid},
     };
@@ -619,53 +618,24 @@ mod child_pgroup {
     /// The signal dispositions are process-wide, so other threads also see the defaults until
     /// the exec succeeds or the original actions are restored.
     pub fn exec_with_default_signals(command: &mut Command) -> io::Error {
-        // CommandExt::exec also resets SIGPIPE before it can fail. Query its current action
-        // without changing it, so a failed exec can restore it along with the job-control signals.
-        let mut sigpipe = std::mem::MaybeUninit::<libc::sigaction>::uninit();
-        // SAFETY: a null action queries the existing disposition into the valid output pointer.
-        let result =
-            unsafe { libc::sigaction(libc::SIGPIPE, std::ptr::null(), sigpipe.as_mut_ptr()) };
-        if let Err(err) = Errno::result(result) {
-            return err.into();
-        }
-        // SAFETY: a successful sigaction query initialized the output.
-        let sigpipe = unsafe { sigpipe.assume_init() };
-
+        // CommandExt::exec also resets SIGPIPE before it can fail, so restore that one too.
         let signals = [
             Signal::SIGQUIT,
             Signal::SIGTSTP,
             Signal::SIGTERM,
             Signal::SIGTTIN,
             Signal::SIGTTOU,
+            Signal::SIGPIPE,
         ];
         let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-        let mut previous = [None; 5];
-        let mut error = None;
-
-        for (signal, slot) in signals.into_iter().zip(&mut previous) {
-            // SAFETY: the default disposition installs no callback.
-            match unsafe { sigaction(signal, &default) } {
-                Ok(action) => *slot = Some(action),
-                Err(err) => {
-                    error = Some(io::Error::from(err));
-                    break;
-                }
-            }
-        }
-
-        let error = error.unwrap_or_else(|| command.exec());
+        // SAFETY: the default disposition installs no callback.
+        let previous = signals.map(|signal| unsafe { sigaction(signal, &default) });
+        let error = command.exec();
         for (signal, action) in signals.into_iter().zip(previous) {
-            // SAFETY: restore the action that was installed before this call.
-            if let Some(action) = action
-                && let Err(err) = unsafe { sigaction(signal, &action) }
-            {
-                log::error!("Failed to restore {signal:?} after exec: {err}");
+            if let Ok(action) = action {
+                // SAFETY: restore the action that was installed before this call.
+                let _ = unsafe { sigaction(signal, &action) };
             }
-        }
-        // SAFETY: restore the complete action returned by the successful query above.
-        let result = unsafe { libc::sigaction(libc::SIGPIPE, &sigpipe, std::ptr::null_mut()) };
-        if let Err(err) = Errno::result(result) {
-            log::error!("Failed to restore SIGPIPE after exec: {err}");
         }
         error
     }
