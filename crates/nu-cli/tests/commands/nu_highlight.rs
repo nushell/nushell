@@ -86,6 +86,7 @@ fn nu_highlight_aliased_external_unresolved() -> Result {
 #[case::env_shorthand("E=ENV ^env", "external", "env")]
 #[case::command_defined_later("alias foo = bar 1; def bar [a] {}", "external", "bar")]
 #[case::equals_argument("alias foo = ^echo a = b", "externalarg", "=")]
+#[case::alias_keyword("alias foo = ls", "keyword", "alias")]
 fn nu_highlight_alias_call(#[case] cmd: &str, #[case] shape: &str, #[case] text: &str) -> Result {
     let code = format!(
         r#"
@@ -121,17 +122,4 @@ fn nu_highlight_alias_env_shorthand_does_not_repeat_text() -> Result {
     test()
         .run(r#""alias f = FOO=bar echo hi\nprint 1\nf" | nu-highlight | ansi strip"#)
         .expect_value_eq("alias f = FOO=bar echo hi\nprint 1\nf")
-}
-
-#[rstest]
-#[case::alias_keyword("alias foo = ls", "alias")]
-fn nu_highlight_parser_keywords(#[case] cmd: &str, #[case] keyword: &str) -> Result {
-    let code = format!(
-        r#"
-        let color = '#112233'
-        $env.config.color_config.shape_keyword = $color
-        ('{cmd}' | nu-highlight) has $"(ansi $color){keyword}"
-        "#
-    );
-    test().run(code).expect_value_eq(true)
 }
