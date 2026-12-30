@@ -478,8 +478,9 @@ impl Drop for ForegroundGuard {
 /// Rust std creates pipes without `O_CLOEXEC` on macOS, so a concurrent `fork()` can give a
 /// child another spawn's pipe write-end. The child then keeps that pipe alive and can deadlock
 /// the spawn waiting for EOF, or another process waiting for the child's stdin to close.
+/// Hold this lock around creating any pipe in the shell as well as around spawning.
 #[cfg(target_os = "macos")]
-fn macos_spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+pub fn macos_spawn_lock() -> std::sync::MutexGuard<'static, ()> {
     static SPAWN_LOCK: Mutex<()> = Mutex::new(());
     SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }

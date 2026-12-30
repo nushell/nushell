@@ -36,6 +36,8 @@ mod unix;
 mod windows;
 
 pub use self::exit_status::ExitStatus;
+#[cfg(target_os = "macos")]
+pub use self::foreground::macos_spawn_lock;
 pub use self::foreground::prepare_background_command;
 #[cfg(unix)]
 pub use self::foreground::stdin_fd;

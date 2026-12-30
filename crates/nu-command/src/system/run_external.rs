@@ -224,8 +224,14 @@ If you create a custom command with this name, that will be used instead."
         let stdout = stack.stdout();
         let stderr = stack.stderr();
         let merged_stream = if matches!(stdout, OutDest::Pipe) && matches!(stderr, OutDest::Pipe) {
-            let (reader, writer) =
-                os_pipe::pipe().map_err(|err| IoError::new(err, call.head, None))?;
+            let (reader, writer) = {
+                // `os_pipe::pipe()` sets `O_CLOEXEC` after `pipe()`; serialize it with macOS
+                // spawns so no child forks while the pipe is still inheritable.
+                #[cfg(target_os = "macos")]
+                let _spawn_guard = nu_system::macos_spawn_lock();
+                os_pipe::pipe()
+            }
+            .map_err(|err| IoError::new(err, call.head, None))?;
             command.stdout(
                 writer
                     .try_clone()
