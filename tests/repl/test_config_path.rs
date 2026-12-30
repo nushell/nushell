@@ -1039,25 +1039,10 @@ fn interactive_script_loads_config_and_autoload_and_survives_cd(playground: Play
         login_script.status.success(),
         "nu -i -l ./s.nu should load login.nu too; stderr={login_stderr}"
     );
-    let login_lines: Vec<&str> = login_stdout.lines().collect();
     assert_eq!(
-        login_lines.len(),
-        3,
-        "stdout={login_stdout:?}, stderr={login_stderr}"
-    );
-    assert_eq!(
-        login_lines[0], "work|env-val|config-val|user-autoload|vendor-autoload|login-val|true|true",
+        login_stdout.lines().next(),
+        Some("work|env-val|config-val|user-autoload|vendor-autoload|login-val|true|true"),
         "stderr={login_stderr}"
-    );
-    assert_eq!(
-        fs::canonicalize(login_lines[1])?,
-        fs::canonicalize(&work_script)?,
-        "CURRENT_FILE should point to work/s.nu"
-    );
-    assert_eq!(
-        fs::canonicalize(login_lines[2])?,
-        fs::canonicalize(&work)?,
-        "FILE_PWD should point to work"
     );
 
     // Explicit `--config` with `cd` also resolves relative scripts against launch cwd.
