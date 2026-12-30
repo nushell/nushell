@@ -218,17 +218,7 @@ fn foreground_guard_restores_terminal_from_background() -> Result {
         state_file.display(),
         test_binary.display()
     );
-    let result = run_pipeline(&code, b"");
-    if result.is_err()
-        && let Ok(pid) = std::fs::read_to_string(&state_file)
-        && let Ok(pid) = pid.parse()
-    {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
-    }
-    result?;
+    run_pipeline(&code, b"")?;
     assert_eq!(std::fs::read_to_string(state_file)?, "restored");
     Ok(())
 }
