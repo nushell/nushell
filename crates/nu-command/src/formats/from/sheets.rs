@@ -4,6 +4,7 @@ use calamine::*;
 use jiff::{civil, tz::TimeZone};
 use nu_protocol::{DateTime, engine::named_flags::call_has_flag};
 
+use super::dedupe_headers;
 use nu_engine::command_prelude::*;
 
 pub(super) fn common_sheets_signature(name: &str) -> Signature {
@@ -105,27 +106,20 @@ pub(super) fn from_sheets(
                     .map(|cell| cell_to_data(cell, head, &tz, prefer_integers))
             });
 
-            if !noheaders && let Some(headers) = sheet.headers() {
-                let headers = headers
-                    .into_iter()
-                    .chain(std::iter::repeat(String::new()))
-                    .enumerate()
-                    .map(|(idx, s)| {
-                        if s.is_empty() {
-                            format!("column{idx}")
-                        } else {
-                            s
-                        }
-                    });
-
-                // the original iterator must remain immutable. can only be used by cloning
-                let headers = &headers;
+            if !noheaders && let Some(mut headers) = sheet.headers() {
+                for (idx, name) in headers.iter_mut().enumerate() {
+                    if name.is_empty() {
+                        *name = format!("column{idx}");
+                    }
+                }
+                let headers = dedupe_headers(headers);
 
                 let rows = rows
                     .skip(1)
                     .map(|row| {
                         headers
-                            .clone()
+                            .iter()
+                            .cloned()
                             .zip(row)
                             .collect::<Record>()
                             .into_value(head)
