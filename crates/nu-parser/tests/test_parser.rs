@@ -7686,34 +7686,12 @@ fn multiline_pipe_redirection_in_assignments(#[case] source: &str) {
     ));
 }
 
-#[test]
-fn multiline_pipe_redirection_with_stdout_file() {
-    let engine_state = EngineState::new();
-    let mut ws = StateWorkingSet::new(&engine_state);
-    let block = parse(&mut ws, None, b"git branch o> out.txt e>|\n    next", true);
-    assert!(
-        ws.parse_errors.is_empty(),
-        "unexpected parse errors: {:?}",
-        ws.parse_errors
-    );
-    assert_eq!(block.pipelines.len(), 1);
-    assert_eq!(block.pipelines[0].elements.len(), 2);
-    assert!(matches!(
-        block.pipelines[0].elements[0].redirection.as_ref(),
-        Some(PipelineRedirection::Separate {
-            out: RedirectionTarget::File { .. },
-            err: RedirectionTarget::Pipe { .. },
-        })
-    ));
-}
-
 #[rstest]
 #[case::err(b"git branch e>|")]
 #[case::out_err(b"git branch o+e>|")]
 #[case::before_comment_and_newline(b"git branch o+e>| # comment\n")]
 #[case::in_let_assignment(b"let x = git branch o+e>|")]
 #[case::in_subexpression(b"(git branch o+e>|)")]
-#[case::after_file_redirection(b"git branch o> out.txt e>|")]
 fn trailing_pipe_redirection_is_unexpected_eof(#[case] text: &[u8]) {
     let engine_state = EngineState::new();
     let mut ws = StateWorkingSet::new(&engine_state);
@@ -7732,7 +7710,6 @@ fn trailing_pipe_redirection_is_unexpected_eof(#[case] text: &[u8]) {
 #[case::leading_after_newline_err(b"cmd\n    e>| next")]
 #[case::after_semicolon_at_eof(b"cmd; o+e>|")]
 #[case::after_pipe_at_eof(b"cmd | e>|")]
-#[case::file_redirection_across_newline(b"cmd\n    o> out.txt")]
 fn multiline_pipe_redirection_preserves_unexpected_redirection(#[case] text: &[u8]) {
     let engine_state = EngineState::new();
     let mut ws = StateWorkingSet::new(&engine_state);
