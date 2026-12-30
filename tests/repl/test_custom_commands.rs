@@ -122,6 +122,22 @@ fn custom_flag_with_type_checking(
         .expect_error_code_eq("nu::parser::type_mismatch")
 }
 
+#[cfg(feature = "sqlite")]
+#[rstest]
+#[case("record", "flag_record_test")]
+#[case("table", "flag_table_test")]
+#[case("list<any>", "flag_list_test")]
+fn custom_flag_accepts_sqlite_value(#[case] flag_type: &str, #[case] table: &str) -> Result {
+    let code = format!(
+        "
+        stor create --table-name {table} --columns {{a: int}} | ignore
+        def f [--target: {flag_type}] {{ '{table}' in ($target | columns) }}
+        f --target (stor open)
+        "
+    );
+    test().run(code).expect_value_eq(true)
+}
+
 /// `null` is intentionally allowed for optional named flags: it omits the flag
 /// (same as not passing it) rather than type-mismatching.
 #[rstest]
@@ -615,6 +631,9 @@ const HIDDEN: &str = "def hidden [x]: nothing -> any { $x }";
 #[case::optional_record("def f [x?: record<a: int>] { $x }; f (hidden {a: b})")]
 #[case::rest("def f [...x: int] { $x }; f 1 (hidden a)")]
 #[case::rest_spread("def f [...x: int] { $x }; f ...(hidden [1 a])")]
+#[case::flag_missing_field("def f [--x(-x): record<a: int>] { $x }; f --x (hidden {b: 1})")]
+#[case::flag_empty_record("def f [--x(-x): record<a: int>] { $x }; f --x (hidden {})")]
+#[case::short_flag_wrong_type("def f [--x(-x): record<a: int>] { $x }; f -x (hidden {a: b})")]
 #[nu_test_support::test]
 fn argument_of_the_wrong_type_is_an_error(#[case] code: &str) -> Result {
     test()
@@ -629,6 +648,7 @@ fn argument_of_the_wrong_type_is_an_error(#[case] code: &str) -> Result {
 #[case::int_for_number("def f [x?: number] { $x }; f (hidden 1)", 1)]
 #[case::string_for_path("def f [...x: path] { $x.0 }; f (hidden a)", "a")]
 #[case::wrapped("def --wrapped f [...x: string] { $x.0 }; f ...(hidden [1])", 1)]
+#[case::flag_extra_field("def f [--x: record<a: int>] { $x.a }; f --x (hidden {a: 1, b: 2})", 1)]
 #[nu_test_support::test]
 fn argument_of_a_fitting_type_is_accepted(
     #[case] code: &str,
