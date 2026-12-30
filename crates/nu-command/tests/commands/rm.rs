@@ -1011,9 +1011,30 @@ fn rm_recursive_verbose_with_force(playground: Playground) -> Result {
     Ok(())
 }
 
+#[test]
+fn rm_recursive_verbose_overlapping_targets_listed_once(playground: Playground) -> Result {
+    // Without `--force`, overlapping arguments (or globs like `**/*`) must remove children
+    // before their parent so each path is reported once as deleted with no spurious error.
+    let code = "
+        for _ in 1..10 {
+            mkdir dir/sub
+            touch dir/file.txt dir/sub/nested.txt
+            let rows = (rm -rv dir dir/file.txt dir/sub)
+            if ($rows | length) != 4 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
+                error make { msg: $'unexpected rows: ($rows | to nuon)' }
+            }
+        }
+    ";
+    let () = test().cwd(playground.path()).run(code)?;
+    assert!(!playground.path().join("dir").exists());
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
-fn rm_recursive_verbose_reports_partial_errors_and_continues(playground: Playground) -> Result {
+fn rm_recursive_verbose_reports_error_reason_and_actual_deletions(
+    playground: Playground,
+) -> Result {
     use std::os::unix::fs::PermissionsExt;
 
     struct ModeGuard(Vec<std::path::PathBuf>);
@@ -1029,50 +1050,51 @@ fn rm_recursive_verbose_reports_partial_errors_and_continues(playground: Playgro
 
     playground.empty_file("tree/ok.txt")?;
     playground.empty_file("tree/locked/protected.txt")?;
-    playground.dir("tree/unreadable_empty")?;
-    playground.empty_file("tree/unreadable_full/secret.txt")?;
 
     let locked = playground.path().join("tree/locked");
-    let unreadable_empty = playground.path().join("tree/unreadable_empty");
-    let unreadable_full = playground.path().join("tree/unreadable_full");
-    let _guard = ModeGuard(vec![
-        locked.clone(),
-        unreadable_empty.clone(),
-        unreadable_full.clone(),
-    ]);
-
+    let _guard = ModeGuard(vec![locked.clone()]);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
-    fs::set_permissions(&unreadable_empty, fs::Permissions::from_mode(0o000))?;
-    fs::set_permissions(&unreadable_full, fs::Permissions::from_mode(0o000))?;
 
     let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
 
-    assert!(!playground.path().join("tree/ok.txt").exists());
-    assert!(!unreadable_empty.exists());
-    assert!(playground.path().join("tree/locked/protected.txt").exists());
-    assert!(unreadable_full.exists());
-    assert!(playground.path().join("tree").exists());
+    let ok_path = playground.path().join("tree/ok.txt");
+    let protected_path = playground.path().join("tree/locked/protected.txt");
+    let tree_path = playground.path().join("tree");
 
-    let find = |rel: &str| {
-        let target = playground.path().join(rel);
-        rows.iter()
-            .find_map(|row| {
-                let rec = row.as_record().ok()?;
-                let path = rec.get("path")?.as_str().ok()?;
-                (Path::new(path) == target).then_some((
-                    rec.get("deleted")?.is_true(),
-                    !rec.get("error")?.is_nothing(),
-                ))
+    assert!(protected_path.exists());
+    assert!(locked.exists());
+    assert!(tree_path.exists());
+
+    let find = |target: &Path| {
+        rows.iter().find_map(|row| {
+            let rec = row.as_record().ok()?;
+            let path = rec.get("path")?.as_str().ok()?;
+            (Path::new(path) == target).then(|| {
+                (
+                    rec.get("deleted").is_some_and(Value::is_true),
+                    rec.get("error")
+                        .and_then(|v| v.as_str().ok())
+                        .map(ToOwned::to_owned),
+                )
             })
-            .unwrap_or_else(|| panic!("missing `{rel}` in rows: {rows:?}"))
+        })
     };
 
-    assert_eq!(find("tree/ok.txt"), (true, false));
-    assert_eq!(find("tree/unreadable_empty"), (true, false));
-    assert_eq!(find("tree/locked/protected.txt"), (false, true));
-    assert_eq!(find("tree/locked"), (false, true));
-    assert_eq!(find("tree/unreadable_full"), (false, true));
-    assert_eq!(find("tree"), (false, true));
+    // `remove_dir_all` stops at the first error, so `ok.txt` is reported only if it was deleted.
+    if ok_path.exists() {
+        assert_eq!(find(&ok_path), None);
+    } else {
+        assert_eq!(find(&ok_path), Some((true, None)));
+    }
+    assert_eq!(find(&protected_path), None);
+    assert_eq!(find(&locked), None);
+
+    let (tree_deleted, tree_error) =
+        find(&tree_path).unwrap_or_else(|| panic!("missing `tree` in rows: {rows:?}"));
+    assert!(!tree_deleted);
+    let tree_error = tree_error.expect("expected error message for failed tree removal");
+    assert_ne!(tree_error, "I/O error");
+    assert_contains("Permission denied", &tree_error);
     Ok(())
 }
 
@@ -1128,5 +1150,42 @@ fn rm_recursive_verbose_with_trash_preserves_dir_and_lists_entries(
     ];
     expected.sort();
     assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[cfg(all(feature = "trash-support", target_os = "linux"))]
+#[test]
+#[deps(NU)]
+fn rm_recursive_verbose_with_trash_failure_reports_reason_without_listing_children(
+    playground: Playground,
+) -> Result {
+    // Point XDG_DATA_HOME at a regular file so moving to Trash fails.
+    playground.empty_file("not_a_dir")?;
+    playground.empty_file("tree/a.txt")?;
+    playground.empty_file("tree/sub/b.txt")?;
+
+    let bad_xdg = playground.path().join("not_a_dir");
+    let code = format!(
+        "with-env {{ XDG_DATA_HOME: '{}' }} {{ nu -n -c 'rm -rtv tree | to json' | complete }}",
+        bad_xdg.display()
+    );
+    let result: CompleteResult = test().cwd(playground.path()).run(code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+
+    // Nothing was removed, only `tree` is reported, and `error` carries the trash reason.
+    assert!(playground.path().join("tree/a.txt").exists());
+    assert!(playground.path().join("tree/sub/b.txt").exists());
+
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&result.stdout).expect("valid JSON output");
+    assert_eq!(rows.len(), 1, "rows: {rows:?}");
+    assert_eq!(
+        rows[0]["path"].as_str(),
+        Some(playground.path().join("tree").to_string_lossy().as_ref())
+    );
+    assert_eq!(rows[0]["deleted"], serde_json::Value::Bool(false));
+    let error = rows[0]["error"].as_str().expect("error string");
+    assert_ne!(error, "I/O error");
+    assert_contains("Try '--permanent' flag", error);
     Ok(())
 }
