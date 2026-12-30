@@ -10,8 +10,14 @@ impl Command for SortBy {
         "sort-by"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("sort-by")
+            .hands_rows()
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),
@@ -90,12 +96,12 @@ impl Command for SortBy {
                     Value::test_record(record! {
                     "name" => Value::test_string("Kyoto"),
                     "info" => Value::test_record(
-                        record! { "founded" => Value::test_int(794) },
+                    record! { "founded" => Value::test_int(794) },
                     )}),
                     Value::test_record(record! {
                     "name" => Value::test_string("Cairo"),
                     "info" => Value::test_record(
-                        record! { "founded" => Value::test_int(969) },
+                    record! { "founded" => Value::test_int(969) },
                     )}),
                 ])),
             },
@@ -116,6 +122,15 @@ impl Command for SortBy {
                     Value::test_int(4),
                     Value::test_int(7),
                     Value::test_int(8),
+                ])),
+            },
+            Example {
+                description: "Sort names naturally, so that file2 comes before file10.",
+                example: "[[name]; [file1] [file10] [file2]] | sort-by --natural name | get name",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("file1"),
+                    Value::test_string("file2"),
+                    Value::test_string("file10"),
                 ])),
             },
         ]

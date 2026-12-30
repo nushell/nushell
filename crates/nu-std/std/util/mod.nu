@@ -59,6 +59,9 @@ export def --env "path add" [
 }
 
 # The cute and friendly mascot of Nushell :)
+@example "print the mascot" {
+    ellie
+}
 export def ellie [] {
     let ellie = [
         "     __  ,",
@@ -107,6 +110,9 @@ export const null_device = if $nu.os-info.name == "windows" {
 # Return a null device file.
 @example "run a command and ignore it's stderr output" {
     cat xxx.txt e> (null-device)
+}
+@example 'the null device of this system: /dev/null, or \\.\NUL on Windows' {
+    null-device
 }
 export def null-device []: nothing -> path {
     $null_device

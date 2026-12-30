@@ -92,8 +92,21 @@ fn help_code_has_no_matching_bracket_underline() -> Result {
         .lines()
         .find(|line| line.starts_with("Run"))
         .expect("help shows the description");
+    // The highlighter may draw neighbouring brackets of one style as one run, as `{}`.
+    let blue: String = description
+        .split("\x1b[34m")
+        .skip(1)
+        .filter_map(|run| run.split("\x1b[0m").next())
+        .collect();
     for bracket in ["{", "}", "(", ")"] {
-        assert_contains(format!("\x1b[34m{bracket}\x1b[0m"), description);
+        assert!(
+            blue.contains(bracket),
+            "{bracket} is not blue: {description:?}"
+        );
     }
+    assert!(
+        !description.contains("\x1b[4"),
+        "underlined: {description:?}"
+    );
     Ok(())
 }

@@ -56,8 +56,13 @@ draws over it, so pipe or redirect its output, for example into `ignore`."#
         vec!["for", "loop", "iterate", "map"]
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("each")
+            .hands_rows()
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

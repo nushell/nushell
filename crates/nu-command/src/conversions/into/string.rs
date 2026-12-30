@@ -26,6 +26,10 @@ impl Command for IntoString {
         "into string"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("into string")
             .input_output_types(vec![
@@ -162,6 +166,13 @@ impl Command for IntoString {
                 description: "convert semver to string.",
                 example: "'1.2.3' | into semver | into string",
                 result: Some(Value::test_string("1.2.3")),
+            },
+            Example {
+                // The separator follows the system locale (e.g. `1.234.567` in
+                // de_DE), so this cannot assert one exact string.
+                description: "Group digits with the system locale's thousands separator.",
+                example: "1234567 | into string --group-digits",
+                result: None,
             },
         ]
     }

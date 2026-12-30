@@ -181,6 +181,18 @@ impl Command for SeqDate {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "Parse the begin date with a custom input format",
+                example: "seq date --input-format '%m/%d/%Y' --begin-date '01/01/2020' --days 3",
+                result: Some(Value::list(
+                    vec![
+                        Value::test_string("2020-01-01"),
+                        Value::test_string("2020-01-02"),
+                        Value::test_string("2020-01-03"),
+                    ],
+                    Span::test_data(),
+                )),
+            },
         ]
     }
 

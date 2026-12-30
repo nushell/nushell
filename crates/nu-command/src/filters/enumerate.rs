@@ -8,6 +8,10 @@ impl Command for Enumerate {
         "enumerate"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn description(&self) -> &str {
         "Enumerate the elements in a stream."
     }
@@ -18,6 +22,7 @@ impl Command for Enumerate {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("enumerate")
+            .follows(Follows::Enumerate)
             .input_output_types(vec![(Type::Any, Type::table())])
             .category(Category::Filters)
     }

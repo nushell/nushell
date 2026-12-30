@@ -77,6 +77,11 @@ impl Command for ToTsv {
                 example: r#"[[foo]; ["a\tb"]] | to tsv --quote '|'"#,
                 result: Some(Value::test_string("foo\n|a\tb|\n")),
             },
+            Example {
+                description: "Omit the column names from the first row.",
+                example: "[[foo bar]; [1 2]] | to tsv --noheaders",
+                result: Some(Value::test_string("1\t2\n")),
+            },
         ]
     }
 

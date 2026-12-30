@@ -212,6 +212,11 @@ impl Command for IntoInt {
                 example: "0x[a0] | into int --signed",
                 result: Some(Value::test_int(-96)),
             },
+            Example {
+                description: "Convert two bytes of binary data to int as big endian.",
+                example: "0x[01 02] | into int --endian big",
+                result: Some(Value::test_int(258)),
+            },
         ]
     }
 }

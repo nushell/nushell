@@ -239,6 +239,16 @@ impl Command for Save {
 "#,
                 result: None,
             },
+            Example {
+                description: "Save a value as raw bytes instead of serializing it for the file extension.",
+                example: "[1 2 3] | save --raw numbers.txt",
+                result: None,
+            },
+            Example {
+                description: "Show a progress bar while saving a large stream.",
+                example: "open big.log | save --progress big-copy.log",
+                result: None,
+            },
         ]
     }
 

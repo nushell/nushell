@@ -4,7 +4,10 @@ use crate::{FromValue, IntoValue, ShellError, Signals, SpanId, Type, Value, reco
 use miette::SourceSpan;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::{fmt, ops::Deref};
+use std::{
+    fmt,
+    ops::{Deref, Range},
+};
 
 pub trait GetSpan {
     fn get_span(&self, span_id: SpanId) -> Span;
@@ -248,8 +251,22 @@ impl Span {
         self.start <= pos && pos < self.end
     }
 
+    /// Where the span is in a text that starts at `base`, if that is where it was written. The
+    /// spans of what an alias stands for are those of its definition, before the line it is
+    /// used on, and are nowhere on that line.
+    pub fn within_text(&self, base: usize) -> Option<Range<usize>> {
+        Some(self.start.checked_sub(base)?..self.end.checked_sub(base)?)
+    }
+
     pub fn contains_span(&self, span: Self) -> bool {
         self.start <= span.start && span.end <= self.end && span.end != 0
+    }
+
+    /// True if `pos` is inside the span or right at its end (inclusive on both ends).
+    ///
+    /// Useful for cursor queries: a cursor immediately after a token still touches it.
+    pub const fn touches(&self, pos: usize) -> bool {
+        self.start <= pos && pos <= self.end
     }
 
     /// Point at a specific position (zero-width span).

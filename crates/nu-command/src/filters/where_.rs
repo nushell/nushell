@@ -32,8 +32,14 @@ Row conditions cannot be stored in a variable. To pass a condition with a variab
         CommandType::Keyword
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("where")
+            .hands_rows()
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

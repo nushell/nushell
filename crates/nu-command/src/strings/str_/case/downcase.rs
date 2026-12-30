@@ -9,6 +9,10 @@ impl Command for StrDowncase {
         "str downcase"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str downcase")
             .input_output_types(vec![

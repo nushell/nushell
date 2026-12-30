@@ -15,9 +15,7 @@ impl Command for Hide {
             .param(Parameter::Required(
                 PositionalArg::new("name", SyntaxShape::String)
                     .desc("Alias, command, type alias, or module to hide.")
-                    .completion(Completion::Builtin(BuiltinCompletion::Command {
-                        internal_only: true,
-                    })),
+                    .completion(Completion::commands(CommandNames::Internal)),
             ))
             .param(Parameter::Optional(
                 PositionalArg::new("members", SyntaxShape::Any)

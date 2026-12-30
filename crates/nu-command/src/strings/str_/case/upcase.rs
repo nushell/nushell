@@ -9,6 +9,10 @@ impl Command for StrUpcase {
         "str upcase"
     }
 
+    fn reads(&self) -> nu_protocol::engine::Reads {
+        nu_protocol::engine::Reads::Nothing
+    }
+
     fn signature(&self) -> Signature {
         Signature::build("str upcase")
             .input_output_types(vec![

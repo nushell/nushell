@@ -67,6 +67,7 @@ macro_rules! testbin_dependency {
     }}
 }
 
+testbin_dependency!("argv");
 testbin_dependency!("chop");
 testbin_dependency!("cococo");
 testbin_dependency!("echo_env");

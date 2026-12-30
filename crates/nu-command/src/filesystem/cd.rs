@@ -25,7 +25,12 @@ impl Command for Cd {
         Signature::build("cd")
             .input_output_types(vec![(Type::Nothing, Type::Nothing)])
             .switch("physical", "Use the physical directory structure; resolve symbolic links before processing instances of ..", Some('P'))
-            .optional("path", SyntaxShape::Directory, "The path to change to.")
+            .param(
+                PositionalArg::new("path", SyntaxShape::Directory)
+                    .desc("The path to change to.")
+                    .completion(Completion::path(PathArg::Directory))
+                    .optional(),
+            )
             .allow_variants_without_examples(true)
             .category(Category::FileSystem)
     }
@@ -169,6 +174,11 @@ impl Command for Cd {
             Example {
                 description: "The cd command itself is often optional. Simply entering a path to a directory will cd to it.",
                 example: "/home",
+                result: None,
+            },
+            Example {
+                description: "Change to the parent directory, resolving symbolic links to their physical location first.",
+                example: "cd --physical ..",
                 result: None,
             },
         ]
