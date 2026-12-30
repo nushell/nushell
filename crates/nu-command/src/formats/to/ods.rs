@@ -184,6 +184,13 @@ Using `save file.ods` automatically converts structured data with `to ods`."
                     call_span: head,
                 });
             }
+            if let Err(msg) = validate_sheet_name(&sheet.item) {
+                return Err(ShellError::IncorrectValue {
+                    msg,
+                    val_span: sheet.span,
+                    call_span: head,
+                });
+            }
         }
 
         let sheets = collect_sheets(input, sheet_flag, head)?;
@@ -276,6 +283,13 @@ fn collect_record_sheets(
         if name.is_empty() {
             return Err(ShellError::IncorrectValue {
                 msg: "sheet name cannot be empty".to_string(),
+                val_span: record_span,
+                call_span: head,
+            });
+        }
+        if let Err(msg) = validate_sheet_name(&name) {
+            return Err(ShellError::IncorrectValue {
+                msg,
                 val_span: record_span,
                 call_span: head,
             });
@@ -683,6 +697,26 @@ fn sanitize_xml_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(sanitized)
 }
 
+/// Rejects sheet names spreadsheet applications cannot round-trip: Calc and
+/// Excel disallow `: \ / ? * [ ]` anywhere in a sheet name and a leading or
+/// trailing `'`. Returns an error message naming the offending name.
+fn validate_sheet_name(name: &str) -> Result<(), String> {
+    if let Some(c) = name
+        .chars()
+        .find(|c| matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']'))
+    {
+        return Err(format!(
+            "sheet name '{name}' contains '{c}', which is not allowed in sheet names"
+        ));
+    }
+    if name.starts_with('\'') || name.ends_with('\'') {
+        return Err(format!(
+            "sheet name '{name}' must not start or end with a single quote"
+        ));
+    }
+    Ok(())
+}
+
 /// Writes a single line inside `<text:p>`, preserving tabs and leading, trailing, or repeated
 /// spaces with `<text:tab/>` and `<text:s/>` per ODF 1.2 section 6.1.2.
 fn write_ods_line<W: Write>(writer: &mut Writer<W>, line: &str) -> io::Result<()> {
@@ -812,6 +846,22 @@ mod tests {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(ToOds)
+    }
+
+    #[test]
+    fn test_validate_sheet_name() {
+        for bad in ["a:b", "a\\b", "a/b", "a?b", "a*b", "a[b", "a]b", "'a", "a'"] {
+            assert!(
+                validate_sheet_name(bad).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+        for good in ["Sheet1", "my sheet", "シート 1", "it's fine"] {
+            assert!(
+                validate_sheet_name(good).is_ok(),
+                "{good:?} should be accepted"
+            );
+        }
     }
 
     #[test]
