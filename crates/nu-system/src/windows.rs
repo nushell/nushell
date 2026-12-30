@@ -215,6 +215,8 @@ fn parse_snapshot(buffer: &[u64], len: usize) -> Vec<ProcessInfo> {
             process_group_id: None,
             // The Terminal Services session
             session_id: Some(info.SessionId.into()),
+            // Windows has no POSIX controlling terminal.
+            tty: None,
             // The base priority, e.g. 8 for normal priority
             priority: Some(base_priority),
             // The priority class on the unix nice scale, mapped the way libuv (and Node.js's

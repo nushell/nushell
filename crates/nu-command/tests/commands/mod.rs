@@ -100,6 +100,19 @@ mod peek;
 mod platform;
 mod prepend;
 mod print;
+#[cfg(all(
+    feature = "os",
+    any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "macos",
+        target_os = "windows"
+    )
+))]
+mod ps;
 #[cfg(feature = "sqlite")]
 mod query;
 mod random;
