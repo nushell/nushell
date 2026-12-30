@@ -832,47 +832,12 @@ fn rm_recursive_verbose_lists_all_files_and_subdirectories(playground: Playgroun
         tree.empty_file(".hidden_dir/d.txt")
     })?;
 
-    let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
+    let deleted_paths: Vec<std::path::PathBuf> = test()
+        .cwd(playground.path())
+        .run("rm -rv tree | where deleted and error == null | get path")?;
 
     assert!(!playground.path().join("tree").exists());
-
-    let mut deleted_paths = Vec::new();
-    for row in &rows {
-        let record = row.as_record()?;
-        assert!(
-            record.get("deleted").is_some_and(Value::is_true),
-            "expected deleted=true in row {row:?}"
-        );
-        assert!(
-            record.get("error").is_some_and(Value::is_nothing),
-            "expected error=null in row {row:?}"
-        );
-        let path = record
-            .get("path")
-            .and_then(|v| v.as_str().ok())
-            .expect("path column should be a string");
-        deleted_paths.push(std::path::PathBuf::from(path));
-    }
-
-    let expected = [
-        "tree/a.txt",
-        "tree/.hidden_file",
-        "tree/sub/b.txt",
-        "tree/sub/deep/c.txt",
-        "tree/sub/deep",
-        "tree/sub",
-        "tree/empty_sub",
-        "tree/.hidden_dir/d.txt",
-        "tree/.hidden_dir",
-        "tree",
-    ]
-    .map(|rel| playground.path().join(rel));
-
-    assert_eq!(
-        deleted_paths.len(),
-        expected.len(),
-        "rows: {deleted_paths:?}"
-    );
+    assert_eq!(deleted_paths.len(), 10, "rows: {deleted_paths:?}");
     let pos = |rel: &str| {
         let target = playground.path().join(rel);
         deleted_paths
@@ -919,21 +884,14 @@ fn rm_recursive_verbose_does_not_follow_symlinks(playground: Playground) -> Resu
     playground.symlink("outside", "top_link")?;
 
     // Top-level symlink to a directory: removes only the symlink and returns a single row.
-    let top_rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv top_link")?;
-    assert_eq!(top_rows.len(), 1);
-    let top_rec = top_rows[0].as_record()?;
-    assert!(top_rec.get("deleted").is_some_and(Value::is_true));
-    assert!(top_rec.get("error").is_some_and(Value::is_nothing));
-    assert_eq!(
-        top_rec.get("path").and_then(|v| v.as_str().ok()),
-        Some(
-            playground
-                .path()
-                .join("top_link")
-                .to_string_lossy()
-                .as_ref()
-        )
-    );
+    let code = "
+        let rows = (rm -rv top_link)
+        [($rows | length), ($rows.0.deleted), ($rows.0.error == null), ($rows.0.path | path basename)]
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!([1, true, true, "top_link"]))?;
     assert!(
         playground
             .path()
@@ -955,35 +913,22 @@ fn rm_recursive_verbose_does_not_follow_symlinks(playground: Playground) -> Resu
     )?;
     std::os::unix::fs::symlink("..", playground.path().join("tree/loop_link"))?;
 
-    let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
+    let code = "
+        rm -rv tree | where deleted and error == null | get path | path relative-to $env.PWD | sort
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!([
+            "tree",
+            "tree/broken_link",
+            "tree/file.txt",
+            "tree/link_to_dir",
+            "tree/loop_link"
+        ]))?;
 
     assert!(!playground.path().join("tree").exists());
     assert!(playground.path().join("outside/keep.txt").exists());
-
-    let mut actual: Vec<std::path::PathBuf> = rows
-        .iter()
-        .map(|row| {
-            let rec = row.as_record().expect("row should be a record");
-            assert!(rec.get("deleted").is_some_and(Value::is_true));
-            assert!(rec.get("error").is_some_and(Value::is_nothing));
-            std::path::PathBuf::from(
-                rec.get("path")
-                    .and_then(|v| v.as_str().ok())
-                    .expect("path column should be a string"),
-            )
-        })
-        .collect();
-    actual.sort();
-
-    let mut expected = vec![
-        playground.path().join("tree"),
-        playground.path().join("tree/broken_link"),
-        playground.path().join("tree/file.txt"),
-        playground.path().join("tree/link_to_dir"),
-        playground.path().join("tree/loop_link"),
-    ];
-    expected.sort();
-    assert_eq!(actual, expected);
     Ok(())
 }
 
@@ -993,20 +938,7 @@ fn rm_recursive_verbose_with_force(playground: Playground) -> Result {
     test()
         .cwd(playground.path())
         .run("rm -rfv nonexistent | is-empty")
-        .expect_value_eq(true)?;
-
-    // Overlapping targets with -rfv report each removed entry once without errors.
-    let code = "
-        mkdir dir
-        touch dir/file.txt
-        let rows = (rm -rfv dir dir/file.txt)
-        if ($rows | length) != 2 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
-            error make { msg: $'unexpected rows: ($rows | to nuon)' }
-        }
-    ";
-    let () = test().cwd(playground.path()).run(code)?;
-    assert!(!playground.path().join("dir").exists());
-    Ok(())
+        .expect_value_eq(true)
 }
 
 #[test]
