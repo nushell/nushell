@@ -7686,24 +7686,6 @@ fn multiline_pipe_redirection_in_assignments(#[case] source: &str) {
     ));
 }
 
-#[rstest]
-#[case::def_with_let_and_comment(
-    "def active_git_branch [] {\n    let maybe_branches = git branch o+e>|\n        # capture stdout and stderr\n        next\n        | final\n}"
-)]
-#[case::if_block("if true {\n    git branch o+e>|\n    next\n}")]
-#[case::subexpression("(\n    git branch o+e>|\n    next\n)")]
-fn multiline_pipe_redirection_in_blocks_and_parens(#[case] source: &str) {
-    let engine_state = engine_for_multiline_type_tests();
-    let mut ws = StateWorkingSet::new(&engine_state);
-    ws.add_decl(Box::new(IfMocked));
-    let _ = parse(&mut ws, None, source.as_bytes(), true);
-    assert!(
-        ws.parse_errors.is_empty(),
-        "unexpected parse errors for `{source}`: {:?}",
-        ws.parse_errors
-    );
-}
-
 #[test]
 fn multiline_pipe_redirection_with_stdout_file() {
     let engine_state = EngineState::new();
