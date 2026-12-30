@@ -144,7 +144,7 @@ fn exec_gets_default_job_control_signals() -> Result {
 #[test]
 #[deps(NU)]
 fn background_external_terminal_read_fails_without_freezing() -> Result {
-    let code = r#"
+    let code = "
         print ready
         let id = job spawn { ^cat | complete | get exit_code | job send 0 }
         let deadline = (date now) + 5sec
@@ -156,7 +156,7 @@ fn background_external_terminal_read_fails_without_freezing() -> Result {
             $remaining | get id | each { |id| try { job kill $id } } | ignore
             print 'job did not finish'
         }
-    "#;
+    ";
     assert_eq!(run_pipeline(code, b"")?, ["1"]);
     Ok(())
 }
@@ -205,12 +205,12 @@ fn foreground_guard_restores_terminal_from_background() -> Result {
     let state_file = dir.path().join("guard-state");
     let test_binary = std::env::current_exe()?;
     let code = format!(
-        r#"
+        "
             print ready
             $env.NU_TEST_FOREGROUND_GUARD_STATE = '{}'
             $env.NU_TEST_FOREGROUND_GUARD_BINARY = '{}'
             ^$env.NU_TEST_FOREGROUND_GUARD_BINARY --exact shell::pipeline::foreground::foreground_guard_test_child
-        "#,
+        ",
         state_file.display(),
         test_binary.display()
     );
