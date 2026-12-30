@@ -963,25 +963,14 @@ fn rm_recursive_verbose_overlapping_targets_listed_once(playground: Playground) 
 fn rm_recursive_verbose_reports_error_reason_and_actual_deletions(
     playground: Playground,
 ) -> Result {
-    use std::os::unix::fs::PermissionsExt;
-
-    struct ModeGuard(Vec<std::path::PathBuf>);
-    impl Drop for ModeGuard {
-        fn drop(&mut self) {
-            for path in &self.0 {
-                if path.exists() {
-                    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
-                }
-            }
-        }
-    }
-
     playground.empty_file("tree/ok.txt")?;
     playground.empty_file("tree/locked/protected.txt")?;
 
     let locked = playground.path().join("tree/locked");
-    let _guard = ModeGuard(vec![locked.clone()]);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
+    set_dir_read_only(&locked, true);
+    let _cleanup = Cleanup {
+        dir_to_clean: &locked,
+    };
 
     let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
 
