@@ -224,6 +224,15 @@ fn to_ods_empty_inputs() -> Result {
 }
 
 #[test]
+fn ods_round_trips_long_and_negative_durations() -> Result {
+    let code = "
+        let shifts = [[hours]; [23hr] [24hr] [36hr] [-30min] [(-24hr - 1ns)]]
+        ($shifts | to ods | from ods | get Sheet1) == $shifts
+    ";
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
 fn to_ods_cell_types_and_string_whitespace_round_trip() -> Result {
     let code = r#"
         let input = [[
