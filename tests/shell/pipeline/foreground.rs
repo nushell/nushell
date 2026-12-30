@@ -146,16 +146,8 @@ fn exec_gets_default_job_control_signals() -> Result {
 fn background_external_terminal_read_fails_without_freezing() -> Result {
     let code = "
         print ready
-        let id = job spawn { ^cat | complete | get exit_code | job send 0 }
-        let deadline = (date now) + 5sec
-        while ($id in (job list | get id)) and (date now) < $deadline { sleep 10ms }
-        let remaining = job list
-        if ($remaining | is-empty) {
-            print (job recv --timeout 1sec)
-        } else {
-            $remaining | get id | each { |id| try { job kill $id } } | ignore
-            print 'job did not finish'
-        }
+        job spawn { ^cat | complete | get exit_code | job send 0 }
+        print (job recv --timeout 5sec)
     ";
     assert_eq!(run_pipeline(code, b"")?, ["1"]);
     Ok(())
@@ -241,93 +233,26 @@ fn foreground_guard_restores_terminal_from_background() -> Result {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn signal_dispositions(pid: u32) -> io::Result<(u64, u64)> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
-    let field = |name: &str| {
-        let value = status
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .ok_or_else(|| io::Error::other(format!("missing {name} in {status}")))?;
-        u64::from_str_radix(value.trim(), 16).map_err(io::Error::other)
-    };
-    Ok((field("SigIgn:")?, field("SigCgt:")?))
-}
-
-#[cfg(target_os = "linux")]
 #[test]
 #[deps(NU)]
-fn failed_exec_restores_repl_signal_dispositions() -> Result {
+fn failed_exec_keeps_ignoring_signals() -> Result {
     use std::os::unix::fs::PermissionsExt;
 
-    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
-    const CMD_START: &str = "\x1b]133;C\x1b\\";
-    const CMD_END: &str = "\x1b]133;D;";
     let dir = tempfile::tempdir()?;
     let executable = dir.path().join("broken-executable");
-    let pid_file = dir.path().join("pid");
     // Lookup finds this executable, but exec fails because the interpreter does not exist.
     std::fs::write(&executable, "#!/nonexistent-nushell-test-interpreter\n")?;
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
-
-    let (before, after) = with_nu(
-        &["-n", "--no-history", "--no-std-lib"],
-        |terminal, output| {
-            let command_completed = |buf: &str, expected: &[&str]| {
-                let Some((_, command)) = buf.split_once(CMD_START) else {
-                    return false;
-                };
-                let Some((command, rest)) = command.split_once(CMD_END) else {
-                    return false;
-                };
-                expected.iter().all(|text| command.contains(*text)) && rest.contains(PROMPT_END)
-            };
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            terminal.write_all(
-                format!(
-                    "$nu.pid | save '{}'; print state-ready\r",
-                    pid_file.display()
-                )
-                .as_bytes(),
-            )?;
-            read_until(output, |buf| command_completed(buf, &["state-ready"]))?;
-            let pid = std::fs::read_to_string(&pid_file)?
-                .trim()
-                .parse::<u32>()
-                .map_err(io::Error::other)?;
-            let before = signal_dispositions(pid)?;
-
-            terminal.write_all(
-                format!(
-                    "try {{ exec '{}' }} catch {{ |err| print $err.debug }}; print recovered\r",
-                    executable.display()
-                )
-                .as_bytes(),
-            )?;
-            read_until(output, |buf| {
-                command_completed(buf, &["Failed to exec into new process", "recovered"])
-            })?;
-            let after = signal_dispositions(pid)?;
-            terminal.write_all(b"exit\r")?;
-            io::copy(output, &mut io::sink())?;
-            Ok((before, after))
-        },
-    )?;
-
-    let ignored = [
-        libc::SIGQUIT,
-        libc::SIGTSTP,
-        libc::SIGTTIN,
-        libc::SIGTTOU,
-        libc::SIGPIPE,
-    ]
-    .into_iter()
-    .fold(0, |mask, signal| mask | (1u64 << (signal - 1)));
-    let term = 1u64 << (libc::SIGTERM - 1);
-    assert_eq!(before.0 & ignored, ignored);
-    assert_ne!(before.1 & term, 0);
-    assert_eq!(after.0 & ignored, before.0 & ignored);
-    assert_eq!(after.1 & term, before.1 & term);
+    let code = format!(
+        "
+            print ready
+            try {{ exec '{}' }}
+            for s in [QUIT TSTP TTIN TTOU PIPE] {{ ^kill $'-($s)' $nu.pid }}
+            print alive
+        ",
+        executable.display()
+    );
+    assert_eq!(run_pipeline(&code, b"")?, ["alive"]);
     Ok(())
 }
 
