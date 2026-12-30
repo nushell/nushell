@@ -599,8 +599,9 @@ mod child_pgroup {
     }
 
     /// `terminal.rs` makes the shell process ignore some signals, so we set them to their default
-    /// behavior for our child. Background jobs keep ignoring terminal signals so that a terminal
-    /// read fails instead of freezing the job. Async-signal-safe.
+    /// behavior for our child. A child in the background keeps SIGTTIN and SIGTTOU as inherited,
+    /// so that an ignored one still lets a terminal access fail or go through instead of freezing
+    /// the child. Async-signal-safe.
     fn reset_signals(background: bool) {
         let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
         for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
@@ -697,16 +698,18 @@ mod child_pgroup {
                 // https://www.gnu.org/software/libc/manual/html_node/Launching-Jobs.html
                 // `Command::spawn` returns once this has run, so the parent doesn't have to set the
                 // group as well.
-                join_group(group.load(Ordering::Relaxed), background)?;
+                let foreground = join_group(group.load(Ordering::Relaxed), background)?;
 
-                reset_signals(background);
+                // A group without the terminal keeps them ignored, or a terminal access stops it.
+                reset_signals(!foreground);
 
                 Ok(())
             });
         }
     }
 
-    fn join_group(existing_pgrp: u32, background: bool) -> io::Result<()> {
+    /// Returns whether the group has the terminal.
+    fn join_group(existing_pgrp: u32, background: bool) -> io::Result<bool> {
         // Safety: needs to be async-signal-safe.
         // `getpid`, `setpgid` and `tcsetpgrp` are async-signal-safe, and an `io::Error` from an
         // error number doesn't allocate.
@@ -722,15 +725,15 @@ mod child_pgroup {
             return Err(GROUP_GONE.into());
         }
 
-        if !background {
-            set_foreground(pgrp);
-        }
-        Ok(())
+        // `ForegroundState::spawn` gives a new group the terminal under its lock, so count a
+        // child joining one as having it. A new group only gets it here if stdin is the
+        // terminal, else from the parent once `spawn` returns.
+        Ok(!background && (existing_pgrp != 0 || set_foreground(pgrp)))
     }
 
     /// Give the terminal to the process group, if stdin is a terminal. Async-signal-safe.
-    pub fn set_foreground(pgrp: Pid) {
-        let _ = unistd::tcsetpgrp(unsafe { stdin_fd() }, pgrp);
+    pub fn set_foreground(pgrp: Pid) -> bool {
+        unistd::tcsetpgrp(unsafe { stdin_fd() }, pgrp).is_ok()
     }
 
     /// Reset the foreground process group to the shell

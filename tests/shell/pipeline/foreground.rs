@@ -161,6 +161,18 @@ fn background_external_terminal_read_fails_without_freezing() -> Result {
     Ok(())
 }
 
+#[test]
+#[deps(NU)]
+fn piped_external_does_not_stop_before_it_has_the_terminal() -> Result {
+    // With piped stdin an external only gets the terminal once it has started.
+    let code = "
+        print ready
+        'x' | ^sh -c 'kill -TTIN $$; kill -TTOU $$; echo alive'
+    ";
+    assert_eq!(run_pipeline(code, b"")?, ["alive"]);
+    Ok(())
+}
+
 // Run in a separate process so changing signal dispositions cannot affect the test runner.
 #[test]
 fn foreground_guard_test_child() -> io::Result<()> {
