@@ -112,6 +112,9 @@ def iter_zip_with [] {
     let res = (2..5 | iter zip-with 4 {|a, b| $a * $b})
     assert equal $res [8]
 
+    let res = ([1 2 3] | iter zip-with [1 5 3] {|a, b| if $a == $b { $a } })
+    assert equal $res [1 null 3]
+
     let res = (
         [[name repo]; [rust github] [haskell gitlab]]
         | iter zip-with 1.. {|data, num|
