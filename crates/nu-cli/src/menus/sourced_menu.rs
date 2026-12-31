@@ -91,9 +91,6 @@ pub struct SourcedMenu<M> {
     /// an empty answer means the typed text matches nothing, and the menu stays open
     /// to refill as the text changes (#19096).
     answered: bool,
-    /// A sourced list gets its first rows during the update before painting.
-    /// Until then, keep it active without showing its marker or cached rows.
-    awaiting_list_answer: bool,
 }
 
 impl<M> SourcedMenu<M> {
@@ -103,7 +100,6 @@ impl<M> SourcedMenu<M> {
             line: Some(line),
             mode,
             answered: false,
-            awaiting_list_answer: false,
         }
     }
 
@@ -114,7 +110,6 @@ impl<M> SourcedMenu<M> {
             line: None,
             mode: SourceMode::Live,
             answered: false,
-            awaiting_list_answer: false,
         }
     }
 
@@ -176,13 +171,8 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     }
 
     fn menu_event(&mut self, event: MenuEvent) {
-        match event {
-            MenuEvent::Activate(_) => {
-                self.answered = false;
-                self.awaiting_list_answer = matches!(self.mode, SourceMode::List { .. });
-            }
-            MenuEvent::Deactivate => self.awaiting_list_answer = false,
-            _ => {}
+        if matches!(event, MenuEvent::Activate(_)) {
+            self.answered = false;
         }
         self.menu.menu_event(event);
     }
@@ -222,7 +212,6 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     fn update_values(&mut self, editor: &mut Editor, completer: &mut dyn Completer) {
         self.record(editor);
         self.menu.update_values(editor, completer);
-        self.awaiting_list_answer = false;
         self.abandon_if_empty();
     }
 
@@ -233,9 +222,6 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     fn reload(&mut self, updated: bool, editor: &mut Editor, completer: &mut dyn Completer) {
         self.record(editor);
         self.menu.reload(updated, editor, completer);
-        if !updated {
-            self.awaiting_list_answer = false;
-        }
         self.abandon_if_empty();
     }
 
@@ -247,7 +233,6 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     ) {
         self.record(editor);
         self.menu.update_working_details(editor, completer, painter);
-        self.awaiting_list_answer = false;
         self.abandon_if_empty();
     }
 
@@ -268,11 +253,7 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     }
 
     fn get_values(&self) -> &[Suggestion] {
-        if self.awaiting_list_answer {
-            &[]
-        } else {
-            self.menu.get_values()
-        }
+        self.menu.get_values()
     }
 
     fn results_are_provisional(&self) -> bool {
@@ -280,7 +261,7 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     }
 
     fn is_awaiting_first_answer(&self) -> bool {
-        self.awaiting_list_answer || self.menu.is_awaiting_first_answer()
+        self.menu.is_awaiting_first_answer()
     }
 
     fn set_cursor_pos(&mut self, pos: (u16, u16)) {
