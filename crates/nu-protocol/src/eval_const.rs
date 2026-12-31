@@ -16,7 +16,7 @@ use crate::{
     ir, record,
     shell_error::generic::GenericError,
 };
-use nu_path::expand_path;
+use nu_path::{expand_path, expand_path_with, strip_trailing_slash};
 use nu_system::os_info::{get_kernel_version, get_os_arch, get_os_family, get_os_name};
 use std::{
     borrow::Cow,
@@ -24,17 +24,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn canonicalize_nu_path(engine_state: &EngineState, stack: Option<&Stack>, path: &Path) -> PathBuf {
-    let cwd = engine_state.cwd_as_string(stack).unwrap_or_default();
-
-    if path.exists() {
-        match nu_path::canonicalize_with(path, cwd) {
-            Ok(canon_path) => canon_path,
-            Err(_) => path.to_owned(),
-        }
-    } else {
-        path.to_owned()
+/// Expand a `$nu` path logically without following symlinks.
+fn expand_nu_path(engine_state: &EngineState, stack: Option<&Stack>, path: &Path) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        return PathBuf::new();
     }
+
+    let expanded = match engine_state.cwd_as_string(stack) {
+        Ok(cwd) => expand_path_with(path, cwd, true),
+        Err(_) => expand_path(path, true),
+    };
+    strip_trailing_slash(&expanded).into_owned()
 }
 
 /// Compute the value for `$nu.history-path` from a [`HistoryConfig`].
@@ -50,8 +50,8 @@ pub(crate) fn create_history_path_value(
     match history.file_path(&engine_state.config_dirs.history_dir) {
         None => Value::string("", span),
         Some(path) => {
-            let canon_hist_path = canonicalize_nu_path(engine_state, stack, &path);
-            Value::string(canon_hist_path.to_string_lossy(), span)
+            let hist_path = expand_nu_path(engine_state, stack, &path);
+            Value::string(hist_path.to_string_lossy(), span)
         }
     }
 }
@@ -60,24 +60,22 @@ pub(crate) fn create_history_path_value(
 // Note: When adding new constants to $nu, please update the doc at https://nushell.sh/book/special_variables.html
 // or at least add a TODO/reminder issue in nushell.github.io so we don't lose track of it.
 pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Value {
-    let canonicalize_path =
-        |engine_state: &EngineState, path: &Path| canonicalize_nu_path(engine_state, None, path);
+    let expand = |path: &Path| expand_nu_path(engine_state, None, path);
 
     let mut record = Record::new();
 
     let config_home = &engine_state.config_dirs.config_home;
-    let canon_config_home = canonicalize_path(engine_state, config_home);
+    let expanded_config_home = expand(config_home);
 
     record.push(
         "default-config-dir",
-        Value::string(canon_config_home.to_string_lossy(), span),
+        Value::string(expanded_config_home.to_string_lossy(), span),
     );
 
     record.push(
         "config-path",
         Value::string(
-            canonicalize_path(engine_state, engine_state.config_dirs.config_file.as_path())
-                .to_string_lossy(),
+            expand(engine_state.config_dirs.config_file.as_path()).to_string_lossy(),
             span,
         ),
     );
@@ -85,8 +83,7 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
     record.push(
         "env-path",
         Value::string(
-            canonicalize_path(engine_state, engine_state.config_dirs.env_file.as_path())
-                .to_string_lossy(),
+            expand(engine_state.config_dirs.env_file.as_path()).to_string_lossy(),
             span,
         ),
     );
@@ -99,7 +96,7 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
     record.push(
         "loginshell-path",
         Value::string(
-            canonicalize_path(engine_state, &config_home.join("login.nu")).to_string_lossy(),
+            expanded_config_home.join("login.nu").to_string_lossy(),
             span,
         ),
     );
@@ -113,10 +110,7 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
             .unwrap_or_else(|| engine_state.config_dirs.plugin_file.as_path());
         record.push(
             "plugin-path",
-            Value::string(
-                canonicalize_path(engine_state, plugin_path).to_string_lossy(),
-                span,
-            ),
+            Value::string(expand(plugin_path).to_string_lossy(), span),
         );
     }
 
@@ -133,17 +127,14 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
                 span,
             )
         } else {
-            Value::string(
-                canonicalize_path(engine_state, home_dir).to_string_lossy(),
-                span,
-            )
+            Value::string(expand(home_dir).to_string_lossy(), span)
         },
     );
 
     record.push(
         "data-dir",
         Value::string(
-            canonicalize_path(engine_state, &engine_state.config_dirs.data_home).to_string_lossy(),
+            expand(&engine_state.config_dirs.data_home).to_string_lossy(),
             span,
         ),
     );
@@ -151,7 +142,7 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
     record.push(
         "cache-dir",
         Value::string(
-            canonicalize_path(engine_state, &engine_state.config_dirs.cache_home).to_string_lossy(),
+            expand(&engine_state.config_dirs.cache_home).to_string_lossy(),
             span,
         ),
     );
@@ -182,9 +173,14 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
         ),
     );
 
+    // Keep `$nu.temp-dir` canonicalized: OS temp directories commonly contain system
+    // symlinks or Windows 8.3 short names (e.g. `/var` -> `/private/var` on macOS,
+    // `RUNNER~1` on Windows) that callers and tests compare against `path expand`.
     record.push("temp-dir", {
-        let canon_temp_path = canonicalize_path(engine_state, &std::env::temp_dir());
-        Value::string(canon_temp_path.to_string_lossy(), span)
+        let temp_dir = std::env::temp_dir();
+        let cwd = engine_state.cwd_as_string(None).unwrap_or_default();
+        let temp_path = nu_path::canonicalize_with(&temp_dir, cwd).unwrap_or(temp_dir);
+        Value::string(temp_path.to_string_lossy(), span)
     });
 
     record.push("pid", Value::int(std::process::id().into(), span));
