@@ -182,7 +182,7 @@ fn nu_constant_config_file_override(playground: Playground) -> Result {
     let home = playground.path().join("nu-test-cfg-override-home");
     let custom = playground.path().join("nu-test-custom-config.nu");
     fs::create_dir_all(&home)?;
-    // File need not exist for $nu path reporting (canonicalize falls back).
+    // File need not exist for $nu path reporting.
 
     let dirs = NushellConfigDirs {
         config_home: home.clone(),
@@ -264,37 +264,36 @@ fn test_default_config_path() -> Result {
     }
     tester.engine_state.generate_nu_constant();
 
-    // This test reads the real home directory. `$nu` reports each path canonicalized
-    // when it exists and as given otherwise, so a symlinked config (home-manager, a
-    // dotfiles repo) shows up as its target rather than the path it was resolved at.
-    let canonical =
-        |path: PathBuf| nu_path::canonicalize_with(&path, WORKSPACE_ROOT.as_path()).unwrap_or(path);
+    // This test reads the real home directory. `$nu` reports each path expanded
+    // logically without following symlinks, so a symlinked config (home-manager, a
+    // dotfiles repo) keeps the path it was resolved at.
+    let expand = |path: PathBuf| nu_path::expand_path_with(&path, WORKSPACE_ROOT.as_path(), true);
 
     tester
         .run("$nu.default-config-dir")
-        .expect_value_eq(canonical(dirs.config_home.clone()))?;
+        .expect_value_eq(expand(dirs.config_home.clone()))?;
 
     tester
         .run("$nu.config-path")
-        .expect_value_eq(canonical(dirs.config_file.to_path_buf()))?;
+        .expect_value_eq(expand(dirs.config_file.to_path_buf()))?;
 
     tester
         .run("$nu.env-path")
-        .expect_value_eq(canonical(dirs.env_file.to_path_buf()))?;
+        .expect_value_eq(expand(dirs.env_file.to_path_buf()))?;
 
     tester
         .run("$nu.history-path")
-        .expect_value_eq(canonical(dirs.history_dir.join("history.txt")))?;
+        .expect_value_eq(expand(dirs.history_dir.join("history.txt")))?;
 
     tester
         .run("$nu.loginshell-path")
-        .expect_value_eq(canonical(dirs.config_home.join("login.nu")))?;
+        .expect_value_eq(expand(dirs.config_home.join("login.nu")))?;
 
     #[cfg(feature = "plugin")]
     {
         tester
             .run("$nu.plugin-path")
-            .expect_value_eq(canonical(dirs.plugin_file.to_path_buf()))?;
+            .expect_value_eq(expand(dirs.plugin_file.to_path_buf()))?;
     }
 
     Ok(())
@@ -452,6 +451,64 @@ fn test_xdg_config_symlink(playground: Playground) -> Result {
         .inherit_env_if_set("HOME")
         .run("nu -n -i -c 'echo $nu.is-interactive' | complete")?;
     assert_contains_not("xdg_config_home_invalid", result.stderr);
+    Ok(())
+}
+
+/// `$nu` config paths should preserve logical symlink paths when `XDG_CONFIG_HOME`
+/// points to a symlink whose target exists (#12995).
+#[test]
+#[cfg(unix)]
+#[deps(NU)]
+fn test_xdg_config_symlink_preserves_logical_paths(playground: Playground) -> Result {
+    playground.dir("real/nushell/autoload")?;
+    playground.empty_file("real/nushell/config.nu")?;
+    playground.empty_file("real/nushell/env.nu")?;
+    playground.empty_file("real/nushell/history.txt")?;
+    let xdg_link = playground.symlink("real", "config_link")?;
+    let expected_dir = xdg_link.join("nushell");
+    assert!(expected_dir.exists(), "symlink target should exist");
+
+    let output = Command::new(NU.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "--commands",
+            "[$nu.default-config-dir, $nu.config-path, $nu.env-path, $nu.history-path, $nu.user-autoload-dirs.0] | to json --raw",
+        ])
+        .env("XDG_CONFIG_HOME", &xdg_link)
+        .output()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "nu failed: stdout={stdout} stderr={stderr}"
+    );
+
+    let values: Vec<String> =
+        serde_json::from_str(stdout.trim()).expect("valid json output from nu");
+    assert_eq!(values.len(), 5, "unexpected output: {values:?}");
+    assert_eq!(PathBuf::from(&values[0]), expected_dir);
+    assert_eq!(PathBuf::from(&values[1]), expected_dir.join("config.nu"));
+    assert_eq!(PathBuf::from(&values[2]), expected_dir.join("env.nu"));
+    assert_eq!(PathBuf::from(&values[3]), expected_dir.join("history.txt"));
+    assert_eq!(PathBuf::from(&values[4]), expected_dir.join("autoload"));
+
+    // `--config-home <link>/` with a trailing slash should keep the logical path
+    // without retaining the trailing slash.
+    let cli_output = Command::new(NU.path())
+        .args(["--no-config-file", "--no-std-lib", "--config-home"])
+        .arg(format!("{}/", xdg_link.display()))
+        .args(["--commands", "$nu.default-config-dir"])
+        .output()?;
+    let cli_stdout = String::from_utf8_lossy(&cli_output.stdout);
+    let cli_stderr = String::from_utf8_lossy(&cli_output.stderr);
+    assert!(
+        cli_output.status.success(),
+        "nu failed: stdout={cli_stdout} stderr={cli_stderr}"
+    );
+    assert_eq!(cli_stdout.trim(), xdg_link.to_string_lossy().as_ref());
+
     Ok(())
 }
 
@@ -706,12 +763,9 @@ fn config_home_cli_affects_default_config_dir(playground: Playground) -> Result 
             Some(tester.engine_state.config_dirs.plugin_file.to_path_buf());
     }
     tester.engine_state.generate_nu_constant();
-    let expected = nu_path::AbsolutePath::try_new(&alt_home)
-        .expect("config home is absolute")
-        .canonicalize()?;
     tester
         .run("$nu.default-config-dir")
-        .expect_value_eq(expected.as_std_path())?;
+        .expect_value_eq(alt_home)?;
 
     Ok(())
 }
