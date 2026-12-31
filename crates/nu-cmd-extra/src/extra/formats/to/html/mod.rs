@@ -126,8 +126,8 @@ fn get_theme_from_asset_file(
     is_dark: bool,
     theme: Option<&Spanned<String>>,
 ) -> Result<HashMap<&'static str, String>, ShellError> {
-    let theme_name = match theme {
-        Some(s) => &s.item,
+    let (theme_name, theme_span) = match theme {
+        Some(s) => (&s.item, s.span),
         None => {
             return Ok(convert_html_theme_to_hash_map(
                 is_dark,
@@ -135,8 +135,6 @@ fn get_theme_from_asset_file(
             ));
         }
     };
-
-    let theme_span = theme.map(|s| s.span).unwrap_or(Span::unknown());
 
     let themes = HtmlTheme::list();
 
@@ -222,26 +220,7 @@ fn to_html(
         // Being essentially a 'help' option, this can afford to be relatively unoptimized
         return Ok(theme_demo(head));
     }
-    let theme_span = match &theme {
-        Some(v) => v.span,
-        None => head,
-    };
-
-    let color_hm = match get_theme_from_asset_file(dark, theme.as_ref()) {
-        Ok(c) => c,
-        Err(e) => match e {
-            ShellError::TypeMismatch {
-                err_message,
-                span: _,
-            } => {
-                return Err(ShellError::TypeMismatch {
-                    err_message,
-                    span: theme_span,
-                });
-            }
-            _ => return Err(e),
-        },
-    };
+    let color_hm = get_theme_from_asset_file(dark, theme.as_ref())?;
 
     // change the color of the page
     if !partial {
