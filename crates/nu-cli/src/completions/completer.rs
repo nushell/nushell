@@ -1084,6 +1084,18 @@ impl<'a> CompletionSite<'a> {
             descent: None,
         }
     }
+
+    /// Whether `element` sits inside a synthetic `with-env` wrapper from an alias
+    /// with environment shorthands (e.g. `alias pu = FOO=1 pueue`).
+    fn has_alias_env_wrapper(&self, element: &Expression) -> bool {
+        self.contexts.iter().any(|ctx| {
+            ctx.element.is_some_and(|outer| {
+                !std::ptr::eq(outer, element)
+                    && outer.span.start == element.span.start
+                    && matches!(&outer.expr, Expr::Call(c) if c.head.is_empty())
+            })
+        })
+    }
 }
 
 /// Completions for one commandline against borrowed state.
@@ -1529,7 +1541,7 @@ impl<'engine> CompletionEngine<'engine> {
             return Fetched::default();
         };
         let external_call = *external_call;
-        let Expr::ExternalCall(head, _) = &external_call.expr else {
+        let Expr::ExternalCall(head, arguments) = &external_call.expr else {
             return Fetched::default();
         };
 
@@ -1567,16 +1579,39 @@ impl<'engine> CompletionEngine<'engine> {
             });
 
         // Subcommands extending this call suppress the file fallback.
-        let resolved_head = match &head.expr {
+        let head_name = match &head.expr {
             Expr::String(name) | Expr::GlobPattern(name, _) => Some(name.as_str()),
             _ => None,
         };
+        let resolved_head = head_name
+            .filter(|_| !site.has_alias_env_wrapper(external_call))
+            .and_then(|name| {
+                // Include leading literal words baked into an external alias (`alias gr = git remote`);
+                // bail out on non-literal or whitespace-bearing arguments so we do not drop or split them.
+                arguments
+                    .iter()
+                    .take_while(|arg| arg.expr().span.start < head.span.start)
+                    .try_fold(Cow::Borrowed(name), |mut full, arg| match arg {
+                        ExternalArgument::Regular(Expression {
+                            expr: Expr::String(word) | Expr::GlobPattern(word, _),
+                            ..
+                        }) if !word.is_empty()
+                            && !word.as_bytes().iter().any(u8::is_ascii_whitespace) =>
+                        {
+                            let s = full.to_mut();
+                            s.push(' ');
+                            s.push_str(word);
+                            Some(full)
+                        }
+                        _ => None,
+                    })
+            });
         let subcommands = self.subcommand_suggestions(
             working_set,
             buffer,
             Span::new(external_call.span.start, site.cursor),
             head.span,
-            resolved_head,
+            resolved_head.as_deref(),
         );
 
         // Add file completion when the source leaves the slot open.
@@ -1600,7 +1635,7 @@ impl<'engine> CompletionEngine<'engine> {
         if subcommands.is_empty()
             && self.options.match_algorithm != MatchAlgorithm::Prefix
             && head.span.start == external_call.span.start
-            && let Some(name) = resolved_head
+            && let Some(name) = head_name
             && working_set.get_span_contents(head.span) == name.as_bytes()
             && working_set.find_decl(name.as_bytes()).is_none()
             && !name.contains(is_separator)
@@ -1627,17 +1662,21 @@ impl<'engine> CompletionEngine<'engine> {
         completion_context: &Context,
     ) -> Fetched {
         // Only call-bound kinds carry a call; anything else is an error here.
-        let call = match &site.kind {
-            SiteKind::FlagName { site, .. }
-            | SiteKind::FlagValue { site, .. }
-            | SiteKind::Positional { site, .. } => site.call,
-            _ => return Fetched::default(),
+        let Some(CallSite { call, element }) = site.kind.call_site() else {
+            return Fetched::default();
         };
 
         let signature = working_set.get_decl(call.decl_id).signature();
 
         // Module declarations keep their unqualified signature name, but subcommands
         // must extend the name visible in this scope, including when reached via an alias.
+        // An alias with pre-filled arguments or env shorthands (e.g. `alias ll = ls -l`,
+        // `alias st = FOO=1 str`) cannot safely rewrite to subcommands of the bare target.
+        let has_alias_extras = site.has_alias_env_wrapper(element)
+            || call.arguments.iter().any(|arg| {
+                arg.span().start < call.head.start
+                    || matches!(arg, Argument::Named((name, _, _)) if name.span.is_empty())
+            });
         let resolved_head = working_set
             .find_decl_name(call.decl_id)
             .or_else(|| {
@@ -1672,7 +1711,7 @@ impl<'engine> CompletionEngine<'engine> {
             buffer,
             Span::new(call.head.start, site.cursor),
             call.head,
-            resolved_head.as_deref(),
+            resolved_head.as_deref().filter(|_| !has_alias_extras),
         );
 
         // Value kinds share one shape; only the `ArgType`, completer lookup, the
@@ -2483,21 +2522,49 @@ impl<'engine> CompletionEngine<'engine> {
         head: Span,
         resolved_head: Option<&str>,
     ) -> Fetched {
-        if span.end <= span.start {
+        let prefix_end = span.end.min(buffer.absolute_cursor());
+        if prefix_end <= span.start {
             return Fetched::default();
         }
         let typed_head = String::from_utf8_lossy(working_set.get_span_contents(head));
-        let heads = std::iter::once(typed_head.as_ref())
-            .chain(resolved_head)
-            .filter(|head| !head.trim_ascii().is_empty())
-            .map(str::to_owned)
-            .collect();
-        self.command_completion_helper(
-            working_set,
-            buffer,
-            span,
-            CommandCompletion::subcommands(heads),
-        )
+
+        let mut suggestions = if !typed_head.trim_ascii().is_empty() {
+            self.command_completion_helper(
+                working_set,
+                buffer,
+                span,
+                CommandCompletion::subcommands(vec![typed_head.as_ref().to_owned()]),
+            )
+        } else {
+            Fetched::default()
+        };
+
+        // When the call came through an alias, rewrite the leading head token to the
+        // resolved command name so prefix, substring, and non-subsequence fuzzy matching
+        // all see the subcommand's actual name while keeping the replacement span intact.
+        if let Some(resolved) = resolved_head.filter(|resolved| !resolved.trim_ascii().is_empty())
+            && !head.is_empty()
+            && head.start == span.start
+            && head.end < prefix_end
+            && resolved != typed_head.as_ref()
+        {
+            let suffix = working_set.get_span_contents(Span::new(head.end, prefix_end));
+            if suffix.first().is_some_and(u8::is_ascii_whitespace) {
+                let tail = suffix.trim_ascii_start();
+                let mut resolved_prefix = Vec::with_capacity(resolved.len() + 1 + tail.len());
+                resolved_prefix.extend_from_slice(resolved.as_bytes());
+                resolved_prefix.push(b' ');
+                resolved_prefix.extend_from_slice(tail);
+                let ctx = self.context(working_set, buffer, span, &resolved_prefix);
+                let resolved_suggestions =
+                    CommandCompletion::subcommands(vec![resolved.to_owned()]).fetch(&ctx);
+                if !resolved_suggestions.is_empty() {
+                    suggestions.merge_new(resolved_suggestions.without_cache());
+                }
+            }
+        }
+
+        suggestions
     }
 
     fn command_wide_completion_helper(&self, signature: &Signature, context: &Context) -> Fetched {
