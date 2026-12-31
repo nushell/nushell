@@ -180,8 +180,7 @@ mod tests {
 
         assert_eq!(
             canonicalize_possible_filename_arg(&engine_state, &stack, "nu_plugin_foo"),
-            plugin_path
-                .canonicalize()
+            nu_path::canonicalize_with(&plugin_path, temp.path())
                 .expect("canonicalize plugin path")
         );
     }
