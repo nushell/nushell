@@ -346,7 +346,7 @@ pub fn extract_other_list(
     let other_span = other.span();
     other.into_list().map_err(|_| ShellError::UnsupportedInput {
         msg: "Expected a list from `other` argument".into(),
-        input: format!("{}", other_type),
+        input: other_type.to_string(),
         msg_span: head,
         input_span: other_span,
     })
