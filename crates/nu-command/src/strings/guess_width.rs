@@ -26,7 +26,7 @@
 /// positions. If it does, it splits the line there. If it doesn't, it wiggles
 /// around the position to find the next space and splits there.
 use std::io::{self, BufRead};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// the number to scan to analyze.
 const SCAN_NUM: u8 = 128;
@@ -213,7 +213,7 @@ fn split(line: &str, pos: &[usize], trim_space: bool) -> Vec<String> {
             start_char = end_char;
         }
 
-        w += UnicodeWidthStr::width(line_chars[p].to_string().as_str());
+        w += UnicodeWidthChar::width(line_chars[p]).unwrap_or(0);
     }
 
     // add last part.
@@ -241,7 +241,7 @@ fn lookup_blanks(line: &str) -> Vec<usize> {
 
         first = false;
         blanks.push(0);
-        if UnicodeWidthStr::width(c.to_string().as_str()) == 2 {
+        if UnicodeWidthChar::width(c) == Some(2) {
             blanks.push(0);
         }
     }
@@ -263,7 +263,7 @@ fn count_blanks(blanks: &mut [usize], line: &str) {
         }
 
         n += 1;
-        if UnicodeWidthStr::width(c.to_string().as_str()) == 2 {
+        if UnicodeWidthChar::width(c) == Some(2) {
             n += 1;
         }
     }
