@@ -134,8 +134,27 @@ impl Command for Save {
                     stderr_path.as_ref(),
                 )?;
 
-                let (mut file, _) =
-                    get_files(engine_state, &path, stderr_path.as_ref(), append, force)?;
+                // As a byte stream, all of it is read before the source gets emptied.
+                if is_other_name_of_source(pipeline_metadata.as_ref(), &path.item) {
+                    let lines = ls.into_iter().map(move |val| {
+                        let mut line = value_to_bytes(val, span)?;
+                        line.push(b'\n');
+                        Ok(line)
+                    });
+                    let signals = engine_state.signals().clone();
+                    let stream =
+                        ByteStream::from_result_iter(lines, span, signals, ByteStreamType::Unknown);
+                    return save_byte_stream(stream, pipeline_metadata.as_ref());
+                }
+
+                let (mut file, _) = get_files(
+                    engine_state,
+                    &path,
+                    stderr_path.as_ref(),
+                    append,
+                    force,
+                    true,
+                )?;
                 for val in ls {
                     file.write_all(&value_to_bytes(val, span)?)
                         .map_err(&from_io_error)?;
@@ -155,8 +174,14 @@ impl Command for Save {
                 if let Some(bytes) =
                     preserve_toml_output(engine_state, &input, &path.item, raw, append, span)?
                 {
-                    let (mut file, _) =
-                        get_files(engine_state, &path, stderr_path.as_ref(), append, force)?;
+                    let (mut file, _) = get_files(
+                        engine_state,
+                        &path,
+                        stderr_path.as_ref(),
+                        append,
+                        force,
+                        true,
+                    )?;
 
                     file.write_all(&bytes).map_err(&from_io_error)?;
                     file.flush().map_err(&from_io_error)?;
@@ -191,8 +216,14 @@ impl Command for Save {
                 let bytes = value_to_bytes(converted.into_value(span)?, span)?;
 
                 // Only open file after successful conversion
-                let (mut file, _) =
-                    get_files(engine_state, &path, stderr_path.as_ref(), append, force)?;
+                let (mut file, _) = get_files(
+                    engine_state,
+                    &path,
+                    stderr_path.as_ref(),
+                    append,
+                    force,
+                    true,
+                )?;
 
                 file.write_all(&bytes).map_err(&from_io_error)?;
                 file.flush().map_err(&from_io_error)?;
@@ -263,6 +294,22 @@ fn saving_to_source_file_error(dest: &Spanned<PathBuf>) -> ShellError {
     )
 }
 
+/// Whether both paths lead to the same file, for example through a link.
+fn is_same_file(left: &Path, right: &Path) -> bool {
+    left == right
+        || left.is_file()
+            && right.is_file()
+            && same_file::is_same_file(left, right).unwrap_or(false)
+}
+
+/// Whether `dest` is another name for the file that the input comes from.
+fn is_other_name_of_source(metadata: Option<&PipelineMetadata>, dest: &Path) -> bool {
+    matches!(
+        metadata.map(|meta| &meta.data_source),
+        Some(DataSource::FilePath(source)) if dest != source && is_same_file(dest, source)
+    )
+}
+
 fn check_saving_to_source_file(
     metadata: Option<&PipelineMetadata>,
     dest: &Spanned<PathBuf>,
@@ -277,7 +324,7 @@ fn check_saving_to_source_file(
     }
 
     if let Some(dest) = stderr_dest
-        && &dest.item == source
+        && is_same_file(&dest.item, source)
     {
         return Err(saving_to_source_file_error(dest));
     }
@@ -469,10 +516,12 @@ fn open_file(
     path: &Path,
     span: Span,
     append: bool,
+    truncate: bool,
 ) -> Result<File, ShellError> {
     let file: std::io::Result<File> = match (append, path.exists() || is_windows_device_path(path))
     {
         (true, true) => std::fs::OpenOptions::new().append(true).open(path),
+        (false, true) if !truncate => std::fs::OpenOptions::new().write(true).open(path),
         _ => {
             // This is a temporary solution until `std::fs::File::create` is fixed on Windows (rust-lang/rust#134893)
             // A TOCTOU problem exists here, which may cause wrong error message to be shown
@@ -530,6 +579,7 @@ fn get_files(
     stderr_path: Option<&Spanned<PathBuf>>,
     append: bool,
     force: bool,
+    truncate: bool,
 ) -> Result<(File, Option<File>), ShellError> {
     // First check both paths
     let (path, path_span) = prepare_path(path, append, force)?;
@@ -568,11 +618,11 @@ fn get_files(
     }
 
     // Only if both files can be used open and possibly truncate them
-    let file = open_file(engine_state, path, path_span, append)?;
+    let file = open_file(engine_state, path, path_span, append, truncate)?;
 
     let stderr_file = stderr_path_and_span
         .map(|(stderr_path, stderr_path_span)| {
-            open_file(engine_state, stderr_path, stderr_path_span, append)
+            open_file(engine_state, stderr_path, stderr_path_span, append, true)
         })
         .transpose()?;
 
@@ -641,13 +691,30 @@ fn stream_byte_stream_to_file(
 
     check_saving_to_source_file(context.metadata, context.path, context.stderr_path)?;
 
+    let is_source = is_other_name_of_source(context.metadata, &context.path.item);
     let (file, stderr_file) = get_files(
         context.engine_state,
         context.path,
         context.stderr_path,
         context.append,
         context.force,
+        !is_source,
     )?;
+
+    if is_source {
+        let bytes = stream.into_bytes()?;
+        // Ctrl-C ends the input early, so the output can be incomplete.
+        context.engine_state.signals().check(&span)?;
+        // All of the output is there, so the source can be emptied now.
+        if !context.append {
+            file.set_len(0).map_err(&from_io_error)?;
+        }
+        let size = Some(bytes.len() as u64);
+        // From here on Ctrl-C would only cut the file short.
+        let signals = Signals::empty();
+        stream_to_file(bytes.as_slice(), size, &signals, file, span, progress)?;
+        return Ok(PipelineData::empty());
+    }
 
     let size = stream.known_size();
     let signals = context.engine_state.signals();
