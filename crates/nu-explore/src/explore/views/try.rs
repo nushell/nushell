@@ -1,13 +1,13 @@
 use super::super::{
     config::ExploreConfig,
     nu_common::{base_pipeline, byte_index, collect_pipeline, run_command_with_value},
-    pager::{Frame, Transition, ViewInfo, report::Report},
+    pager::{Frame, Transition, ViewInfo, edit_line_key, report::Report},
 };
 use super::{Layout, View, ViewConfig, record::RecordView, util::nu_style_to_tui};
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nu_protocol::{
-    PipelineData, Value,
+    EditBindings, PipelineData, Value,
     engine::{EngineState, Stack},
 };
 use ratatui::{
@@ -309,76 +309,31 @@ impl View for TryView {
             };
         }
 
-        match &key.code {
-            KeyCode::Esc => Transition::Exit,
-            KeyCode::Left => {
-                self.cursor_pos = self.cursor_pos.saturating_sub(1);
-                Transition::Ok
-            }
-            KeyCode::Right => {
-                let len = self.command.chars().count();
-                if self.cursor_pos < len {
-                    self.cursor_pos += 1;
-                }
-                Transition::Ok
-            }
-            KeyCode::Home => {
-                self.cursor_pos = 0;
-                Transition::Ok
-            }
-            KeyCode::End => {
-                self.cursor_pos = self.command.chars().count();
-                Transition::Ok
-            }
-            KeyCode::Backspace => {
-                if self.cursor_pos > 0 {
-                    self.cursor_pos -= 1;
-                    let idx = byte_index(&self.command, self.cursor_pos);
-                    self.command.remove(idx);
+        let is_emacs = stack.get_config(engine_state).edit_mode == EditBindings::Emacs;
 
-                    if self.immediate {
-                        self.run_and_report(engine_state, stack, info);
-                    }
-                }
-
-                Transition::Ok
-            }
-            KeyCode::Delete => {
-                if self.cursor_pos < self.command.chars().count() {
-                    let idx = byte_index(&self.command, self.cursor_pos);
-                    self.command.remove(idx);
-
-                    if self.immediate {
-                        self.run_and_report(engine_state, stack, info);
-                    }
-                }
-
-                Transition::Ok
-            }
-            KeyCode::Char(c) => {
-                let idx = byte_index(&self.command, self.cursor_pos);
-                self.command.insert(idx, *c);
-                self.cursor_pos += 1;
-
-                if self.immediate {
-                    self.run_and_report(engine_state, stack, info);
-                }
-
-                Transition::Ok
-            }
-            KeyCode::Down | KeyCode::Tab => {
+        match (key.code, is_emacs && key.modifiers == KeyModifiers::CONTROL) {
+            (KeyCode::Esc, _) => Transition::Exit,
+            (KeyCode::Down | KeyCode::Tab, _) => {
                 if self.table.is_some() {
                     self.view_mode = true;
                 }
 
                 Transition::Ok
             }
-            KeyCode::Enter => {
+            (KeyCode::Enter, _) | (KeyCode::Char('j'), true) => {
                 self.run_and_report(engine_state, stack, info);
 
                 Transition::Ok
             }
-            _ => Transition::None,
+            _ => match edit_line_key(&mut self.command, &mut self.cursor_pos, &key, is_emacs) {
+                Some(edited) => {
+                    if edited && self.immediate {
+                        self.run_and_report(engine_state, stack, info);
+                    }
+                    Transition::Ok
+                }
+                None => Transition::None,
+            },
         }
     }
 
@@ -425,10 +380,10 @@ fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
     use nu_color_config::StyleComputer;
     use nu_protocol::{Config, record};
     use ratatui::{Terminal, backend::TestBackend};
+    use rstest::rstest;
 
     struct TryHarness {
         engine_state: EngineState,
@@ -451,13 +406,24 @@ mod tests {
             }
         }
 
+        fn set_edit_mode(&mut self, edit_mode: EditBindings) {
+            self.engine_state.set_config(Config {
+                edit_mode,
+                ..Default::default()
+            });
+        }
+
         fn press(&mut self, code: KeyCode) -> Transition {
+            self.press_with(code, KeyModifiers::NONE)
+        }
+
+        fn press_with(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Transition {
             self.view.handle_input(
                 &self.engine_state,
                 &mut self.stack,
                 &Layout::default(),
                 &mut self.info,
-                KeyEvent::new(code, KeyModifiers::NONE),
+                KeyEvent::new(code, modifiers),
             )
         }
 
@@ -723,5 +689,70 @@ mod tests {
         assert_eq!(h.view.command, "[$in.0]");
         assert_eq!(h.view.cursor_pos, 7);
         assert!(h.view.view_mode);
+    }
+
+    #[test]
+    fn emacs_keybindings() {
+        // Reactive Emacs mode: cursor motion does not eval; mutating Ctrl+k/Ctrl+u do, no-ops don't.
+        let mut h = TryHarness::new(ExploreConfig {
+            try_reactive: true,
+            ..Default::default()
+        });
+        h.view.init("héllo 界".to_string());
+
+        h.press_with(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        assert_eq!(h.view.cursor_pos, 6);
+        assert!(h.info.report.is_none());
+
+        h.press_with(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        assert_eq!(h.view.command, "héllo ");
+        assert!(h.info.report.is_some());
+
+        h.info.report = None;
+        h.press_with(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        assert!(h.info.report.is_none());
+
+        h.press_with(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(h.view.command.is_empty());
+        assert_eq!(h.view.cursor_pos, 0);
+        assert!(h.info.report.is_some());
+
+        h.info.report = None;
+        h.press_with(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(h.info.report.is_none());
+
+        // Non-reactive Emacs mode: Ctrl+j submits like Enter.
+        let mut h = TryHarness::new(ExploreConfig::default());
+        h.view.init("$in".to_string());
+        assert!(matches!(
+            h.press_with(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            Transition::Ok
+        ));
+        assert!(h.info.report.is_some());
+        assert!(h.view.table.is_some());
+    }
+
+    /// Vi mode: Emacs chords neither edit/submit nor insert literal characters.
+    #[rstest]
+    #[case::ctrl_a('a')]
+    #[case::ctrl_e('e')]
+    #[case::ctrl_b('b')]
+    #[case::ctrl_f('f')]
+    #[case::ctrl_u('u')]
+    #[case::ctrl_k('k')]
+    #[case::ctrl_j('j')]
+    fn vi_mode_ignores_emacs_chords(#[case] c: char) {
+        let mut h = TryHarness::new(ExploreConfig::default());
+        h.set_edit_mode(EditBindings::Vi);
+        h.view.init("héllo 界".to_string());
+        h.press(KeyCode::Left);
+        assert!(matches!(
+            h.press_with(KeyCode::Char(c), KeyModifiers::CONTROL),
+            Transition::Ok
+        ));
+        assert_eq!(h.view.command, "héllo 界");
+        assert_eq!(h.view.cursor_pos, 6);
+        assert!(h.info.report.is_none());
+        assert!(h.view.table.is_none());
     }
 }
