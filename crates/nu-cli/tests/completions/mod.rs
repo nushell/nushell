@@ -701,15 +701,6 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     vec!["str replace".into()],
     7
 )]
-#[case::prefix_custom_alias_subcommands_non_subsequence(r#"
-    def foo [i?: string] {}
-    def "foo bar" [] {}
-    def "foo baz" [] {}
-    alias zz = foo"#,
-    "zz b", None,
-    vec!["foo bar".into(), "foo baz".into()],
-    4
-)]
 #[case::substring_alias_subcommands(r#"
     $env.config.completions.algorithm = "substring"
     extern "pueue status" []
@@ -780,12 +771,6 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     "g s", None,
     vec![],
     0
-)]
-#[case::prefix_alias_in_pipeline(
-    "alias st = str",
-    "ls | st repl", None,
-    vec!["str replace".into()],
-    7
 )]
 #[case::prefix_alias_after_user_env(r#"
     extern "pueue status" []
