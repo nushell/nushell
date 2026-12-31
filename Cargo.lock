@@ -4905,6 +4905,7 @@ dependencies = [
  "nu-path",
  "nu-plugin-engine",
  "nu-protocol",
+ "tempfile",
 ]
 
 [[package]]
