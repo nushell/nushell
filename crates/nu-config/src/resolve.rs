@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 /// 1. CLI override ([`CliOverrides`])
 /// 2. Corresponding XDG environment variable
 /// 3. Platform default via the [`EnvAccess`] seam. For the config on macOS, that's
-///    `~/Library/Application Support/nushell`, or `~/.config/nushell` if only that one is in use.
+///    `~/Library/Application Support/nushell`, or `~/.config/nushell` if only that one has a config.
 ///
 /// # Errors
 ///
@@ -29,10 +29,36 @@ pub fn resolve_paths(
     env: &impl EnvAccess,
     cli: &CliOverrides,
 ) -> Result<(NushellConfigDirs, Vec<ConfigWarning>), ConfigError> {
+    resolve_paths_on(env, cli, cfg!(target_os = "macos"))
+}
+
+/// [`resolve_paths`] with the rules of macOS or of the other systems, to test both everywhere.
+fn resolve_paths_on(
+    env: &impl EnvAccess,
+    cli: &CliOverrides,
+    is_macos: bool,
+) -> Result<(NushellConfigDirs, Vec<ConfigWarning>), ConfigError> {
     let mut warnings = Vec::new();
 
     // ── config_home ──────────────────────────────────────────────────────
-    let (config_home, config_home_source) = resolve_config_home_with_source(env, cli)?;
+    let (mut config_home, mut config_home_source) = resolve_config_home_with_source(env, cli)?;
+    let mut history_home = config_home.clone();
+    if is_macos
+        && config_home_source == ConfigHomeSource::PlatformDefault
+        && let Some(dot_config) = dot_config_dir(env)
+    {
+        match config_file_in(&config_home) {
+            None => {
+                config_home = dot_config;
+                config_home_source = ConfigHomeSource::DotConfig;
+            }
+            Some(file) => warnings.extend(dot_config_ignored(dot_config, file)),
+        }
+    }
+    // Without a history in the new directory, one in the platform directory stays in use.
+    if has_history(&config_home) || !has_history(&history_home) {
+        history_home.clone_from(&config_home);
+    }
 
     // ── config_file / env_file ───────────────────────────────────────────
     let config_file = config_path_from_cli(cli.config_file.as_ref(), config_home.join("config.nu"));
@@ -49,7 +75,7 @@ pub fn resolve_paths(
         .join("nushell");
 
     // ── history_dir ──────────────────────────────────────────────────────
-    let history_dir = resolve_history_dir(env, cli, &config_home);
+    let history_dir = resolve_history_dir(env, cli, &history_home);
 
     // ── home_dir ─────────────────────────────────────────────────────────
     // A missing home is not fatal: a user without one can still keep config
@@ -74,8 +100,10 @@ pub fn resolve_paths(
     // Warn only when we fell back to the platform default because XDG was
     // set but unusable (relative / non-absolute). Do not warn when CLI
     // `--config-home` simply took priority over a valid XDG value.
-    if matches!(config_home_source, ConfigHomeSource::PlatformDefault)
-        && let Some(xdg_raw) = env.var_os("XDG_CONFIG_HOME")
+    if matches!(
+        config_home_source,
+        ConfigHomeSource::PlatformDefault | ConfigHomeSource::DotConfig
+    ) && let Some(xdg_raw) = env.var_os("XDG_CONFIG_HOME")
         && !xdg_raw.is_empty()
     {
         warnings.push(ConfigWarning::XdgConfigIgnored {
@@ -155,6 +183,8 @@ enum ConfigHomeSource {
     Xdg,
     /// Platform config dir fallback (dirs crate / no usable XDG).
     PlatformDefault,
+    /// `~/.config/nushell` on macOS, where the platform config dir has no config.
+    DotConfig,
 }
 
 /// Resolve the nushell config directory and record which source won.
@@ -174,33 +204,53 @@ fn resolve_config_home_with_source(
     }
 
     // 3. Platform default.
-    let mut home = env.config_dir().ok_or(ConfigError::ConfigDirNotFound)?;
-    home.push("nushell");
-    if cfg!(target_os = "macos")
-        && let Some(dot_config) = dot_config_instead_of(env, &home)
-    {
-        home = dot_config;
-    }
-    Ok((home, ConfigHomeSource::PlatformDefault))
+    let base = env.config_dir().ok_or(ConfigError::ConfigDirNotFound)?;
+    Ok((base.join("nushell"), ConfigHomeSource::PlatformDefault))
 }
 
-/// `~/.config/nushell`, if it exists and there is no config in `platform_home` yet.
+/// `~/.config/nushell`, if it exists. Most command line tools keep their config in `~/.config`, on
+/// macOS too.
+fn dot_config_dir(env: &impl EnvAccess) -> Option<PathBuf> {
+    let dir = env.home_dir()?.join(".config").join("nushell");
+    dir.is_dir().then_some(dir)
+}
+
+/// The first file or directory in `dir` that belongs to a config.
 ///
-/// Most command line tools keep their config in `~/.config`, on macOS too.
-fn dot_config_instead_of(env: &impl EnvAccess, platform_home: &Path) -> Option<PathBuf> {
-    let dot_config = env.home_dir()?.join(".config").join("nushell");
-    // On macOS, this is the data directory as well, so other programs can have put files there.
-    let has_config = [
+/// On macOS, the platform config dir is the data dir as well, so other programs can have put files
+/// there.
+fn config_file_in(dir: &Path) -> Option<PathBuf> {
+    [
         "config.nu",
         "env.nu",
         "login.nu",
         "autoload",
-        "history.txt",
-        "history.sqlite3",
+        "plugin.msgpackz",
     ]
     .iter()
-    .any(|name| platform_home.join(name).symlink_metadata().is_ok());
-    (!has_config && dot_config.is_dir()).then_some(dot_config)
+    .map(|name| dir.join(name))
+    .find(|path| path.symlink_metadata().is_ok())
+}
+
+/// The warning for a config in `dot_config` that isn't used because of `file`, unless that's a
+/// link into `dot_config`.
+fn dot_config_ignored(dot_config: PathBuf, file: PathBuf) -> Option<ConfigWarning> {
+    let has_config = ["config.nu", "env.nu"]
+        .iter()
+        .any(|name| dot_config.join(name).exists());
+    let is_link = match (file.canonicalize(), dot_config.canonicalize()) {
+        (Ok(file), Ok(dot_config)) => file.starts_with(dot_config),
+        _ => false,
+    };
+    (has_config && !is_link).then_some(ConfigWarning::DotConfigIgnored { dot_config, file })
+}
+
+/// Look for both formats, so that `history import` finds the other one after a change of
+/// `history.file_format`. A broken symlink counts as well: it gets its own warning.
+fn has_history(dir: &Path) -> bool {
+    ["history.txt", "history.sqlite3"]
+        .iter()
+        .any(|name| dir.join(name).symlink_metadata().is_ok())
 }
 
 /// Resolve the directory for the history file.
@@ -209,14 +259,8 @@ fn dot_config_instead_of(env: &impl EnvAccess, platform_home: &Path) -> Option<P
 /// already there stays in use, even if the state directory has one too: a session with
 /// another config directory may have created that one.
 fn resolve_history_dir(env: &impl EnvAccess, cli: &CliOverrides, config_home: &Path) -> PathBuf {
-    // `--config-home` keeps everything of a session in one place. Look for both formats,
-    // so that `history import` finds the other one after a change of `history.file_format`.
-    // A broken symlink counts as well: it gets its own warning.
-    if cli.config_home.is_some()
-        || ["history.txt", "history.sqlite3"]
-            .iter()
-            .any(|name| config_home.join(name).symlink_metadata().is_ok())
-    {
+    // `--config-home` keeps everything of a session in one place.
+    if cli.config_home.is_some() || has_history(config_home) {
         return config_home.to_path_buf();
     }
 
@@ -351,6 +395,7 @@ mod tests {
     use super::*;
     use crate::env_access::TestEnv;
     use nu_test_support::playground::{Playground, PlaygroundFs};
+    use rstest::rstest;
     use std::collections::HashMap;
 
     /// Helper: an absolute path for use in tests, on any platform.
@@ -430,43 +475,100 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dot_config_is_used_without_a_config_in_the_platform_dir(playground: Playground) {
-        let root = playground.path();
+    /// The directories and warnings on macOS, with the platform config dir in `root/config`.
+    fn on_macos(root: &Path) -> (NushellConfigDirs, Vec<ConfigWarning>) {
         let env = TestEnv::new(HashMap::new())
-            .with_config_dir(root.join("platform"))
+            .with_config_dir(root.join("config"))
             .with_home_dir(root);
-        let platform = root.join("platform").join("nushell");
+        resolve_paths_on(&env, &CliOverrides::default(), true).unwrap()
+    }
+
+    /// Paths in `root`: the platform config dir and `~/.config/nushell`
+    fn macos_dirs(root: &Path) -> (PathBuf, PathBuf) {
         let dot_config = root.join(".config").join("nushell");
-        let config_home = || {
-            resolve_paths(&env, &CliOverrides::default())
-                .unwrap()
-                .0
-                .config_home
-        };
-        assert_eq!(config_home(), platform);
+        (root.join("config").join("nushell"), dot_config)
+    }
 
+    #[test]
+    fn macos_uses_the_platform_dir_by_default(playground: Playground) {
+        let (platform, _) = macos_dirs(playground.path());
+        assert_eq!(on_macos(playground.path()).0.config_home, platform);
+    }
+
+    #[test]
+    fn macos_uses_dot_config_without_a_config_in_the_platform_dir(playground: Playground) {
+        let root = playground.path();
+        let (platform, dot_config) = macos_dirs(root);
         std::fs::create_dir_all(&dot_config).unwrap();
-        // Data, not a config
+        // Data of another program, not a config
         std::fs::create_dir_all(platform.join("vendor/autoload")).unwrap();
-        // Only macOS has another directory for the config
-        let used = if cfg!(target_os = "macos") {
-            &dot_config
-        } else {
-            &platform
-        };
-        assert_eq!(&config_home(), used);
-        assert_eq!(
-            dot_config_instead_of(&env, &platform),
-            Some(dot_config.clone())
-        );
 
-        for name in ["config.nu", "history.txt"] {
-            std::fs::write(platform.join(name), "").unwrap();
-            assert_eq!(config_home(), platform);
-            assert_eq!(dot_config_instead_of(&env, &platform), None);
-            std::fs::remove_file(platform.join(name)).unwrap();
-        }
+        let (dirs, warnings) = on_macos(root);
+        assert_eq!(dirs.config_home, dot_config);
+        assert_eq!(dirs.history_dir, dot_config);
+        assert_eq!(warnings, []);
+
+        // Other systems have only one place for the config.
+        let env = history_env(root);
+        let (dirs, _) = resolve_paths_on(&env, &CliOverrides::default(), false).unwrap();
+        assert_eq!(dirs.config_home, platform);
+    }
+
+    #[test]
+    fn macos_keeps_a_history_in_the_platform_dir(playground: Playground) {
+        let root = playground.path();
+        let (platform, dot_config) = macos_dirs(root);
+        write_history(&dot_config, "config.nu");
+        write_history(&platform, "history.txt");
+        let (dirs, warnings) = on_macos(root);
+        assert_eq!(dirs.config_home, dot_config);
+        assert_eq!(dirs.history_dir, platform);
+        assert_eq!(warnings, []);
+
+        write_history(&dot_config, "history.txt");
+        assert_eq!(on_macos(root).0.history_dir, dot_config);
+    }
+
+    #[rstest]
+    #[case::config("config.nu")]
+    #[case::env("env.nu")]
+    #[case::login("login.nu")]
+    #[case::autoload("autoload")]
+    #[case::plugins("plugin.msgpackz")]
+    fn macos_prefers_a_config_in_the_platform_dir(
+        #[case] name: &str,
+        #[ignore] playground: Playground,
+    ) {
+        let root = playground.path();
+        let (platform, dot_config) = macos_dirs(root);
+        std::fs::create_dir_all(&dot_config).unwrap();
+        write_history(&platform, name);
+        let (dirs, warnings) = on_macos(root);
+        assert_eq!(dirs.config_home, platform);
+        assert_eq!(warnings, []);
+
+        // The other config would be ignored without a word.
+        write_history(&dot_config, "config.nu");
+        let (dirs, warnings) = on_macos(root);
+        assert_eq!(dirs.config_home, platform);
+        let file = platform.join(name);
+        assert_eq!(
+            warnings,
+            [ConfigWarning::DotConfigIgnored { dot_config, file }]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_does_not_warn_about_a_link_to_dot_config(playground: Playground) {
+        let root = playground.path();
+        let (platform, dot_config) = macos_dirs(root);
+        write_history(&dot_config, "config.nu");
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::os::unix::fs::symlink(&dot_config, &platform).unwrap();
+        let (dirs, warnings) = on_macos(root);
+        assert_eq!(dirs.config_home, platform);
+        assert_eq!(warnings, []);
     }
 
     /// An env with its own directories in `root` and a state directory.
