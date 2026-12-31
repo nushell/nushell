@@ -141,7 +141,8 @@ fn headerfieldvalue_to_value(head: Span, value: &HeaderFieldValue) -> Value {
 fn unfold_headers(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
-    let mut in_headers = true;
+    // A leading break means eml_parser saw no headers, so the rest is body.
+    let mut in_headers = !input.starts_with(['\n', '\r']);
 
     while let Some(c) = chars.next() {
         if in_headers && (c == '\n' || c == '\r') {
@@ -225,6 +226,7 @@ fn unfold_headers_joins_folded_header_lines() {
         unfold_headers("From: a\r\n    <b@c>\r\n\r\nbody"),
         "From: a <b@c>\r\n\r\nbody"
     );
+    assert_eq!(unfold_headers("\nbody\n\tkept"), "\nbody\n\tkept");
 }
 
 #[test]
