@@ -8,10 +8,8 @@ fn mut_variable() -> Result {
     tester.run("$x").expect_value_eq(1)
 }
 
-/// Regression test for #11712: under SQLite history, `history | last` during a
-/// REPL command must return the previous command rather than the currently
-/// running one, while space-prefixed excluded commands must not hide the
-/// previous stored command.
+/// With SQLite history, `history` leaves out the running command (#11712). A space-prefixed line
+/// isn't stored, so it must not hide the command before it.
 #[cfg(all(unix, feature = "sqlite"))]
 #[test]
 #[deps(NU)]
@@ -19,53 +17,26 @@ fn sqlite_history_excludes_current_command_in_repl(playground: Playground) -> Re
     use super::pipeline::foreground::{read_until, with_nu};
     use std::io::{self, Write};
 
-    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
-
-    let history_path = playground.path().join("history.sqlite3");
-    let results_path = playground.path().join("results.txt");
-    let prerun = format!(
-        r#"
-        $env.config.history.file_format = "sqlite"
-        $env.config.history.path = r#'{history}'#
-        $env.config.history.ignore_space_prefixed = true
-        $env.RESULTS = []
-        def --env record-last [] {{
-            let row = (history | last)
-            $env.RESULTS = ($env.RESULTS | append (if $row == null {{ "NONE" }} else {{ $row.command }}))
-        }}
-        def save-results [] {{
-            $env.RESULTS
-            | append (history | length | into string)
-            | str join "\n"
-            | save --force r#'{results}'#
-        }}
-        "#,
-        history = history_path.display(),
-        results = results_path.display(),
+    let dir = playground.path().display();
+    let setup = format!(
+        "cd '{dir}'; $env.config.history = {{file_format: sqlite, path: '{dir}/history.sqlite3'}}"
     );
+    let lines = [
+        "history | length | save --append out",
+        "history | last | get command | save --append out",
+        " history | last | get command | save --append out",
+        "exit",
+    ];
 
-    with_nu(
-        &["-n", "--no-std-lib", "-e", &prerun],
-        |terminal, output| {
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            terminal.write_all(b"record-last\r")?;
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            terminal.write_all(b"1 + 1 | ignore\r")?;
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            terminal.write_all(b"record-last\r")?;
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            // Space-prefixed command is not saved to SQLite and must not exclude the previous item.
-            terminal.write_all(b" record-last\r")?;
-            read_until(output, |buf| buf.contains(PROMPT_END))?;
-            terminal.write_all(b"save-results; exit\r")?;
-            io::copy(output, &mut io::sink())
-        },
-    )?;
+    with_nu(&["-n", "--no-std-lib", "-e", &setup], |terminal, output| {
+        for line in lines {
+            read_until(output, |buf| buf.contains("\x1b]133;B\x1b\\"))?;
+            terminal.write_all(format!("{line}\r").as_bytes())?;
+        }
+        io::copy(output, &mut io::sink())
+    })?;
 
-    let results = std::fs::read_to_string(&results_path)?;
-    assert_eq!(
-        results.lines().collect::<Vec<_>>(),
-        vec!["NONE", "1 + 1 | ignore", "record-last", "3"],
-    );
+    let out = std::fs::read_to_string(playground.path().join("out"))?;
+    assert_eq!(out, format!("0{}{}", lines[0], lines[1]));
     Ok(())
 }

@@ -475,11 +475,10 @@ fn run_command(ctx: RunContext) -> Reedline {
         _ => false,
     };
 
-    engine_state.current_history_item_id = if history_supports_meta {
-        prepare_history_metadata(&command, hostname, engine_state, &mut line_editor)
-    } else {
-        None
-    };
+    if history_supports_meta {
+        engine_state.current_history_item_id =
+            prepare_history_metadata(&command, hostname, engine_state, &mut line_editor);
+    }
 
     // For pre_exec_hook
     let mut start_time = Instant::now();
@@ -1249,25 +1248,23 @@ fn prepare_history_metadata(
     engine_state: &EngineState,
     line_editor: &mut Reedline,
 ) -> Option<i64> {
-    if s.is_empty() || !line_editor.has_last_command_context() {
-        return None;
-    }
-
     let item_id = Cell::new(None);
-    let result = line_editor
-        .update_last_command_context(&|mut c| {
-            item_id.set(c.id.map(|id| id.0));
-            c.start_timestamp = Some(reedline::HistoryTimestamp::now());
-            c.hostname = hostname.map(str::to_string);
-            c.cwd = engine_state
-                .cwd(None)
-                .ok()
-                .map(|path| path.to_string_lossy().to_string());
-            c
-        })
-        .into_diagnostic();
-    if let Err(e) = result {
-        warn!("Could not prepare history metadata: {e}");
+    if !s.is_empty() && line_editor.has_last_command_context() {
+        let result = line_editor
+            .update_last_command_context(&|mut c| {
+                item_id.set(c.id.map(|id| id.0));
+                c.start_timestamp = Some(reedline::HistoryTimestamp::now());
+                c.hostname = hostname.map(str::to_string);
+                c.cwd = engine_state
+                    .cwd(None)
+                    .ok()
+                    .map(|path| path.to_string_lossy().to_string());
+                c
+            })
+            .into_diagnostic();
+        if let Err(e) = result {
+            warn!("Could not prepare history metadata: {e}");
+        }
     }
     item_id.get()
 }
