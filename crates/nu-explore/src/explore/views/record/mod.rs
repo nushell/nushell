@@ -419,10 +419,13 @@ impl View for RecordView {
             texts.push((name.clone(), TextStyle::default()));
         }
 
+        // Building a config is far more work than formatting a cell, so share one.
+        let config = Config::default();
+
         // Add data
         for row in &layer.record_values {
             for value in row {
-                let text = value.to_abbreviated_string(&Config::default());
+                let text = value.to_abbreviated_string(&config);
                 let text = strip_string(&text);
                 texts.push((text, TextStyle::default()));
             }
@@ -1106,6 +1109,18 @@ mod tests {
 
         view.transpose();
         assert_eq!(view.exit(), Some(record));
+    }
+
+    #[test]
+    fn collect_data_returns_headers_and_plain_abbreviated_text() {
+        let view = view_of(&Value::test_record(record! {
+            "red" => Value::test_string("\u{1b}[31mred\u{1b}[0m"),
+            "list" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
+        }));
+
+        let data = view.collect_data();
+        let texts: Vec<_> = data.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts, ["red", "list", "red", "[list 2 items]"]);
     }
 
     /// Draws the view and returns the first row and column in view.
