@@ -166,7 +166,10 @@ impl Command for Rm {
 /// Whether `--force` comes after both interactive flags, so the last one wins like in GNU `rm`.
 fn force_is_last(call: &Call, stack: &Stack) -> bool {
     call.named_iter(stack)
-        .filter(|(name, _)| matches!(name.item, "force" | "interactive" | "interactive-once"))
+        .filter(|(name, value)| {
+            matches!(name.item, "force" | "interactive" | "interactive-once")
+                && !matches!(value, Some(Value::Bool { val: false, .. }))
+        })
         .last()
         .is_some_and(|(name, _)| name.item == "force")
 }
