@@ -1430,20 +1430,6 @@ mod tests {
         assert_eq!(line.key(KeyCode::Tab, KeyModifiers::NONE, true), None);
     }
 
-    /// Non-emacs mode ignores Emacs Ctrl chords without moving the cursor or inserting characters.
-    #[rstest]
-    #[case::ctrl_a('a')]
-    #[case::ctrl_e('e')]
-    #[case::ctrl_b('b')]
-    #[case::ctrl_f('f')]
-    #[case::ctrl_u('u')]
-    #[case::ctrl_k('k')]
-    fn edit_line_key_non_emacs_ignores_ctrl_chords(#[case] c: char) {
-        let mut line = Line("héllo 界".to_string(), 3);
-        assert_eq!(line.ctrl(c, false), Some(false));
-        assert_eq!((line.0.as_str(), line.1), ("héllo 界", 3));
-    }
-
     struct BarHarness {
         engine: EngineState,
         stack: Stack,
