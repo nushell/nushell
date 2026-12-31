@@ -131,9 +131,13 @@ the most recent `error make`."
         };
         let show_labels: bool = !call.has_flag(engine_state, stack, "unspanned")?;
 
-        let inners = match ErrorInfo::from_value(input.into_value(call.head)?) {
-            Ok(v) => vec![v.into_value(call.head)],
-            Err(_) => vec![],
+        let inners = match input {
+            // Only a record can be an error. Reading a stream to the end could take forever.
+            PipelineData::ByteStream(..) | PipelineData::ListStream(..) => vec![],
+            input => match ErrorInfo::from_value(input.into_value(call.head)?) {
+                Ok(v) => vec![v.into_value(call.head)],
+                Err(_) => vec![],
+            },
         };
 
         Err(match (inners, value) {
