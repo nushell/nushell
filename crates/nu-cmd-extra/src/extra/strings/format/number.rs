@@ -135,7 +135,7 @@ fn format_i64(num: i64, no_prefix: bool, span: Span) -> Value {
     Value::record(
         record! {
             "debug" => Value::string(format!("{num:#?}"), span),
-            "display" => Value::string(format!("{num}"), span),
+            "display" => Value::string(num.to_string(), span),
             "binary" => Value::string(
                 if no_prefix { format!("{num:b}") } else { format!("{num:#b}") },
                 span,
@@ -163,7 +163,7 @@ fn format_f64(num: f64, no_prefix: bool, span: Span) -> Value {
     Value::record(
         record! {
             "debug" => Value::string(format!("{num:#?}"), span),
-            "display" => Value::string(format!("{num}"), span),
+            "display" => Value::string(num.to_string(), span),
             "binary" => Value::string(
                 if no_prefix {
                     format!("{:b}", num.to_bits())
