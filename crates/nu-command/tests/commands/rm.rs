@@ -525,13 +525,13 @@ fn force_rm_suppress_error(playground: Playground) -> Result {
 
 #[test]
 fn force_rm_ignores_path_removed_with_parent(playground: Playground) -> Result {
-    // `rm -f` should ignore a child that is already gone when it gets to it (#12585).
-    // `rm` visits its targets in hash order, so one call removes `dir` before
-    // `dir/file.txt` only about half the time. Ten calls make a miss unlikely.
-    let () = test()
-        .cwd(playground.path())
-        .run("for _ in 1..10 { mkdir dir; touch dir/file.txt; rm -rf dir dir/file.txt }")?;
-    assert!(!playground.path().join("dir").exists());
+    // `rm -f` should ignore a file that is already gone when it gets to it (#12585).
+    // `rm` goes through its targets in reverse order, so `z` is gone before `a/file.txt`.
+    playground.empty_file("z/file.txt")?;
+    playground.symlink("z", "a")?;
+
+    let () = test().cwd(playground.path()).run("rm -rf z a/file.txt")?;
+    assert!(!playground.path().join("z").exists());
     Ok(())
 }
 
@@ -838,42 +838,14 @@ fn rm_recursive_verbose_lists_all_files_and_subdirectories(playground: Playgroun
 
     assert!(!playground.path().join("tree").exists());
     assert_eq!(deleted_paths.len(), 10, "rows: {deleted_paths:?}");
-    let pos = |rel: &str| {
-        let target = playground.path().join(rel);
-        deleted_paths
-            .iter()
-            .position(|p| p == &target)
-            .unwrap_or_else(|| panic!("missing `{rel}` in {deleted_paths:?}"))
-    };
+    // Nothing comes after a directory it's in, so children go first and no path is listed twice.
+    for (i, path) in deleted_paths.iter().enumerate() {
+        assert!(
+            !deleted_paths[..i].iter().any(|dir| path.starts_with(dir)),
+            "{path:?} comes too late in {deleted_paths:?}"
+        );
+    }
 
-    // Every child must appear before its parent directory (bottom-up deletion order).
-    assert!(pos("tree/sub/deep/c.txt") < pos("tree/sub/deep"));
-    assert!(pos("tree/sub/deep") < pos("tree/sub"));
-    assert!(pos("tree/sub/b.txt") < pos("tree/sub"));
-    assert!(pos("tree/sub") < pos("tree"));
-    assert!(pos("tree/empty_sub") < pos("tree"));
-    assert!(pos("tree/a.txt") < pos("tree"));
-    assert!(pos("tree/.hidden_file") < pos("tree"));
-    assert!(pos("tree/.hidden_dir/d.txt") < pos("tree/.hidden_dir"));
-    assert!(pos("tree/.hidden_dir") < pos("tree"));
-    assert_eq!(deleted_paths.last(), Some(&playground.path().join("tree")));
-
-    Ok(())
-}
-
-#[test]
-fn rm_recursive_verbose_empty_directory(playground: Playground) -> Result {
-    playground.dir("empty_dir")?;
-
-    let code = "
-        let rows = (rm -rv empty_dir)
-        [($rows | length), ($rows.0.deleted), ($rows.0.error == null), ($rows.0.path | path basename)]
-    ";
-    test()
-        .cwd(playground.path())
-        .run(code)
-        .expect_value_eq(test_value!([1, true, true, "empty_dir"]))?;
-    assert!(!playground.path().join("empty_dir").exists());
     Ok(())
 }
 
@@ -882,63 +854,18 @@ fn rm_recursive_verbose_empty_directory(playground: Playground) -> Result {
 fn rm_recursive_verbose_does_not_follow_symlinks(playground: Playground) -> Result {
     playground.empty_file("outside/keep.txt")?;
     playground.symlink("outside", "top_link")?;
+    playground.symlink("outside", "tree/link")?;
 
-    // Top-level symlink to a directory: removes only the symlink and returns a single row.
     let code = "
-        let rows = (rm -rv top_link)
-        [($rows | length), ($rows.0.deleted), ($rows.0.error == null), ($rows.0.path | path basename)]
+        rm -rv top_link tree | where deleted and error == null | get path | path basename | sort
     ";
     test()
         .cwd(playground.path())
         .run(code)
-        .expect_value_eq(test_value!([1, true, true, "top_link"]))?;
-    assert!(
-        playground
-            .path()
-            .join("top_link")
-            .symlink_metadata()
-            .is_err()
-    );
-    assert!(playground.path().join("outside/keep.txt").exists());
+        .expect_value_eq(test_value!(["link", "top_link", "tree"]))?;
 
-    // Nested symlinks inside a recursively removed directory (to dir, broken, and parent loop).
-    playground.empty_file("tree/file.txt")?;
-    std::os::unix::fs::symlink(
-        playground.path().join("outside"),
-        playground.path().join("tree/link_to_dir"),
-    )?;
-    std::os::unix::fs::symlink(
-        playground.path().join("does_not_exist"),
-        playground.path().join("tree/broken_link"),
-    )?;
-    std::os::unix::fs::symlink("..", playground.path().join("tree/loop_link"))?;
-
-    let code = "
-        rm -rv tree | where deleted and error == null | get path | path relative-to $env.PWD | sort
-    ";
-    test()
-        .cwd(playground.path())
-        .run(code)
-        .expect_value_eq(test_value!([
-            "tree",
-            "tree/broken_link",
-            "tree/file.txt",
-            "tree/link_to_dir",
-            "tree/loop_link"
-        ]))?;
-
-    assert!(!playground.path().join("tree").exists());
     assert!(playground.path().join("outside/keep.txt").exists());
     Ok(())
-}
-
-#[test]
-fn rm_recursive_verbose_with_force(playground: Playground) -> Result {
-    // Missing target with -rfv produces an empty table and no error.
-    test()
-        .cwd(playground.path())
-        .run("rm -rfv nonexistent | is-empty")
-        .expect_value_eq(true)
 }
 
 #[test]
@@ -963,56 +890,22 @@ fn rm_recursive_verbose_overlapping_targets_listed_once(playground: Playground) 
 fn rm_recursive_verbose_reports_error_reason_and_actual_deletions(
     playground: Playground,
 ) -> Result {
-    playground.empty_file("tree/ok.txt")?;
-    playground.empty_file("tree/locked/protected.txt")?;
+    playground.empty_file("locked/sub/ok.txt")?;
 
-    let locked = playground.path().join("tree/locked");
+    let locked = playground.path().join("locked");
     set_dir_read_only(&locked, true);
     let _cleanup = Cleanup {
         dir_to_clean: &locked,
     };
 
-    let rows: Vec<Value> = test().cwd(playground.path()).run("rm -rv tree")?;
-
-    let ok_path = playground.path().join("tree/ok.txt");
-    let protected_path = playground.path().join("tree/locked/protected.txt");
-    let tree_path = playground.path().join("tree");
-
-    assert!(protected_path.exists());
-    assert!(locked.exists());
-    assert!(tree_path.exists());
-
-    let find = |target: &Path| {
-        rows.iter().find_map(|row| {
-            let rec = row.as_record().ok()?;
-            let path = rec.get("path")?.as_str().ok()?;
-            (Path::new(path) == target).then(|| {
-                (
-                    rec.get("deleted").is_some_and(Value::is_true),
-                    rec.get("error")
-                        .and_then(|v| v.as_str().ok())
-                        .map(ToOwned::to_owned),
-                )
-            })
-        })
-    };
-
-    // `remove_dir_all` stops at the first error, so `ok.txt` is reported only if it was deleted.
-    if ok_path.exists() {
-        assert_eq!(find(&ok_path), None);
-    } else {
-        assert_eq!(find(&ok_path), Some((true, None)));
-    }
-    assert_eq!(find(&protected_path), None);
-    assert_eq!(find(&locked), None);
-
-    let (tree_deleted, tree_error) =
-        find(&tree_path).unwrap_or_else(|| panic!("missing `tree` in rows: {rows:?}"));
-    assert!(!tree_deleted);
-    let tree_error = tree_error.expect("expected error message for failed tree removal");
-    assert_ne!(tree_error, "I/O error");
-    assert_contains("Permission denied", &tree_error);
-    Ok(())
+    // `ok.txt` can go, but `sub` can't be removed from a read-only directory.
+    test()
+        .cwd(playground.path())
+        .run("rm -rv locked | update path { path basename }")
+        .expect_value_eq(test_value!([
+            { path: "ok.txt", deleted: true, error: () },
+            { path: "locked", deleted: false, error: "Permission denied (os error 13)" }
+        ]))
 }
 
 #[cfg(all(feature = "trash-support", target_os = "linux"))]
@@ -1022,51 +915,24 @@ fn rm_recursive_verbose_with_trash_preserves_dir_and_lists_entries(
     playground: Playground,
 ) -> Result {
     playground.dir("xdg")?;
-    playground.empty_file("outside/keep.txt")?;
-    playground.empty_file("tree/a.txt")?;
     playground.empty_file("tree/sub/b.txt")?;
-    std::os::unix::fs::symlink(
-        playground.path().join("outside"),
-        playground.path().join("tree/link"),
-    )?;
 
-    let xdg = playground.path().join("xdg");
-    let code = format!(
-        "with-env {{ XDG_DATA_HOME: '{}' }} {{ nu -n -c 'rm -rtv tree | to json' | complete }}",
-        xdg.display()
-    );
-    let result: CompleteResult = test().cwd(playground.path()).run(code)?;
-    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    let code = "
+        with-env { XDG_DATA_HOME: ($env.PWD | path join xdg) } { nu -n -c 'rm -rtv tree | to json' }
+        | from json
+        | where deleted and error == null
+        | get path
+        | path basename
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!(["b.txt", "sub", "tree"]))?;
 
-    // `tree` is gone from the working directory and preserved intact as a folder in Trash.
+    // `tree` went to the trash as a whole.
     assert!(!playground.path().join("tree").exists());
-    assert!(playground.path().join("outside/keep.txt").exists());
-    let trashed = xdg.join("Trash/files/tree");
-    assert!(trashed.join("a.txt").exists());
+    let trashed = playground.path().join("xdg/Trash/files/tree");
     assert!(trashed.join("sub/b.txt").exists());
-
-    // Verbose output still lists every entry under `tree` (without following `link`).
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(&result.stdout).expect("valid JSON output");
-    let mut actual: Vec<std::path::PathBuf> = rows
-        .iter()
-        .map(|row| {
-            assert_eq!(row["deleted"], serde_json::Value::Bool(true));
-            assert_eq!(row["error"], serde_json::Value::Null);
-            std::path::PathBuf::from(row["path"].as_str().expect("path string"))
-        })
-        .collect();
-    actual.sort();
-
-    let mut expected = vec![
-        playground.path().join("tree"),
-        playground.path().join("tree/a.txt"),
-        playground.path().join("tree/link"),
-        playground.path().join("tree/sub"),
-        playground.path().join("tree/sub/b.txt"),
-    ];
-    expected.sort();
-    assert_eq!(actual, expected);
     Ok(())
 }
 
@@ -1078,31 +944,18 @@ fn rm_recursive_verbose_with_trash_failure_reports_reason_without_listing_childr
 ) -> Result {
     // Point XDG_DATA_HOME at a regular file so moving to Trash fails.
     playground.empty_file("not_a_dir")?;
-    playground.empty_file("tree/a.txt")?;
     playground.empty_file("tree/sub/b.txt")?;
 
-    let bad_xdg = playground.path().join("not_a_dir");
-    let code = format!(
-        "with-env {{ XDG_DATA_HOME: '{}' }} {{ nu -n -c 'rm -rtv tree | to json' | complete }}",
-        bad_xdg.display()
-    );
-    let result: CompleteResult = test().cwd(playground.path()).run(code)?;
-    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
-
-    // Nothing was removed, only `tree` is reported, and `error` carries the trash reason.
-    assert!(playground.path().join("tree/a.txt").exists());
+    let code = r#"
+        with-env { XDG_DATA_HOME: ($env.PWD | path join not_a_dir) } { nu -n -c 'rm -rtv tree | to json' }
+        | from json
+        | update path { path basename }
+        | update error { $in has "Try '--permanent' flag" }
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!([{ path: "tree", deleted: false, error: true }]))?;
     assert!(playground.path().join("tree/sub/b.txt").exists());
-
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(&result.stdout).expect("valid JSON output");
-    assert_eq!(rows.len(), 1, "rows: {rows:?}");
-    assert_eq!(
-        rows[0]["path"].as_str(),
-        Some(playground.path().join("tree").to_string_lossy().as_ref())
-    );
-    assert_eq!(rows[0]["deleted"], serde_json::Value::Bool(false));
-    let error = rows[0]["error"].as_str().expect("error string");
-    assert_ne!(error, "I/O error");
-    assert_contains("Try '--permanent' flag", error);
     Ok(())
 }

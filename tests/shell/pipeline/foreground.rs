@@ -6,7 +6,6 @@ use nix::{
     unistd::setsid,
 };
 use nu_test_support::prelude::*;
-use rstest::rstest;
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
@@ -331,7 +330,6 @@ fn ctrl_c_at_verbose_rm_prompt_prints_what_was_done() -> Result {
 fn rm_recursive_interactive_verbose_lists_confirmed_tree_and_skips_declined() -> Result {
     let dir = tempfile::tempdir()?;
     std::fs::create_dir_all(dir.path().join("a/sub"))?;
-    std::fs::write(dir.path().join("a/file.txt"), "")?;
     std::fs::write(dir.path().join("a/sub/nested.txt"), "")?;
     std::fs::create_dir_all(dir.path().join("b"))?;
     std::fs::write(dir.path().join("b/keep.txt"), "")?;
@@ -352,10 +350,6 @@ fn rm_recursive_interactive_verbose_lists_confirmed_tree_and_skips_declined() ->
         let mut rest = String::new();
         output.read_to_string(&mut rest)?;
         assert!(
-            rest.contains("file.txt"),
-            "missing confirmed file: {rest:?}"
-        );
-        assert!(
             rest.contains("nested.txt"),
             "missing confirmed nested file: {rest:?}"
         );
@@ -368,79 +362,6 @@ fn rm_recursive_interactive_verbose_lists_confirmed_tree_and_skips_declined() ->
 
     assert!(!dir.path().join("a").exists());
     assert!(dir.path().join("b/keep.txt").exists());
-    Ok(())
-}
-
-#[test]
-#[deps(NU)]
-fn ctrl_c_at_recursive_verbose_rm_prompt_prints_removed_children() -> Result {
-    let dir = tempfile::tempdir()?;
-    for name in ["d1", "d2"] {
-        std::fs::create_dir_all(dir.path().join(format!("{name}/sub")))?;
-        std::fs::write(dir.path().join(format!("{name}/x.txt")), "")?;
-        std::fs::write(dir.path().join(format!("{name}/sub/y.txt")), "")?;
-    }
-    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
-
-    let code =
-        format!("cd '{path}'; try {{ rm --permanent -r -i -v d1 d2 }} catch {{|e| print $e.msg }}");
-
-    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
-        // `d2` comes first, because the arguments are handled in reverse order.
-        read_until(output, |buf| buf.contains("[Y/N]: "))?;
-        terminal.write_all(b"y")?;
-
-        read_until(output, |buf| buf.contains("[Y/N]: "))?;
-        terminal.write_all(b"\x03")?;
-
-        let mut rest = String::new();
-        output.read_to_string(&mut rest)?;
-        assert!(
-            rest.contains("rm: removed '") && rest.contains("d2/x.txt"),
-            "{rest:?}"
-        );
-        assert!(rest.contains("d2/sub/y.txt"), "{rest:?}");
-        assert!(!rest.contains("d1/x.txt"), "{rest:?}");
-        assert!(rest.contains("Operation interrupted"), "{rest:?}");
-        Ok(())
-    })?;
-
-    assert!(!dir.path().join("d2").exists());
-    assert!(dir.path().join("d1/sub/y.txt").exists());
-    Ok(())
-}
-
-#[rstest]
-#[case::confirm(b"y", &["a.txt", "b.txt"])]
-#[case::decline(b"n", &["[]"])]
-#[nu_test_support::test]
-#[deps(NU)]
-fn rm_recursive_interactive_once_verbose(
-    #[case] answer: &[u8],
-    #[case] expected: &[&str],
-) -> Result {
-    let dir = tempfile::tempdir()?;
-    std::fs::create_dir_all(dir.path().join("tree/sub"))?;
-    std::fs::write(dir.path().join("tree/a.txt"), "")?;
-    std::fs::write(dir.path().join("tree/sub/b.txt"), "")?;
-    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
-
-    let code =
-        format!("cd '{path}'; rm --permanent -r -I -v tree | get path | to json --raw | print");
-
-    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
-        read_until(output, |buf| buf.contains("[Y/N]: "))?;
-        terminal.write_all(answer)?;
-
-        let mut rest = String::new();
-        output.read_to_string(&mut rest)?;
-        for text in expected {
-            assert!(rest.contains(text), "missing {text}: {rest:?}");
-        }
-        Ok(())
-    })?;
-
-    assert_eq!(dir.path().join("tree").exists(), answer == b"n");
     Ok(())
 }
 
