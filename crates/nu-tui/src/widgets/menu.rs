@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span as TSpan, Text};
 use ratatui::widgets::{Clear, Paragraph};
 use serde::{Deserialize, Serialize};
+use unicode_width::UnicodeWidthStr;
 
 /// One entry on a menu bar or in a dropdown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,7 +205,7 @@ impl MenuWidget {
         self.items
             .iter()
             .map(|item| {
-                let width = item.label.chars().count() as u16 + 2;
+                let width = item.label.width() as u16 + 2;
                 let range = (x, width);
                 x = x.saturating_add(width);
                 range
@@ -222,12 +223,7 @@ impl MenuWidget {
             return None;
         }
         let (offset, _) = self.item_ranges().get(state.selected).copied()?;
-        let width = entries
-            .iter()
-            .map(|i| i.label.chars().count())
-            .max()
-            .unwrap_or(0) as u16
-            + 4;
+        let width = entries.iter().map(|i| i.label.width()).max().unwrap_or(0) as u16 + 4;
         let max_x = bar.x.saturating_add(bar.width.saturating_sub(width));
         Some(Rect {
             x: bar.x.saturating_add(offset).min(max_x),
@@ -458,5 +454,33 @@ mod tests {
         let item = MenuItem::new(raw, Vec::new(), None);
         assert_eq!(item.label, "here");
         assert_eq!(item.mnemonic, Some('h'));
+    }
+
+    #[test]
+    fn item_ranges_use_display_width() {
+        let menu = MenuWidget {
+            items: vec![
+                MenuItem::new("文件", Vec::new(), None),
+                MenuItem::new("Edit", Vec::new(), None),
+            ],
+        };
+        assert_eq!(menu.item_ranges(), vec![(0, 6), (6, 6)]);
+    }
+
+    #[test]
+    fn dropdown_rect_uses_display_width() {
+        let menu = MenuWidget {
+            items: vec![
+                MenuItem::new("文件", Vec::new(), None),
+                MenuItem::new("Edit", vec![MenuItem::new("保存", Vec::new(), None)], None),
+            ],
+        };
+        let state = MenuState {
+            selected: 1,
+            open: true,
+            item: 0,
+        };
+        let bar = Rect::new(0, 0, 40, 1);
+        assert_eq!(menu.dropdown_rect(&state, bar), Some(Rect::new(6, 1, 8, 3)));
     }
 }
