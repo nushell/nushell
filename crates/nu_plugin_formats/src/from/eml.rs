@@ -134,8 +134,44 @@ fn headerfieldvalue_to_value(head: Span, value: &HeaderFieldValue) -> Value {
     }
 }
 
+/// Unfold the header section: a line break followed by leading whitespace continues
+/// the previous header field, as in RFC 5322 section 2.2.3. Folded values would
+/// otherwise reach the address parser with the break still inside them, which makes
+/// it hand back a raw string instead of a structured address.
+fn unfold_headers(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_headers = true;
+
+    while let Some(c) = chars.next() {
+        if in_headers && (c == '\n' || c == '\r') {
+            let mut eol = String::from(c);
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                eol.push(chars.next().expect("peeked"));
+            }
+            match chars.peek() {
+                Some(' ') | Some('\t') => {
+                    while matches!(chars.peek(), Some(' ') | Some('\t')) {
+                        chars.next();
+                    }
+                    out.push(' ');
+                }
+                Some('\n') | Some('\r') | None => {
+                    in_headers = false;
+                    out.push_str(&eol);
+                }
+                Some(_) => out.push_str(&eol),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+
+    out
+}
+
 fn from_eml(input: &Value, body_preview: usize, head: Span) -> Result<Value, LabeledError> {
-    let value = input.coerce_string()?;
+    let value = unfold_headers(&input.coerce_string()?);
 
     let eml = EmlParser::from_string(value)
         .with_body_preview(body_preview)
@@ -177,4 +213,50 @@ fn test_examples() -> Result<(), nu_protocol::ShellError> {
     use nu_plugin_test_support::PluginTest;
 
     PluginTest::new("formats", crate::FormatCmdsPlugin.into())?.test_command_examples(&FromEml)
+}
+
+#[test]
+fn unfold_headers_joins_folded_header_lines() {
+    assert_eq!(
+        unfold_headers("From: a\n\t<b@c>\nSubject: x\n\nbody\n\tkept"),
+        "From: a <b@c>\nSubject: x\n\nbody\n\tkept"
+    );
+    assert_eq!(
+        unfold_headers("From: a\r\n    <b@c>\r\n\r\nbody"),
+        "From: a <b@c>\r\n\r\nbody"
+    );
+}
+
+#[test]
+fn folded_address_header_is_structured() {
+    use nu_plugin_test_support::PluginTest;
+
+    let mut plugin_test =
+        PluginTest::new("formats", crate::FormatCmdsPlugin.into()).expect("plugin test");
+    let value = plugin_test
+        .eval(
+            "r#'From: Microsoft-accountteam
+        <account-security-noreply@accountprotection.microsoft.com>
+Subject: Welcome
+
+Line one
+Line two'# | from eml",
+        )
+        .expect("eval")
+        .into_value(Span::test_data())
+        .expect("value");
+
+    assert_eq!(
+        value,
+        Value::test_record(record! {
+            "Subject" => Value::test_string("Welcome"),
+            "From" => Value::test_record(record! {
+                "Name" => Value::test_string("Microsoft-accountteam"),
+                "Address" => Value::test_string(
+                    "account-security-noreply@accountprotection.microsoft.com"
+                ),
+            }),
+            "Body" => Value::test_string("Line one\nLine two"),
+        })
+    );
 }
