@@ -632,8 +632,12 @@ fn get_command_documentation(
         }
     }
 
+    // Custom commands without explicit type annotations get a synthesized `any -> any` on their
+    // block's signature for type-checking, while `command.signature()` keeps the declared types
+    // (empty). Omit that synthesized table from help output.
     if !command.is_keyword()
         && !sig.input_output_types.is_empty()
+        && !(command.is_custom() && command.signature().input_output_types.is_empty())
         && let Some(decl_id) = engine_state.find_decl(b"table", &[])
     {
         let mut vals = vec![];
