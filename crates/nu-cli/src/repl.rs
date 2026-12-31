@@ -582,7 +582,7 @@ fn run_command(ctx: RunContext) -> Reedline {
     // No source span for REPL-generated timing values
     stack.add_env_var(
         "CMD_DURATION_MS".into(),
-        Value::string(format!("{}", cmd_duration.as_millis()), Span::unknown()),
+        Value::string(cmd_duration.as_millis().to_string(), Span::unknown()),
     );
 
     // Snapshot `$ans.exit_code` / `$ans.duration` / `$ans.command` after duration is
