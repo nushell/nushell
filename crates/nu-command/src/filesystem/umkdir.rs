@@ -169,11 +169,9 @@ impl Command for UMkdir {
             }
 
             if let Err(error) = mkdir(&dir, &config) {
-                let shell_error = ShellError::Generic(GenericError::new(
-                    error.to_string(),
-                    translate!(&error.to_string()),
-                    dir_span,
-                ));
+                let msg = error.to_string();
+                let translated = translate!(&msg);
+                let shell_error = ShellError::Generic(GenericError::new(msg, translated, dir_span));
 
                 if is_verbose {
                     verbose_out.push(

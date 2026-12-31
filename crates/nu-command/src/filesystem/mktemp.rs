@@ -114,10 +114,10 @@ impl Command for Mktemp {
                 .into_string()
                 .map_err(|_| ShellError::NonUtf8 { span })?,
             Err(error) => {
+                let msg = error.to_string();
+                let translated = translate!(&msg);
                 return Err(ShellError::Generic(GenericError::new(
-                    error.to_string(),
-                    translate!(&error.to_string()),
-                    span,
+                    msg, translated, span,
                 )));
             }
         };
