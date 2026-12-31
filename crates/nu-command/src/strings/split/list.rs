@@ -248,11 +248,9 @@ impl Matcher {
     pub fn new(engine_state: &EngineState, regex: bool, lhs: Value) -> Result<Self, ShellError> {
         if regex {
             let pattern = lhs.coerce_str()?;
-            let span = match &lhs {
-                Value::Error { .. } => Span::unknown(),
-                _ => lhs.span(),
-            };
-            Ok(Matcher::Regex(engine_state.compile_regex(&pattern, span)?))
+            Ok(Matcher::Regex(
+                engine_state.compile_regex(&pattern, lhs.span())?,
+            ))
         } else {
             Ok(Matcher::Direct(lhs))
         }
