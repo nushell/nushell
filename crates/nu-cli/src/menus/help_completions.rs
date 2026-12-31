@@ -125,7 +125,7 @@ impl NuHelpCompleter {
                     description: Some(long_desc),
                     extra: Some(extra),
                     span: reedline::Span {
-                        start: pos - line.len(),
+                        start: pos.saturating_sub(line.len()),
                         end: pos,
                     },
                     ..Suggestion::default()
@@ -194,6 +194,22 @@ mod test {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn help_completer_mid_line_cursor_does_not_underflow_span() {
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        let config = engine_state.get_config().clone();
+        let mut completer = NuHelpCompleter::new(engine_state.into(), config);
+        // A full-buffer menu passes the whole line plus the cursor position, which
+        // can be before the end of the line (e.g. after Home or Left arrow).
+        let completion = completer.complete("into string", 4);
+        let suggestions = completion.suggestions();
+        assert!(!suggestions.is_empty(), "expected matching commands");
+        for suggestion in suggestions {
+            assert_eq!(reedline::Span::new(0, 4), suggestion.span);
         }
     }
 
