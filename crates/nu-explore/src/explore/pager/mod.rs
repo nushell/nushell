@@ -1221,6 +1221,7 @@ mod tests {
         record,
     };
     use ratatui::{Terminal, backend::TestBackend};
+    use rstest::rstest;
 
     fn press(buf: &mut CommandBuf, code: KeyCode) {
         cmd_input_key_event(buf, &KeyEvent::new(code, KeyModifiers::NONE), true);
@@ -1366,18 +1367,20 @@ mod tests {
         assert_eq!(buf.cursor_pos, 1);
     }
 
-    #[test]
-    fn edit_line_key_emacs_and_vi() {
-        struct Line(String, usize);
-        impl Line {
-            fn key(&mut self, code: KeyCode, mods: KeyModifiers, emacs: bool) -> Option<bool> {
-                edit_line_key(&mut self.0, &mut self.1, &KeyEvent::new(code, mods), emacs)
-            }
-            fn ctrl(&mut self, c: char, emacs: bool) -> Option<bool> {
-                self.key(KeyCode::Char(c), KeyModifiers::CONTROL, emacs)
-            }
+    struct Line(String, usize);
+
+    impl Line {
+        fn key(&mut self, code: KeyCode, mods: KeyModifiers, emacs: bool) -> Option<bool> {
+            edit_line_key(&mut self.0, &mut self.1, &KeyEvent::new(code, mods), emacs)
         }
 
+        fn ctrl(&mut self, c: char, emacs: bool) -> Option<bool> {
+            self.key(KeyCode::Char(c), KeyModifiers::CONTROL, emacs)
+        }
+    }
+
+    #[test]
+    fn edit_line_key_emacs_and_modifiers() {
         let mut line = Line("héllo 界".to_string(), 7);
 
         // Emacs cursor motion & boundary clamping (including Home/End in non-emacs mode)
@@ -1425,73 +1428,92 @@ mod tests {
         assert_eq!(line.key(KeyCode::Char('|'), altgr, true), Some(true));
         assert_eq!(line.0, "A|llo ");
         assert_eq!(line.key(KeyCode::Tab, KeyModifiers::NONE, true), None);
+    }
 
-        // Non-emacs mode ignores Ctrl chords without inserting characters
-        for c in ['a', 'e', 'b', 'f', 'u', 'k'] {
-            assert_eq!(line.ctrl(c, false), Some(false));
+    /// Non-emacs mode ignores Emacs Ctrl chords without moving the cursor or inserting characters.
+    #[rstest]
+    #[case::ctrl_a('a')]
+    #[case::ctrl_e('e')]
+    #[case::ctrl_b('b')]
+    #[case::ctrl_f('f')]
+    #[case::ctrl_u('u')]
+    #[case::ctrl_k('k')]
+    fn edit_line_key_non_emacs_ignores_ctrl_chords(#[case] c: char) {
+        let mut line = Line("héllo 界".to_string(), 3);
+        assert_eq!(line.ctrl(c, false), Some(false));
+        assert_eq!((line.0.as_str(), line.1), ("héllo 界", 3));
+    }
+
+    struct BarHarness {
+        engine: EngineState,
+        stack: Stack,
+        info: ViewInfo,
+        search: SearchBuf,
+        command: CommandBuf,
+    }
+
+    impl BarHarness {
+        fn with_command() -> Self {
+            Self {
+                engine: EngineState::new(),
+                stack: Stack::new(),
+                info: ViewInfo::default(),
+                search: SearchBuf::default(),
+                command: CommandBuf {
+                    is_cmd_input: true,
+                    buf_cmd2: "héllo 界".to_string(),
+                    cursor_pos: 3,
+                    cmd_history_allow: true,
+                    ..Default::default()
+                },
+            }
         }
-        assert_eq!((line.0.as_str(), line.1), ("A|llo ", 2));
+
+        fn with_search() -> Self {
+            Self {
+                engine: EngineState::new(),
+                stack: Stack::new(),
+                info: ViewInfo::default(),
+                search: SearchBuf {
+                    is_search_input: true,
+                    buf_cmd_input: "héllo".to_string(),
+                    search_results: vec![0, 2],
+                    search_index: 1,
+                    ..Default::default()
+                },
+                command: CommandBuf::default(),
+            }
+        }
+
+        fn set_mode(&mut self, edit_mode: EditBindings) {
+            self.engine.set_config(NuConfig {
+                edit_mode,
+                ..Default::default()
+            });
+        }
+
+        fn key(&mut self, code: KeyCode, mods: KeyModifiers) -> Transition {
+            handle_event(
+                &self.engine,
+                &mut self.stack,
+                &Layout::default(),
+                &mut self.info,
+                &mut self.search,
+                &mut self.command,
+                None::<&mut RecordView>,
+                KeyEvent::new(code, mods),
+            )
+        }
+
+        fn ctrl(&mut self, c: char) -> Transition {
+            self.key(KeyCode::Char(c), KeyModifiers::CONTROL)
+        }
     }
 
     #[test]
-    fn pager_input_bars_emacs_vi_and_exit() {
-        struct BarHarness {
-            engine: EngineState,
-            stack: Stack,
-            info: ViewInfo,
-            search: SearchBuf,
-            command: CommandBuf,
-        }
-        impl BarHarness {
-            fn set_mode(&mut self, edit_mode: EditBindings) {
-                self.engine.set_config(NuConfig {
-                    edit_mode,
-                    ..Default::default()
-                });
-            }
-            fn key(&mut self, code: KeyCode, mods: KeyModifiers) -> Transition {
-                handle_event(
-                    &self.engine,
-                    &mut self.stack,
-                    &Layout::default(),
-                    &mut self.info,
-                    &mut self.search,
-                    &mut self.command,
-                    None::<&mut RecordView>,
-                    KeyEvent::new(code, mods),
-                )
-            }
-            fn ctrl(&mut self, c: char) -> Transition {
-                self.key(KeyCode::Char(c), KeyModifiers::CONTROL)
-            }
-        }
-
-        let mut h = BarHarness {
-            engine: EngineState::new(),
-            stack: Stack::new(),
-            info: ViewInfo::default(),
-            search: SearchBuf::default(),
-            command: CommandBuf {
-                is_cmd_input: true,
-                buf_cmd2: "héllo 界".to_string(),
-                cursor_pos: 3,
-                cmd_history_allow: true,
-                ..Default::default()
-            },
-        };
-
-        // Vi mode: command bar ignores Emacs chords without inserting chars
-        h.set_mode(EditBindings::Vi);
-        for c in ['a', 'e', 'b', 'f', 'u', 'k', 'j'] {
-            assert!(matches!(h.ctrl(c), Transition::None));
-        }
-        assert_eq!(
-            (h.command.buf_cmd2.as_str(), h.command.cursor_pos),
-            ("héllo 界", 3)
-        );
-        assert!(h.command.is_cmd_input && !h.command.run_cmd && h.command.cmd_history_allow);
-
-        // Emacs mode: cmd_history_allow stays true on no-op kills and clears on mutating kills
+    fn pager_input_bars_emacs() {
+        // Command bar: cmd_history_allow stays true on no-op kills and clears on mutating kills
+        let mut h = BarHarness::with_command();
         h.set_mode(EditBindings::Emacs);
         h.ctrl('e');
         h.ctrl('k');
@@ -1510,32 +1532,13 @@ mod tests {
         assert!(!h.command.cmd_history_allow);
         assert_eq!(h.command.buf_cmd2, "éllo ");
 
-        // Ctrl+c and Ctrl+d still exit while in command mode; Ctrl+j submits
-        for c in ['c', 'd'] {
-            assert!(matches!(h.ctrl(c), Transition::Exit));
-        }
+        // Ctrl+j submits the command
         h.ctrl('j');
         assert!(!h.command.is_cmd_input && h.command.run_cmd && h.command.cursor_pos == 0);
         assert_eq!(h.command.cmd_history, ["éllo "]);
 
-        // Search bar: Ctrl+c/Ctrl+d exit; Vi ignores Ctrl+u/j/a; Emacs Ctrl+u clears and Ctrl+j submits
-        h.search = SearchBuf {
-            is_search_input: true,
-            buf_cmd_input: "héllo".to_string(),
-            search_results: vec![0, 2],
-            search_index: 1,
-            ..Default::default()
-        };
-        for c in ['c', 'd'] {
-            assert!(matches!(h.ctrl(c), Transition::Exit));
-        }
-        h.set_mode(EditBindings::Vi);
-        for c in ['u', 'j', 'a'] {
-            h.ctrl(c);
-        }
-        assert_eq!(h.search.buf_cmd_input, "héllo");
-        assert!(h.search.is_search_input);
-
+        // Search bar: unbound Ctrl/Alt are ignored; Emacs Ctrl+u clears and Ctrl+j submits
+        let mut h = BarHarness::with_search();
         h.set_mode(EditBindings::Emacs);
         h.ctrl('a');
         h.key(KeyCode::Char('x'), KeyModifiers::ALT);
@@ -1551,6 +1554,59 @@ mod tests {
         h.ctrl('j');
         assert!(!h.search.is_search_input);
         assert_eq!(h.search.buf_cmd, "界");
+    }
+
+    /// Vi mode: command bar ignores Emacs chords without editing, submitting, or inserting chars.
+    #[rstest]
+    #[case::ctrl_a('a')]
+    #[case::ctrl_e('e')]
+    #[case::ctrl_b('b')]
+    #[case::ctrl_f('f')]
+    #[case::ctrl_u('u')]
+    #[case::ctrl_k('k')]
+    #[case::ctrl_j('j')]
+    fn command_bar_vi_mode_ignores_emacs_chords(#[case] c: char) {
+        let mut h = BarHarness::with_command();
+        h.set_mode(EditBindings::Vi);
+        assert!(matches!(h.ctrl(c), Transition::None));
+        assert_eq!(
+            (h.command.buf_cmd2.as_str(), h.command.cursor_pos),
+            ("héllo 界", 3)
+        );
+        assert!(h.command.is_cmd_input && !h.command.run_cmd && h.command.cmd_history_allow);
+    }
+
+    /// Ctrl+c and Ctrl+d still exit while the command bar is active.
+    #[rstest]
+    #[case::ctrl_c('c')]
+    #[case::ctrl_d('d')]
+    fn command_bar_exit_chords(#[case] c: char) {
+        let mut h = BarHarness::with_command();
+        assert!(matches!(h.ctrl(c), Transition::Exit));
+    }
+
+    /// Ctrl+c and Ctrl+d still exit while the search bar is active.
+    #[rstest]
+    #[case::ctrl_c('c')]
+    #[case::ctrl_d('d')]
+    fn search_bar_exit_chords(#[case] c: char) {
+        let mut h = BarHarness::with_search();
+        assert!(matches!(h.ctrl(c), Transition::Exit));
+    }
+
+    /// Vi mode: search bar ignores Emacs and unbound Ctrl chords without mutating or submitting.
+    #[rstest]
+    #[case::ctrl_u('u')]
+    #[case::ctrl_j('j')]
+    #[case::ctrl_a('a')]
+    fn search_bar_vi_mode_ignores_ctrl_chords(#[case] c: char) {
+        let mut h = BarHarness::with_search();
+        h.set_mode(EditBindings::Vi);
+        assert!(matches!(h.ctrl(c), Transition::None));
+        assert_eq!(h.search.buf_cmd_input, "héllo");
+        assert_eq!(h.search.search_results, [0, 2]);
+        assert_eq!(h.search.search_index, 1);
+        assert!(h.search.is_search_input);
     }
 
     #[test]

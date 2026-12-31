@@ -383,6 +383,7 @@ mod tests {
     use nu_color_config::StyleComputer;
     use nu_protocol::{Config, record};
     use ratatui::{Terminal, backend::TestBackend};
+    use rstest::rstest;
 
     struct TryHarness {
         engine_state: EngineState,
@@ -691,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn emacs_and_vi_keybindings() {
+    fn emacs_keybindings() {
         // Reactive Emacs mode: cursor motion does not eval; mutating Ctrl+k/Ctrl+u do, no-ops don't.
         let mut h = TryHarness::new(ExploreConfig {
             try_reactive: true,
@@ -729,18 +730,26 @@ mod tests {
         ));
         assert!(h.info.report.is_some());
         assert!(h.view.table.is_some());
+    }
 
-        // Vi mode: Emacs chords neither edit/submit nor insert literal characters.
+    /// Vi mode: Emacs chords neither edit/submit nor insert literal characters.
+    #[rstest]
+    #[case::ctrl_a('a')]
+    #[case::ctrl_e('e')]
+    #[case::ctrl_b('b')]
+    #[case::ctrl_f('f')]
+    #[case::ctrl_u('u')]
+    #[case::ctrl_k('k')]
+    #[case::ctrl_j('j')]
+    fn vi_mode_ignores_emacs_chords(#[case] c: char) {
         let mut h = TryHarness::new(ExploreConfig::default());
         h.set_edit_mode(EditBindings::Vi);
         h.view.init("héllo 界".to_string());
         h.press(KeyCode::Left);
-        for c in ['a', 'e', 'b', 'f', 'u', 'k', 'j'] {
-            assert!(matches!(
-                h.press_with(KeyCode::Char(c), KeyModifiers::CONTROL),
-                Transition::Ok
-            ));
-        }
+        assert!(matches!(
+            h.press_with(KeyCode::Char(c), KeyModifiers::CONTROL),
+            Transition::Ok
+        ));
         assert_eq!(h.view.command, "héllo 界");
         assert_eq!(h.view.cursor_pos, 6);
         assert!(h.info.report.is_none());
