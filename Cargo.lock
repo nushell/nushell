@@ -7871,7 +7871,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.54.0"
-source = "git+https://github.com/nushell/reedline?branch=main#b6d67b84f9b230b3a051d093623fd21df0679993"
+source = "git+https://github.com/nushell/reedline?branch=main#beab43f32f78d87ad7a8738364953891ebfc0f59"
 dependencies = [
  "arboard",
  "crossterm",

@@ -77,7 +77,7 @@ impl Completer for NuMenuCompleter {
         // Reedline finds the selector in the text it supplied. Only a Diff
         // fragment starts at an offset into the original buffer.
         let selector = if matches!(self.mode, SourceMode::List { .. }) {
-            parsed.marker.and_then(|marker| {
+            parsed.marked.and_then(|(marker, _)| {
                 let input_start = if diff {
                     pos.checked_sub(line.len())?
                 } else {
