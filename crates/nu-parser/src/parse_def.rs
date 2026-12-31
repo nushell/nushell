@@ -53,6 +53,19 @@ fn rest_param_is_type_annotated(signature_source: &[u8], rest_name: &str) -> boo
     false
 }
 
+/// Whether `parse_def_predecl` already rejected the command name at `name_span`.
+fn predecl_rejected_name(working_set: &StateWorkingSet, name_span: Span) -> bool {
+    working_set.parse_errors.iter().any(|err| {
+        matches!(
+            err,
+            ParseError::CommandDefNotValid(span)
+                | ParseError::NameIsKeyword(_, _, span)
+                | ParseError::DuplicateCommandDef(span)
+                if *span == name_span
+        )
+    })
+}
+
 /// Predeclare the `def` or `extern` in `spans`, so that calls above the definition can see it.
 /// Returns the id of the predeclared command.
 pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> Option<DeclId> {
@@ -621,6 +634,13 @@ fn parse_def_inner(
         return garbage_result(working_set);
     };
 
+    if predecl_rejected_name(working_set, name_expr.span) {
+        return (
+            Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
+            None,
+        );
+    }
+
     let Some(name) = name_expr.as_string() else {
         working_set.error(ParseError::UnknownState(
             "Could not get string from string expression".into(),
@@ -754,15 +774,14 @@ rest.name
                 .extend_from_slice(&typecheck_errors);
 
             result = Some((name.as_bytes().to_vec(), decl_id));
+            working_set.merge_predecl(name.as_bytes());
         } else {
             working_set.error(ParseError::InternalError(
                 "Predeclaration failed to add declaration".into(),
                 name_expr.span,
             ));
-        };
+        }
     }
-
-    working_set.merge_predecl(name.as_bytes());
 
     (
         Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
@@ -850,6 +869,13 @@ fn parse_extern_inner(
     };
 
     if let Some([name_expr, sig]) = name_and_sig_exprs {
+        if predecl_rejected_name(working_set, name_expr.span) {
+            return (
+                Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
+                None,
+            );
+        }
+
         if let (Some(name), Some(mut signature)) = (&name_expr.as_string(), sig.as_signature()) {
             if reject_parser_keyword_name(working_set, name, "command", name_expr.span) {
                 return (
@@ -953,16 +979,14 @@ fn parse_extern_inner(
                 }
 
                 result = Some((name.as_bytes().to_vec(), decl_id));
+                working_set.merge_predecl(name.as_bytes());
             } else {
                 working_set.error(ParseError::InternalError(
                     "Predeclaration failed to add declaration".into(),
-                    spans[split_id],
+                    name_expr.span,
                 ));
-            };
-        }
-        if let Some(name) = name_expr.as_string() {
-            working_set.merge_predecl(name.as_bytes());
-        } else {
+            }
+        } else if name_expr.as_string().is_none() {
             working_set.error(ParseError::UnknownState(
                 "Could not get string from string expression".into(),
                 name_expr.span,
