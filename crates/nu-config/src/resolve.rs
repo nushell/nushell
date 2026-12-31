@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 /// For each path, the priority is:
 /// 1. CLI override ([`CliOverrides`])
 /// 2. Corresponding XDG environment variable
-/// 3. Platform default via the [`EnvAccess`] seam
+/// 3. Platform default via the [`EnvAccess`] seam. For the config on macOS, that's
+///    `~/Library/Application Support/nushell`, or `~/.config/nushell` if only that one is in use.
 ///
 /// # Errors
 ///
@@ -173,8 +174,33 @@ fn resolve_config_home_with_source(
     }
 
     // 3. Platform default.
-    let base = env.config_dir().ok_or(ConfigError::ConfigDirNotFound)?;
-    Ok((base.join("nushell"), ConfigHomeSource::PlatformDefault))
+    let mut home = env.config_dir().ok_or(ConfigError::ConfigDirNotFound)?;
+    home.push("nushell");
+    if cfg!(target_os = "macos")
+        && let Some(dot_config) = dot_config_instead_of(env, &home)
+    {
+        home = dot_config;
+    }
+    Ok((home, ConfigHomeSource::PlatformDefault))
+}
+
+/// `~/.config/nushell`, if it exists and there is no config in `platform_home` yet.
+///
+/// Most command line tools keep their config in `~/.config`, on macOS too.
+fn dot_config_instead_of(env: &impl EnvAccess, platform_home: &Path) -> Option<PathBuf> {
+    let dot_config = env.home_dir()?.join(".config").join("nushell");
+    // On macOS, this is the data directory as well, so other programs can have put files there.
+    let has_config = [
+        "config.nu",
+        "env.nu",
+        "login.nu",
+        "autoload",
+        "history.txt",
+        "history.sqlite3",
+    ]
+    .iter()
+    .any(|name| platform_home.join(name).symlink_metadata().is_ok());
+    (!has_config && dot_config.is_dir()).then_some(dot_config)
 }
 
 /// Resolve the directory for the history file.
@@ -402,6 +428,45 @@ mod tests {
                 .any(|w| matches!(w, ConfigWarning::XdgConfigIgnored { .. })),
             "unexpected XdgConfigIgnored with --config-home: {warnings:?}"
         );
+    }
+
+    #[test]
+    fn dot_config_is_used_without_a_config_in_the_platform_dir(playground: Playground) {
+        let root = playground.path();
+        let env = TestEnv::new(HashMap::new())
+            .with_config_dir(root.join("platform"))
+            .with_home_dir(root);
+        let platform = root.join("platform").join("nushell");
+        let dot_config = root.join(".config").join("nushell");
+        let config_home = || {
+            resolve_paths(&env, &CliOverrides::default())
+                .unwrap()
+                .0
+                .config_home
+        };
+        assert_eq!(config_home(), platform);
+
+        std::fs::create_dir_all(&dot_config).unwrap();
+        // Data, not a config
+        std::fs::create_dir_all(platform.join("vendor/autoload")).unwrap();
+        // Only macOS has another directory for the config
+        let used = if cfg!(target_os = "macos") {
+            &dot_config
+        } else {
+            &platform
+        };
+        assert_eq!(&config_home(), used);
+        assert_eq!(
+            dot_config_instead_of(&env, &platform),
+            Some(dot_config.clone())
+        );
+
+        for name in ["config.nu", "history.txt"] {
+            std::fs::write(platform.join(name), "").unwrap();
+            assert_eq!(config_home(), platform);
+            assert_eq!(dot_config_instead_of(&env, &platform), None);
+            std::fs::remove_file(platform.join(name)).unwrap();
+        }
     }
 
     /// An env with its own directories in `root` and a state directory.
