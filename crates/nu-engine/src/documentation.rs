@@ -632,7 +632,19 @@ fn get_command_documentation(
         }
     }
 
-    if !command.is_keyword()
+    // Custom commands without explicit type annotations get a synthesized `any -> any` on their
+    // block's signature for type-checking, while `command.signature()` keeps the declared types
+    // (empty). Print that default on one line instead of a six-line table.
+    if command.is_custom()
+        && command.signature().input_output_types.is_empty()
+        && let [(input, output)] = sig.input_output_types.as_slice()
+    {
+        writeln!(
+            long_desc,
+            "\n{help_section_name}Input/output types{RESET}: {input} -> {output}"
+        )
+        .expect("writing to a String is infallible");
+    } else if !command.is_keyword()
         && !sig.input_output_types.is_empty()
         && let Some(decl_id) = engine_state.find_decl(b"table", &[])
     {
