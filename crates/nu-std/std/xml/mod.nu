@@ -27,11 +27,13 @@ export def xaccess [
     for $step in ($path) {
         match ($step | describe) {
             'string' => {
-                if $step == '*' {
-                    $values = ($values.content | flatten)
-                } else {
-                    $values = ($values.content | flatten | where tag == $step)
-                }
+                # Text, comments and processing instructions have no children, their content is a string.
+                let children = (
+                    $values.content?
+                    | where {|content| ($content | describe --detailed).type in [list, record] }
+                    | flatten
+                )
+                $values = if $step == '*' { $children } else { $children | where tag == $step }
             },
             'int' => {
                 $values = [ ($values | get $step) ]
@@ -60,6 +62,11 @@ export def xaccess [
 
 def xupdate-string-step [ step: string rest: list updater: closure ] {
     let input = $in
+
+    # Text, comments and processing instructions have no children, their content is a string.
+    if ($input.content? | describe --detailed).type != 'list' {
+        return $input
+    }
 
     # Get a list of elements to be updated and their indices
     let to_update = ($input.content | enumerate | where {|it|
