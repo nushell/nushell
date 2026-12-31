@@ -445,6 +445,46 @@ fn ctrl_c_at_verbose_rm_prompt_prints_what_was_done() -> Result {
 
 #[test]
 #[deps(NU)]
+fn rm_recursive_interactive_verbose_lists_confirmed_tree_and_skips_declined() -> Result {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("a/sub"))?;
+    std::fs::write(dir.path().join("a/sub/nested.txt"), "")?;
+    std::fs::create_dir_all(dir.path().join("b"))?;
+    std::fs::write(dir.path().join("b/keep.txt"), "")?;
+    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+    let code = format!(
+        "cd '{path}'; rm --permanent -r -i -v a b | select path deleted | to json --raw | print"
+    );
+
+    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+        // `b` comes first, because the arguments are handled in reverse order.
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"n")?;
+
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"y")?;
+
+        let mut rest = String::new();
+        output.read_to_string(&mut rest)?;
+        assert!(
+            rest.contains("nested.txt"),
+            "missing confirmed nested file: {rest:?}"
+        );
+        assert!(
+            !rest.contains("keep.txt"),
+            "declined directory children should not be listed: {rest:?}"
+        );
+        Ok(())
+    })?;
+
+    assert!(!dir.path().join("a").exists());
+    assert!(dir.path().join("b/keep.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
 fn sigterm_runs_finally_with_interactive_flag() -> Result {
     let code = r#"^$nu.current-exe -n -i -c "try { kill --signal 15 $nu.pid; sleep 5sec } finally { print cleanup }"
         | complete
