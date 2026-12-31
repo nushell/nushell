@@ -281,7 +281,7 @@ mod test {
         let result = multiply_arrays(a, b, head);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        let msg = format!("{err}");
+        let msg = err.to_string();
         assert!(
             msg.contains("Shape mismatch"),
             "expected shape mismatch error, got: {msg}"
@@ -297,7 +297,7 @@ mod test {
         let result = multiply_arrays(a, b, head);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        let msg = format!("{err}");
+        let msg = err.to_string();
         assert!(
             msg.contains("Shape mismatch"),
             "expected shape mismatch error, got: {msg}"
@@ -313,7 +313,7 @@ mod test {
         let result = multiply_arrays(a, b, head);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        let msg = format!("{err}");
+        let msg = err.to_string();
         assert!(
             msg.contains("Shape mismatch"),
             "expected shape mismatch error, got: {msg}"
