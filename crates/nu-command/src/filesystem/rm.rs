@@ -102,7 +102,11 @@ impl Command for Rm {
                 Some('p'),
             )
             .switch("recursive", "Delete subdirectories recursively.", Some('r'))
-            .switch("force", "Suppress error when no file.", Some('f'))
+            .switch(
+                "force",
+                "Suppress error when no file. When given last, overrides `--interactive` and `--interactive-once`.",
+                Some('f'),
+            )
             .switch("verbose", "Return a table for each processed path.", Some('v'))
             .switch("interactive", "Ask user to confirm action.", Some('i'))
             .switch(
@@ -164,6 +168,17 @@ impl Command for Rm {
     }
 }
 
+/// Whether `--force` comes after both interactive flags, so the last one wins like in GNU `rm`.
+fn force_is_last(call: &Call, stack: &Stack) -> bool {
+    call.named_iter(stack)
+        .filter(|(name, value)| {
+            matches!(name.item, "force" | "interactive" | "interactive-once")
+                && !matches!(value, Some(Value::Bool { val: false, .. }))
+        })
+        .last()
+        .is_some_and(|(name, _)| name.item == "force")
+}
+
 fn rm(
     engine_state: &EngineState,
     stack: &mut Stack,
@@ -174,8 +189,13 @@ fn rm(
     let recursive = call.has_flag(engine_state, stack, "recursive")?;
     let force = call.has_flag(engine_state, stack, "force")?;
     let verbose = call.has_flag(engine_state, stack, "verbose")?;
-    let interactive = call.has_flag(engine_state, stack, "interactive")?;
-    let interactive_once = call.has_flag(engine_state, stack, "interactive-once")? && !interactive;
+    // The last of `--force` and the interactive flags wins, e.g. `rm -i -f`, `rm -f -i`,
+    // `alias rm = rm -i` followed by `rm -f` (force wins) or `alias rm = rm -f` followed by
+    // `rm -i` (interactive wins).
+    let force_last = force && force_is_last(call, stack);
+    let interactive = call.has_flag(engine_state, stack, "interactive")? && !force_last;
+    let interactive_once =
+        call.has_flag(engine_state, stack, "interactive-once")? && !interactive && !force_last;
     if interactive || interactive_once {
         stack.require_stdin(call.head)?;
     }
@@ -248,7 +268,7 @@ fn rm(
     if unique_argument_check.is_some() && !(interactive_once || interactive) {
         return Err(ShellError::Generic(GenericError::new(
             "You are trying to remove your home dir",
-            "If you really want to remove your home dir, please use -I or -i",
+            "If you really want to remove your home dir, please use -I or -i without -f",
             unique_argument_check.unwrap_or(call.head),
         )));
     }
