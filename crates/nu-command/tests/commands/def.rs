@@ -79,6 +79,20 @@ fn def_fails_with_invalid_name(#[case] alias: &str) -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::direct("def --env comp [] { [] }; def target [arg: string@comp] {}")]
+#[case::through_alias("def --env comp [] { [] }; alias c = comp; def target [arg: string@c] {}")]
+#[case::defined_after("def target [arg: string@comp] {}; def --env comp [] { [] }")]
+#[case::complete_attribute("def --env comp [] { [] }\n@complete comp\ndef target [...args] {}")]
+fn def_rejects_env_completer(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(
+        matches!(err, ParseError::IncorrectValue(_, _, ref help) if help.contains("def --env")),
+        "unexpected parse error: {err:?}"
+    );
+    Ok(())
+}
+
 #[track_caller]
 fn assert_name_is_keyword_command(err: &ParseError, name: &str) {
     assert!(
