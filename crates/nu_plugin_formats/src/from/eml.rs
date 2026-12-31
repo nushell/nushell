@@ -227,6 +227,14 @@ fn unfold_headers_joins_folded_header_lines() {
         "From: a <b@c>\r\n\r\nbody"
     );
     assert_eq!(unfold_headers("\nbody\n\tkept"), "\nbody\n\tkept");
+    assert_eq!(
+        unfold_headers("From: Team\r\t<a@example.com>\r\rbody"),
+        "From: Team <a@example.com>\r\rbody"
+    );
+    assert_eq!(
+        unfold_headers("Subject: a\r\rbody\n  indented"),
+        "Subject: a\r\rbody\n  indented"
+    );
 }
 
 #[test]
