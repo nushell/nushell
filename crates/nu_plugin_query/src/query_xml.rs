@@ -25,11 +25,13 @@ impl SimplePluginCommand for QueryXml {
     }
 
     fn description(&self) -> &str {
-        "Execute XPath 1.0 query on XML input"
+        "Execute XPath 1.0 queries on XML input"
     }
 
     fn extra_description(&self) -> &str {
-        "Scalar results (Number, String, Boolean) are returned as nu scalars.
+        "The query argument accepts either one XPath expression as a string or a record of named XPath expressions. When a record is provided, the result is a record with the same keys and each value contains the corresponding XPath result.
+
+Scalar results (Number, String, Boolean) are returned as nu scalars.
 Output of the nodeset results depends on the flags used:
     - No flags: returns a table with `string_value` column.
     - You have to specify `--output-string-value` to include `string_value` in the output when using any other `--output-*` flags.
@@ -74,9 +76,7 @@ Output of the nodeset results depends on the flags used:
                 "Include `path` in the nodeset output. Off by default.",
                 None,
             )
-            .input_output_types(vec![
-                (Type::String, Type::Any),
-            ])
+            .input_output_types(vec![(Type::String, Type::Any)])
             .category(Category::Filters)
     }
 
@@ -124,6 +124,16 @@ Output of the nodeset results depends on the flags used:
     | each { {title: $in.0.string_value, link: $in.1.string_value} }"#,
                 result: None,
             },
+            Example {
+                description: "Query multiple XPath expressions and return named results",
+                example: r#"open --raw library.xml 
+    | query xml {
+        titles: "//book/title",
+        authors: "//book/author",
+        book_count: "count(//book)"
+    }"#,
+                result: None,
+            },
         ]
     }
 
@@ -145,10 +155,7 @@ Output of the nodeset results depends on the flags used:
             Some(Spanned {
                 item: Value::Record { val, .. },
                 ..
-            }) => {
-                validate_xpath_queries(&val)?;
-                execute_multiple_xpath_queries(call, input, &val, namespaces)
-            }
+            }) => execute_multiple_xpath_queries(call, input, &val, namespaces),
             Some(Spanned { item, span }) => Err(LabeledError::new("problem with input data")
                 .with_label(
                     format!("expected a string or record, found {}", item.get_type()),
@@ -186,19 +193,49 @@ pub fn execute_xpath_query(
     let node_output_options = NodeOutputOptions::from_call(call)?;
 
     let xpath = build_xpath(query_string, span)?;
-    let (package, context) = prepare_xml_context(call, input, namespaces)?;
+    let (package, context) = parse_xml_and_prepare_context(call, input, namespaces)?;
     let document = package.as_document();
 
-    match xpath.evaluate(&context, document.root()) {
-        Ok(result) => Ok(convert_xpath_result(result, &node_output_options, call)),
-        Err(err) => Err(LabeledError::new("xpath query error").with_label(err.to_string(), span)),
+    let result = evaluate_xpath(&xpath, &context, Node::Root(document.root()), span)?;
+    let mut path_cache = NodePathCache::default();
+    Ok(convert_xpath_result(
+        result,
+        &node_output_options,
+        call,
+        &mut path_cache,
+    ))
+}
+
+/// Evaluate an XPath expression without allowing a panic in `sxd-xpath` to crash the plugin.
+///
+/// In particular, sxd-xpath 0.4.x can panic when an expression refers to an unregistered
+/// namespace prefix. Keep the panic boundary narrow: parsing and result conversion remain outside
+/// it, and ordinary XPath errors are still returned unchanged.
+fn evaluate_xpath<'a>(
+    xpath: &sxd_xpath::XPath,
+    context: &Context<'a>,
+    node: Node<'a>,
+    span: Span,
+) -> Result<sxd_xpath::Value<'a>, LabeledError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        xpath.evaluate(context, node)
+    })) {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(err)) => {
+            Err(LabeledError::new("xpath query error").with_label(err.to_string(), span))
+        }
+        Err(_) => Err(LabeledError::new("xpath query error").with_label(
+            "XPath evaluation failed unexpectedly; check that every namespace prefix is registered",
+            span,
+        )),
     }
 }
 
-fn convert_xpath_result(
-    result: sxd_xpath::Value<'_>,
+fn convert_xpath_result<'a>(
+    result: sxd_xpath::Value<'a>,
     node_output_options: &NodeOutputOptions,
     call: &EvaluatedCall,
+    path_cache: &mut NodePathCache<'a>,
 ) -> Value {
     match result {
         sxd_xpath::Value::Boolean(b) => Value::bool(b, call.head),
@@ -208,7 +245,7 @@ fn convert_xpath_result(
             let records: Vec<Value> = ns
                 .document_order()
                 .into_iter()
-                .map(|n| node_to_record(n, node_output_options, call.head))
+                .map(|n| node_to_record(n, node_output_options, call.head, path_cache))
                 .collect();
 
             Value::list(records, call.head)
@@ -222,12 +259,14 @@ fn execute_multiple_xpath_queries(
     queries: &Record,
     namespaces: Option<Record>,
 ) -> Result<Value, LabeledError> {
+    validate_xpath_queries(queries)?;
+
     if queries.is_empty() {
         return Ok(Value::record(Record::new(), call.head));
     }
 
-    let node_output_options = NodeOutputOptions::from_call(call);
-    let (package, context) = prepare_xml_context(call, input, namespaces)?;
+    let node_output_options = NodeOutputOptions::from_call(call)?;
+    let (package, context) = parse_xml_and_prepare_context(call, input, namespaces)?;
     let document = package.as_document();
 
     let mut results = Record::new();
@@ -242,13 +281,12 @@ fn execute_multiple_xpath_queries(
 
         let xpath = build_xpath(query_string, query.span())?;
 
-        let result = xpath.evaluate(&context, document.root()).map_err(|err| {
-            LabeledError::new("xpath query error").with_label(err.to_string(), call.head)
-        })?;
+        let result = evaluate_xpath(&xpath, &context, Node::Root(document.root()), query.span())?;
+        let mut path_cache = NodePathCache::default();
 
         results.insert(
             name.clone(),
-            convert_xpath_result(result, &node_output_options, call),
+            convert_xpath_result(result, &node_output_options, call, &mut path_cache),
         );
     }
 
@@ -275,7 +313,7 @@ fn validate_xpath_queries(queries: &Record) -> Result<(), LabeledError> {
     Ok(())
 }
 
-fn prepare_xml_context(
+fn parse_xml_and_prepare_context(
     call: &EvaluatedCall,
     input: &Value,
     namespaces: Option<Record>,
@@ -288,13 +326,32 @@ fn prepare_xml_context(
     let mut context = Context::new();
     let mut namespaces = namespaces.unwrap_or_default();
 
-    if namespaces.get("xml").is_none() {
-        // XML namespace is always present, so we add it explicitly.
+    const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
+
+    // The `xml` prefix is reserved by the XML Namespaces specification. It must always
+    // resolve to this URI, regardless of the user-provided namespace mappings.
+    if let Some(xml_namespace) = namespaces.get("xml") {
+        match xml_namespace {
+            Value::String { val, .. } if val == XML_NAMESPACE_URI => {}
+            Value::String { .. } => {
+                return Err(LabeledError::new("invalid namespace mapping").with_label(
+                    format!("the reserved `xml` prefix must map to `{XML_NAMESPACE_URI}`"),
+                    xml_namespace.span(),
+                ));
+            }
+            value => {
+                return Err(LabeledError::new("invalid namespace mapping").with_label(
+                    format!(
+                        "expected a string URI for the reserved `xml` prefix, found {}",
+                        value.get_type()
+                    ),
+                    value.span(),
+                ));
+            }
+        }
+    } else {
         // It's used in attributes like `xml:lang`, `xml:base`, etc.
-        namespaces.insert(
-            "xml",
-            Value::string("http://www.w3.org/XML/1998/namespace", call.head),
-        );
+        namespaces.insert("xml", Value::string(XML_NAMESPACE_URI, call.head));
     }
 
     // NB: `xmlns:whatever=` or `xmlns=` may look like an attribute, but XPath doesn't treat it as such.
@@ -798,7 +855,7 @@ mod tests {
         let text = Value::test_string(
             r#"<root xmlns:a="urn:1"><group xmlns:b="urn:1"><item xmlns:b="urn:2" id="0" a:id="1" b:id="2">one</item><item/></group></root>"#,
         );
-        let xpath = "//item | //text()".to_string().into_spanned(span);
+        let xpath = Value::string("//item | //text()", span).into_spanned(span);
 
         let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
@@ -830,9 +887,11 @@ mod tests {
         let text = Value::test_string(
             r#"<?xml version="1.0" encoding="UTF-8"?><root><item id="a">one</item><item id="b">two</item><p>Hello <b>x</b> world</p><!--note--><!--note2--><?pi one?><?pi two?></root>"#,
         );
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/ | //item | //p | //b | //@id | //text() | //comment() | //processing-instruction()"
-                .to_string(),
+        let spanned_str: Spanned<Value> = Spanned {
+            item: Value::string(
+                "/ | //item | //p | //b | //@id | //text() | //comment() | //processing-instruction()",
+                Span::test_data(),
+            ),
             span: Span::test_data(),
         };
 
@@ -983,15 +1042,18 @@ mod tests {
 
         let text = Value::test_string("<root><a>hello</a></root>");
 
+        let valid_span = Span::new(0, 3);
+        let invalid_span = Span::new(10, 14);
+
         let queries = record! {
-            "valid" => Value::test_string("//a"),
-            "invalid" => Value::test_string("//*["),
+            "valid" => Value::string("//a", valid_span),
+            "invalid" => Value::string("//*[", invalid_span),
         };
 
         let error = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
             .expect_err("invalid XPath should fail");
 
-        assert_eq!(error.labels[0].span, Span::test_data());
+        assert_eq!(error.labels[0].span, invalid_span);
     }
 
     #[test]
@@ -1015,14 +1077,88 @@ mod tests {
 
     #[test]
     fn multiple_queries_reject_non_string_values() {
-        let queries = record! {
-            "valid" => Value::test_string("//a"),
-            "invalid" => Value::test_int(42),
+        let call = EvaluatedCall {
+            head: Span::test_data(),
+            positional: vec![],
+            named: vec![],
         };
 
-        let error = super::validate_xpath_queries(&queries)
+        let text = Value::test_string("<root/>");
+        let invalid_span = Span::new(10, 12);
+
+        let queries = record! {
+            "valid" => Value::test_string("//a"),
+            "invalid" => Value::int(42, invalid_span),
+        };
+
+        let error = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
             .expect_err("non-string query values should be rejected");
 
-        assert_eq!(error.labels[0].span, Span::test_data());
+        assert_eq!(error.labels[0].span, invalid_span);
+    }
+
+    #[test]
+    fn multiple_queries_respect_output_options() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span)
+            .with_flag("output-type".into_spanned(span))
+            .with_flag("output-string-value".into_spanned(span))
+            .with_flag("output-path".into_spanned(span));
+
+        let text =
+            Value::test_string("<root><item id=\"1\">one</item><item id=\"2\">two</item></root>");
+
+        let queries = record! {
+            "items" => Value::test_string("//item"),
+        };
+
+        let actual = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect("queries should succeed");
+
+        let expected = Value::test_record(record! {
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("one"),
+                    "type" => Value::test_string("element"),
+                    "path" => Value::test_string("/root/item[1]"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("two"),
+                    "type" => Value::test_string("element"),
+                    "path" => Value::test_string("/root/item[2]"),
+                }),
+            ]),
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn undefined_namespace_prefix_returns_error_instead_of_panicking() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span);
+        let text = Value::test_string("<root><item>one</item></root>");
+        let xpath = Value::string("//missing:item", span).into_spanned(span);
+
+        let error = query(&call, &text, Some(xpath), None)
+            .expect_err("an undefined namespace prefix should be reported as an error");
+
+        assert_eq!(error.labels[0].span, span);
+    }
+
+    #[test]
+    fn reserved_xml_namespace_cannot_be_overridden() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span);
+        let text = Value::test_string(r#"<root><item xml:lang="en"/></root>"#);
+        let xpath = Value::string("string(//item/@xml:lang)", span).into_spanned(span);
+        let namespaces = record! {
+            "xml" => Value::test_string("urn:not-the-xml-namespace"),
+        };
+
+        let error = query(&call, &text, Some(xpath), Some(namespaces))
+            .expect_err("the reserved xml prefix must not be remapped");
+
+        assert_eq!(error.labels[0].span, span);
     }
 }
