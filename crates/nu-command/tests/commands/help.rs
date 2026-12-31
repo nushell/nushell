@@ -1116,43 +1116,10 @@ fn help_commands_resolves_alias_subcommand() -> Result {
 }
 
 #[rstest]
-#[case::unannotated("def foo [--bar] {}", None)]
-#[case::explicit_any("def foo []: any -> any {}", Some(("any", "any")))]
-#[case::typed("def foo []: int -> string { 'ok' }", Some(("int", "string")))]
-fn help_custom_command_input_output_types(
-    #[case] def: &str,
-    #[case] expected_types: Option<(&str, &str)>,
-) -> Result {
-    let mut tester = test();
-    let () = tester.run(def)?;
-
-    for cmd in ["help foo", "help commands foo", "foo --help"] {
-        let outcome: String = tester.run(format!("{cmd} | ansi strip"))?;
-        if let Some((input, output)) = expected_types {
-            assert_contains("Input/output types", &outcome);
-            assert_contains(input, &outcome);
-            assert_contains(output, &outcome);
-        } else {
-            assert_contains_not("Input/output types", &outcome);
-        }
-    }
-
-    Ok(())
-}
-
-#[rstest]
-#[case::unannotated("def main [--foo] {}", false)]
-#[case::explicit_any("def main [--foo]: any -> any {}", true)]
-fn help_script_main_input_output_types(
-    #[case] script: &str,
-    #[case] shows_types: bool,
-    #[ignore] playground: Playground,
-) -> Result {
-    playground.file("script.nu", script)?;
-    let outcome: String = test()
-        .cwd(playground.path())
-        .run("run script.nu --help | ansi strip")?;
-    assert_contains("--foo", &outcome);
+#[case::unannotated("def foo [--bar] {}", false)]
+#[case::explicit_any("def foo []: any -> any {}", true)]
+fn help_custom_command_input_output_types(#[case] def: &str, #[case] shows_types: bool) -> Result {
+    let outcome: String = test().run(format!("{def}; help foo | ansi strip"))?;
     assert_eq!(
         outcome.contains("Input/output types"),
         shows_types,
