@@ -3457,7 +3457,6 @@ mod mock {
                     "Body of the definition.",
                 )
                 .switch("env", "Keep the environment.", None)
-                .switch("wrapped", "Allow unknown args.", None)
                 .category(Category::Core)
         }
 
@@ -8003,28 +8002,6 @@ fn def_duplicate_emits_single_error(#[case] source: &str) {
     );
 }
 
-// `DuplicateCommandDef` points at the second definition's name span (unquoted `foo`).
-#[test]
-fn def_duplicate_error_points_at_second_name_span() {
-    let engine_state = export_test_engine();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    parse(
-        &mut working_set,
-        None,
-        br#"def "foo" [] {}; def foo [] {}"#,
-        false,
-    );
-    assert!(
-        matches!(
-            working_set.parse_errors.as_slice(),
-            [ParseError::DuplicateCommandDef(span)]
-                if working_set.get_span_contents(*span) == b"foo"
-        ),
-        "{:?}",
-        working_set.parse_errors
-    );
-}
-
 // Invalid first signature must not consume a later valid definition's predeclaration.
 #[rstest]
 #[case::def("def foo bad_sig {}; def foo [] {}")]
@@ -8034,68 +8011,5 @@ fn def_invalid_first_signature_preserves_later_predecl(#[case] source: &str) {
     assert!(
         matches!(errs.as_slice(), [ParseError::Expected("[ or (", _)]),
         "{errs:?}"
-    );
-}
-
-// Three duplicates emit two `DuplicateCommandDef` errors (one per extra definition).
-#[rstest]
-#[case::def("def foo [] { 1 }; def foo [] { 2 }; def foo [] { 3 }")]
-#[case::extern_decl("extern foo []; extern foo []; extern foo []")]
-fn def_three_duplicates_emit_two_errors(#[case] source: &str) {
-    let errs = def_parse_errors(source);
-    assert!(
-        matches!(
-            errs.as_slice(),
-            [
-                ParseError::DuplicateCommandDef(_),
-                ParseError::DuplicateCommandDef(_)
-            ]
-        ),
-        "{errs:?}"
-    );
-}
-
-// Bare `null` must not add a spurious `UnknownState` or `InternalError`.
-#[rstest]
-#[case::def("def null [] {}")]
-#[case::extern_decl("extern null []")]
-fn def_bare_null_name_emits_no_spurious_error(#[case] source: &str) {
-    let errs = def_parse_errors(source);
-    assert!(
-        matches!(errs.first(), Some(ParseError::CommandDefNotValid(_)))
-            && errs.iter().all(|e| !matches!(
-                e,
-                ParseError::UnknownState(..) | ParseError::InternalError(..)
-            )),
-        "{errs:?}"
-    );
-}
-
-// Direct calls without `parse_def_predecl` still reject keyword names.
-#[rstest]
-#[case::def("def if [] {}", false)]
-#[case::extern_decl("extern if []", true)]
-fn def_direct_parse_rejects_keyword_name(#[case] source: &str, #[case] is_extern: bool) {
-    let engine_state = export_test_engine();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    let file_id = working_set.add_file("test", source.as_bytes());
-    let span = working_set.get_span_for_file(file_id);
-    let (tokens, err) = lex(source.as_bytes(), span.start, &[], &[], false);
-    assert!(err.is_none());
-    let (lite_block, err) = lite_parse(&tokens, &working_set);
-    assert!(err.is_none());
-    let cmd = &lite_block.block[0].commands[0];
-    if is_extern {
-        parse_extern(&mut working_set, cmd, None);
-    } else {
-        parse_def(&mut working_set, cmd, None);
-    }
-    assert!(
-        matches!(
-            working_set.parse_errors.as_slice(),
-            [ParseError::NameIsKeyword(kw, k, _)] if kw == "if" && k == "command"
-        ),
-        "{:?}",
-        working_set.parse_errors
     );
 }

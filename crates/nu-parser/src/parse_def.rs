@@ -649,13 +649,6 @@ fn parse_def_inner(
         return garbage_result(working_set);
     };
 
-    if reject_parser_keyword_name(working_set, &name, "command", name_expr.span) {
-        return (
-            Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
-            None,
-        );
-    }
-
     if let Some(mod_name) = module_name
         && name.as_bytes() == mod_name
     {
@@ -877,13 +870,6 @@ fn parse_extern_inner(
         }
 
         if let (Some(name), Some(mut signature)) = (&name_expr.as_string(), sig.as_signature()) {
-            if reject_parser_keyword_name(working_set, name, "command", name_expr.span) {
-                return (
-                    Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
-                    None,
-                );
-            }
-
             if let Some(mod_name) = module_name
                 && name.as_bytes() == mod_name
             {
