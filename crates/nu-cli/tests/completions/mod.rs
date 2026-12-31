@@ -958,6 +958,62 @@ fn command_argument_completions(
     }
 }
 
+/// An alias from a file the commandline loads is parsed after it, so its words have
+/// later spans than the alias name. They still belong to the alias.
+#[rstest]
+#[case::external_words(
+    r#"extern "git add" []; extern "git remote add" []"#,
+    "export alias gr = git remote",
+    "gr a",
+    vec!["git remote add"]
+)]
+#[case::external_quoted_arg(
+    r#"extern "git sub" []; extern "git a b sub" []"#,
+    r#"export alias g = git "a b""#,
+    "g s",
+    vec![]
+)]
+#[case::internal_flag(
+    r#"def foo [--x] {}; def "foo bar" [] {}"#,
+    "export alias zz = foo --x",
+    "zz b",
+    vec![]
+)]
+#[case::internal_flag_with_value(
+    r#"def foo [--opt: string] {}; def "foo bar" [] {}"#,
+    "export alias zz = foo --opt val",
+    "zz b",
+    vec![]
+)]
+#[case::internal_positional(
+    r#"def foo [x?: string, y?: string] {}; def "foo bar" [] {}"#,
+    "export alias zz = foo baz",
+    "zz b",
+    vec![]
+)]
+fn alias_from_loaded_file_keeps_its_arguments(
+    #[ignore] playground: Playground,
+    #[case] setup: &str,
+    #[case] aliases: &str,
+    #[case] line: &str,
+    #[case] expected: Vec<&str>,
+) -> Result {
+    playground.file("aliases.nu", aliases)?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+    let (_, _, mut engine, mut stack) = new_engine_helper(pwd);
+    assert!(support::merge_input(setup.as_bytes(), &mut engine, &mut stack).is_ok());
+
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let input = format!("use ./aliases.nu *; {line}");
+    let suggestions = completer.complete_blocking(&input, input.len());
+    match_suggestions(&expected, &suggestions);
+    if let Some(last_res) = suggestions.last() {
+        assert_eq!(last_res.span.start, input.len() - line.len());
+        assert_eq!(last_res.span.end, input.len());
+    }
+    Ok(())
+}
+
 #[rstest]
 #[case::list_flag_value1("foo --foo=", None, vec!["[f, bar]", "[f, baz]", "[foo]"])]
 #[case::list_flag_value2("foo --foo=[foo", None, vec!["[foo]"])]

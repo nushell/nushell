@@ -1590,7 +1590,7 @@ impl<'engine> CompletionEngine<'engine> {
                 // bail out on non-literal or whitespace-bearing arguments so we do not drop or split them.
                 arguments
                     .iter()
-                    .take_while(|arg| arg.expr().span.start < head.span.start)
+                    .take_while(|arg| !external_call.span.contains_span(arg.expr().span))
                     .try_fold(Cow::Borrowed(name), |mut full, arg| match arg {
                         ExternalArgument::Regular(Expression {
                             expr: Expr::String(word) | Expr::GlobPattern(word, _),
@@ -1674,7 +1674,7 @@ impl<'engine> CompletionEngine<'engine> {
         // `alias st = FOO=1 str`) cannot safely rewrite to subcommands of the bare target.
         let has_alias_extras = site.has_alias_env_wrapper(element)
             || call.arguments.iter().any(|arg| {
-                arg.span().start < call.head.start
+                !element.span.contains_span(arg.span())
                     || matches!(arg, Argument::Named((name, _, _)) if name.span.is_empty())
             });
         let resolved_head = working_set
@@ -2522,8 +2522,7 @@ impl<'engine> CompletionEngine<'engine> {
         head: Span,
         resolved_head: Option<&str>,
     ) -> Fetched {
-        let prefix_end = span.end.min(buffer.absolute_cursor());
-        if prefix_end <= span.start {
+        if span.end <= span.start {
             return Fetched::default();
         }
         let typed_head = String::from_utf8_lossy(working_set.get_span_contents(head));
@@ -2545,10 +2544,10 @@ impl<'engine> CompletionEngine<'engine> {
         if let Some(resolved) = resolved_head.filter(|resolved| !resolved.trim_ascii().is_empty())
             && !head.is_empty()
             && head.start == span.start
-            && head.end < prefix_end
+            && head.end < span.end
             && resolved != typed_head.as_ref()
         {
-            let suffix = working_set.get_span_contents(Span::new(head.end, prefix_end));
+            let suffix = working_set.get_span_contents(Span::new(head.end, span.end));
             if suffix.first().is_some_and(u8::is_ascii_whitespace) {
                 let tail = suffix.trim_ascii_start();
                 let mut resolved_prefix = Vec::with_capacity(resolved.len() + 1 + tail.len());
