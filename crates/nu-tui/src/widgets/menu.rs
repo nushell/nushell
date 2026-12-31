@@ -6,12 +6,12 @@ use nu_protocol::engine::Closure;
 use nu_protocol::{Record, Span, Value};
 use nu_utils::strip_ansi_unlikely;
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Margin, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span as TSpan, Text};
 use ratatui::widgets::{Clear, Paragraph};
 use serde::{Deserialize, Serialize};
-use unicode_width::UnicodeWidthStr;
 
 /// One entry on a menu bar or in a dropdown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +90,16 @@ impl MenuItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MenuWidget {
     pub items: Vec<MenuItem>,
+}
+
+/// Columns `label` takes as ratatui draws it: grapheme by grapheme, without
+/// control characters, and with a cell for each halfwidth sound mark (`ﾞ`, `ﾟ`)
+/// that `unicode-width` counts as zero.
+fn label_width(label: &str) -> usize {
+    TSpan::raw(label)
+        .styled_graphemes(Style::default())
+        .map(|g| usize::from(g.symbol.cell_width()))
+        .sum()
 }
 
 impl MenuWidget {
@@ -205,7 +215,7 @@ impl MenuWidget {
         self.items
             .iter()
             .map(|item| {
-                let width = item.label.width() as u16 + 2;
+                let width = label_width(&item.label) as u16 + 2;
                 let range = (x, width);
                 x = x.saturating_add(width);
                 range
@@ -223,7 +233,12 @@ impl MenuWidget {
             return None;
         }
         let (offset, _) = self.item_ranges().get(state.selected).copied()?;
-        let width = entries.iter().map(|i| i.label.width()).max().unwrap_or(0) as u16 + 4;
+        let width = entries
+            .iter()
+            .map(|i| label_width(&i.label))
+            .max()
+            .unwrap_or(0) as u16
+            + 4;
         let max_x = bar.x.saturating_add(bar.width.saturating_sub(width));
         Some(Rect {
             x: bar.x.saturating_add(offset).min(max_x),
@@ -461,10 +476,21 @@ mod tests {
         let menu = MenuWidget {
             items: vec![
                 MenuItem::new("文件", Vec::new(), None),
+                MenuItem::new("ﾃﾞｰﾀ", Vec::new(), None),
                 MenuItem::new("Edit", Vec::new(), None),
             ],
         };
-        assert_eq!(menu.item_ranges(), vec![(0, 6), (6, 6)]);
+        assert_eq!(menu.item_ranges(), vec![(0, 6), (6, 6), (12, 6)]);
+
+        // Control characters (e.g. a lone newline) must not trip ratatui's
+        // debug_assert in CellWidth::cell_width.
+        let control_menu = MenuWidget {
+            items: vec![
+                MenuItem::new("\n", Vec::new(), None),
+                MenuItem::new("Edit", Vec::new(), None),
+            ],
+        };
+        assert_eq!(control_menu.item_ranges(), vec![(0, 2), (2, 6)]);
     }
 
     #[test]
