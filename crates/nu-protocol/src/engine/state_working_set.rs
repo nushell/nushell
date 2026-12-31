@@ -2369,7 +2369,7 @@ mod tests {
                 Signature::new("user-command")
                     .input_output_type(Type::Nothing, Type::Custom("matrix".into()))
                     .required("x", SyntaxShape::Custom("vector".into()), "x")
-                    .predeclare_with_command_type(command_type),
+                    .predeclare_with_command_type(command_type, false),
             );
 
             assert!(!working_set.find_custom_type(b"matrix"), "{command_type}");
