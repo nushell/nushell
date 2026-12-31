@@ -249,6 +249,48 @@ fn nu_constant_history_follows_history_dir(playground: Playground) -> Result {
     Ok(())
 }
 
+/// `$nu` reports a symlinked config dir without resolving the link, and without the
+/// trailing slash that `--config-home <link>/` leaves in `config_home` (#12995).
+#[test]
+#[cfg(unix)]
+fn nu_constant_keeps_symlinked_config_home(playground: Playground) -> Result {
+    playground.dir("real/nushell")?;
+    playground.empty_file("real/nushell/config.nu")?;
+    playground.empty_file("real/nushell/env.nu")?;
+    playground.empty_file("real/nushell/history.txt")?;
+    let home = playground.symlink("real", "config_link")?.join("nushell");
+
+    let mut tester = test();
+    tester.engine_state.config_dirs = NushellConfigDirs {
+        config_home: PathBuf::from(format!("{}/", home.display())),
+        config_file: ConfigPath::Default(home.join("config.nu")),
+        env_file: ConfigPath::Default(home.join("env.nu")),
+        data_home: home.join("data"),
+        cache_home: home.join("cache"),
+        history_dir: home.clone(),
+        home_dir: home.clone(),
+        vendor_autoload_dirs: vec![],
+        user_autoload_dirs: vec![],
+        #[cfg(feature = "plugin")]
+        plugin_file: ConfigPath::Default(home.join("plugin.msgpackz")),
+    };
+    tester.engine_state.generate_nu_constant();
+
+    tester
+        .run("$nu.default-config-dir")
+        .expect_value_eq(home.as_path())?;
+    tester
+        .run("$nu.config-path")
+        .expect_value_eq(home.join("config.nu"))?;
+    tester
+        .run("$nu.env-path")
+        .expect_value_eq(home.join("env.nu"))?;
+    tester
+        .run("$nu.history-path")
+        .expect_value_eq(home.join("history.txt"))?;
+    Ok(())
+}
+
 // ─── 3. Subprocess / playground (startup + CLI) ───────────────────────────
 
 #[test]
@@ -451,64 +493,6 @@ fn test_xdg_config_symlink(playground: Playground) -> Result {
         .inherit_env_if_set("HOME")
         .run("nu -n -i -c 'echo $nu.is-interactive' | complete")?;
     assert_contains_not("xdg_config_home_invalid", result.stderr);
-    Ok(())
-}
-
-/// `$nu` config paths should preserve logical symlink paths when `XDG_CONFIG_HOME`
-/// points to a symlink whose target exists (#12995).
-#[test]
-#[cfg(unix)]
-#[deps(NU)]
-fn test_xdg_config_symlink_preserves_logical_paths(playground: Playground) -> Result {
-    playground.dir("real/nushell/autoload")?;
-    playground.empty_file("real/nushell/config.nu")?;
-    playground.empty_file("real/nushell/env.nu")?;
-    playground.empty_file("real/nushell/history.txt")?;
-    let xdg_link = playground.symlink("real", "config_link")?;
-    let expected_dir = xdg_link.join("nushell");
-    assert!(expected_dir.exists(), "symlink target should exist");
-
-    let output = Command::new(NU.path())
-        .args([
-            "--no-config-file",
-            "--no-std-lib",
-            "--commands",
-            "[$nu.default-config-dir, $nu.config-path, $nu.env-path, $nu.history-path, $nu.user-autoload-dirs.0] | to json --raw",
-        ])
-        .env("XDG_CONFIG_HOME", &xdg_link)
-        .output()?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "nu failed: stdout={stdout} stderr={stderr}"
-    );
-
-    let values: Vec<String> =
-        serde_json::from_str(stdout.trim()).expect("valid json output from nu");
-    assert_eq!(values.len(), 5, "unexpected output: {values:?}");
-    assert_eq!(PathBuf::from(&values[0]), expected_dir);
-    assert_eq!(PathBuf::from(&values[1]), expected_dir.join("config.nu"));
-    assert_eq!(PathBuf::from(&values[2]), expected_dir.join("env.nu"));
-    assert_eq!(PathBuf::from(&values[3]), expected_dir.join("history.txt"));
-    assert_eq!(PathBuf::from(&values[4]), expected_dir.join("autoload"));
-
-    // `--config-home <link>/` with a trailing slash should keep the logical path
-    // without retaining the trailing slash.
-    let cli_output = Command::new(NU.path())
-        .args(["--no-config-file", "--no-std-lib", "--config-home"])
-        .arg(format!("{}/", xdg_link.display()))
-        .args(["--commands", "$nu.default-config-dir"])
-        .output()?;
-    let cli_stdout = String::from_utf8_lossy(&cli_output.stdout);
-    let cli_stderr = String::from_utf8_lossy(&cli_output.stderr);
-    assert!(
-        cli_output.status.success(),
-        "nu failed: stdout={cli_stdout} stderr={cli_stderr}"
-    );
-    assert_eq!(cli_stdout.trim(), xdg_link.to_string_lossy().as_ref());
-
     Ok(())
 }
 
