@@ -49,6 +49,7 @@ use reedline::{
 use std::ffi::OsStr;
 use std::sync::atomic::Ordering;
 use std::{
+    cell::Cell,
     collections::HashMap,
     env::temp_dir,
     io::{self, IsTerminal, Write},
@@ -474,9 +475,11 @@ fn run_command(ctx: RunContext) -> Reedline {
         _ => false,
     };
 
-    if history_supports_meta {
-        prepare_history_metadata(&command, hostname, engine_state, &mut line_editor);
-    }
+    engine_state.current_history_item_id = if history_supports_meta {
+        prepare_history_metadata(&command, hostname, engine_state, &mut line_editor)
+    } else {
+        None
+    };
 
     // For pre_exec_hook
     let mut start_time = Instant::now();
@@ -577,6 +580,7 @@ fn run_command(ctx: RunContext) -> Reedline {
         Ok(ReplOperation::DoNothing) => {}
         Err(ref e) => error!("Error parsing operation: {e}"),
     }
+    engine_state.current_history_item_id = None;
     let cmd_duration = cmd_execution_start_time.elapsed();
 
     // No source span for REPL-generated timing values
@@ -1237,31 +1241,35 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     (true, stack, line_editor)
 }
 
-///
-/// Put in history metadata not related to the result of running the command
-///
+/// Put in history metadata not related to the result of running the command,
+/// returning the stored history item ID if the command was persisted.
 fn prepare_history_metadata(
     s: &str,
     hostname: Option<&str>,
     engine_state: &EngineState,
     line_editor: &mut Reedline,
-) {
-    if !s.is_empty() && line_editor.has_last_command_context() {
-        let result = line_editor
-            .update_last_command_context(&|mut c| {
-                c.start_timestamp = Some(reedline::HistoryTimestamp::now());
-                c.hostname = hostname.map(str::to_string);
-                c.cwd = engine_state
-                    .cwd(None)
-                    .ok()
-                    .map(|path| path.to_string_lossy().to_string());
-                c
-            })
-            .into_diagnostic();
-        if let Err(e) = result {
-            warn!("Could not prepare history metadata: {e}");
-        }
+) -> Option<i64> {
+    if s.is_empty() || !line_editor.has_last_command_context() {
+        return None;
     }
+
+    let item_id = Cell::new(None);
+    let result = line_editor
+        .update_last_command_context(&|mut c| {
+            item_id.set(c.id.map(|id| id.0));
+            c.start_timestamp = Some(reedline::HistoryTimestamp::now());
+            c.hostname = hostname.map(str::to_string);
+            c.cwd = engine_state
+                .cwd(None)
+                .ok()
+                .map(|path| path.to_string_lossy().to_string());
+            c
+        })
+        .into_diagnostic();
+    if let Err(e) = result {
+        warn!("Could not prepare history metadata: {e}");
+    }
+    item_id.get()
 }
 
 ///

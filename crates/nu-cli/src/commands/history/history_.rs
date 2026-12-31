@@ -192,6 +192,9 @@ impl Command for History {
                             .to_string(),
                     );
                 }
+                if let Some(current_id) = engine_state.current_history_item_id {
+                    table = table.with_where("id != ?".to_string(), vec![current_id.to_string()]);
+                }
                 table = table
                     // Keep sqlite history output deterministic and append-ordered unless
                     // the user explicitly requests a different sort.

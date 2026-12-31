@@ -96,7 +96,10 @@ fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
     })
 }
 
-fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<()> {
+pub(in crate::shell) fn read_until(
+    output: &mut UnixStream,
+    stop: impl Fn(&str) -> bool,
+) -> io::Result<()> {
     let mut buf = String::new();
     let mut chunk = [0u8; 4096];
 

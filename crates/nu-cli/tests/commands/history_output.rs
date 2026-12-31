@@ -162,3 +162,72 @@ fn sqlite_history_clear_keeps_database_usable(playground: Playground) -> Result 
         .run("history | get command")
         .expect_value_eq(["echo after clear", "echo fresh session"])
 }
+
+#[test]
+fn sqlite_history_excludes_current_history_item(playground: Playground) -> Result {
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(&history_dir);
+    let mut history = SqliteBackedHistory::with_file(sqlite_history_path(&history_dir), None, None)
+        .expect("open sqlite history");
+
+    let mut first = HistoryItem::from_command_line("echo one");
+    first.duration = Some(std::time::Duration::from_millis(10));
+    first.exit_status = Some(0);
+    history.save(first).expect("save first");
+    // Leave `duration` unset so existing rows with `duration_ms IS NULL` stay visible.
+    history
+        .save(HistoryItem::from_command_line("echo two"))
+        .expect("save second");
+    let current = history
+        .save(HistoryItem::from_command_line("history | last"))
+        .expect("save current");
+    let current_id = current.id.expect("saved item id").0;
+
+    tester.engine_state.current_history_item_id = Some(current_id);
+
+    tester
+        .run("history | last | get command")
+        .expect_value_eq("echo two")?;
+    tester
+        .run("history --long | last | get command")
+        .expect_value_eq("echo two")?;
+    tester
+        .run("history | select command | last | get command")
+        .expect_value_eq("echo two")?;
+    tester
+        .run("history | first | get command")
+        .expect_value_eq("echo one")?;
+    tester
+        .run("history | skip 1 | get command")
+        .expect_value_eq(["echo two"])?;
+    tester
+        .run("history | select command | uniq | get command")
+        .expect_value_eq(["echo one", "echo two"])?;
+    tester.run("history | length").expect_value_eq(2)?;
+    tester
+        .run("history | get command")
+        .expect_value_eq(["echo one", "echo two"])?;
+
+    tester.engine_state.current_history_item_id = None;
+
+    tester
+        .run("history | last | get command")
+        .expect_value_eq("history | last")?;
+    tester.run("history | length").expect_value_eq(3)
+}
+
+#[test]
+fn sqlite_history_excludes_only_item_when_first_command(playground: Playground) -> Result {
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(&history_dir);
+    let mut history = SqliteBackedHistory::with_file(sqlite_history_path(&history_dir), None, None)
+        .expect("open sqlite history");
+    let current = history
+        .save(HistoryItem::from_command_line("history | last"))
+        .expect("save current");
+
+    tester.engine_state.current_history_item_id = Some(current.id.expect("saved item id").0);
+
+    tester.run("history | length").expect_value_eq(0)?;
+    tester.run("(history | last) == null").expect_value_eq(true)
+}
