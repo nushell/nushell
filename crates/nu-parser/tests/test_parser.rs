@@ -7941,68 +7941,72 @@ fn multiline_pipe_redirection_preserves_unexpected_redirection(#[case] text: &[u
     );
 }
 
-#[test]
-fn def_and_extern_invalid_names_emit_single_error() {
+/// The errors from parsing `source` with the commands of `export_test_engine`.
+fn def_parse_errors(source: &str) -> Vec<ParseError> {
     let engine_state = export_test_engine();
-    let parse_errors = |source: &str| {
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        parse(&mut working_set, None, source.as_bytes(), false);
-        working_set.parse_errors
-    };
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, source.as_bytes(), false);
+    working_set.parse_errors
+}
 
-    for (source, expected) in [
-        ("def if [] {}", "if"),
-        (r#"def "if" [] {}"#, "if"),
-        ("def --env if [] {}", "if"),
-        ("extern --strict if []", "if"),
-        ("export def let [] {}", "let"),
-        ("export extern if []", "if"),
-        ("module m { export def if [] {} }", "if"),
-    ] {
-        let errs = parse_errors(source);
-        assert!(
-            matches!(
-                errs.as_slice(),
-                [ParseError::NameIsKeyword(kw, k, _)] if kw == expected && k == "command"
-            ),
-            "`{source}`: {errs:?}"
-        );
-    }
+#[rstest]
+#[case::def("def if [] {}", "if")]
+#[case::quoted_name(r#"def "if" [] {}"#, "if")]
+#[case::def_flag("def --env if [] {}", "if")]
+#[case::extern_flag("extern --strict if []", "if")]
+#[case::export_def("export def let [] {}", "let")]
+#[case::export_extern("export extern if []", "if")]
+#[case::in_module("module m { export def if [] {} }", "if")]
+fn def_keyword_name_emits_single_error(#[case] source: &str, #[case] keyword: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(
+            errs.as_slice(),
+            [ParseError::NameIsKeyword(kw, k, _)] if kw == keyword && k == "command"
+        ),
+        "{errs:?}"
+    );
+}
 
-    for source in [
-        r#"def "123" [] {}"#,
-        r#"def "a#b" [] {}"#,
-        "def r#'foo'# [] {}",
-        r#"def $"a#b" [] {}"#,
-        r#"extern "123" []"#,
-        "extern r#'foo'# []",
-        r#"export def "123" [] {}"#,
-        r#"export extern "123" []"#,
-    ] {
-        let errs = parse_errors(source);
-        assert!(
-            matches!(errs.as_slice(), [ParseError::CommandDefNotValid(_)]),
-            "`{source}`: {errs:?}"
-        );
-    }
+#[rstest]
+#[case::def_number(r#"def "123" [] {}"#)]
+#[case::def_hash(r#"def "a#b" [] {}"#)]
+#[case::def_raw_string("def r#'foo'# [] {}")]
+#[case::def_interpolated(r#"def $"a#b" [] {}"#)]
+#[case::extern_number(r#"extern "123" []"#)]
+#[case::extern_raw_string("extern r#'foo'# []")]
+#[case::export_def_number(r#"export def "123" [] {}"#)]
+#[case::export_extern_number(r#"export extern "123" []"#)]
+fn def_uncallable_name_emits_single_error(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::CommandDefNotValid(_)]),
+        "{errs:?}"
+    );
+}
 
-    for source in [
-        "def foo [] {}; def foo [] {}",
-        "extern foo []; extern foo []",
-        "def foo [] {}; extern foo []",
-        "export def foo [] {}; export def foo [] {}",
-        "export extern foo []; export extern foo []",
-        "module m { export def foo [] {}; export def foo [] {} }",
-        "def outer [] { def foo [] { 1 }; def foo [] { 2 } }; def caller [] { foo 1 }; def foo [x: int] { $x }",
-    ] {
-        let errs = parse_errors(source);
-        assert!(
-            matches!(errs.as_slice(), [ParseError::DuplicateCommandDef(_)]),
-            "`{source}`: {errs:?}"
-        );
-    }
+#[rstest]
+#[case::def("def foo [] {}; def foo [] {}")]
+#[case::extern_decl("extern foo []; extern foo []")]
+#[case::def_and_extern("def foo [] {}; extern foo []")]
+#[case::export_def("export def foo [] {}; export def foo [] {}")]
+#[case::export_extern("export extern foo []; export extern foo []")]
+#[case::in_module("module m { export def foo [] {}; export def foo [] {} }")]
+#[case::nested_with_outer_def(
+    "def outer [] { def foo [] { 1 }; def foo [] { 2 } }; def caller [] { foo 1 }; def foo [x: int] { $x }"
+)]
+fn def_duplicate_emits_single_error(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::DuplicateCommandDef(_)]),
+        "{errs:?}"
+    );
+}
 
-    // `DuplicateCommandDef` points at the second definition's name span (unquoted `foo`).
+// `DuplicateCommandDef` points at the second definition's name span (unquoted `foo`).
+#[test]
+fn def_duplicate_error_points_at_second_name_span() {
+    let engine_state = export_test_engine();
     let mut working_set = StateWorkingSet::new(&engine_state);
     parse(
         &mut working_set,
@@ -8019,72 +8023,79 @@ fn def_and_extern_invalid_names_emit_single_error() {
         "{:?}",
         working_set.parse_errors
     );
+}
 
-    // Invalid first signature must not consume a later valid definition's predeclaration.
-    for source in [
-        "def foo bad_sig {}; def foo [] {}",
-        "extern foo bad_sig; extern foo []",
-    ] {
-        let errs = parse_errors(source);
-        assert!(
-            matches!(errs.as_slice(), [ParseError::Expected("[ or (", _)]),
-            "`{source}`: {errs:?}"
-        );
-    }
+// Invalid first signature must not consume a later valid definition's predeclaration.
+#[rstest]
+#[case::def("def foo bad_sig {}; def foo [] {}")]
+#[case::extern_decl("extern foo bad_sig; extern foo []")]
+fn def_invalid_first_signature_preserves_later_predecl(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::Expected("[ or (", _)]),
+        "{errs:?}"
+    );
+}
 
-    // Three duplicates emit two `DuplicateCommandDef` errors (one per extra definition).
-    for source in [
-        "def foo [] { 1 }; def foo [] { 2 }; def foo [] { 3 }",
-        "extern foo []; extern foo []; extern foo []",
-    ] {
-        let errs = parse_errors(source);
-        assert!(
-            matches!(
-                errs.as_slice(),
-                [
-                    ParseError::DuplicateCommandDef(_),
-                    ParseError::DuplicateCommandDef(_)
-                ]
-            ),
-            "`{source}`: {errs:?}"
-        );
-    }
+// Three duplicates emit two `DuplicateCommandDef` errors (one per extra definition).
+#[rstest]
+#[case::def("def foo [] { 1 }; def foo [] { 2 }; def foo [] { 3 }")]
+#[case::extern_decl("extern foo []; extern foo []; extern foo []")]
+fn def_three_duplicates_emit_two_errors(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(
+            errs.as_slice(),
+            [
+                ParseError::DuplicateCommandDef(_),
+                ParseError::DuplicateCommandDef(_)
+            ]
+        ),
+        "{errs:?}"
+    );
+}
 
-    // Bare `null` must not add a spurious `UnknownState` or `InternalError`.
-    for source in ["def null [] {}", "extern null []"] {
-        let errs = parse_errors(source);
-        assert!(
-            matches!(errs.first(), Some(ParseError::CommandDefNotValid(_)))
-                && errs.iter().all(|e| !matches!(
-                    e,
-                    ParseError::UnknownState(..) | ParseError::InternalError(..)
-                )),
-            "`{source}`: {errs:?}"
-        );
-    }
+// Bare `null` must not add a spurious `UnknownState` or `InternalError`.
+#[rstest]
+#[case::def("def null [] {}")]
+#[case::extern_decl("extern null []")]
+fn def_bare_null_name_emits_no_spurious_error(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.first(), Some(ParseError::CommandDefNotValid(_)))
+            && errs.iter().all(|e| !matches!(
+                e,
+                ParseError::UnknownState(..) | ParseError::InternalError(..)
+            )),
+        "{errs:?}"
+    );
+}
 
-    // Direct calls without `parse_def_predecl` still reject keyword names.
-    for (source, is_extern) in [("def if [] {}", false), ("extern if []", true)] {
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        let file_id = working_set.add_file("test", source.as_bytes());
-        let span = working_set.get_span_for_file(file_id);
-        let (tokens, err) = lex(source.as_bytes(), span.start, &[], &[], false);
-        assert!(err.is_none());
-        let (lite_block, err) = lite_parse(&tokens, &working_set);
-        assert!(err.is_none());
-        let cmd = &lite_block.block[0].commands[0];
-        if is_extern {
-            parse_extern(&mut working_set, cmd, None);
-        } else {
-            parse_def(&mut working_set, cmd, None);
-        }
-        assert!(
-            matches!(
-                working_set.parse_errors.as_slice(),
-                [ParseError::NameIsKeyword(kw, k, _)] if kw == "if" && k == "command"
-            ),
-            "`{source}`: {:?}",
-            working_set.parse_errors
-        );
+// Direct calls without `parse_def_predecl` still reject keyword names.
+#[rstest]
+#[case::def("def if [] {}", false)]
+#[case::extern_decl("extern if []", true)]
+fn def_direct_parse_rejects_keyword_name(#[case] source: &str, #[case] is_extern: bool) {
+    let engine_state = export_test_engine();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let file_id = working_set.add_file("test", source.as_bytes());
+    let span = working_set.get_span_for_file(file_id);
+    let (tokens, err) = lex(source.as_bytes(), span.start, &[], &[], false);
+    assert!(err.is_none());
+    let (lite_block, err) = lite_parse(&tokens, &working_set);
+    assert!(err.is_none());
+    let cmd = &lite_block.block[0].commands[0];
+    if is_extern {
+        parse_extern(&mut working_set, cmd, None);
+    } else {
+        parse_def(&mut working_set, cmd, None);
     }
+    assert!(
+        matches!(
+            working_set.parse_errors.as_slice(),
+            [ParseError::NameIsKeyword(kw, k, _)] if kw == "if" && k == "command"
+        ),
+        "{:?}",
+        working_set.parse_errors
+    );
 }
