@@ -220,26 +220,7 @@ fn to_html(
         // Being essentially a 'help' option, this can afford to be relatively unoptimized
         return Ok(theme_demo(head));
     }
-    let theme_span = match &theme {
-        Some(v) => v.span,
-        None => head,
-    };
-
-    let color_hm = match get_theme_from_asset_file(dark, theme.as_ref()) {
-        Ok(c) => c,
-        Err(e) => match e {
-            ShellError::TypeMismatch {
-                err_message,
-                span: _,
-            } => {
-                return Err(ShellError::TypeMismatch {
-                    err_message,
-                    span: theme_span,
-                });
-            }
-            _ => return Err(e),
-        },
-    };
+    let color_hm = get_theme_from_asset_file(dark, theme.as_ref())?;
 
     // change the color of the page
     if !partial {
