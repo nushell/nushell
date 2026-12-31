@@ -464,10 +464,9 @@ fn move_sources(
             .map(OsString::from)
             .collect();
         uu_mv::mv(&files, &options).map_err(|error| {
-            ShellError::Generic(GenericError::new_internal(
-                error.to_string(),
-                translate!(&error.to_string()),
-            ))
+            let msg = error.to_string();
+            let translated = translate!(&msg);
+            ShellError::Generic(GenericError::new_internal(msg, translated))
         })
     })?;
     Ok(declined)

@@ -630,11 +630,9 @@ fn copy(
     span: Span,
 ) -> Result<(), ShellError> {
     uu_cp::copy(sources, target, options).map_err(|error| {
-        ShellError::Generic(GenericError::new(
-            error.to_string(),
-            translate!(&error.to_string()),
-            span,
-        ))
+        let msg = error.to_string();
+        let translated = translate!(&msg);
+        ShellError::Generic(GenericError::new(msg, translated, span))
     })
 }
 
