@@ -1,4 +1,4 @@
-use std::{fs::File, sync::Arc};
+use std::{borrow::Cow, fs::File, sync::Arc};
 
 use nu_path::{dots::expand_ndots_safe, expand_path, expand_path_with, expand_tilde};
 #[cfg(feature = "os")]
@@ -1406,9 +1406,21 @@ fn eval_instruction<D: DebugContext>(
             let new_val = ctx.collect_reg(*new_value, *span)?;
             let path = ctx.take_reg(*cell_path);
             if let PipelineData::Value(Value::CellPath { val: path, .. }, _) = path.body {
-                let new_val = match assignment_expected_type(ctx, *var_id, &path.members, *span) {
-                    Some(expected_ty) => check_assignment_type(new_val, &expected_ty, *span)?,
-                    None => new_val,
+                let new_val = if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
+                    let variable = ctx.engine_state.get_var(*var_id);
+                    let expected_ty = if is_added_at_runtime(&variable.ty, &path.members) {
+                        let value = ctx.stack.get_var(*var_id, *span)?;
+                        assigned_cell_type(&value, &path.members).map(Cow::Owned)
+                    } else {
+                        variable.ty.follow_cell_path(&path.members)
+                    };
+                    if let Some(expected_ty) = expected_ty {
+                        check_assignment_type(new_val, &expected_ty, *span)?
+                    } else {
+                        new_val
+                    }
+                } else {
+                    new_val
                 };
                 ctx.stack
                     .upsert_var_cell_path(*var_id, &path.members, new_val, *span)?;
@@ -1792,30 +1804,21 @@ fn update_var_binary_op(
     } = *update;
     let rhs = ctx.collect_reg(rhs, op.span)?;
 
-    // The type of a field is unknown if the type of the variable doesn't mention it. Computing the
-    // type of a field added at runtime walks its whole value, so skip it when the appended items
-    // fit an element already in the list: they can't change the list's type.
-    let fits_existing = static_assignment_type(ctx, var_id, path).is_none()
-        && runtime_assignment_check_applies(ctx, var_id, path)
-        && ctx
-            .stack
-            .get_var_mut(var_id)
-            .and_then(|var| existing_value_mut(var, path))
-            .is_some_and(|lhs| list_append_fits_existing_elements(lhs, &op.item, &rhs));
-    let expected_ty = if fits_existing {
-        None
-    } else {
-        assignment_expected_type(ctx, var_id, path, op.span)
-    };
+    // The type of a field is unknown if the type of the variable doesn't mention it
+    let enforce = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get();
+    let var_ty = &ctx.engine_state.get_var(var_id).ty;
+    let expected_ty = enforce.then(|| var_ty.follow_cell_path(path)).flatten();
+    let added_at_runtime = enforce && is_added_at_runtime(var_ty, path);
 
     // Adding items that fit the type of the variable can't make its value stop fitting, unless the
     // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
     // Otherwise the check below reports the error.
     let rhs = if expected_ty
-        .as_ref()
+        .as_deref()
         .is_none_or(|ty| !matches!(ty, Type::OneOf(_)) && rhs.is_assignable_to(ty))
         && let Some(var) = ctx.stack.get_var_mut(var_id)
         && let Some(lhs) = existing_value_mut(var, path)
+        && (!added_at_runtime || append_keeps_type(lhs, &rhs))
     {
         match append_in_place(lhs, &op.item, rhs, span) {
             Ok(()) => return Ok(InstructionResult::Continue),
@@ -1826,6 +1829,11 @@ fn update_var_binary_op(
     };
 
     let mut lhs = get_var(ctx, var_id, var_span)?;
+    let expected_ty = if added_at_runtime {
+        assigned_cell_type(&lhs, path).map(Cow::Owned)
+    } else {
+        expected_ty
+    };
     if !path.is_empty() {
         lhs = lhs.follow_cell_path(path)?.into_owned();
     }
@@ -2519,117 +2527,58 @@ fn check_type(val: &Value, ty: &Type) -> Result<(), ShellError> {
     }
 }
 
-/// Whether appending `rhs` to a list `lhs` can't change the list's type because every appended
-/// item fits the type of an element already in `lhs`.
-fn list_append_fits_existing_elements(lhs: &Value, op: &Operator, rhs: &Value) -> bool {
-    let (
-        Operator::Math(Math::Concatenate),
-        Value::List { vals: lhs, .. },
-        Value::List { vals: rhs, .. },
-    ) = (op, lhs, rhs)
-    else {
-        return false;
-    };
-    // An item that fits one element fits the list's type. Searching from the end finds it within a
-    // few elements when a loop appends a mix of types, such as rows with a `null` cell.
-    rhs.iter().all(|item| {
-        lhs.iter()
-            .rev()
-            .any(|el| item.is_assignable_to(&el.get_type()))
-    })
-}
-
-/// Static type for a cell-path assignment, when the variable's annotation resolves `path`.
-fn static_assignment_type(
-    ctx: &EvalContext<'_>,
-    var_id: VarId,
-    path: &[PathMember],
-) -> Option<Type> {
-    if !nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
-        return None;
-    }
-    let variable = ctx.engine_state.get_var(var_id);
-    variable.ty.follow_cell_path(path).map(|ty| ty.into_owned())
-}
-
-/// Whether a cell-path assignment falls back to checking the runtime value.
+/// Whether appending `rhs` to `lhs` can't change the type of `lhs`.
 ///
-/// Only concrete aggregate annotations can have members added at runtime; members under `any`
-/// stay unchecked.
-fn runtime_assignment_check_applies(
-    ctx: &EvalContext<'_>,
-    var_id: VarId,
-    path: &[PathMember],
-) -> bool {
-    if !nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
-        return false;
+/// An item that fits one element of a list fits the list's type. Searching from the end finds it
+/// within a few elements when a loop appends a mix of types, such as rows with a `null` cell.
+fn append_keeps_type(lhs: &Value, rhs: &Value) -> bool {
+    match (lhs, rhs) {
+        (Value::List { vals: lhs, .. }, Value::List { vals: rhs, .. }) => rhs.iter().all(|item| {
+            lhs.iter()
+                .rev()
+                .any(|el| item.is_assignable_to(&el.get_type()))
+        }),
+        _ => true,
     }
-    let variable = ctx.engine_state.get_var(var_id);
-    if !matches!(
-        variable.ty,
-        Type::Record(_) | Type::Table(_) | Type::List(_)
-    ) {
-        return false;
-    }
-    // Members under an `any` annotation stay unchecked.
-    let under_any =
-        (0..path.len()).any(
-            |n| match variable.ty.follow_cell_path(&path[..n]).as_deref() {
+}
+
+/// Whether `path` leads to a member that `ty` doesn't mention, so its type is that of its value.
+/// Members below an `any` don't count: they stay unchecked.
+fn is_added_at_runtime(ty: &Type, path: &[PathMember]) -> bool {
+    matches!(ty, Type::Record(_) | Type::Table(_) | Type::List(_))
+        && ty.follow_cell_path(path).is_none()
+        && !path.iter().enumerate().any(|(n, member)| {
+            match ty.follow_cell_path(&path[..n]).as_deref() {
                 Some(Type::Any) => true,
-                Some(Type::List(inner)) => {
-                    **inner == Type::Any && matches!(&path[n], PathMember::String { .. })
+                Some(Type::List(item)) => {
+                    **item == Type::Any && matches!(member, PathMember::String { .. })
                 }
                 _ => false,
-            },
-        );
-    !under_any
+            }
+        })
 }
 
-/// Expected type for a cell-path assignment or compound assignment.
-///
-/// Uses the static variable type when it resolves `path`, otherwise falls back to the current
-/// runtime value for concrete aggregate types whose members may have been added at runtime.
-fn assignment_expected_type(
-    ctx: &EvalContext<'_>,
-    var_id: VarId,
-    path: &[PathMember],
-    span: Span,
-) -> Option<Type> {
-    if let Some(ty) = static_assignment_type(ctx, var_id, path) {
-        return Some(ty);
-    }
-    if !runtime_assignment_check_applies(ctx, var_id, path) {
-        return None;
-    }
-    let value = ctx.stack.get_var(var_id, span).ok()?;
-    runtime_cell_path_type(&value, path)
-}
-
-/// Type of the existing runtime cells that a cell-path assignment would overwrite.
-///
-/// Mirrors `Value::mutate_data_at_cell_path`: missing members yield `None`, table columns are
-/// checked per row, and optional flags are ignored so a missing optional member stays unchecked.
-fn runtime_cell_path_type(value: &Value, path: &[PathMember]) -> Option<Type> {
+/// The type of the existing cells that assigning to `path` would overwrite: one cell, or one in
+/// each row for a column. `None` if there are none, or if they are `null` (#18953).
+fn assigned_cell_type(value: &Value, path: &[PathMember]) -> Option<Type> {
     let Some((member, rest)) = path.split_first() else {
-        // A `null` placeholder doesn't fix the field's type (#18953).
         return (!value.is_nothing()).then(|| value.get_type());
     };
-
     match (value, member) {
         (Value::Record { val: record, .. }, PathMember::String { val, casing, .. }) => {
-            runtime_cell_path_type(record.cased(*casing).get(val)?, rest)
-        }
-        (Value::List { vals, .. }, PathMember::String { .. }) => {
-            if let Some(path) = Value::try_put_int_path_member_on_top(path) {
-                return runtime_cell_path_type(value, &path);
-            }
-            vals.iter()
-                .filter(|row| matches!(row, Value::Record { .. }))
-                .filter_map(|row| runtime_cell_path_type(row, path))
-                .reduce(|acc, ty| acc.union(ty))
+            assigned_cell_type(record.cased(*casing).get(val)?, rest)
         }
         (Value::List { vals, .. }, PathMember::Int { val: idx, .. }) => {
-            runtime_cell_path_type(vals.get(*idx)?, rest)
+            assigned_cell_type(vals.get(*idx)?, rest)
+        }
+        (Value::List { vals, .. }, PathMember::String { .. }) => {
+            match Value::try_put_int_path_member_on_top(path) {
+                Some(path) => assigned_cell_type(value, &path),
+                None => vals
+                    .iter()
+                    .filter_map(|row| assigned_cell_type(row, path))
+                    .reduce(Type::union),
+            }
         }
         _ => None,
     }

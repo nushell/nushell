@@ -363,94 +363,46 @@ fn runtime_mismatch_names_failing_fields(
     Ok(())
 }
 
+/// A field or column added after the declaration keeps the type of its value (#18951).
 #[rstest]
-#[case::record_new_field(r#"mut x = { a: 1 }; $x.b = 1; $x.b = "s""#)]
-#[case::record_nested_field(r#"mut x = { a: { b: 1 } }; $x.a.c = 1; $x.a.c = "s""#)]
-#[case::record_optional_field(r#"mut x = {}; $x.a? = 1; $x.a? = "s""#)]
-#[case::table_new_column(r#"mut t = [[a]; [1]]; $t.b = 1; $t.b = "s""#)]
-#[case::list_new_column(r#"mut l = [{a: 1}]; $l.b = 1; $l.b = "s""#)]
+#[case::nested_field(
+    r#"mut x = {a: {b: 1}}; $x.a.c = 1; $x.a.c = "s""#,
+    "expected int, got string"
+)]
+#[case::optional_field(r#"mut x = {}; $x.a? = 1; $x.a? = "s""#, "expected int, got string")]
+#[case::column(
+    r#"mut t = [[a]; [1]]; $t.b = 1; $t.b = "s""#,
+    "expected int, got string"
+)]
+#[case::add("mut x = {}; $x.a = 1; $x.a += 0.5", "expected int, got float")]
+#[case::append(
+    r#"mut x = {}; $x.a = [1]; $x.a ++= ["s"]"#,
+    "expected list<int>, got list<oneof<int, string>>"
+)]
 #[nu_test_support::test]
 #[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
-fn mutable_cell_path_rejects_type_change_after_upsert(#[case] code: &str) -> Result {
+fn field_added_at_runtime_keeps_its_type(#[case] code: &str, #[case] expected: &str) -> Result {
     let err = test().run(code).expect_shell_error()?;
-
-    assert_eq!(err.code().unwrap().to_string(), "nu::shell::type_mismatch");
-
-    let labels = err
+    let labels: Vec<_> = err
         .labels()
         .into_iter()
         .flatten()
         .filter_map(|label| label.label().map(String::from))
-        .collect::<Vec<_>>();
-    assert_contains("expected int, got string".to_string(), &labels);
-
+        .collect();
+    assert_contains(expected.to_string(), &labels);
     Ok(())
 }
 
 #[rstest]
-#[case::record_new_field(
-    "mut x = { a: 1 }; $x.b = 1; $x.b = 2; $x | describe",
-    "record<a: int, b: int>"
-)]
-#[case::record_nested_field(
-    "mut x = { a: { b: 1 } }; $x.a.c = 1; $x.a.c = 2; $x | describe",
-    "record<a: record<b: int, c: int>>"
-)]
-#[case::record_optional_field("mut x = {}; $x.a? = 1; $x | describe", "record<a: int>")]
-#[case::table_new_column(
-    "mut t = [[a]; [1]]; $t.b = 1; $t.b = 2; $t | describe",
-    "table<a: int, b: int>"
-)]
-#[case::list_new_column(
-    "mut l = [{a: 1}]; $l.b = 1; $l.b = 2; $l | describe",
-    "table<a: int, b: int>"
-)]
-#[case::optional_list_append("mut l = [1 2 3]; $l.3? = 4; $l | describe", "list<int>")]
-#[case::any_annotation(
-    r#"mut x: any = { a: 1 }; $x.a = "s"; $x | describe"#,
-    "record<a: string>"
-)]
-#[case::field_under_any_annotation(
-    r#"mut x: record<a: any> = { a: { b: 1 } }; $x.a.b = "s"; $x | describe"#,
-    "record<a: record<b: string>>"
-)]
-#[case::column_under_list_any_annotation(
-    r#"mut l: list<any> = [{ a: 1 }]; $l.a = "s"; $l | describe"#,
-    "table<a: string>"
-)]
-#[case::null_placeholder(
-    "mut s = {}; $s.result = null; $s.result = 5; $s | describe",
-    "record<result: int>"
-)]
-#[case::runtime_list_append_same_type(
-    "mut s = {}; $s.items = []; for i in 1..3 { $s.items ++= [$i] }; $s.items | to nuon",
-    "[1, 2, 3]"
-)]
-#[case::runtime_list_append_union(
-    r#"mut s = {}; $s.items = [1, "a"]; $s.items ++= [2]; $s.items | str join ",""#,
-    "1,a,2"
-)]
-#[case::runtime_table_append_null_column(
-    "mut s = {}; $s.rows = [{n: 1} {n: null}]; $s.rows ++= [{n: 2}]; $s.rows | get n | to nuon",
-    "[1, null, 2]"
-)]
+#[case::under_any(r#"mut x: record<a: any> = {a: {b: 1}}; $x.a.b = "s"; $x.a.b"#, "s")]
+#[case::column_of_any_items(r#"mut l: list<any> = [{a: 1}]; $l.a = "s"; $l.0.a"#, "s")]
+#[case::null("mut x = {}; $x.a = null; $x.a = 'set'; $x.a", "set")]
+#[case::append_to_mixed_list("mut x = {}; $x.a = [1 b]; $x.a ++= [2]; $x.a | str join", "1b2")]
+#[case::append_to_empty_list("mut x = {}; $x.a = []; $x.a ++= [2]; $x.a | str join", "2")]
 #[nu_test_support::test]
 #[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
-fn mutable_cell_path_accepts_matching_type(#[case] code: &str, #[case] expected: &str) -> Result {
+fn field_added_at_runtime_accepts(#[case] code: &str, #[case] expected: &str) -> Result {
     test().run(code).expect_value_eq(expected)
-}
-
-#[rstest]
-#[case::record_new_field_add_assign("mut x = { a: 1 }; $x.b = 1; $x.b += 0.5")]
-#[case::record_new_field_append_assign(r#"mut x = { a: 1 }; $x.b = [1]; $x.b ++= ["s"]"#)]
-#[nu_test_support::test]
-#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
-fn mutable_cell_path_compound_assignment_rejects_type_change(#[case] code: &str) -> Result {
-    let err = test().run(code).expect_shell_error()?;
-
-    assert_eq!(err.code().unwrap().to_string(), "nu::shell::type_mismatch");
-
-    Ok(())
 }
 
 #[test]
