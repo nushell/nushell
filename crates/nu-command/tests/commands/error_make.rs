@@ -423,3 +423,16 @@ fn helpful_error_for_incorrect_label_values() -> Result {
 
     Ok(())
 }
+
+/// A stream can't be an error, and it could take forever to end.
+#[rstest]
+#[case::list("")]
+#[case::bytes("| to text")]
+fn error_make_does_not_read_a_stream(#[case] to_bytes: &str) -> Result {
+    let code = format!(
+        "[1] | each {{ error make {{msg: 'was read'}} }} {to_bytes} | error make {{msg: 'oops'}}"
+    );
+    let err = test().run(code).expect_labeled_error()?;
+    assert_eq!(err.msg, "oops");
+    Ok(())
+}
