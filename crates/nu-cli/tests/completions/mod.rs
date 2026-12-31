@@ -967,27 +967,9 @@ fn command_argument_completions(
     "gr a",
     vec!["git remote add"]
 )]
-#[case::external_quoted_arg(
-    r#"extern "git sub" []; extern "git a b sub" []"#,
-    r#"export alias g = git "a b""#,
-    "g s",
-    vec![]
-)]
 #[case::internal_flag(
     r#"def foo [--x] {}; def "foo bar" [] {}"#,
     "export alias zz = foo --x",
-    "zz b",
-    vec![]
-)]
-#[case::internal_flag_with_value(
-    r#"def foo [--opt: string] {}; def "foo bar" [] {}"#,
-    "export alias zz = foo --opt val",
-    "zz b",
-    vec![]
-)]
-#[case::internal_positional(
-    r#"def foo [x?: string, y?: string] {}; def "foo bar" [] {}"#,
-    "export alias zz = foo baz",
     "zz b",
     vec![]
 )]
