@@ -225,6 +225,9 @@ pub struct EngineState {
 
     pub history_enabled: bool,
     pub history_session_id: i64,
+    /// History item ID of the command currently executing in the REPL when
+    /// backed by SQLite, so `history` excludes the in-flight command itself.
+    pub current_history_item_id: Option<i64>,
     /// Whether the startup-only `$env.config.history.*` options are locked from further
     /// changes (currently `path`, `max_size`, `file_format`, `isolation`).
     ///
@@ -370,6 +373,7 @@ impl EngineState {
             config_dirs: NushellConfigDirs::empty(),
             history_enabled: true,
             history_session_id: 0,
+            current_history_item_id: None,
             history_locked_after_startup: false,
             file: None,
             regex_cache: Arc::new(Mutex::new(LruCache::new(

@@ -162,3 +162,17 @@ fn sqlite_history_clear_keeps_database_usable(playground: Playground) -> Result 
         .run("history | get command")
         .expect_value_eq(["echo after clear", "echo fresh session"])
 }
+
+#[test]
+fn sqlite_history_excludes_current_history_item(playground: Playground) -> Result {
+    let history_dir = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(history_dir);
+    let () = tester.run(IMPORT_THREE_HISTORY_RECORDS)?;
+    let current_id: i64 = tester.run("history --long | last | get item_id")?;
+    tester.engine_state.current_history_item_id = Some(current_id);
+
+    tester
+        .run("history | get command")
+        .expect_value_eq(["echo one", "echo two"])?;
+    tester.run("history | length").expect_value_eq(2)
+}
