@@ -41,17 +41,30 @@ fn resolve_paths_on(
     let mut warnings = Vec::new();
 
     // ── config_home ──────────────────────────────────────────────────────
-    let (mut config_home, mut config_home_source) = resolve_config_home_with_source(env, cli)?;
+    let (mut config_home, config_home_source) = resolve_config_home_with_source(env, cli)?;
     let mut history_home = config_home.clone();
+    // Most command line tools keep their config in `~/.config`, on macOS too.
     if is_macos
         && config_home_source == ConfigHomeSource::PlatformDefault
-        && let Some(dot_config) = dot_config_dir(env)
+        && let Some(dot_config) = env
+            .home_dir()
+            .map(|home| home.join(".config").join("nushell"))
+        && dot_config.is_dir()
     {
-        match config_file_in(&config_home) {
-            None => {
-                config_home = dot_config;
-                config_home_source = ConfigHomeSource::DotConfig;
-            }
+        // The platform config dir is the data dir as well, so other programs can have put files
+        // there.
+        let file = [
+            "config.nu",
+            "env.nu",
+            "login.nu",
+            "autoload",
+            "plugin.msgpackz",
+        ]
+        .iter()
+        .map(|name| config_home.join(name))
+        .find(|path| path.symlink_metadata().is_ok());
+        match file {
+            None => config_home = dot_config,
             Some(file) => warnings.extend(dot_config_ignored(dot_config, file)),
         }
     }
@@ -100,10 +113,8 @@ fn resolve_paths_on(
     // Warn only when we fell back to the platform default because XDG was
     // set but unusable (relative / non-absolute). Do not warn when CLI
     // `--config-home` simply took priority over a valid XDG value.
-    if matches!(
-        config_home_source,
-        ConfigHomeSource::PlatformDefault | ConfigHomeSource::DotConfig
-    ) && let Some(xdg_raw) = env.var_os("XDG_CONFIG_HOME")
+    if matches!(config_home_source, ConfigHomeSource::PlatformDefault)
+        && let Some(xdg_raw) = env.var_os("XDG_CONFIG_HOME")
         && !xdg_raw.is_empty()
     {
         warnings.push(ConfigWarning::XdgConfigIgnored {
@@ -183,8 +194,6 @@ enum ConfigHomeSource {
     Xdg,
     /// Platform config dir fallback (dirs crate / no usable XDG).
     PlatformDefault,
-    /// `~/.config/nushell` on macOS, where the platform config dir has no config.
-    DotConfig,
 }
 
 /// Resolve the nushell config directory and record which source won.
@@ -206,30 +215,6 @@ fn resolve_config_home_with_source(
     // 3. Platform default.
     let base = env.config_dir().ok_or(ConfigError::ConfigDirNotFound)?;
     Ok((base.join("nushell"), ConfigHomeSource::PlatformDefault))
-}
-
-/// `~/.config/nushell`, if it exists. Most command line tools keep their config in `~/.config`, on
-/// macOS too.
-fn dot_config_dir(env: &impl EnvAccess) -> Option<PathBuf> {
-    let dir = env.home_dir()?.join(".config").join("nushell");
-    dir.is_dir().then_some(dir)
-}
-
-/// The first file or directory in `dir` that belongs to a config.
-///
-/// On macOS, the platform config dir is the data dir as well, so other programs can have put files
-/// there.
-fn config_file_in(dir: &Path) -> Option<PathBuf> {
-    [
-        "config.nu",
-        "env.nu",
-        "login.nu",
-        "autoload",
-        "plugin.msgpackz",
-    ]
-    .iter()
-    .map(|name| dir.join(name))
-    .find(|path| path.symlink_metadata().is_ok())
 }
 
 /// The warning for a config in `dot_config` that isn't used because of `file`, unless that's a
