@@ -2369,7 +2369,7 @@ fn get_value_member<'a>(
                     span: *origin_span,
                 }),
                 Value::Error { error, .. } => Err(*error.clone()),
-                x => Err(ShellError::IncompatiblePathAccess { type_name: format!("{}", x.get_type()), span: *origin_span }),
+                x => Err(ShellError::IncompatiblePathAccess { type_name: x.get_type().to_string(), span: *origin_span }),
             }
         }
         PathMember::String {
@@ -2486,7 +2486,7 @@ fn get_value_member<'a>(
                 Value::Nothing { .. } if *optional => Ok(ControlFlow::Break(*origin_span)),
                 Value::Error { error, .. } => Err(error.as_ref().clone()),
                 x => Err(ShellError::IncompatiblePathAccess {
-                    type_name: format!("{}", x.get_type()),
+                    type_name: x.get_type().to_string(),
                     span: *origin_span,
                 }),
             }
