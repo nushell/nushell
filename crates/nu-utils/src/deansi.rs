@@ -44,13 +44,14 @@ pub fn strip_ansi_likely(string: &str) -> Cow<'_, str> {
 /// Optimized for strings that rarely contain ANSI control chars.
 /// Uses fast search to avoid reallocations.
 ///
-/// Keeps `\n` removes `\r`, `\t` etc.
+/// Keeps `\n`, and keeps `\t` when the string has nothing else to strip.
+/// `find` relies on that (#13846).
 ///
 /// If parsing fails silently returns the input string
 pub fn strip_ansi_string_unlikely(string: String) -> String {
-    // Check if any ascii control character except LF(0x0A = 10) is present,
-    // which will be stripped. Includes the primary start of ANSI sequences ESC
-    // (0x1B = decimal 27)
+    // Check if any ascii control character except TAB (0x09 = 9) and LF (0x0A = 10)
+    // is present, which will be stripped. Includes the primary start of ANSI
+    // sequences ESC (0x1B = decimal 27)
     if string
         .as_str()
         .bytes()
