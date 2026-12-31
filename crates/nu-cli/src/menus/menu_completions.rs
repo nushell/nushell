@@ -342,13 +342,8 @@ mod tests {
     }
 
     fn set_editor_line(editor: &mut Editor, line: &str) {
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer(line.to_owned());
-                buffer.set_insertion_point(line.len());
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer(line.to_owned(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(line.len());
     }
 
     #[rstest]
@@ -458,13 +453,8 @@ mod tests {
         menu.menu_event(MenuEvent::Activate(false));
         menu.update_values(&mut editor, &mut completer);
 
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("é!0 | pwd".into());
-                buffer.set_insertion_point(cursor);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer("é!0 | pwd".into(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(cursor);
         menu.menu_event(MenuEvent::Edit(false));
         menu.update_values(&mut editor, &mut completer);
         menu.replace_in_buffer(&mut editor);
@@ -889,6 +879,9 @@ mod tests {
         let (completer, _) = cli_menu("", "{|token| print --raw -n 'marker'; ['picked']}");
         let mut completer = completer.with_terminal_taken(terminal.clone());
         assert!(!completer.interactive);
+        // Test output goes through this lock too. Holding it keeps the harness, which prints from
+        // another thread, from writing between the escape sequences.
+        let _stdout = std::io::stdout().lock();
         print!("start");
         {
             let _kitty = terminal.kitty_scope(true);

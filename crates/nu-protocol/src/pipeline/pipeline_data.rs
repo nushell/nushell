@@ -344,6 +344,16 @@ impl PipelineData {
         }
     }
 
+    /// End a stream at its first error, like a `try` block ends at an error. See
+    /// [`ListStream::end_at_error`] and [`ByteStream::end_at_error`].
+    pub fn end_at_error(self) -> Self {
+        match self {
+            Self::ListStream(stream, metadata) => Self::ListStream(stream.end_at_error(), metadata),
+            Self::ByteStream(stream, metadata) => Self::ByteStream(stream.end_at_error(), metadata),
+            data => data,
+        }
+    }
+
     pub fn drain(self) -> Result<(), ShellError> {
         match self {
             Self::Empty => Ok(()),

@@ -1,7 +1,7 @@
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
-use nu_protocol::{Config, ast::PathMember};
-use std::collections::HashSet;
+use nu_protocol::{Config, ast::PathMember, engine::named_flags::call_has_flag};
+use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
@@ -169,6 +169,20 @@ impl Command for ToMd {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -178,11 +192,11 @@ impl Command for ToMd {
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
 
-        let pretty = call.has_flag(engine_state, stack, "pretty")?;
-        let per_element = call.has_flag(engine_state, stack, "per-element")?;
-        let escape_md = call.has_flag(engine_state, stack, "escape-md")?;
-        let escape_html = call.has_flag(engine_state, stack, "escape-html")?;
-        let escape_both = call.has_flag(engine_state, stack, "escape-all")?;
+        let pretty = call_has_flag(call, stack, self, "pretty")?;
+        let per_element = call_has_flag(call, stack, self, "per-element")?;
+        let escape_md = call_has_flag(call, stack, self, "escape-md")?;
+        let escape_html = call_has_flag(call, stack, self, "escape-html")?;
+        let escape_both = call_has_flag(call, stack, self, "escape-all")?;
         let center: Option<Vec<CellPath>> = call.get_flag(engine_state, stack, "center")?;
         let list_style_str: Option<Spanned<String>> = call.get_flag(engine_state, stack, "list")?;
 
@@ -510,31 +524,38 @@ fn table(
 
     // Put an empty column name where it sits in its own record. Every column
     // before it in that record is already in `headers`, so the index fits.
+    // `merge_descriptors` omits empty names, so stopping at the first match
+    // keeps the first empty column's position.
     for value in &vec_of_values {
         if let Value::Record { val, .. } = value
-            && !headers.contains(&String::new())
             && let Some(index) = val.columns().position(|column| column.is_empty())
         {
             headers.insert(index, String::new());
+            break;
         }
     }
 
     let (escaped_headers, mut column_widths) = collect_headers(&headers, escape_md);
 
-    let mut escaped_rows: Vec<Vec<String>> = Vec::new();
+    let mut escaped_rows: Vec<Vec<String>> = Vec::with_capacity(vec_of_values.len());
 
     for row in vec_of_values {
-        let mut escaped_row: Vec<String> = Vec::new();
-        let span = row.span();
-
-        match row.to_owned() {
+        let escaped_row = match row {
             Value::Record { val: row, .. } => {
-                for i in 0..headers.len() {
-                    let value_string = row
-                        .get(&headers[i])
-                        .cloned()
-                        .unwrap_or_else(|| Value::nothing(span))
-                        .to_expanded_string(", ", config);
+                let mut escaped_row = Vec::with_capacity(headers.len());
+                // A row whose columns are exactly `headers` lines up by position.
+                // Any other row is looked up by name, where a repeated column
+                // keeps its last value like `Record::get` does.
+                let by_name: Option<HashMap<&str, &Value>> = (!row.columns().eq(&headers))
+                    .then(|| row.iter().map(|(k, v)| (k.as_str(), v)).collect());
+                for (i, header) in headers.iter().enumerate() {
+                    let val = match &by_name {
+                        Some(map) => map.get(header.as_str()).copied(),
+                        None => row.get_index(i).map(|(_, v)| v),
+                    };
+                    let value_string = val
+                        .map(|v| v.to_expanded_string(", ", config))
+                        .unwrap_or_default();
                     let escaped_string = escape_markdown_characters(
                         if escape_html {
                             v_htmlescape::escape_fmt(&value_string).to_string()
@@ -555,6 +576,7 @@ fn table(
                         column_widths[i] = 3;
                     }
                 }
+                escaped_row
             }
             p => {
                 let value_string = escape_value(
@@ -563,9 +585,9 @@ fn table(
                     escape_html,
                     true,
                 );
-                escaped_row.push(value_string);
+                vec![value_string]
             }
-        }
+        };
 
         escaped_rows.push(escaped_row);
     }

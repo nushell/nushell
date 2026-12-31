@@ -21,7 +21,7 @@ def extract-offset []: datetime -> duration {
 	($in | replace-timezone "+00:00") - $in
 }
 
-# Round to the nearest specified datetime boundary before the input date.
+# Round to the nearest specified datetime boundary at or before the input date.
 @category date
 @example "Round date up to nearest hour" "2026-07-15T12:11:10-04:00 | date floor 1hr" --result 2026-07-15T12:00:00-04:00
 export def "date floor" [
@@ -43,7 +43,7 @@ export def "date floor" [
     | date to-timezone $timezone
 }
 
-# Round to the nearest specified datetime boundary after the input date.
+# Round to the nearest specified datetime boundary at or after the input date.
 @category date
 @example "Round date up to nearest hour" "2026-07-15T12:11:10-04:00 | date ceil 1hr" --result 2026-07-15T13:00:00-04:00
 export def "date ceil" [
@@ -51,6 +51,12 @@ export def "date ceil" [
 ]: [
     datetime -> datetime
 ] {
-    date floor (assert-duration-positive $period (metadata $period))
-    | $in + $period
+    let input = $in
+    let period = assert-duration-positive $period (metadata $period)
+    let floored = $input | date floor $period
+    if $floored == $input {
+        $input
+    } else {
+        $floored + $period
+    }
 }

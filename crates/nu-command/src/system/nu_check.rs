@@ -243,7 +243,10 @@ fn first_parse_failure<'a>(
                     ParseWarning::InvalidExample { error, .. } => Some(error.as_ref()),
                     ParseWarning::Deprecated { .. }
                     | ParseWarning::RangeCountsDown { .. }
-                    | ParseWarning::RangePatternWithoutStart { .. } => None,
+                    | ParseWarning::RangePatternWithoutStart { .. }
+                    | ParseWarning::InputTakenByIn { .. }
+                    | ParseWarning::OtherShellSyntax { .. }
+                    | ParseWarning::IgnoredPipelineInput { .. } => None,
                 })
         })
 }

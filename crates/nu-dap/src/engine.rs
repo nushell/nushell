@@ -383,6 +383,7 @@ fn call_entry(
 
     let block = {
         let mut working_set = StateWorkingSet::new(engine_state);
+        let source = nu_parser::unquote_data(&mut working_set, source);
         let block = nu_parser::parse(
             &mut working_set,
             Some(crate::source_map::ENTRY_CALL_SOURCE),

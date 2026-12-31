@@ -61,6 +61,8 @@ pub(crate) enum RunMode {
     Repl,
     Commands(Spanned<String>),
     Script,
+    /// A script that was piped into `nu`
+    StdinScript(Vec<u8>),
     #[cfg(feature = "mcp")]
     Mcp,
     #[cfg(feature = "lsp")]
@@ -339,7 +341,7 @@ const CLI_FLAGS: &[CliFlag] = &[
     CliFlag::switch(
         "stdin",
         None,
-        "redirect standard input to a command (with `-c`) or a script file",
+        "pass standard input as `$in` to a command (with `-c`) or a script file",
         CliCategory::Startup,
         "nu --stdin -c \"print $in\"",
     ),
@@ -1551,9 +1553,8 @@ fn prevalidate_short_groups_before_lexopt(args: &[OsString]) -> Result<(), CliEr
             continue;
         }
 
-        // Flags that take command/script strings - stop all validation after these
-        if arg == "-c" || arg == "--commands" {
-            // Everything after -c/--commands is nushell code, not CLI args
+        // Stop validation at end-of-options (`--`) or flags that take command/script strings
+        if arg == "--" || arg == "-c" || arg == "--commands" {
             break;
         }
 
@@ -1686,7 +1687,9 @@ fn prevalidate_short_groups_before_lexopt(args: &[OsString]) -> Result<(), CliEr
 fn cli_help_text() -> String {
     let mut output = String::new();
     output.push_str("The nushell language and shell.\n\n");
-    output.push_str("Usage:\n  nu [options] [script file] [script args]\n\n");
+    output.push_str(
+        "Usage:\n  nu [options] [script file] [script args]\n  <script> | nu [options]\n\n",
+    );
     output.push_str("Options:\n");
 
     for category in [
@@ -1820,6 +1823,15 @@ pub(crate) struct NushellCliArgs {
 }
 
 impl NushellCliArgs {
+    /// Without a terminal, Nu runs the script that comes from stdin, like other shells do. `-i` and
+    /// `-e` ask for a prompt, and `--stdin` is for data, so they still need a terminal.
+    pub(crate) fn runs_stdin(&self) -> bool {
+        self.interactive_shell.is_none()
+            && self.execute.is_none()
+            && self.redirect_stdin.is_none()
+            && !std::io::stdin().is_terminal()
+    }
+
     pub(crate) fn is_lsp(&self) -> bool {
         #[cfg(feature = "lsp")]
         {
@@ -2152,6 +2164,24 @@ mod tests {
             assert!(parsed.nu.commands.is_none());
             assert_eq!(parsed.script_name, slash_alias);
             assert_eq!(parsed.args_to_script, vec![r#""42 + 1""#.to_string()]);
+        }
+    }
+
+    #[test]
+    fn dash_prefixed_script_after_end_of_options() {
+        for script in ["-test.nu", "-foo=bar.nu", "-", "-c"] {
+            let args = vec![
+                OsString::from("nu"),
+                OsString::from("--"),
+                OsString::from(script),
+                OsString::from("arg"),
+            ];
+
+            let parsed = parse_cli_args(args).expect("should parse dash-prefixed script after --");
+
+            assert!(parsed.nu.commands.is_none());
+            assert_eq!(parsed.script_name, script);
+            assert_eq!(parsed.args_to_script, vec!["arg".to_string()]);
         }
     }
 

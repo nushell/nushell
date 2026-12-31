@@ -32,7 +32,9 @@ impl Command for QueryDb {
     }
 
     fn extra_description(&self) -> &str {
-        "This command is only supported for local or in-memory SQLite databases."
+        "This command is only supported for local or in-memory SQLite databases.
+
+If the query returns several columns with the same name, for example from a join, the repeats get a `_N` suffix (`id`, `id_1`, ...). Use `AS` in the query to choose the names."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

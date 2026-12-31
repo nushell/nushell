@@ -24,6 +24,7 @@ harness = false
 workspace = true
 
 [dependencies]
+ron = { workspace = true }
 ansiopt = { workspace = true, features = ["render"] }
 nu-ansi-term.workspace = true
 nu-cmd-base.workspace = true
@@ -34,6 +35,7 @@ nu-glob.workspace = true
 nu-json = { workspace = true, features = ["nu-protocol", "preserve_order"] }
 nu-parser.workspace = true
 ndarray = { workspace = true }
+same-file = { workspace = true }
 semver = { workspace = true }
 typetag = "0.2"
 nu-path.workspace = true
@@ -126,6 +128,7 @@ ureq = { workspace = true, default-features = false, features = [
 	"platform-verifier",
 ], optional = true }
 url = { workspace = true }
+tempfile = { workspace = true, optional = true }
 uu_cp = { workspace = true, optional = true }
 uu_mkdir = { workspace = true, optional = true }
 uu_mktemp = { workspace = true, optional = true }
@@ -142,6 +145,7 @@ uuid = { workspace = true, features = [
 v_htmlescape = { workspace = true }
 wax = { workspace = true }
 which = { workspace = true, optional = true }
+zip = { workspace = true }
 unicode-width = { workspace = true }
 data-encoding = { version = "2.11.0", features = ["alloc"] }
 
@@ -203,6 +207,7 @@ os = [
 	"os_pipe",
 	"dep:parse_datetime",
 	"reedline",
+	"dep:tempfile",
 	"uu_cp",
 	"uu_mkdir",
 	"uu_mktemp",

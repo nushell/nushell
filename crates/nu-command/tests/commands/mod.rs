@@ -12,6 +12,7 @@ mod cal;
 mod cd;
 mod chunk_by;
 mod chunks;
+mod collect;
 mod columns;
 mod compact;
 mod complete;
@@ -35,6 +36,9 @@ mod each;
 mod echo;
 mod empty;
 mod error_make;
+// Windows has no such file names.
+#[cfg(unix)]
+mod escapes_in_paths;
 mod every;
 mod exec;
 mod export;
@@ -60,6 +64,8 @@ mod histogram;
 mod idx;
 mod if_;
 mod ignore;
+mod ignored_pipeline_input;
+mod input_taken_by_in;
 mod insert;
 mod inspect;
 mod interleave;
@@ -86,6 +92,7 @@ mod network;
 mod nu_check;
 mod nu_check_examples;
 mod open;
+mod other_shell_syntax;
 mod par_each;
 mod parse;
 mod path;
@@ -93,6 +100,19 @@ mod peek;
 mod platform;
 mod prepend;
 mod print;
+#[cfg(all(
+    feature = "os",
+    any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "macos",
+        target_os = "windows"
+    )
+))]
+mod ps;
 #[cfg(feature = "sqlite")]
 mod query;
 mod random;
@@ -119,6 +139,7 @@ mod slice;
 mod sort;
 mod sort_by;
 mod source_env;
+mod split_chars;
 mod split_column;
 mod split_row;
 mod start;

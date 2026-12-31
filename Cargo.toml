@@ -1,7 +1,7 @@
 [workspace.package]
 authors = ["The Nushell Project Developers"]
 edition = "2024"
-rust-version = "1.98.1"
+rust-version = "1.99.1"
 license = "MIT"
 version = "0.118.1"
 
@@ -248,6 +248,7 @@ reedline = "0.54.0"
 regex = "1.13.1"
 rmp = "0.8.15"
 rmp-serde = "1.3.1"
+ron = { features = ["indexmap"], version = "=0.12.3" }
 roxmltree = "0.21.1"
 rstest = { version = "0.29.0", default-features = false }
 rstest_reuse = "0.7"
@@ -267,6 +268,9 @@ serde = { version = "1.0" }
 serde_json = "1.0.157"
 serde_urlencoded = "0.7.1"
 sha2 = "0.11.0"
+# Same minor version as crossterm, so only one gets built. Bump them together.
+signal-hook = "0.3.18"
+stacker = "0.1.23"
 strip-ansi-escapes = "0.2.1"
 strum = { version = "0.28.0", features = ["derive"] }
 strum_macros = "0.28.0"
@@ -306,6 +310,7 @@ windows = "0.62.2"
 windows-sys = "0.61.2"
 winnow = "1.0.4"
 winreg = "0.56"
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 # This denies all rustc warnings (including the ones that were causing noise)
@@ -364,6 +369,7 @@ dirs = { workspace = true }
 log = { workspace = true }
 lexopt = { workspace = true }
 miette = { workspace = true, features = ["fancy-no-backtrace", "fancy"] }
+mimalloc = { version = "3.7.3", optional = true }
 serde_json = { workspace = true }
 simplelog = "0.12"
 time = "0.3.55"
@@ -383,6 +389,7 @@ nix = { workspace = true, default-features = false, features = [
   "fs",
   "term",
 ] }
+signal-hook = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # `GetCommandLineW` lets us recover the raw, still-quoted command line for the
@@ -416,6 +423,7 @@ full = [
   "dap",
   "lsp",
   "mcp",
+  "mimalloc",
   "network",
   "plugin",
   "rustls-tls",
@@ -448,6 +456,10 @@ mcp = [
   "nu-mcp/mcp",
 ]
 
+# Allocate memory with mimalloc instead of the allocator of the system, which is much slower with many
+# small values. Version 2 leaked memory on Windows (#15311), so don't go below version 3.
+mimalloc = ["dep:mimalloc"]
+
 network = ["nu-command/network"]
 native-tls = ["nu-command/native-tls"]
 rustls-tls = ["nu-command/rustls-tls"]
@@ -456,6 +468,7 @@ default = [
   "dap",
   "lsp",
   "mcp",
+  "mimalloc",
   "network",
   "plugin",
   "rustls-tls",
@@ -490,7 +503,7 @@ sqlite = [
 
 [profile.release]
 opt-level = 3       # Optimize for speed: the evaluator loop is hot in every script
-strip = "debuginfo"
+strip = "symbols"   # Panics still unwind, but their backtraces have no function names
 lto = "thin"
 
 # build with `cargo build --profile profiling`
@@ -499,6 +512,10 @@ lto = "thin"
 inherits = "release"
 strip = false
 debug = true
+
+# mimalloc is C code: without this, `dev` and `ci` builds compile it at -O0
+[profile.dev.package.libmimalloc-sys]
+opt-level = 3
 
 # build with `cargo build --profile ci`
 # to analyze performance with tooling like linux perf
@@ -516,7 +533,7 @@ bench = false
 # To use a development version of a dependency please use a global override here
 # changing versions in each sub-crate of the workspace is tedious
 [patch.crates-io]
-# reedline = { git = "https://github.com/nushell/reedline", branch = "main" }
+reedline = { git = "https://github.com/nushell/reedline", branch = "main" }
 # nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term.git", branch = "main" }
 
 # Run all benchmarks with `cargo bench`

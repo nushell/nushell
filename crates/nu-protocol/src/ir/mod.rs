@@ -125,6 +125,9 @@ pub enum Instruction {
     /// Because it collects to a value, nushell will ignore the errors in the stream.
     /// It's important when the stream is from an external command
     Collect { src_dst: RegId },
+    /// Collect a stream in a register to a value, then check the exit statuses of the externals
+    /// earlier in the pipeline if pipefail is enabled. Emitted for the explicit `collect` command.
+    CheckedCollect { src_dst: RegId },
     /// Collect a stream in a register to a value.
     /// But it's different from `Collect` in that if there is an error in the stream, it will be
     /// returned as an error instead of being ignored.
@@ -167,10 +170,11 @@ pub enum Instruction {
     /// Move the value of a variable into the `dst` register, leaving `nothing` behind, so that a
     /// command can change it without copying it.
     ///
-    /// Only used where the variable is always stored again before it's loaded, as in
-    /// `$x = ($x | append 1)`. An error in between could still leave the variable empty, so this
-    /// loads a copy if anything could read the variable after an error. A `scope variables` call
-    /// in the right side, or in a command it calls, still sees `nothing` for the variable.
+    /// Only used where the variable isn't loaded again before it's stored, as in
+    /// `$x = ($x | append 1)`, or for a parameter that's read only once. An error in between could
+    /// still leave the variable empty, so this loads a copy if anything could read the variable
+    /// after an error. A `scope variables` call that runs in the meantime still sees `nothing` for
+    /// the variable.
     TakeVariable { dst: RegId, var_id: VarId },
     /// Store the value of a variable from the `src` register
     StoreVariable { var_id: VarId, src: RegId },
@@ -381,6 +385,7 @@ impl Instruction {
             Instruction::Move { dst, .. } => Some(dst),
             Instruction::Clone { dst, .. } => Some(dst),
             Instruction::Collect { src_dst } => Some(src_dst),
+            Instruction::CheckedCollect { src_dst } => Some(src_dst),
             Instruction::TryCollect { src_dst } => Some(src_dst),
             Instruction::Span { src_dst } => Some(src_dst),
             Instruction::Drop { .. } => None,
@@ -508,7 +513,14 @@ impl Instruction {
             | Instruction::UnwindJump { .. }
             | Instruction::BeginFinally
             | Instruction::ReturnEarly { .. }
-            | Instruction::Return { .. } => engine_state.signals().check(span),
+            | Instruction::Return { .. } => {
+                engine_state.signals().check(span)?;
+                // Another thread can have reset the interrupt.
+                if crate::termination_requested() {
+                    return Err(ShellError::Interrupted { span: *span });
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

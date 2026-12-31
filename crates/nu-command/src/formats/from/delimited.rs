@@ -4,7 +4,7 @@ use nu_engine::CallExt;
 use nu_protocol::{
     ByteStream, DeprecationEntry, DeprecationType, ListStream, PipelineData, ReportMode,
     ShellError, Signals, Span, Value,
-    engine::{Call, EngineState, Stack},
+    engine::{Call, Command, EngineState, Stack, named_flags::call_has_flag},
     shell_error::bridge::ShellErrorBridge,
 };
 use std::collections::{HashMap, HashSet};
@@ -109,7 +109,8 @@ fn from_delimited_stream(
 /// Records with duplicate keys lose the earlier values on every later
 /// name-based lookup (`get`, `to csv`, ...). A suffixed name never matches a
 /// name the header row already uses, so the names it spells out stay as they
-/// are. Used by `from csv`, `from tsv` and `headers`.
+/// are. Used by `from csv`, `from tsv`, `from ssv`, `from xlsx`, `from ods`,
+/// `headers` and SQLite queries.
 pub(crate) fn dedupe_headers(headers: Vec<String>) -> Vec<String> {
     let mut taken: HashSet<String> = headers.iter().cloned().collect();
     // The next suffix to try for each name, so a repeat picks up where the
@@ -177,12 +178,12 @@ pub(super) const INFER_EXTRA_DESC: &str = "Every field is read as a string, so v
 /// Read `--infer`, and accept the deprecated `--no-infer` as a no-op since
 /// keeping every field a string is the default. Passing both is an error.
 pub(super) fn infer_from_flags(
-    engine_state: &EngineState,
-    stack: &mut Stack,
+    cmd: &dyn Command,
+    stack: &Stack,
     call: &Call,
 ) -> Result<bool, ShellError> {
-    let infer = call.has_flag(engine_state, stack, "infer")?;
-    let no_infer = call.has_flag(engine_state, stack, "no-infer")?;
+    let infer = call_has_flag(call, stack, cmd, "infer")?;
+    let no_infer = call_has_flag(call, stack, cmd, "no-infer")?;
     if infer && no_infer {
         let flag_span = |name| call.get_flag_span(stack, name).unwrap_or(call.head);
         return Err(ShellError::IncompatibleParameters {

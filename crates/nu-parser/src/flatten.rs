@@ -33,7 +33,8 @@ pub enum FlatShape {
     GlobPattern,
     Int,
     InternalCall(DeclId),
-    Keyword,
+    /// A keyword word. Some when it is the head of a keyword command.
+    Keyword(Option<DeclId>),
     List,
     Literal,
     MatchPattern,
@@ -44,6 +45,7 @@ pub enum FlatShape {
     RawString,
     Record,
     Redirection,
+    Semicolon,
     Signature,
     String,
     StringInterpolation,
@@ -73,7 +75,7 @@ impl FlatShape {
             FlatShape::GlobPattern => "shape_globpattern",
             FlatShape::Int => "shape_int",
             FlatShape::InternalCall(_) => "shape_internalcall",
-            FlatShape::Keyword => "shape_keyword",
+            FlatShape::Keyword(_) => "shape_keyword",
             FlatShape::List => "shape_list",
             FlatShape::Literal => "shape_literal",
             FlatShape::MatchPattern => "shape_match_pattern",
@@ -84,6 +86,7 @@ impl FlatShape {
             FlatShape::RawString => "shape_raw_string",
             FlatShape::Record => "shape_record",
             FlatShape::Redirection => "shape_redirection",
+            FlatShape::Semicolon => "shape_semicolon",
             FlatShape::Signature => "shape_signature",
             FlatShape::String => "shape_string",
             FlatShape::StringInterpolation => "shape_string_interpolation",
@@ -132,13 +135,67 @@ The non-`into` functions (e.g., `flatten_block`) are part of the crate's public 
 and return a new `Vec` instead of modifying an existing one.
 */
 
+/// The span from the first to the last element or pipe of `pipeline` inside `block_span`,
+/// or `None` if none of them is in it.
+fn pipeline_span(pipeline: &Pipeline, block_span: Option<Span>) -> Option<Span> {
+    pipeline
+        .elements
+        .iter()
+        .flat_map(|el| [Some(el.expr.span), el.pipe])
+        .flatten()
+        .filter(|&span| block_span.is_none_or(|outer| outer.contains_span(span)))
+        .reduce(Span::merge)
+}
+
 fn flatten_block_into(
     working_set: &StateWorkingSet,
     block: &Block,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    if block.semicolons.is_empty() {
+        for pipeline in &block.pipelines {
+            flatten_pipeline_into(working_set, pipeline, output);
+        }
+        return;
+    }
+
+    let mut semicolons = block.semicolons.iter().copied().peekable();
+    let mut emit_semicolons_before = |pos: usize, output: &mut Vec<(Span, FlatShape)>| {
+        while let Some(&semi) = semicolons.peek() {
+            if semi.end <= pos {
+                output.push((semi, FlatShape::Semicolon));
+                semicolons.next();
+            } else {
+                break;
+            }
+        }
+    };
+
+    let mut flat_pipeline = Vec::new();
     for pipeline in &block.pipelines {
-        flatten_pipeline_into(working_set, pipeline, output);
+        let p_span = pipeline_span(pipeline, block.span);
+        if let Some(span) = p_span {
+            // Emit semicolons preceding this pipeline before any of its tokens, even if
+            // alias expansion placed an earlier span ahead of the pipeline's own tokens.
+            emit_semicolons_before(span.start, output);
+        }
+
+        flat_pipeline.clear();
+        flatten_pipeline_into(working_set, pipeline, &mut flat_pipeline);
+
+        for (span, shape) in flat_pipeline.drain(..) {
+            let src = shape.source_span(span);
+            if p_span.is_none_or(|outer| outer.contains_span(src)) {
+                // Also place semicolons that sit inside one pipeline, such as
+                // `@attr; def f [] {}` or malformed `|; ls`.
+                emit_semicolons_before(src.start, output);
+            }
+            output.push((span, shape));
+        }
+    }
+
+    for semi in semicolons {
+        output.push((semi, FlatShape::Semicolon));
     }
 }
 
@@ -168,22 +225,23 @@ fn flatten_pipeline_element_into(
     flatten_expression_into(working_set, &pipeline_element.expr, output);
 
     if let Some(redirection) = pipeline_element.redirection.as_ref() {
-        let flatten_redirection_target = |target: &RedirectionTarget| {
+        let mut flatten_redirection_target = |target: &RedirectionTarget| {
             let span = target.span();
             // HACK: `2>` should be marked as garbage,
             // yet extra structure for such marginal case seems not worthy.
-            if working_set.get_span_contents(span) == b"2>" {
-                (span, FlatShape::Garbage)
+            let shape = if working_set.get_span_contents(span) == b"2>" {
+                FlatShape::Garbage
             } else {
-                (span, FlatShape::Redirection)
+                FlatShape::Redirection
+            };
+            output.push((span, shape));
+            if let Some(expr) = target.expr() {
+                flatten_expression_into(working_set, expr, output);
             }
         };
         match redirection {
             PipelineRedirection::Single { target, .. } => {
-                output.push(flatten_redirection_target(target));
-                if let Some(expr) = target.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
+                flatten_redirection_target(target);
             }
             PipelineRedirection::Separate { out, err } => {
                 let (out, err) = if out.span() <= err.span() {
@@ -192,14 +250,8 @@ fn flatten_pipeline_element_into(
                     (err, out)
                 };
 
-                output.push(flatten_redirection_target(out));
-                if let Some(expr) = out.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
-                output.push(flatten_redirection_target(err));
-                if let Some(expr) = err.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
+                flatten_redirection_target(out);
+                flatten_redirection_target(err);
             }
         }
     }
@@ -332,7 +384,12 @@ fn flatten_expression_into(
 
             if call.head.end != 0 {
                 // Make sure we don't push synthetic calls
-                output.push((call.head, FlatShape::InternalCall(call.decl_id)));
+                let shape = if decl.is_keyword() {
+                    FlatShape::Keyword(Some(call.decl_id))
+                } else {
+                    FlatShape::InternalCall(call.decl_id)
+                };
+                output.push((call.head, shape));
             }
 
             // Follow positional arguments from the signature.
@@ -355,7 +412,7 @@ fn flatten_expression_into(
                             && let Some(alias) =
                                 working_set.get_decl(DeclId::new(*id as usize)).as_alias()
                         {
-                            output.push((kw.span, FlatShape::Keyword));
+                            output.push((kw.span, FlatShape::Keyword(None)));
                             flatten_expression_into(working_set, &alias.wrapped_call, output);
                             continue;
                         }
@@ -442,12 +499,61 @@ fn flatten_expression_into(
         Expr::Int(_) => output.push((expr.span, FlatShape::Int)),
         Expr::Float(_) => output.push((expr.span, FlatShape::Float)),
         Expr::MatchBlock(arms) => {
-            for arm in arms {
-                flatten_pattern_into(&arm.pattern, output);
-                if let Some(guard) = &arm.guard {
-                    flatten_expression_into(working_set, guard, output);
+            let outer_span = expr.span;
+            let mut last_end = outer_span.start;
+
+            let mut push_segment = |flattened: Vec<(Span, FlatShape)>| {
+                if let Some(inner) = inner_extent(&flattened, outer_span) {
+                    if inner.start > last_end {
+                        output.push((Span::new(last_end, inner.start), FlatShape::Block));
+                    }
+                    if inner.end > last_end {
+                        last_end = inner.end;
+                    }
                 }
-                flatten_expression_into(working_set, &arm.body, output);
+                output.extend(flattened);
+            };
+
+            for arm in arms {
+                let mut flattened_pattern = Vec::new();
+                flatten_pattern_into(&arm.pattern, &mut flattened_pattern);
+                push_segment(flattened_pattern);
+
+                if let Some(guard) = &arm.guard {
+                    // The guard's `if` is a keyword, like `else` and `catch`.
+                    if arm.pattern.span.end < guard.span.start {
+                        let between = Span::new(arm.pattern.span.end, guard.span.start);
+                        let contents = working_set.get_span_contents(between);
+                        let (tokens, _) = crate::lex(contents, between.start, b"\n\r,|", &[], true);
+                        if let Some(token) = tokens
+                            .iter()
+                            .find(|token| working_set.get_span_contents(token.span) == b"if")
+                        {
+                            push_segment(vec![(token.span, FlatShape::Keyword(None))]);
+                        }
+                    }
+                    push_segment(flatten_expression(working_set, guard));
+                }
+
+                push_segment(flatten_expression(working_set, &arm.body));
+            }
+
+            // The parser leaves a half-typed last arm (`1 =>` before its body) out of `arms`.
+            let bytes = working_set.get_span_contents(outer_span);
+            let close = outer_span.end - usize::from(bytes.ends_with(b"}"));
+            let start = arms
+                .last()
+                .map_or(outer_span.start + 1, |arm| arm.body.span.end);
+            let rest = Span::new(start.min(close), close);
+            let rest_bytes = working_set.get_span_contents(rest);
+            let (dropped, _) = crate::lex(rest_bytes, rest.start, b"\n\r,|", &[], true);
+            if let (Some(first), Some(last)) = (dropped.first(), dropped.last()) {
+                let span = Span::new(first.span.start, last.span.end);
+                push_segment(vec![(span, FlatShape::Garbage)]);
+            }
+
+            if last_end < outer_span.end {
+                output.push((Span::new(last_end, outer_span.end), FlatShape::Block));
             }
         }
         Expr::ValueWithUnit(value) => {
@@ -660,7 +766,7 @@ fn flatten_expression_into(
                 // expression that reuses the keyword's span. Flatten that span once, as garbage,
                 // so the highlighter still marks the incomplete call.
                 if !(matches!(kw.expr.expr, Expr::Garbage) && kw.expr.span == kw.span) {
-                    output.push((kw.span, FlatShape::Keyword));
+                    output.push((kw.span, FlatShape::Keyword(None)));
                 }
                 flatten_expression_into(working_set, &kw.expr, output);
             }

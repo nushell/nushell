@@ -269,8 +269,13 @@ fn insert_in_transaction(
     let table_name = table.name().clone();
     let tx = table.try_init(engine_state, &first_val)?;
 
+    // Preparing a statement takes longer than inserting a row, so keep it while the columns stay the
+    // same.
+    let mut prepared: Option<(Vec<String>, rusqlite::Statement)> = None;
+
     for stream_value in stream {
         if let Err(err) = signals.check(&span) {
+            drop(prepared);
             tx.rollback().map_err(|e| {
                 ShellError::Generic(GenericError::new_internal(
                     "Failed to rollback SQLite transaction",
@@ -280,38 +285,21 @@ fn insert_in_transaction(
             return Err(err);
         }
 
-        let val = stream_value.as_record()?;
+        let row = stream_value.into_record()?;
 
-        let insert_statement = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            quote_sqlite_identifier(&table_name),
-            Itertools::intersperse(
-                val.columns().map(|c| quote_sqlite_identifier(c)),
-                ", ".to_string(),
-            )
-            .collect::<String>(),
-            Itertools::intersperse(itertools::repeat_n("?", val.len()), ", ").collect::<String>(),
-        );
+        let insert_statement = match &mut prepared {
+            Some((columns, statement)) if row.columns().eq(columns.iter()) => statement,
+            _ => {
+                let columns = row.columns().cloned().collect();
+                let statement = prepare_insert(&tx, &table_name, &row)?;
+                &mut prepared.insert((columns, statement)).1
+            }
+        };
 
-        let mut insert_statement = tx.prepare(&insert_statement).map_err(|e| {
-            ShellError::Generic(GenericError::new_internal(
-                "Failed to prepare SQLite statement",
-                e.to_string(),
-            ))
-        })?;
-
-        let result = insert_value(engine_state, stream_value, span, &mut insert_statement);
-
-        insert_statement.finalize().map_err(|e| {
-            ShellError::Generic(GenericError::new_internal(
-                "Failed to finalize SQLite prepared statement",
-                e.to_string(),
-            ))
-        })?;
-
-        result?
+        insert_row(engine_state, row, span, insert_statement)?;
     }
 
+    drop(prepared);
     tx.commit().map_err(|e| {
         ShellError::Generic(GenericError::new_internal(
             "Failed to commit SQLite transaction",
@@ -322,36 +310,50 @@ fn insert_in_transaction(
     Ok(Value::nothing(span))
 }
 
-fn insert_value(
+fn prepare_insert<'conn>(
+    conn: &'conn rusqlite::Connection,
+    table_name: &str,
+    row: &Record,
+) -> Result<rusqlite::Statement<'conn>, ShellError> {
+    let insert_statement = format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        quote_sqlite_identifier(table_name),
+        Itertools::intersperse(
+            row.columns().map(|c| quote_sqlite_identifier(c)),
+            ", ".to_string(),
+        )
+        .collect::<String>(),
+        Itertools::intersperse(itertools::repeat_n("?", row.len()), ", ").collect::<String>(),
+    );
+
+    conn.prepare(&insert_statement).map_err(|e| {
+        ShellError::Generic(GenericError::new_internal(
+            "Failed to prepare SQLite statement",
+            e.to_string(),
+        ))
+    })
+}
+
+fn insert_row(
     engine_state: &EngineState,
-    stream_value: Value,
+    row: Record,
     call_span: Span,
     insert_statement: &mut rusqlite::Statement<'_>,
 ) -> Result<(), ShellError> {
-    match stream_value {
-        // map each column value into its SQL representation
-        Value::Record { val, .. } => {
-            let sql_vals = values_to_sql(engine_state, val.values().cloned(), call_span)?;
+    // map each column value into its SQL representation
+    let sql_vals = values_to_sql(engine_state, row.into_iter().map(|(_, val)| val), call_span)?;
 
-            insert_statement
-                .execute(rusqlite::params_from_iter(sql_vals))
-                .map_err(|e| {
-                    ShellError::Generic(GenericError::new(
-                        "Failed to execute SQLite statement",
-                        e.to_string(),
-                        call_span,
-                    ))
-                })?;
+    insert_statement
+        .execute(rusqlite::params_from_iter(sql_vals))
+        .map_err(|e| {
+            ShellError::Generic(GenericError::new(
+                "Failed to execute SQLite statement",
+                e.to_string(),
+                call_span,
+            ))
+        })?;
 
-            Ok(())
-        }
-        val => Err(ShellError::OnlySupportsThisInputType {
-            exp_input_type: "record".into(),
-            wrong_type: val.get_type().to_string(),
-            dst_span: call_span,
-            src_span: val.span(),
-        }),
-    }
+    Ok(())
 }
 
 // Each value stored in an SQLite database (or manipulated by the database engine) has one of the following storage classes:

@@ -44,6 +44,7 @@ tui-tree-widget = "0.24"
 unicode-width = { workspace = true }
 
 [dev-dependencies]
+rstest = { workspace = true }
 # `CustomValue` stub, whose trait carries `#[typetag::serde]`.
 serde = { workspace = true, features = ["derive"] }
 typetag = { workspace = true }

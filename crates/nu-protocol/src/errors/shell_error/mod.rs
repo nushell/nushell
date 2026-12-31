@@ -1580,9 +1580,24 @@ impl ShellError {
             | Self::CoreDumped { signal, span, .. } => (-signal, span),
             // Reports as the closure's error, so it carries that error's exit code too.
             Self::EvalBlockWithInput(ref err) => return err.error.external_exit_code(),
+            // The first source is the error that was chained, any others are related to it.
+            Self::ChainedError(ref err) => return err.sources.first()?.external_exit_code(),
             _ => return None,
         };
         Some(Spanned { item, span })
+    }
+
+    /// Whether this error comes from writing to something that nobody reads anymore.
+    pub fn is_broken_pipe(&self) -> bool {
+        match self {
+            Self::Io(err) => matches!(
+                err.kind,
+                io::ErrorKind::Std(std::io::ErrorKind::BrokenPipe, ..)
+            ),
+            Self::EvalBlockWithInput(err) => err.error.is_broken_pipe(),
+            Self::ChainedError(err) => err.sources.first().is_some_and(Self::is_broken_pipe),
+            _ => false,
+        }
     }
 
     /// Whether this error comes from an interrupt: ctrl-c, or an external process ended by a
@@ -1595,9 +1610,30 @@ impl ShellError {
         matches!(self, Self::Interrupted { .. })
     }
 
+    /// Whether this error comes from ctrl-c: nushell's own interrupt, or an external process ended
+    /// by SIGINT. Unlike [`Self::is_interrupt`], other signals, such as a crash, don't count.
+    pub fn is_ctrl_c(&self) -> bool {
+        #[cfg(unix)]
+        if let Self::TerminatedBySignal { signal, .. } = self {
+            return *signal == nix::libc::SIGINT;
+        }
+        matches!(self, Self::Interrupted { .. })
+    }
+
     /// Whether this is `exit` asking to end the script, rather than something that went wrong.
     pub fn is_exit(&self) -> bool {
         matches!(self, Self::Exit { .. })
+    }
+
+    /// Whether a `try` that hands its output on as a stream swallows this error when it comes up
+    /// later, while the stream is read.
+    ///
+    /// `exit`, `break` and `continue` always go through a `try`. Ctrl-C has to stop the commands
+    /// that read the stream too, so it isn't swallowed either.
+    pub(crate) fn ends_try_stream(&self) -> bool {
+        !(self.is_exit()
+            || self.is_interrupt()
+            || matches!(self, Self::Break { .. } | Self::Continue { .. }))
     }
 
     pub fn exit_code(&self) -> Option<i32> {
@@ -1645,7 +1681,15 @@ impl ShellError {
     }
 
     /// Convert self error to a [`ShellError::ChainedError`] variant.
+    ///
+    /// `exit` and interrupts are returned as they are, like
+    /// [`EvalBlockWithInputError::wrap`](eval_block_with_input::EvalBlockWithInputError::wrap)
+    /// does. The code that handles them (`catch`, `finally`, the REPL, `nu -c`) matches the bare
+    /// variant.
     pub fn into_chained(self, span: Span) -> Self {
+        if self.is_exit() || self.is_interrupt() {
+            return self;
+        }
         Self::ChainedError(match self {
             Self::ChainedError(inner) => ChainedError::new_chained(inner, span),
             other => {
@@ -1867,5 +1911,15 @@ mod test {
                 "This implementation is defined in the test module to ensure no other implementation exists."
             )
         }
+    }
+
+    #[test]
+    fn into_chained_preserves_interrupt() {
+        let span = Span::test_data();
+        let interrupt = ShellError::Interrupted { span };
+        assert!(matches!(
+            interrupt.into_chained(span),
+            ShellError::Interrupted { .. }
+        ));
     }
 }

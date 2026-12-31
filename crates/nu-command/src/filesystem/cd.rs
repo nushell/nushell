@@ -38,9 +38,7 @@ impl Command for Cd {
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let physical = call.has_flag(engine_state, stack, "physical")?;
-        let path_val = call
-            .opt::<Spanned<String>>(engine_state, stack, 0)?
-            .map(|p| p.map(nu_utils::strip_ansi_string_unlikely));
+        let path_val = call.opt::<Spanned<String>>(engine_state, stack, 0)?;
 
         // If `engine_state.cwd()` fails (e.g., `$env.PWD` points to a deleted
         // directory), try parsing `$env.PWD` before falling back to home so

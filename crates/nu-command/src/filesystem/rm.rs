@@ -175,7 +175,7 @@ fn rm(
         stack.require_stdin(call.head)?;
     }
     let all = call.has_flag(engine_state, stack, "all")?;
-    let mut paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
+    let paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
 
     if paths.is_empty() {
         return Err(ShellError::MissingParameter {
@@ -200,7 +200,7 @@ fn rm(
         .into()
     });
 
-    for (idx, path) in paths.clone().into_iter().enumerate() {
+    for path in &paths {
         if let Some(ref home) = home
             && expand_path_with(path.item.as_ref(), &currentdir_path, path.item.is_expand())
                 .to_string_lossy()
@@ -209,8 +209,6 @@ fn rm(
         {
             unique_argument_check = Some(path.span);
         }
-        let corrected_path = path.map(NuGlob::strip_ansi_string_unlikely);
-        let _ = std::mem::replace(&mut paths[idx], corrected_path);
     }
 
     let span = call.head;
@@ -436,10 +434,16 @@ fn rm(
     }
 
     if interactive_once && !all_targets.is_empty() {
-        let (interaction, confirmed) = try_interaction(
+        let (interaction, confirmed) = match try_interaction(
             interactive_once,
             format!("rm: remove {} files? ", all_targets.len()),
-        );
+            call.head,
+        ) {
+            Ok(answer) => answer,
+            Err(err) => {
+                return stop_early(err, first_error, &verbose_out, engine_state, stack);
+            }
+        };
         if let Err(e) = interaction {
             return Err(ShellError::Generic(GenericError::new_internal(
                 format!("Error during interaction: {e:}"),
@@ -457,7 +461,9 @@ fn rm(
     }
 
     for (f, span) in all_targets {
-        engine_state.signals().check(&call.head)?;
+        if let Err(err) = engine_state.signals().check(&call.head) {
+            return stop_early(err, first_error, &verbose_out, engine_state, stack);
+        }
 
         let is_empty = || match f.read_dir() {
             Ok(mut p) => p.next().is_none(),
@@ -488,10 +494,16 @@ fn rm(
                 || is_fifo
                 || is_empty()
             {
-                let (interaction, confirmed) = try_interaction(
+                let (interaction, confirmed) = match try_interaction(
                     interactive,
                     format!("rm: remove '{}'? ", f.to_string_lossy()),
-                );
+                    call.head,
+                ) {
+                    Ok(answer) => answer,
+                    Err(err) => {
+                        return stop_early(err, first_error, &verbose_out, engine_state, stack);
+                    }
+                };
 
                 let result = if let Err(e) = interaction {
                     Err(Error::other(&*e.to_string()))
@@ -536,9 +548,14 @@ fn rm(
                 } else if metadata.is_file() || is_socket || is_fifo {
                     std::fs::remove_file(&f)
                 } else {
-                    retry_on_not_empty(engine_state.signals(), call.head, || {
+                    match retry_on_not_empty(engine_state.signals(), call.head, || {
                         std::fs::remove_dir_all(&f)
-                    })?
+                    }) {
+                        Ok(result) => result,
+                        Err(err) => {
+                            return stop_early(err, first_error, &verbose_out, engine_state, stack);
+                        }
+                    }
                 };
 
                 if let Err(e) = result {
@@ -605,6 +622,31 @@ fn rm(
     } else {
         Ok(PipelineData::empty())
     }
+}
+
+/// `rm` keeps the first error, or with `--verbose` the table of results, to return it at the end.
+/// When it stops early because of `err`, print them instead, so they aren't lost.
+fn stop_early(
+    err: ShellError,
+    first_error: Option<ShellError>,
+    verbose_out: &[Value],
+    engine_state: &EngineState,
+    stack: &Stack,
+) -> Result<PipelineData, ShellError> {
+    if let Some(first_error) = first_error {
+        nu_protocol::report_shell_error(Some(stack), engine_state, &first_error);
+    }
+    for row in verbose_out.iter().filter_map(|row| row.as_record().ok()) {
+        let path = row.get("path").and_then(|path| path.as_str().ok());
+        let error = row.get("error").and_then(|error| error.as_str().ok());
+        let deleted = row.get("deleted").is_some_and(Value::is_true);
+        match (path, error) {
+            (Some(path), Some(error)) => eprintln!("rm: could not remove '{path}': {error}"),
+            (Some(path), None) if deleted => eprintln!("rm: removed '{path}'"),
+            _ => {}
+        }
+    }
+    Err(err)
 }
 
 #[cfg(test)]

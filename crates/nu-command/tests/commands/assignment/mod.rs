@@ -298,6 +298,55 @@ fn compound_assign_checks_type() -> Result {
         .expect_error_code_eq("nu::shell::type_mismatch")
 }
 
+/// A parameter that's read only once is moved out of its variable, so that commands can change it in
+/// place.
+#[rstest]
+#[case::closure("{|it, acc| $acc | append $it }", 2)]
+#[case::branch("{|x| if true { $x | append 1 } else { 2 } }", 1)]
+#[case::read_twice("{|x| $x | append ($x | length) }", 0)]
+#[case::loop_("{|x| for _ in 1..2 { $x | append 1 } }", 0)]
+#[case::row_condition("{|x| $x | where $it in $x }", 0)]
+#[nu_test_support::test]
+fn parameter_read_once_compiles_to_take_variable(
+    #[case] closure: &str,
+    #[case] expected: usize,
+) -> Result {
+    let ir: String = test().run(format!("view ir {closure}"))?;
+    assert_eq!(ir.matches("take-variable").count(), expected, "{ir}");
+    Ok(())
+}
+
+#[test]
+fn custom_command_parameter_compiles_to_take_variable() -> Result {
+    let ir: String = test().run("def f [x] { $x | append 1 }; view ir f")?;
+    assert!(ir.contains("take-variable"), "{ir}");
+    Ok(())
+}
+
+/// A sourced file runs on the same stack, so it can read a parameter after the block's own read.
+#[test]
+fn moved_parameter_kept_for_sourced_file(playground: Playground) -> Result {
+    playground.file("read_x.nu", "$x | length")?;
+    test()
+        .cwd(playground.path())
+        .run("do {|x| $x | append (source read_x.nu) } [1 2]")
+        .expect_value_eq([1, 2, 2])
+}
+
+/// The value a parameter was given must not change with it.
+#[rstest]
+#[case::append("$x | append 2")]
+#[case::concat("$x ++ [2]")]
+#[case::in_try("try { $x | append 2 }")]
+#[nu_test_support::test]
+fn moved_parameter_leaves_argument_alone(#[case] body: &str) -> Result {
+    test()
+        .run(format!(
+            "def f [x] {{ {body} }}; let a = [1]; [(f $a) $a (f $a)] | to nuon"
+        ))
+        .expect_value_eq("[[1, 2], [1], [1, 2]]")
+}
+
 /// An assignment or `let` used as a statement leaves nothing to drain, so the compiler emits no
 /// `load-literal nothing` + `drain` after it, including at the end of a loop body.
 #[test]

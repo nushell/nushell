@@ -496,3 +496,50 @@ fn waiting_for_a_locked_database_can_be_interrupted(
         .run(code)
         .expect_value_eq(("started", true, "ended"))
 }
+
+/// Two tables that share all their column names, with one author who has no books.
+fn library_init(dir: impl AsRef<Path>) {
+    Connection::open(dir.as_ref().join("test.db"))
+        .expect("failed to open db")
+        .execute_batch(indoc! {"
+            CREATE TABLE authors (id INTEGER, name TEXT, info JSON);
+            CREATE TABLE books (id INTEGER, name TEXT, info JSON, author INTEGER);
+            INSERT INTO authors VALUES (1, 'Ursula', '{\"born\": 1929}'), (2, 'Nobody', NULL);
+            INSERT INTO books VALUES (10, 'The Dispossessed', '{\"pages\": 341}', 1);
+        "})
+        .expect("failed to create tables");
+}
+
+#[test]
+fn join_keeps_columns_that_share_a_name(playground: Playground) -> Result {
+    library_init(playground.path());
+    test()
+        .cwd(playground.path())
+        .run(
+            "
+                open test.db
+                | query db 'SELECT * FROM authors LEFT JOIN books ON books.author = authors.id ORDER BY authors.id'
+            ",
+        )
+        .expect_value_eq([
+            test_record! {
+                "id" => 1,
+                "name" => "Ursula",
+                // The declared JSON type still applies to both columns.
+                "info" => test_record! { "born" => 1929 },
+                "id_1" => 10,
+                "name_1" => "The Dispossessed",
+                "info_1" => test_record! { "pages" => 341 },
+                "author" => 1,
+            },
+            test_record! {
+                "id" => 2,
+                "name" => "Nobody",
+                "info" => (),
+                "id_1" => (),
+                "name_1" => (),
+                "info_1" => (),
+                "author" => (),
+            },
+        ])
+}

@@ -56,7 +56,7 @@ There already is an alternative `help` command in the standard library you can t
             // `<cmd> --help` passes the name the command is in scope by, as one argument.
             let decl = engine_state.get_decl(resolved_decl_id);
             let name = rest.first().map_or(decl.name(), |name| name.item.as_str());
-            let help = help_text_for_name(decl, name, engine_state, stack, head);
+            let help = help_text_for_name(resolved_decl_id, name, engine_state, stack, head);
             return Ok(Value::string(help, head).into_pipeline_data());
         }
 

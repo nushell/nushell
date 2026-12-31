@@ -3982,6 +3982,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "3.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
+dependencies = [
+ "cc",
+ "rustversion",
+]
+
+[[package]]
 name = "libproc"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4367,6 +4377,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimalloc"
+version = "3.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e946aba5f3f43cc5637f603fb533f7506a17908d3a0a23a9c034892fb6602217"
+dependencies = [
+ "libmimalloc-sys",
+ "rustversion",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4721,6 +4741,7 @@ dependencies = [
  "lexopt",
  "log",
  "miette 7.6.0",
+ "mimalloc",
  "nix 0.32.0",
  "nu-cli",
  "nu-cmd-base",
@@ -4754,6 +4775,7 @@ dependencies = [
  "rstest",
  "same-file",
  "serde_json",
+ "signal-hook 0.3.18",
  "simplelog",
  "tango-bench",
  "tempfile",
@@ -4798,6 +4820,7 @@ dependencies = [
  "nu-plugin-engine",
  "nu-protocol",
  "nu-std",
+ "nu-system",
  "nu-test-support",
  "nu-utils",
  "nucleo-matcher",
@@ -4982,12 +5005,14 @@ dependencies = [
  "rayon",
  "reedline",
  "rmp",
+ "ron",
  "roxmltree",
  "rstest",
  "rstest_reuse",
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "same-file",
  "scopeguard",
  "semver",
  "serde",
@@ -5022,6 +5047,7 @@ dependencies = [
  "win_uds",
  "windows 0.62.2",
  "winreg",
+ "zip",
 ]
 
 [[package]]
@@ -5084,6 +5110,7 @@ dependencies = [
  "nu-test-support",
  "nu-utils",
  "rstest",
+ "stacker",
 ]
 
 [[package]]
@@ -5116,6 +5143,7 @@ dependencies = [
  "nu-table",
  "nu-utils",
  "ratatui",
+ "rstest",
  "serde",
  "serde_json",
  "strip-ansi-escapes",
@@ -5244,6 +5272,8 @@ dependencies = [
  "nu-utils",
  "rstest",
  "rustc-hash",
+ "stacker",
+ "strum",
 ]
 
 [[package]]
@@ -5799,6 +5829,7 @@ dependencies = [
  "nu-parser",
  "nu-protocol",
  "nu-utils",
+ "stacker",
  "unicode-width 0.2.2",
 ]
 
@@ -7839,8 +7870,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.54.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9f6264605c18ca0419704a2be6557c26d43ee6807753048fe8892307d0e8af"
+source = "git+https://github.com/nushell/reedline?branch=main#b6d67b84f9b230b3a051d093623fd21df0679993"
 dependencies = [
  "arboard",
  "crossterm",
@@ -8116,6 +8146,20 @@ checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
 dependencies = [
  "rmp",
  "serde",
+]
+
+[[package]]
+name = "ron"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97b3fe97c18ff24299ea56f802c5693eb34266fb0bc8317f4e101debc8a3ceaf"
+dependencies = [
+ "bitflags 2.13.1",
+ "indexmap 2.14.1",
+ "serde",
+ "serde_derive",
+ "typeid",
+ "unicode-ident",
 ]
 
 [[package]]
