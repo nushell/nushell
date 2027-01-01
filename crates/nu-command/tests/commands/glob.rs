@@ -335,6 +335,22 @@ fn glob_dc_glob_exclude_braces(playground: Playground) -> Result {
         ])
 }
 
+/// `**` matches directory names that contain a newline, in the pattern and in `--exclude`.
+#[cfg(unix)]
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_dc_glob_recursive_wildcard_matches_newline(playground: Playground) -> Result {
+    playground.empty_file("a\nb/c.txt")?;
+
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run("glob --relative-paths '**/*.txt'")
+        .expect_value_eq(["a\nb/c.txt"])?;
+    tester
+        .run("glob '*/*.txt' --exclude ['**/c.txt'] | length")
+        .expect_value_eq(0)
+}
+
 /// With dc-glob, `--exclude` and `--dbg-glob` read `...` as `../..`, as the pattern does.
 #[test]
 #[exp(nu_experimental::DC_GLOB)]
