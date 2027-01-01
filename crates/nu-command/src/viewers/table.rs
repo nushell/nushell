@@ -285,8 +285,7 @@ struct TableConfig {
     index_explicit: bool,
     no_headers: bool,
     use_ansi_coloring: bool,
-    icons: bool,
-    icon_theme: IconTheme,
+    icons: Option<IconTheme>,
     width_priority_columns: Vec<String>,
 }
 
@@ -314,8 +313,7 @@ struct CLIArgs {
     index_explicit: bool,
     no_headers: bool,
     use_ansi_coloring: bool,
-    icons: bool,
-    icon_theme: IconTheme,
+    icons: Option<IconTheme>,
 }
 
 fn parse_table_config(
@@ -331,7 +329,6 @@ fn parse_table_config(
         no_headers,
         use_ansi_coloring,
         icons,
-        icon_theme,
         ..
     } = get_cli_args(call, state, stack)?;
 
@@ -348,7 +345,6 @@ fn parse_table_config(
         no_headers,
         use_ansi_coloring,
         icons,
-        icon_theme,
         width_priority_columns: vec![],
     };
 
@@ -382,10 +378,10 @@ fn get_cli_args(call: &Call, state: &EngineState, stack: &mut Stack) -> ShellRes
     let theme =
         get_theme_flag(call, state, stack)?.unwrap_or_else(|| stack.get_config(state).table.mode);
     let index = get_index_flag(call, state, stack)?;
-    let icons = call.has_flag(state, stack, "icons")?;
     let icon_theme: IconTheme = call
         .get_flag(state, stack, "icon-theme")?
         .unwrap_or_default();
+    let icons = call.has_flag(state, stack, "icons")?.then_some(icon_theme);
     let index_explicit = call
         .get_flag::<Value>(state, stack, "index")?
         .is_some_and(|v| !matches!(v, Value::Nothing { .. }));
@@ -406,7 +402,6 @@ fn get_cli_args(call: &Call, state: &EngineState, stack: &mut Stack) -> ShellRes
         no_headers,
         use_ansi_coloring,
         icons,
-        icon_theme,
     })
 }
 
@@ -732,7 +727,6 @@ fn handle_record(
             input.cwd.clone(),
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
-            input.cfg.icon_theme,
         )?
     {
         renderer.render_record(&mut record);
@@ -918,7 +912,6 @@ fn handle_row_stream(
             input.cwd.clone(),
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
-            input.cfg.icon_theme,
         )? {
             stream.map(move |mut value| {
                 if let Value::Record { val: record, .. } = &mut value {
@@ -1284,8 +1277,7 @@ struct PathColumnRenderer {
     path_metadata_cache: PathMetadataCache,
     use_cache: bool,
     cwd: Option<NuPathBuf>,
-    icons: bool,
-    icon_theme: IconTheme,
+    icons: Option<IconTheme>,
     /// `None` in the lightweight icons-only path (`!use_ansi_coloring && icons`).
     ansi: Option<AnsiPathState>,
     icon_dir_buf: String,
@@ -1747,10 +1739,12 @@ impl PathColumnRenderer {
         stack: &mut Stack,
         cwd: Option<NuPathBuf>,
         use_ansi_coloring: bool,
-        icons: bool,
-        icon_theme: IconTheme,
+        icons: Option<IconTheme>,
     ) -> ShellResult<Option<Self>> {
-        if path_columns.is_empty() || !config.ls.use_ls_colors || (!use_ansi_coloring && !icons) {
+        if path_columns.is_empty()
+            || !config.ls.use_ls_colors
+            || (!use_ansi_coloring && icons.is_none())
+        {
             return Ok(None);
         }
 
@@ -1823,7 +1817,6 @@ impl PathColumnRenderer {
             use_cache,
             cwd,
             icons,
-            icon_theme,
             ansi,
             icon_dir_buf: String::new(),
         }))
@@ -1917,7 +1910,6 @@ impl PathColumnRenderer {
         let Self {
             cwd,
             icons,
-            icon_theme,
             ansi,
             icon_dir_buf,
             ..
@@ -1933,7 +1925,7 @@ impl PathColumnRenderer {
                 None,
                 cwd.as_deref(),
                 is_known_dir,
-                *icon_theme,
+                icons.unwrap_or_default(),
             );
             let mut out = String::with_capacity(file_icon.icon.len_utf8() + 2 + path.len());
             out.push(file_icon.icon);
@@ -1991,7 +1983,7 @@ impl PathColumnRenderer {
         let show_clickable_links = has_metadata && ansi.clickable_links.is_enabled();
 
         let mut capacity = path.len() + 24;
-        if *icons {
+        if icons.is_some() {
             capacity += 32;
         }
         if show_clickable_links {
@@ -2003,14 +1995,14 @@ impl PathColumnRenderer {
 
         let mut out = String::with_capacity(capacity);
 
-        if *icons {
+        if let Some(icon_theme) = *icons {
             let file_icon = icon_for_entry(
                 icon_dir_buf,
                 stripped_path.as_ref(),
                 resolved_fullpath.as_deref(),
                 cwd.as_deref(),
                 is_known_dir,
-                *icon_theme,
+                icon_theme,
             );
             let icon_style = *ansi
                 .icon_style_cache
@@ -2355,8 +2347,7 @@ mod tests {
             path_metadata_cache: cache,
             use_cache: true,
             cwd: None,
-            icons: false,
-            icon_theme: IconTheme::default(),
+            icons: None,
             ansi: None,
             icon_dir_buf: String::new(),
         };
@@ -2407,8 +2398,7 @@ mod tests {
             path_metadata_cache: mime_cache,
             use_cache: true,
             cwd: None,
-            icons: false,
-            icon_theme: IconTheme::default(),
+            icons: None,
             ansi: None,
             icon_dir_buf: String::new(),
         };
@@ -2461,8 +2451,7 @@ mod tests {
             &mut stack,
             Some(dir_a),
             true,
-            false,
-            IconTheme::default(),
+            None,
         )
         .unwrap()
         .expect("matching cwd should build renderer");
@@ -2477,8 +2466,7 @@ mod tests {
             &mut stack,
             Some(dir_b),
             true,
-            false,
-            IconTheme::default(),
+            None,
         )
         .unwrap()
         .expect("mismatched cwd should build renderer");
@@ -2493,8 +2481,7 @@ mod tests {
             &mut stack,
             None,
             true,
-            false,
-            IconTheme::default(),
+            None,
         )
         .unwrap()
         .expect("missing cwd should build renderer");

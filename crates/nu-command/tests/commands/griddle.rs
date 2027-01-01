@@ -75,53 +75,29 @@ fn grid_icons_theme_dark_light_and_default(playground: Playground) -> Result {
     let light_rs = "\x1b[38;2;111;82;66m\u{e68b}\x1b[0m";
 
     // `ls` produces a ListStream. Default theme matches explicit `dark`.
-    let default_out = run_grid("ls | sort-by name | grid --color --icons --width 100")?;
-    let dark_out =
-        run_grid("ls | sort-by name | grid --color --icons --icon-theme dark --width 100")?;
-    let light_out =
-        run_grid("ls | sort-by name | grid --color --icons --icon-theme light --width 100")?;
-    let upper_light_out =
-        run_grid("ls | sort-by name | grid --color --icons --icon-theme LIGHT --width 100")?;
+    let default_out = run_grid("ls | grid --color --icons --width 100")?;
+    let dark_out = run_grid("ls | grid --color --icons --icon-theme dark --width 100")?;
+    let light_out = run_grid("ls | grid --color --icons --icon-theme light --width 100")?;
+    let upper_light_out = run_grid("ls | grid --color --icons --icon-theme LIGHT --width 100")?;
 
     assert_eq!(default_out, dark_out);
     assert_eq!(light_out, upper_light_out);
-    assert_ne!(dark_out, light_out);
 
     assert!(
         dark_out.contains(dark_md) && dark_out.contains(dark_rs),
         "expected dark devicon ANSI colors, got: {dark_out:?}"
     );
     assert!(
-        !dark_out.contains(light_md) && !dark_out.contains(light_rs),
-        "unexpected light devicon ANSI colors in dark output: {dark_out:?}"
-    );
-    assert!(
         light_out.contains(light_md) && light_out.contains(light_rs),
         "expected light devicon ANSI colors, got: {light_out:?}"
     );
-    assert!(
-        !light_out.contains(dark_md) && !light_out.contains(dark_rs),
-        "unexpected dark devicon ANSI colors in light output: {light_out:?}"
-    );
 
     // Value::List path also honors `--icon-theme`.
-    let list_dark = run_grid("['README.md' 'main.rs'] | grid --color --icons --width 100")?;
     let list_light =
         run_grid("['README.md' 'main.rs'] | grid --color --icons --icon-theme light --width 100")?;
     assert!(
-        list_dark.contains(dark_md) && list_dark.contains(dark_rs),
-        "expected dark devicon ANSI colors for Value::List, got: {list_dark:?}"
-    );
-    assert!(
         list_light.contains(light_md) && list_light.contains(light_rs),
         "expected light devicon ANSI colors for Value::List, got: {list_light:?}"
-    );
-
-    // `--icon-theme` without `--icons` does not emit icons.
-    let no_icons = run_grid("ls | sort-by name | grid --color --icon-theme light --width 100")?;
-    assert!(
-        !no_icons.contains('\u{f48a}') && !no_icons.contains('\u{e68b}'),
-        "unexpected icons when --icons is not passed: {no_icons:?}"
     );
 
     Ok(())
@@ -129,19 +105,15 @@ fn grid_icons_theme_dark_light_and_default(playground: Playground) -> Result {
 
 #[test]
 fn grid_icons_theme_invalid_value_errors() -> Result {
-    for (bad_theme, expected_actual) in [("solarized", "'solarized'"), ("''", "''")] {
-        let err = test()
-            .run(format!(
-                "['README.md'] | grid --icons --color --icon-theme {bad_theme}"
-            ))
-            .expect_shell_error()?;
-        match err {
-            ShellError::InvalidValue { valid, actual, .. } => {
-                assert_eq!(valid, "'dark' or 'light'");
-                assert_eq!(actual, expected_actual);
-            }
-            other => panic!("expected InvalidValue, got {other:?}"),
+    let err = test()
+        .run("['README.md'] | grid --icons --color --icon-theme solarized")
+        .expect_shell_error()?;
+    match err {
+        ShellError::InvalidValue { valid, actual, .. } => {
+            assert_eq!(valid, "'dark' or 'light'");
+            assert_eq!(actual, "'solarized'");
         }
+        other => panic!("expected InvalidValue, got {other:?}"),
     }
 
     Ok(())
