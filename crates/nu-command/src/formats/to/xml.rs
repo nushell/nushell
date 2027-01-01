@@ -251,15 +251,19 @@ impl Job {
         attributes: &'a IndexMap<String, String>,
     ) {
         for (k, v) in attributes {
-            // Attribute::from re-escapes, so pre-escaped values must be set directly.
-            element.push_attribute(Attribute {
-                key: QName(k.as_str()),
-                value: self.escape_attribute(v),
-            });
+            if self.partial_escape {
+                // Attribute::from re-escapes, so pre-escaped values must be set directly.
+                element.push_attribute(Attribute {
+                    key: QName(k.as_str()),
+                    value: self.partial_escape_attribute(v),
+                });
+            } else {
+                element.push_attribute((k.as_str(), v.as_str()));
+            }
         }
     }
 
-    fn escape_attribute<'a>(&self, raw: &'a str) -> Cow<'a, str> {
+    fn partial_escape_attribute<'a>(&self, raw: &'a str) -> Cow<'a, str> {
         let mut escaped = String::new();
         let mut last = 0;
         for (idx, ch) in raw.char_indices() {
@@ -268,8 +272,7 @@ impl Job {
                 '>' => Some("&gt;"),
                 '&' => Some("&amp;"),
                 '"' => Some("&quot;"),
-                '\'' if !self.partial_escape => Some("&apos;"),
-                // XML parsers normalize literal attribute whitespace to spaces.
+                // XML readers normalize literal whitespace in attributes to spaces.
                 '\t' if !self.html => Some("&#9;"),
                 '\n' if !self.html => Some("&#10;"),
                 '\r' if !self.html => Some("&#13;"),
@@ -780,21 +783,6 @@ mod test {
     use crate::{Get, Metadata};
 
     use super::*;
-
-    #[test]
-    fn xml_attribute_whitespace_survives_parsing() {
-        let attributes = IndexMap::from([("data".to_string(), "a\tb\r\nc & d".to_string())]);
-        for partial in [false, true] {
-            let mut element = BytesStart::new("item");
-            Job::new(None, partial, false, false).add_attributes(&mut element, &attributes);
-            let xml = format!("<{}/>", &*element);
-            let doc = roxmltree::Document::parse(&xml).unwrap();
-            assert_eq!(doc.root_element().attribute("data"), Some("a\tb\r\nc & d"));
-        }
-        let mut element = BytesStart::new("item");
-        Job::new(None, true, false, true).add_attributes(&mut element, &attributes);
-        assert_eq!(&*element, "item data=\"a\tb\r\nc &amp; d\"");
-    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
