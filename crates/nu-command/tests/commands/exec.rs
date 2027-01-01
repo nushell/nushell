@@ -69,24 +69,19 @@ fn exec_preserves_relative_program_name(playground: Playground) -> Result {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
     playground.dir("sub")?;
 
-    let run_exec = |code: &str| -> Result<String> {
-        let mut attempts = 0;
-        loop {
-            let result: CompleteResult = test().cwd(playground.path()).run_with_data(
-                "let code = $in; nu -n --no-std-lib -c $code | complete",
-                code,
-            )?;
-            if result.exit_code == 0 {
-                return Ok(result.stdout.trim_end_matches('\n').to_owned());
-            }
-            attempts += 1;
-            if !result.stderr.contains("Text file busy") || attempts == 5 {
-                panic!("exec failed (code {}): {}", result.exit_code, result.stderr);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut attempts = 0;
+    loop {
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run("nu -n --no-std-lib -c 'cd sub; exec ../test.sh' | complete")?;
+        if result.exit_code == 0 {
+            assert_eq!(result.stdout, "../test.sh\n");
+            return Ok(());
         }
-    };
-
-    assert_eq!(run_exec("cd sub; exec ../test.sh")?, "../test.sh");
-    Ok(())
+        attempts += 1;
+        if !result.stderr.contains("Text file busy") || attempts == 5 {
+            panic!("exec failed (code {}): {}", result.exit_code, result.stderr);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }

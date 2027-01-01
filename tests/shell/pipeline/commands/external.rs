@@ -748,14 +748,29 @@ mod relative_program_name {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    /// Runs `code` with `tester`, retrying on transient `ExecutableFileBusy` (`ETXTBSY`) errors
-    /// that can occur on Linux when another test thread forks while the script is being written
-    /// (see https://github.com/rust-lang/rust/issues/114554).
-    fn run_script(tester: &nu_test_support::tester::NuTester, code: &str) -> Result<String> {
+    #[rstest]
+    #[case::dot_slash("./test.sh", "./test.sh")]
+    #[case::cd_deep_then_ndots("cd sub/deep; .../test.sh", "../../test.sh")]
+    #[nu_test_support::test]
+    fn shebang_script_preserves_relative_dollar_zero(
+        #[ignore] playground: Playground,
+        #[case] code: &str,
+        #[case] expected: &str,
+    ) -> Result {
+        let script = playground.file("test.sh", "#!/bin/sh\necho \"$0\"\n")?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        playground.dir("sub/deep")?;
+
+        // Retry on transient `ExecutableFileBusy` (`ETXTBSY`) errors that can occur on Linux
+        // when another test thread forks while the script is being written
+        // (see https://github.com/rust-lang/rust/issues/114554).
         let mut attempts = 0;
         loop {
-            match tester.clone().run::<String>(code) {
-                Ok(out) => return Ok(out),
+            match test().cwd(playground.path()).run::<String>(code) {
+                Ok(out) => {
+                    assert_eq!(out, expected);
+                    return Ok(());
+                }
                 Err(err) => {
                     let is_busy = matches!(
                         err.clone().shell(),
@@ -773,23 +788,5 @@ mod relative_program_name {
                 }
             }
         }
-    }
-
-    #[rstest]
-    #[case::dot_slash("./test.sh", "./test.sh")]
-    #[case::cd_deep_then_ndots("cd sub/deep; .../test.sh", "../../test.sh")]
-    #[nu_test_support::test]
-    fn shebang_script_preserves_relative_dollar_zero(
-        #[ignore] playground: Playground,
-        #[case] code: &str,
-        #[case] expected: &str,
-    ) -> Result {
-        let script = playground.file("test.sh", "#!/bin/sh\necho \"$0\"\n")?;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
-        playground.dir("sub/deep")?;
-
-        let tester = test().cwd(playground.path());
-        assert_eq!(run_script(&tester, code)?, expected);
-        Ok(())
     }
 }
