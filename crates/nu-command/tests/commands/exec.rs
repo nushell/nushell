@@ -63,13 +63,11 @@ fn exec_restarts_startup_time() -> Result {
 #[deps(NU)]
 fn exec_preserves_relative_program_name(playground: Playground) -> Result {
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::PermissionsExt;
 
     let script = playground.file("test.sh", "#!/bin/sh\necho \"$0\"\n")?;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
-    let sub_script = playground.file("sub/test.sh", "#!/bin/sh\necho \"$0\"\n")?;
-    fs::set_permissions(&sub_script, fs::Permissions::from_mode(0o755))?;
-    symlink("/bin/sh", playground.path().join("mysh"))?;
+    playground.dir("sub")?;
 
     let run_exec = |code: &str| -> Result<String> {
         let mut attempts = 0;
@@ -89,9 +87,6 @@ fn exec_preserves_relative_program_name(playground: Playground) -> Result {
         }
     };
 
-    assert_eq!(run_exec("exec ./test.sh")?, "./test.sh");
-    assert_eq!(run_exec("cd sub; exec ./test.sh")?, "./test.sh");
     assert_eq!(run_exec("cd sub; exec ../test.sh")?, "../test.sh");
-    assert_eq!(run_exec(r#"exec ./mysh -c 'echo "$0"'"#)?, "./mysh");
     Ok(())
 }

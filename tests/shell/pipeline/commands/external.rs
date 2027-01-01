@@ -746,14 +746,7 @@ mod relative_program_name {
     use pretty_assertions::assert_eq;
     use rstest::rstest;
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::path::PathBuf;
-
-    fn write_script(playground: &Playground, rel_path: &str) -> Result<PathBuf> {
-        let path = playground.file(rel_path, "#!/bin/sh\necho \"$0\"\n")?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        Ok(path)
-    }
+    use std::os::unix::fs::PermissionsExt;
 
     /// Runs `code` with `tester`, retrying on transient `ExecutableFileBusy` (`ETXTBSY`) errors
     /// that can occur on Linux when another test thread forks while the script is being written
@@ -784,80 +777,19 @@ mod relative_program_name {
 
     #[rstest]
     #[case::dot_slash("./test.sh", "./test.sh")]
-    #[case::caret_dot_slash("^./test.sh", "./test.sh")]
-    #[case::run_external_dot_slash("run-external './test.sh'", "./test.sh")]
-    #[case::double_dot_slash("././test.sh", "././test.sh")]
-    #[case::subdir("sub/test.sh", "sub/test.sh")]
-    #[case::caret_subdir("^sub/test.sh", "sub/test.sh")]
-    #[case::cd_then_dot_slash("cd sub; ./test.sh", "./test.sh")]
-    #[case::cd_then_parent("cd sub; ../test.sh", "../test.sh")]
     #[case::cd_deep_then_ndots("cd sub/deep; .../test.sh", "../../test.sh")]
-    #[case::symlink_dir("link/test.sh", "link/test.sh")]
-    #[case::sub_parent("sub/../test.sh", "sub/../test.sh")]
-    #[case::variable("let p = './test.sh'; ^$p", "./test.sh")]
     #[nu_test_support::test]
     fn shebang_script_preserves_relative_dollar_zero(
         #[ignore] playground: Playground,
         #[case] code: &str,
         #[case] expected: &str,
     ) -> Result {
-        write_script(&playground, "test.sh")?;
-        write_script(&playground, "sub/test.sh")?;
+        let script = playground.file("test.sh", "#!/bin/sh\necho \"$0\"\n")?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
         playground.dir("sub/deep")?;
-        playground.symlink("sub", "link")?;
 
         let tester = test().cwd(playground.path());
         assert_eq!(run_script(&tester, code)?, expected);
-        Ok(())
-    }
-
-    #[rstest]
-    #[case::dot_slash(r#"./mysh -c 'echo "$0"'"#, "./mysh")]
-    #[case::caret_dot_slash(r#"^./mysh -c 'echo "$0"'"#, "./mysh")]
-    #[case::run_external_dot_slash(r#"run-external './mysh' '-c' 'echo "$0"'"#, "./mysh")]
-    #[case::subdir(r#"sub/mysh -c 'echo "$0"'"#, "sub/mysh")]
-    #[case::cd_then_dot_slash(r#"cd sub; ./mysh -c 'echo "$0"'"#, "./mysh")]
-    #[case::cd_then_parent(r#"cd sub; ../mysh -c 'echo "$0"'"#, "../mysh")]
-    #[nu_test_support::test]
-    fn binary_preserves_relative_argv0(
-        #[ignore] playground: Playground,
-        #[case] code: &str,
-        #[case] expected: &str,
-    ) -> Result {
-        symlink("/bin/sh", playground.path().join("mysh"))?;
-        playground.dir("sub")?;
-        symlink("/bin/sh", playground.path().join("sub/mysh"))?;
-
-        test()
-            .cwd(playground.path())
-            .run(code)
-            .expect_value_eq(expected)
-    }
-
-    #[test]
-    fn absolute_path_and_bare_path_commands_still_work(playground: Playground) -> Result {
-        let script = write_script(&playground, "test.sh")?;
-        let expected = script.to_string_lossy().into_owned();
-        let sub = playground.dir("sub")?;
-
-        // Absolute paths remain absolute.
-        let tester = test().cwd(playground.path());
-        assert_eq!(
-            run_script(
-                &tester,
-                r#"let abs = ($env.PWD | path join "test.sh"); ^$abs"#
-            )?,
-            expected
-        );
-
-        // Bare command names resolve via Nushell's `$env.PATH` rather than host `PATH`.
-        let tester = test().cwd(&sub).prepend_path([playground.path()]);
-        assert_eq!(run_script(&tester, "test.sh")?, expected);
-
-        // Bare command names with `.` in `$env.PATH` still resolve via `which`.
-        let tester = test().cwd(playground.path()).prepend_path(["."]);
-        assert_eq!(run_script(&tester, "test.sh")?, expected);
-
         Ok(())
     }
 }

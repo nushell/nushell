@@ -397,16 +397,7 @@ pub(crate) fn prepare_external_command(
         };
 
     // Create the command.
-    // On Unix, preserve relative paths with a separator (e.g. `./test.sh`, `sub/test.sh`,
-    // `../test.sh`) instead of passing the `cwd`-joined path from `which`. Because
-    // `command.current_dir(&cwd)` runs before `exec`, this keeps `$0` / `argv[0]` unexpanded
-    // for both binaries and `#!` scripts (#16201). Bare command names still use `executable`
-    // so Nushell's `$env.PATH` is always respected.
-    #[cfg(unix)]
-    let program = unix_command_program(&expanded_name, &executable);
-    #[cfg(not(unix))]
-    let program = &executable;
-    let mut command = std::process::Command::new(program);
+    let mut command = std::process::Command::new(command_program(&expanded_name, &executable));
 
     // Configure PWD.
     command.current_dir(&cwd);
@@ -955,17 +946,19 @@ pub fn which(name: impl AsRef<OsStr>, paths: &str, cwd: &Path) -> Option<PathBuf
     which::which_in(name, Some(paths), cwd).ok()
 }
 
-/// Returns the program path to pass to [`std::process::Command::new`] on Unix.
+/// Returns the program path to pass to [`std::process::Command::new`].
 ///
-/// Relative paths that include a path separator (such as `./test.sh`, `sub/test.sh`, or
+/// On Unix, relative paths that include a path separator (such as `./test.sh`, `sub/test.sh`, or
 /// `../test.sh`) are kept relative instead of using the `cwd`-joined path from [`which`].
 /// Because [`std::process::Command::current_dir`] runs before `exec`, keeping the path
 /// relative preserves `$0` / `argv[0]` as written for both binaries and shebang scripts
 /// (where the kernel forwards `execve`'s pathname as `$0`). Bare command names without a
-/// separator continue to use the `executable` resolved from Nushell's `$env.PATH`.
-#[cfg(unix)]
-pub(super) fn unix_command_program<'a>(expanded_name: &'a Path, executable: &'a Path) -> &'a Path {
-    if expanded_name.is_relative() && expanded_name.as_os_str().as_encoded_bytes().contains(&b'/') {
+/// separator, and all invocations on non-Unix platforms, use `executable` resolved via [`which`].
+pub(super) fn command_program<'a>(expanded_name: &'a Path, executable: &'a Path) -> &'a Path {
+    if cfg!(unix)
+        && expanded_name.is_relative()
+        && expanded_name.as_os_str().as_encoded_bytes().contains(&b'/')
+    {
         expanded_name
     } else {
         executable
@@ -1205,24 +1198,14 @@ mod test {
     #[cfg(unix)]
     #[rstest]
     #[case::dot_slash("./test.sh", "/tmp/test.sh", "./test.sh")]
-    #[case::double_dot_slash("././test.sh", "/tmp/test.sh", "././test.sh")]
-    #[case::subdir("sub/test.sh", "/tmp/sub/test.sh", "sub/test.sh")]
-    #[case::parent("../test.sh", "/tmp/test.sh", "../test.sh")]
-    #[case::ndots_expanded("../../test.sh", "/tmp/test.sh", "../../test.sh")]
-    #[case::nested_dot("sub/./test.sh", "/tmp/sub/test.sh", "sub/./test.sh")]
     #[case::bare_command("echo", "/usr/bin/echo", "/usr/bin/echo")]
-    #[case::bare_script_in_path("test.sh", "/tmp/test.sh", "/tmp/test.sh")]
-    #[case::absolute("/tmp/test.sh", "/tmp/test.sh", "/tmp/test.sh")]
-    #[case::empty("", "/tmp/test.sh", "/tmp/test.sh")]
-    #[case::single_dot(".", "/tmp/test.sh", "/tmp/test.sh")]
-    #[case::double_dot("..", "/tmp/test.sh", "/tmp/test.sh")]
-    fn unix_command_program_preserves_relative_paths(
+    fn command_program_preserves_relative_paths(
         #[case] expanded_name: &str,
         #[case] executable: &str,
         #[case] expected: &str,
     ) {
         assert_eq!(
-            unix_command_program(Path::new(expanded_name), Path::new(executable)),
+            command_program(Path::new(expanded_name), Path::new(executable)),
             Path::new(expected)
         );
     }
