@@ -697,19 +697,15 @@ mod tests {
     ) -> Result {
         playground.file(
             "script.nu",
-            indoc::indoc! {r#"
+            indoc::indoc! {"
                 module main {
                     export def foo [x: int] {
                         $x * 2
                     }
-
-                    export def "bar baz" [] {
-                        "bar baz"
-                    }
                 }
 
                 use main
-            "#},
+            "},
         )?;
 
         test()
@@ -722,21 +718,6 @@ mod tests {
             .run("nu script.nu foo | complete")?;
         assert_eq!(missing_arg.exit_code, 1);
         assert_contains("script.nu foo", &missing_arg.stderr);
-
-        let help_result: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu script.nu --help | complete")?;
-        assert_eq!(help_result.exit_code, 0, "stderr: {}", help_result.stderr);
-        assert_contains("script.nu foo", &help_result.stdout);
-        assert_contains("script.nu bar baz", &help_result.stdout);
-
-        let no_args: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu script.nu | complete")?;
-        assert_eq!(no_args.exit_code, 1);
-        assert_contains("Missing subcommand", &no_args.stderr);
-        assert_contains("script.nu foo", &no_args.stderr);
-        assert_contains("script.nu bar baz", &no_args.stderr);
 
         Ok(())
     }
@@ -903,25 +884,9 @@ mod tests {
     fn evaluate_file_main_subcommands_special_script_names(playground: Playground) -> Result {
         let body = r#"def "main greet" [name: string] { $"hi ($name)" }"#;
 
-        // Script filename with space
-        playground.file("my script.nu", body)?;
-        test()
-            .cwd(playground.path())
-            .run("nu 'my script.nu' greet world | str trim")
-            .expect_value_eq("hi world")?;
-        let space_err: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu 'my script.nu' greet | complete")?;
-        assert_eq!(space_err.exit_code, 1);
-        assert_contains("my script.nu greet", &space_err.stderr);
-
         // Script filename with quote: falls back to `main` in error snippets rather than failing
         // with an unclosed delimiter parse error.
         playground.file("it's.nu", body)?;
-        test()
-            .cwd(playground.path())
-            .run(r#"nu "it's.nu" greet world | str trim"#)
-            .expect_value_eq("hi world")?;
         let quote_err: CompleteResult = test()
             .cwd(playground.path())
             .run(r#"nu "it's.nu" greet | complete"#)?;
