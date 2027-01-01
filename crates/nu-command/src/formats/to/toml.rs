@@ -96,7 +96,7 @@ pub(crate) fn nu_value_to_toml_value(
                 help: Some("TOML dates require a four-digit year from 0000 to 9999".into()),
             },
         )?),
-        Value::Range { .. } => toml::Value::String("<Range>".to_string()),
+        Value::Range { val, .. } => toml::Value::String(val.to_string()),
         Value::Float { val, .. } => toml::Value::Float(*val),
         Value::String { val, .. } | Value::Glob { val, .. } => toml::Value::String(val.clone()),
         Value::Record { val, .. } => {
