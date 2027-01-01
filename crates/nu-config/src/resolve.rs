@@ -220,15 +220,15 @@ fn find_config(dir: &Path) -> Option<PathBuf> {
     .find(|path| path.symlink_metadata().is_ok())
 }
 
-/// The warning for a config in `dot_config` that isn't used because of `file`, unless that's a
-/// link into `dot_config`.
+/// The warning for a config in `dot_config` that isn't used because of `file`, unless links make
+/// them the same file.
 fn dot_config_ignored(dot_config: PathBuf, file: PathBuf) -> Option<ConfigWarning> {
-    let has_config = find_config(&dot_config).is_some();
-    let is_link = match (file.canonicalize(), dot_config.canonicalize()) {
-        (Ok(file), Ok(dot_config)) => file.starts_with(dot_config),
+    let dot_file = find_config(&dot_config)?;
+    let is_same = match (file.canonicalize(), dot_file.canonicalize()) {
+        (Ok(file), Ok(dot_file)) => file == dot_file,
         _ => false,
     };
-    (has_config && !is_link).then_some(ConfigWarning::DotConfigIgnored { dot_config, file })
+    (!is_same).then_some(ConfigWarning::DotConfigIgnored { dot_config, file })
 }
 
 /// Look for both formats, so that `history import` finds the other one after a change of
@@ -546,12 +546,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn macos_does_not_warn_about_a_link_to_dot_config(playground: Playground) {
+    fn macos_does_not_warn_about_a_link_to_the_same_config(playground: Playground) {
         let root = playground.path();
         let (platform, dot_config) = macos_dirs(root);
-        write_history(&dot_config, "config.nu");
-        std::fs::create_dir_all(root.join("config")).unwrap();
-        std::os::unix::fs::symlink(&dot_config, &platform).unwrap();
+        write_history(&platform, "config.nu");
+        std::fs::create_dir_all(&dot_config).unwrap();
+        let link = dot_config.join("config.nu");
+        std::os::unix::fs::symlink(platform.join("config.nu"), link).unwrap();
         let (dirs, warnings) = on_macos(root);
         assert_eq!(dirs.config_home, platform);
         assert_eq!(warnings, []);
