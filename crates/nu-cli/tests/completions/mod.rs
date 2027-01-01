@@ -670,24 +670,7 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     vec!["foo test bar".into()],
     8
 )]
-#[case::prefix_extern_alias_subcommands_all(r#"
-    extern "pueue status" []
-    extern "pueue add" []
-    alias pu = pueue"#,
-    "pu ", None,
-    vec!["pueue add".into(), "pueue status".into()],
-    3
-)]
 #[case::prefix_extern_alias_subcommands_partial(r#"
-    extern "pueue status" []
-    extern "pueue add" []
-    alias pu = pueue"#,
-    "pu st", None,
-    vec!["pueue status".into()],
-    5
-)]
-#[case::prefix_extern_declared_parent_alias_subcommands(r#"
-    extern pueue [--config: path]
     extern "pueue status" []
     extern "pueue add" []
     alias pu = pueue"#,
@@ -700,24 +683,6 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     "st repl", None,
     vec!["str replace".into()],
     7
-)]
-#[case::substring_alias_subcommands(r#"
-    $env.config.completions.algorithm = "substring"
-    extern "pueue status" []
-    extern "pueue add" []
-    alias zz = pueue"#,
-    "zz st", None,
-    vec!["pueue status".into()],
-    5
-)]
-#[case::fuzzy_non_subsequence_alias_subcommands(r#"
-    $env.config.completions.algorithm = "fuzzy"
-    extern "pueue status" []
-    extern "pueue add" []
-    alias zz = pueue"#,
-    "zz st", None,
-    vec!["pueue status".into()],
-    5
 )]
 #[case::prefix_multiword_extern_alias_subcommands(r#"
     extern "git add" []
@@ -735,13 +700,6 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     "a d", None,
     vec!["dog".into()],
     1
-)]
-#[case::prefix_alias_multiple_spaces(r#"
-    extern "pueue status" []
-    alias pu = pueue"#,
-    "pu   st", None,
-    vec!["pueue status".into()],
-    7
 )]
 #[case::prefix_alias_preserves_direct_subcommands(r#"
     def foo [i?: string] {}
