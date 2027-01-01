@@ -278,14 +278,13 @@ impl Command for Ls {
             Some(pattern_arg)
         };
 
-        // Only attach a PathMetadataCache when displayed `name` values resolve directly
-        // against `cwd`. Short-name outputs for other directories (`ls -s subdir`) or
-        // bare `ls -Ds` emit bare basenames that do not exist under `cwd`.
-        let path_metadata_cache = if !short_names || (input_pattern_arg.is_none() && !directory) {
-            PathMetadataCache::new(cwd.clone(), !use_mime_type)
-        } else {
-            PathMetadataCache::default()
-        };
+        // Short-name outputs for other directories (`ls -s subdir`) or bare `ls -Ds`
+        // emit bare basenames that do not resolve under `cwd`. Keep their per-entry
+        // metadata for LS_COLORS/icons, but mark the names as unresolved so viewers do
+        // not use them for `cwd`-relative lookups or clickable links.
+        let paths_resolvable_from_cwd = !short_names || (input_pattern_arg.is_none() && !directory);
+        let path_metadata_cache =
+            PathMetadataCache::new(cwd.clone(), !use_mime_type, paths_resolvable_from_cwd);
         let metadata = ls_pipeline_metadata(call_span, long, path_metadata_cache.clone());
         let local_tz = jiff::tz::TimeZone::system();
 
@@ -1099,7 +1098,7 @@ fn dir_entry_dict(
         && is_valid_utf8_path
         && let Some(md) = metadata
     {
-        path_metadata_cache.insert(&display_name, packed_meta_from_metadata(md));
+        path_metadata_cache.insert(&display_name, packed_meta_from_metadata(md), filename);
     }
 
     let type_val = match metadata {

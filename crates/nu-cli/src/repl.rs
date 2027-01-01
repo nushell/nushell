@@ -29,7 +29,7 @@ use nu_protocol::{BannerKind, ShellIntegrationConfig, ShellWarning, shell_error}
 use nu_protocol::{
     Config, HistoryConfig, HistoryFileFormat, PipelineData, ShellError, Span, Spanned, Value,
     config::NuCursorShape,
-    engine::{EngineState, JobOutput, Stack},
+    engine::{EngineState, Job, JobOutput, Stack},
     report_shell_error, report_shell_warning,
 };
 use nu_utils::time::Instant;
@@ -49,12 +49,13 @@ use reedline::{
 use std::ffi::OsStr;
 use std::sync::atomic::Ordering;
 use std::{
+    cell::Cell,
     collections::HashMap,
     env::temp_dir,
     io::{self, IsTerminal, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError},
     time::Duration,
 };
 use sysinfo::System;
@@ -475,7 +476,8 @@ fn run_command(ctx: RunContext) -> Reedline {
     };
 
     if history_supports_meta {
-        prepare_history_metadata(&command, hostname, engine_state, &mut line_editor);
+        engine_state.current_history_item_id =
+            prepare_history_metadata(&command, hostname, engine_state, &mut line_editor);
     }
 
     // For pre_exec_hook
@@ -577,12 +579,13 @@ fn run_command(ctx: RunContext) -> Reedline {
         Ok(ReplOperation::DoNothing) => {}
         Err(ref e) => error!("Error parsing operation: {e}"),
     }
+    engine_state.current_history_item_id = None;
     let cmd_duration = cmd_execution_start_time.elapsed();
 
     // No source span for REPL-generated timing values
     stack.add_env_var(
         "CMD_DURATION_MS".into(),
-        Value::string(format!("{}", cmd_duration.as_millis()), Span::unknown()),
+        Value::string(cmd_duration.as_millis().to_string(), Span::unknown()),
     );
 
     // Snapshot `$ans.exit_code` / `$ans.duration` / `$ans.command` after duration is
@@ -1046,11 +1049,6 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         Reedline::create()
     });
 
-    // The frame painter is off in reedline unless a host asks for it, and this is the only
-    // place nushell does. Here and not where the editor is created, since the fallback above
-    // puts a new one in its place.
-    line_editor = line_editor.with_frame_painter(nu_experimental::FRAME_PAINTER.get());
-
     perf!("reedline adding menus", start_time, use_color);
 
     start_time = Instant::now();
@@ -1242,18 +1240,19 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     (true, stack, line_editor)
 }
 
-///
-/// Put in history metadata not related to the result of running the command
-///
+/// Put in history metadata not related to the result of running the command,
+/// returning the stored history item ID if the command was persisted.
 fn prepare_history_metadata(
     s: &str,
     hostname: Option<&str>,
     engine_state: &EngineState,
     line_editor: &mut Reedline,
-) {
+) -> Option<i64> {
+    let item_id = Cell::new(None);
     if !s.is_empty() && line_editor.has_last_command_context() {
         let result = line_editor
             .update_last_command_context(&|mut c| {
+                item_id.set(c.id.map(|id| id.0));
                 c.start_timestamp = Some(reedline::HistoryTimestamp::now());
                 c.hostname = hostname.map(str::to_string);
                 c.cwd = engine_state
@@ -1267,6 +1266,7 @@ fn prepare_history_metadata(
             warn!("Could not prepare history metadata: {e}");
         }
     }
+    item_id.get()
 }
 
 ///
@@ -1486,6 +1486,18 @@ fn do_run_cmd(
     // Make sure no external command still owns the foreground process group (for example,
     // an upstream stage left running after a downstream error) before reedline enters raw mode.
     engine_state.wait_for_foreground();
+    nu_system::restore_terminal_modes();
+
+    // A frozen program can still need its files once it goes on, so keep them until then.
+    let has_frozen_job = engine_state
+        .jobs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(_, job)| matches!(job, Job::Frozen(_)));
+    if !has_frozen_job {
+        engine_state.temp_files.delete(engine_state.current_job.id);
+    }
 
     // if there was a warning before, and we got to this point, it means
     // the possible call to cleanup_exit did not occur.
@@ -1758,7 +1770,7 @@ fn setup_history(
         None
     };
 
-    if let Some(path) = history.file_path(&engine_state.config_dirs.config_home) {
+    if let Some(path) = history.file_path(&engine_state.config_dirs.history_dir) {
         return update_line_editor_history(path, history, line_editor, history_session_id);
     };
     Ok(line_editor)
@@ -2321,10 +2333,10 @@ fn command_after_interrupted_prompt_runs_hooks_and_command() -> nu_test_support:
 #[test]
 fn are_session_ids_in_sync() {
     let engine_state = &mut EngineState::new();
-    // Tests need a resolved config home; point it at a temp dir that is
+    // Tests need a resolved history dir; point it at a temp dir that is
     // removed when the test finishes.
-    let config_home = tempfile::tempdir().expect("temp config home");
-    engine_state.config_dirs.config_home = config_home.path().to_path_buf();
+    let history_dir = tempfile::tempdir().expect("temp history dir");
+    engine_state.config_dirs.history_dir = history_dir.path().to_path_buf();
 
     let mut config = (**engine_state.get_config()).clone();
     config.history.isolation = true;
@@ -2348,10 +2360,10 @@ fn setup_history_reuses_startup_session_id() {
     // REPL starts, before the startup config is evaluated, so `history
     // session` must report the same id during initialization and afterwards.
     let engine_state = &mut EngineState::new();
-    // Tests need a resolved config home; point it at a temp dir that is
+    // Tests need a resolved history dir; point it at a temp dir that is
     // removed when the test finishes.
-    let config_home = tempfile::tempdir().expect("temp config home");
-    engine_state.config_dirs.config_home = config_home.path().to_path_buf();
+    let history_dir = tempfile::tempdir().expect("temp history dir");
+    engine_state.config_dirs.history_dir = history_dir.path().to_path_buf();
     // Simulate what run_repl does before evaluating the startup config.
     let startup_id = reedline::Reedline::create_history_session_id().expect("session id");
     engine_state.history_session_id = startup_id.into();
@@ -2375,10 +2387,10 @@ fn setup_history_reuses_startup_session_id() {
 #[test]
 fn setup_history_keeps_startup_session_id_without_isolation() {
     let engine_state = &mut EngineState::new();
-    // Tests need a resolved config home; point it at a temp dir that is
+    // Tests need a resolved history dir; point it at a temp dir that is
     // removed when the test finishes.
-    let config_home = tempfile::tempdir().expect("temp config home");
-    engine_state.config_dirs.config_home = config_home.path().to_path_buf();
+    let history_dir = tempfile::tempdir().expect("temp history dir");
+    engine_state.config_dirs.history_dir = history_dir.path().to_path_buf();
     // Simulate what run_repl does before evaluating the startup config.
     let startup_id = reedline::Reedline::create_history_session_id().expect("session id");
     engine_state.history_session_id = startup_id.into();
@@ -2405,7 +2417,7 @@ fn dangling_history_symlink_does_not_fail_setup() {
     std::os::unix::fs::symlink("/nonexistent/history.txt", &history_path).unwrap();
 
     let engine_state = &mut EngineState::new();
-    engine_state.config_dirs.config_home = dir.clone();
+    engine_state.config_dirs.history_dir = dir.clone();
     let history = engine_state.history_config().unwrap();
     let line_editor = reedline::Reedline::create();
     let history_session_id = reedline::Reedline::create_history_session_id();

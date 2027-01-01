@@ -26,6 +26,16 @@ pub enum TokenContents {
     Eol,
 }
 
+impl TokenContents {
+    /// Returns whether this token connects pipeline stages (`|`, `e>|`, `o+e>|`, etc.).
+    pub(crate) fn is_pipe(self) -> bool {
+        matches!(
+            self,
+            TokenContents::Pipe | TokenContents::ErrGreaterPipe | TokenContents::OutErrGreaterPipe
+        )
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Token {
     pub contents: TokenContents,
@@ -1491,7 +1501,7 @@ fn lex_internal<B: Brackets>(
             if state.error.is_none() {
                 state.error = err;
             }
-            is_complete = true;
+            is_complete = !token.contents.is_pipe();
             state.output.push(token);
         }
     }

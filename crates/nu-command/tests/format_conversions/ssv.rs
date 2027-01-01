@@ -99,3 +99,23 @@ fn from_ssv_checks_utf8_as_rows_are_read() -> Result {
     nu.run("do -i { open invalid_utf8.txt | from ssv --noheaders } | last | get column0")
         .expect_value_eq("last line")
 }
+
+#[test]
+fn const_from_ssv() -> Result {
+    test()
+        .run("const rows = \"FOO   BAR\\n1   2\" | from ssv; $rows.0.BAR")
+        .expect_value_eq("2")?;
+
+    test()
+        .run("const rows = \"A  B\\n1  2\" | from ssv --noheaders --aligned-columns; $rows.1.column1")
+        .expect_value_eq("2")
+}
+
+#[test]
+fn const_from_ssv_errors_fail_at_parse_time() -> Result {
+    let err = test()
+        .run("const x = 'A  B\n1  2' | from ssv --minimum-spaces (-1); 'unused'")
+        .expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

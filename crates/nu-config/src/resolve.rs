@@ -4,7 +4,7 @@ use crate::overrides::CliOverrides;
 use crate::paths::{ConfigPath, NushellConfigDirs};
 #[cfg(unix)]
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One-shot entry point for resolving all Nushell configuration paths.
 ///
@@ -46,6 +46,9 @@ pub fn resolve_paths(
     let cache_home = resolve_xdg_base(env, "XDG_CACHE_HOME", |e| e.cache_dir())
         .unwrap_or_else(|| config_home.join("cache"))
         .join("nushell");
+
+    // ── history_dir ──────────────────────────────────────────────────────
+    let history_dir = resolve_history_dir(env, cli, &config_home);
 
     // ── home_dir ─────────────────────────────────────────────────────────
     // A missing home is not fatal: a user without one can still keep config
@@ -116,6 +119,7 @@ pub fn resolve_paths(
             env_file,
             data_home,
             cache_home,
+            history_dir,
             home_dir,
             vendor_autoload_dirs,
             user_autoload_dirs,
@@ -173,7 +177,29 @@ fn resolve_config_home_with_source(
     Ok((base.join("nushell"), ConfigHomeSource::PlatformDefault))
 }
 
-/// Resolve an XDG base directory (CONFIG, DATA, CACHE) with fallback.
+/// Resolve the directory for the history file.
+///
+/// Earlier versions kept the history in the config directory. A history file that is
+/// already there stays in use, even if the state directory has one too: a session with
+/// another config directory may have created that one.
+fn resolve_history_dir(env: &impl EnvAccess, cli: &CliOverrides, config_home: &Path) -> PathBuf {
+    // `--config-home` keeps everything of a session in one place. Look for both formats,
+    // so that `history import` finds the other one after a change of `history.file_format`.
+    // A broken symlink counts as well: it gets its own warning.
+    if cli.config_home.is_some()
+        || ["history.txt", "history.sqlite3"]
+            .iter()
+            .any(|name| config_home.join(name).symlink_metadata().is_ok())
+    {
+        return config_home.to_path_buf();
+    }
+
+    resolve_xdg_base(env, "XDG_STATE_HOME", |e| e.state_dir())
+        .map(|state_home| state_home.join("nushell"))
+        .unwrap_or_else(|| config_home.to_path_buf())
+}
+
+/// Resolve an XDG base directory (CONFIG, DATA, CACHE, STATE) with fallback.
 fn resolve_xdg_base<E: EnvAccess>(
     env: &E,
     var_name: &str,
@@ -298,7 +324,6 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess, packaged: Option<&str>) ->
 mod tests {
     use super::*;
     use crate::env_access::TestEnv;
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
     use nu_test_support::playground::{Playground, PlaygroundFs};
     use std::collections::HashMap;
 
@@ -377,6 +402,89 @@ mod tests {
                 .any(|w| matches!(w, ConfigWarning::XdgConfigIgnored { .. })),
             "unexpected XdgConfigIgnored with --config-home: {warnings:?}"
         );
+    }
+
+    /// An env with its own directories in `root` and a state directory.
+    fn history_env(root: &Path) -> TestEnv {
+        TestEnv::new(HashMap::new())
+            .with_config_dir(root.join("config"))
+            .with_state_dir(root.join("state"))
+            .with_home_dir(root)
+    }
+
+    fn history_dir(env: &TestEnv, cli: &CliOverrides) -> PathBuf {
+        resolve_paths(env, cli).unwrap().0.history_dir
+    }
+
+    fn write_history(dir: &Path, name: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+
+    #[test]
+    fn history_is_in_the_state_dir_by_default(playground: Playground) {
+        let root = playground.path();
+        let env = history_env(root);
+        // An existing config alone doesn't matter.
+        write_history(&root.join("config/nushell"), "config.nu");
+        assert_eq!(
+            history_dir(&env, &CliOverrides::default()),
+            root.join("state").join("nushell")
+        );
+    }
+
+    #[test]
+    fn history_follows_xdg_state_home(playground: Playground) {
+        let root = playground.path();
+        let mut env = history_env(root);
+        env.insert_os("XDG_STATE_HOME", root.join("xdg"));
+        assert_eq!(
+            history_dir(&env, &CliOverrides::default()),
+            root.join("xdg").join("nushell")
+        );
+
+        // The specification says to ignore relative paths.
+        env.insert_os("XDG_STATE_HOME", "relative");
+        assert_eq!(
+            history_dir(&env, &CliOverrides::default()),
+            root.join("state").join("nushell")
+        );
+    }
+
+    #[test]
+    fn existing_history_stays_in_the_config_dir(playground: Playground) {
+        for name in ["history.txt", "history.sqlite3"] {
+            let root = playground.path().join(name);
+            let env = history_env(&root);
+            let config = root.join("config").join("nushell");
+            write_history(&config, name);
+            assert_eq!(history_dir(&env, &CliOverrides::default()), config);
+
+            // Also if a session with another config directory left one in the state directory.
+            let state = root.join("state").join("nushell");
+            write_history(&state, "history.txt");
+            assert_eq!(history_dir(&env, &CliOverrides::default()), config);
+        }
+    }
+
+    #[test]
+    fn history_stays_in_the_config_dir_without_a_state_dir() {
+        let env = test_env_with_platform(HashMap::new());
+        let (dirs, _) = resolve_paths(&env, &CliOverrides::default()).unwrap();
+        assert_eq!(dirs.history_dir, dirs.config_home);
+    }
+
+    #[test]
+    fn history_follows_config_home_from_cli(playground: Playground) {
+        let root = playground.path();
+        let mut env = history_env(root);
+        env.insert_os("XDG_STATE_HOME", root.join("xdg"));
+        let config_home = root.join("cli");
+        let cli = CliOverrides {
+            config_home: Some(config_home.clone()),
+            ..Default::default()
+        };
+        assert_eq!(history_dir(&env, &cli), config_home);
     }
 
     #[test]

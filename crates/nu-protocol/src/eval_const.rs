@@ -3,7 +3,8 @@
 //! This enables you to assign `const`-constants and execute parse-time code dependent on this.
 //! e.g. `source $my_const`
 use crate::{
-    ENV_VARIABLE_ID, HistoryPath, IntoValue, PipelineData, Range, Record, ShellError, Span, Value,
+    ENV_VARIABLE_ID, HistoryConfig, IntoValue, PipelineData, Range, Record, ShellError, Span,
+    Value,
     ast::{
         self, Bits, Block, Boolean, Call, Comparison, Expr, Expression, ListItem, Math, Operator,
         RecordItem, eval_operator,
@@ -15,7 +16,7 @@ use crate::{
     ir, record,
     shell_error::generic::GenericError,
 };
-use nu_path::expand_path;
+use nu_path::{expand_path, expand_path_with, strip_trailing_slash};
 use nu_system::os_info::{get_kernel_version, get_os_arch, get_os_family, get_os_name};
 use std::{
     borrow::Cow,
@@ -23,38 +24,58 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Expand a `$nu` path logically without following symlinks.
+fn expand_nu_path(engine_state: &EngineState, stack: Option<&Stack>, path: &Path) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+
+    let expanded = match engine_state.cwd_as_string(stack) {
+        Ok(cwd) => expand_path_with(path, cwd, true),
+        Err(_) => expand_path(path, true),
+    };
+    strip_trailing_slash(&expanded).into_owned()
+}
+
+/// Compute the value for `$nu.history-path` from a [`HistoryConfig`].
+///
+/// Uses [`HistoryConfig::file_path`] so `$nu.history-path` always matches the file
+/// reedline and history commands open.
+pub(crate) fn create_history_path_value(
+    engine_state: &EngineState,
+    stack: Option<&Stack>,
+    history: &HistoryConfig,
+    span: Span,
+) -> Value {
+    match history.file_path(&engine_state.config_dirs.history_dir) {
+        None => Value::string("", span),
+        Some(path) => {
+            let hist_path = expand_nu_path(engine_state, stack, &path);
+            Value::string(hist_path.to_string_lossy(), span)
+        }
+    }
+}
+
 /// Create a Value for `$nu`.
 // Note: When adding new constants to $nu, please update the doc at https://nushell.sh/book/special_variables.html
 // or at least add a TODO/reminder issue in nushell.github.io so we don't lose track of it.
 pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Value {
-    fn canonicalize_path(engine_state: &EngineState, path: &Path) -> PathBuf {
-        let cwd = engine_state.cwd_as_string(None).unwrap_or_default();
-
-        if path.exists() {
-            match nu_path::canonicalize_with(path, cwd) {
-                Ok(canon_path) => canon_path,
-                Err(_) => path.to_owned(),
-            }
-        } else {
-            path.to_owned()
-        }
-    }
+    let expand = |path: &Path| expand_nu_path(engine_state, None, path);
 
     let mut record = Record::new();
 
     let config_home = &engine_state.config_dirs.config_home;
-    let canon_config_home = canonicalize_path(engine_state, config_home);
+    let expanded_config_home = expand(config_home);
 
     record.push(
         "default-config-dir",
-        Value::string(canon_config_home.to_string_lossy(), span),
+        Value::string(expanded_config_home.to_string_lossy(), span),
     );
 
     record.push(
         "config-path",
         Value::string(
-            canonicalize_path(engine_state, engine_state.config_dirs.config_file.as_path())
-                .to_string_lossy(),
+            expand(engine_state.config_dirs.config_file.as_path()).to_string_lossy(),
             span,
         ),
     );
@@ -62,46 +83,20 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
     record.push(
         "env-path",
         Value::string(
-            canonicalize_path(engine_state, engine_state.config_dirs.env_file.as_path())
-                .to_string_lossy(),
+            expand(engine_state.config_dirs.env_file.as_path()).to_string_lossy(),
             span,
         ),
     );
 
     record.push(
         "history-path",
-        match &engine_state.config.history.path {
-            HistoryPath::Disabled => Value::string("", span),
-            HistoryPath::Custom(custom_path) => {
-                let effective_path = if custom_path.is_dir() {
-                    custom_path.join(engine_state.config.history.file_format.default_file_name())
-                } else {
-                    custom_path.clone()
-                };
-                let canon_hist_path = canonicalize_path(engine_state, &effective_path);
-                Value::string(canon_hist_path.to_string_lossy(), span)
-            }
-            HistoryPath::Default => {
-                // Use the same resolution path as history backends so `$nu.history-path`
-                // always matches the file reedline opens.
-                let hist_path = engine_state
-                    .config
-                    .history
-                    .file_path(config_home)
-                    .unwrap_or_else(|| {
-                        config_home
-                            .join(engine_state.config.history.file_format.default_file_name())
-                    });
-                let canon_hist_path = canonicalize_path(engine_state, &hist_path);
-                Value::string(canon_hist_path.to_string_lossy(), span)
-            }
-        },
+        create_history_path_value(engine_state, None, &engine_state.config.history, span),
     );
 
     record.push(
         "loginshell-path",
         Value::string(
-            canonicalize_path(engine_state, &config_home.join("login.nu")).to_string_lossy(),
+            expanded_config_home.join("login.nu").to_string_lossy(),
             span,
         ),
     );
@@ -115,10 +110,7 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
             .unwrap_or_else(|| engine_state.config_dirs.plugin_file.as_path());
         record.push(
             "plugin-path",
-            Value::string(
-                canonicalize_path(engine_state, plugin_path).to_string_lossy(),
-                span,
-            ),
+            Value::string(expand(plugin_path).to_string_lossy(), span),
         );
     }
 
@@ -135,17 +127,14 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
                 span,
             )
         } else {
-            Value::string(
-                canonicalize_path(engine_state, home_dir).to_string_lossy(),
-                span,
-            )
+            Value::string(expand(home_dir).to_string_lossy(), span)
         },
     );
 
     record.push(
         "data-dir",
         Value::string(
-            canonicalize_path(engine_state, &engine_state.config_dirs.data_home).to_string_lossy(),
+            expand(&engine_state.config_dirs.data_home).to_string_lossy(),
             span,
         ),
     );
@@ -153,7 +142,7 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
     record.push(
         "cache-dir",
         Value::string(
-            canonicalize_path(engine_state, &engine_state.config_dirs.cache_home).to_string_lossy(),
+            expand(&engine_state.config_dirs.cache_home).to_string_lossy(),
             span,
         ),
     );
@@ -184,9 +173,14 @@ pub(crate) fn create_nu_constant(engine_state: &EngineState, span: Span) -> Valu
         ),
     );
 
+    // Keep `$nu.temp-dir` canonicalized: OS temp directories commonly contain system
+    // symlinks or Windows 8.3 short names (e.g. `/var` -> `/private/var` on macOS,
+    // `RUNNER~1` on Windows) that callers and tests compare against `path expand`.
     record.push("temp-dir", {
-        let canon_temp_path = canonicalize_path(engine_state, &std::env::temp_dir());
-        Value::string(canon_temp_path.to_string_lossy(), span)
+        let temp_dir = std::env::temp_dir();
+        let cwd = engine_state.cwd_as_string(None).unwrap_or_default();
+        let temp_path = nu_path::canonicalize_with(&temp_dir, cwd).unwrap_or(temp_dir);
+        Value::string(temp_path.to_string_lossy(), span)
     });
 
     record.push("pid", Value::int(std::process::id().into(), span));

@@ -165,7 +165,7 @@ fn print_events_helper(event: Event, span: Span) -> Result<Value, ShellError> {
         match code {
             KeyCode::Char(c) => {
                 let record = record! {
-                    "char" => Value::string(format!("{c}"), span),
+                    "char" => Value::string(c.to_string(), span),
                     "code" => Value::string(format!("{:#08x}", u32::from(c)), span),
                     "modifier" => Value::string(format!("{modifiers:?}"), span),
                     "flags" => Value::string(format!("{modifiers:#08b}"), span),

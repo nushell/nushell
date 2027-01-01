@@ -23,11 +23,27 @@ pub(crate) const TY_GLOB: &str = "glob";
 pub(crate) const TY_RANGE: &str = "range";
 pub(crate) const TY_CELL_PATH: &str = "cell-path";
 
-#[derive(Debug, Clone)]
-pub(crate) enum NonRoundtrip {
+#[derive(Clone, Copy)]
+pub(crate) enum NonRoundtrip<'a, 'b> {
     Error,
     Null,
-    Lossy { engine_state: Box<EngineState> },
+    Lossy {
+        engine_state: &'a EngineState,
+        working_set: Option<&'a StateWorkingSet<'b>>,
+    },
+}
+
+impl std::fmt::Debug for NonRoundtrip<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Error => f.write_str("Error"),
+            Self::Null => f.write_str("Null"),
+            Self::Lossy { working_set, .. } => f
+                .debug_struct("Lossy")
+                .field("has_working_set", &working_set.is_some())
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Result of interpreting a KDL value with an optional type annotation.
@@ -297,13 +313,20 @@ pub(crate) fn nu_literal_to_kdl(
                 input_span: value.span(),
             }),
             NonRoundtrip::Null => Ok((KdlValue::Null, None)),
-            NonRoundtrip::Lossy { engine_state } => Ok((
-                KdlValue::String(
-                    val.coerce_into_string(engine_state.as_ref(), call_span)?
-                        .to_string(),
-                ),
-                None,
-            )),
+            NonRoundtrip::Lossy {
+                engine_state,
+                working_set,
+            } => {
+                let source = if let Some(working_set) = working_set
+                    && val.block_id.get() < working_set.num_blocks()
+                    && let Some(span) = working_set.get_block(val.block_id).span
+                {
+                    String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned()
+                } else {
+                    val.coerce_into_string(engine_state, call_span)?.into_owned()
+                };
+                Ok((KdlValue::String(source), None))
+            }
         },
         Value::Error { error, .. } => match non_roundtrip {
             NonRoundtrip::Error => Err(*error.clone()),

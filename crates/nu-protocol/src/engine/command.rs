@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{EngineState, Stack, StateWorkingSet};
 use crate::{
     Alias, BlockId, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion, Example,
-    OutDest, PipelineData, ShellError, Signature, Span, Value, engine::Call,
+    OutDest, PipelineData, PipelineExecutionData, ShellError, Signature, Span, Value, engine::Call,
 };
 use std::{
     any::Any,
@@ -78,6 +78,24 @@ pub trait Command: Send + Sync + CommandClone + Any {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError>;
 
+    /// Run the command as [`run`](Self::run) does, but also return the exit statuses that
+    /// `pipefail` checks once the output is consumed. The evaluator calls this instead of `run`.
+    ///
+    /// The default only keeps the exit status of an external whose stream is the output itself.
+    /// A command that passes on the output of a block, such as `do`, overrides this to also keep
+    /// the exit statuses of the earlier externals in the block's last pipeline. Its `run` can
+    /// call this and drop them.
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
+        self.run(engine_state, stack, call, input)
+            .map(PipelineExecutionData::from)
+    }
+
     /// Used by the parser to run command at parse time
     ///
     /// If a command has `is_const()` set to true, it must also implement this method.
@@ -118,6 +136,12 @@ pub trait Command: Send + Sync + CommandClone + Any {
     // If command is a block i.e. def blah [] { }, get the block id
     fn block_id(&self) -> Option<BlockId> {
         None
+    }
+
+    /// Whether this command is declared with `def --env`. A predeclaration has no block yet,
+    /// so it records the flag here; a defined command reports it through its block.
+    fn redirects_env(&self) -> bool {
+        false
     }
 
     // Return reference to the command as Alias

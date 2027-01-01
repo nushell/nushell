@@ -973,6 +973,7 @@ impl Read for Reader {
 
 impl BufRead for Reader {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.signals.check(&self.span).map_err(ShellErrorBridge)?;
         self.reader.fill_buf()
     }
 

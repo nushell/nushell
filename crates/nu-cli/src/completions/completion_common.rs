@@ -13,7 +13,6 @@ use nu_protocol::{
 use nu_utils::IgnoreCaseExt;
 use nu_utils::get_ls_colors_cached;
 use reedline::Suggestion;
-use std::fmt::Write;
 use std::path::{Component, MAIN_SEPARATOR as SEP, Path, PathBuf, is_separator};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -291,8 +290,12 @@ pub fn complete_item(
     };
 
     // Handle the trailing dot case
-    if cleaned_partial.ends_with(&format!("{path_separator}.")) {
-        let _ = write!(partial, "{path_separator}.");
+    if cleaned_partial
+        .strip_suffix('.')
+        .is_some_and(|prefix| prefix.ends_with(path_separator))
+    {
+        partial.push(path_separator);
+        partial.push('.');
     }
 
     let cwd_pathbufs: Vec<_> = cwds

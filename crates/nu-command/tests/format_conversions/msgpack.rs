@@ -224,3 +224,30 @@ fn other_extension_type(#[context] ctx: Context, #[ignore] playground: Playgroun
     assert_eq!(error, "Unknown MessagePack extension");
     Ok(())
 }
+
+#[test]
+fn const_to_and_from_msgpack() -> Result {
+    test()
+        .run("const bin = {a: 1, b: [2, 3]} | to msgpack; const data = $bin | from msgpack; $data.b.1")
+        .expect_value_eq(3)?;
+
+    test()
+        .run("const vals = 0x[0102] | from msgpack --objects; $vals")
+        .expect_value_eq([1, 2])
+}
+
+#[test]
+fn const_to_msgpack_serializes_closure_source() -> Result {
+    test()
+        .run("const bin = attr structured [-x] { from json } | to msgpack --serialize; $bin | from msgpack | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[rstest]
+#[case::truncated_msgpack("const x = 0x[81] | from msgpack; 'unused'")]
+#[case::unserialized_closure("const x = attr structured [-x] { from json } | to msgpack; 'unused'")]
+fn const_msgpack_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}

@@ -26,7 +26,7 @@
 /// positions. If it does, it splits the line there. If it doesn't, it wiggles
 /// around the position to find the next space and splits there.
 use std::io::{self, BufRead};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// the number to scan to analyze.
 const SCAN_NUM: u8 = 128;
@@ -213,7 +213,8 @@ fn split(line: &str, pos: &[usize], trim_space: bool) -> Vec<String> {
             start_char = end_char;
         }
 
-        w += UnicodeWidthStr::width(line_chars[p].to_string().as_str());
+        // Control chars have no width of their own; count them as one column, like `lookup_blanks` does.
+        w += UnicodeWidthChar::width(line_chars[p]).unwrap_or(1);
     }
 
     // add last part.
@@ -241,7 +242,7 @@ fn lookup_blanks(line: &str) -> Vec<usize> {
 
         first = false;
         blanks.push(0);
-        if UnicodeWidthStr::width(c.to_string().as_str()) == 2 {
+        if UnicodeWidthChar::width(c) == Some(2) {
             blanks.push(0);
         }
     }
@@ -263,7 +264,7 @@ fn count_blanks(blanks: &mut [usize], line: &str) {
         }
 
         n += 1;
-        if UnicodeWidthStr::width(c.to_string().as_str()) == 2 {
+        if UnicodeWidthChar::width(c) == Some(2) {
             n += 1;
         }
     }
@@ -667,5 +668,12 @@ nu_plugin_from_sse = '0.4.0'            # Nushell plugin to convert a HTTP serve
         let num_split = 2;
         let table = to_table_n(lines, header, num_split, trim_space);
         assert_eq!(table, want);
+    }
+
+    #[test]
+    fn test_guess_width_control_char_takes_one_column() {
+        let lines = vec!["A\tB   C".into(), "1\t2   3".into(), "4\t5   6".into()];
+        let want = vec![vec!["A\tB", "C"], vec!["1\t2", "3"], vec!["4\t5", "6"]];
+        assert_eq!(to_table(lines, 0, true), want);
     }
 }

@@ -53,6 +53,14 @@ impl Resume {
     fn contains(&self, pid: u32) -> bool {
         self.pending.contains(&pid) || self.stopped.contains(&pid)
     }
+
+    fn conflicts_with(&self, group: i32, foreground: bool, pending: &HashSet<u32>) -> bool {
+        // finish_resume_member dispatches by PID alone. Never admit the
+        // same PID to two barriers, even across different group IDs.
+        self.group == group
+            || (foreground && self.foreground)
+            || pending.iter().any(|&pid| self.contains(pid))
+    }
 }
 
 #[derive(Debug)]
@@ -138,8 +146,22 @@ impl Jobs {
     }
 
     #[cfg(unix)]
-    pub fn lost_wait(&self, id: JobId) -> bool {
-        self.lost_waits.contains(&id)
+    pub fn check_wait_ownership(
+        &self,
+        id: JobId,
+        span: crate::Span,
+    ) -> Result<(), crate::ShellError> {
+        if self.lost_waits.contains(&id) {
+            // A lost wait right is a job-control failure, not an OS error code.
+            return Err(crate::ShellError::Generic(
+                shell_error::generic::GenericError::new(
+                    format!("lost wait ownership of job {}", id.get()),
+                    "child exit status unavailable",
+                    span,
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// ECHILD means we can no longer claim this PID. Invalidate it, but do
@@ -349,13 +371,12 @@ impl Jobs {
                 return Err(Error::other("foreign process joined launch group"));
             }
         }
-        // Background resumes have no terminal claim. Even if a process
-        // changed groups, never put its waiter in two active barriers.
-        if self.resumes.iter().any(|r| {
-            r.group == group
-                || (state.is_some() && r.foreground)
-                || pending.iter().any(|&pid| r.contains(pid))
-        }) {
+        // Background resumes have no terminal claim.
+        if self
+            .resumes
+            .iter()
+            .any(|r| r.conflicts_with(group, state.is_some(), &pending))
+        {
             return Err(Error::other("process group or terminal already in use"));
         }
         // PID lock precedes the foreground state lock, as in try_spawn.
@@ -934,102 +955,128 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn last_exit_checks_unpublished_continue() -> std::io::Result<()> {
+    #[rstest::rstest]
+    #[case::exit("exit 7", false)]
+    #[case::rapid_exit("exit 7", true)]
+    #[case::rapid_stop("kill -STOP $$; exit 7", true)]
+    fn last_exit_checks_unpublished_continue(
+        #[case] next: &str,
+        #[case] rapid: bool,
+    ) -> std::io::Result<()> {
         use nix::sys::signal::{Signal, kill};
         use nix::unistd::Pid;
         use nu_system::ForegroundWaitStatus;
         use std::process::{Command, Stdio};
-        for (next, rapid) in [
-            ("exit 7", false),
-            ("exit 7", true),
-            ("kill -STOP $$; exit 7", true),
-        ] {
-            let mut command = Command::new("sh");
-            command
-                .stdin(Stdio::piped())
-                .args(["-c", &format!("kill -STOP $$; read line; {next}")]);
-            let mut child = ForegroundChild::spawn(command, false, true, &Arc::default())?;
-            let pid = child.pid();
-            let mut jobs = Jobs::default();
-            jobs.track(child.wait_handle());
-            child.await_change()?;
-            assert!(matches!(
-                child.consume_change()?,
-                Some(Some(ForegroundWaitStatus::Frozen(_)))
-            ));
-            let id = jobs.add_job(Job::Frozen(FrozenJob {
-                unfreeze: child.wait_handle(),
-                description: None,
-            }));
-            let owner = ThreadJob::new(
-                Signals::new(Arc::new(AtomicBool::new(false))),
-                None,
-                false,
-                mpsc::channel().0,
-            );
-            assert!(owner.pids.lock().unwrap().insert(pid));
-            let (done, rx) = mpsc::channel();
-            // Synthetic B has no kernel operations. A is a real child; this
-            // thread is its only waiter, paused after the nonconsuming wake.
-            jobs.resumes.push(Resume {
-                group: pid as i32,
-                foreground: false,
-                anchor: None,
-                pending: HashSet::from([0]),
-                stopped: HashSet::from([pid]),
-                observed: HashSet::new(),
-                checking_since: None,
-                selected: pid,
-                status: None,
-                owner: Some(owner.clone()),
-                first_new_id: jobs.next_job_id,
-                done,
-                failed: false,
-            });
-            kill(Pid::from_raw(pid as i32), Signal::SIGCONT)?;
-            child.await_change()?;
-            jobs.reaped(None, 0, ExitStatus::Exited(0));
+
+        let mut command = Command::new("sh");
+        command
+            .stdin(Stdio::piped())
+            .args(["-c", &format!("kill -STOP $$; read line; {next}")]);
+        let mut child = ForegroundChild::spawn(command, false, true, &Arc::default())?;
+        let pid = child.pid();
+        let mut jobs = Jobs::default();
+        jobs.track(child.wait_handle());
+        child.await_change()?;
+        assert!(matches!(
+            child.consume_change()?,
+            Some(Some(ForegroundWaitStatus::Frozen(_)))
+        ));
+        let id = jobs.add_job(Job::Frozen(FrozenJob {
+            unfreeze: child.wait_handle(),
+            description: None,
+        }));
+        let owner = ThreadJob::new(
+            Signals::new(Arc::new(AtomicBool::new(false))),
+            None,
+            false,
+            mpsc::channel().0,
+        );
+        assert!(owner.pids.lock().unwrap().insert(pid));
+        let (done, rx) = mpsc::channel();
+        // Synthetic B has no kernel operations. A is a real child; this
+        // thread is its only waiter, paused after the nonconsuming wake.
+        jobs.resumes.push(Resume {
+            group: pid as i32,
+            foreground: false,
+            anchor: None,
+            pending: HashSet::from([0]),
+            stopped: HashSet::from([pid]),
+            observed: HashSet::new(),
+            checking_since: None,
+            selected: pid,
+            status: None,
+            owner: Some(owner.clone()),
+            first_new_id: jobs.next_job_id,
+            done,
+            failed: false,
+        });
+        kill(Pid::from_raw(pid as i32), Signal::SIGCONT)?;
+        child.await_change()?;
+        jobs.reaped(None, 0, ExitStatus::Exited(0));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert_eq!(owner.collect_pids(), [pid]);
+        if !rapid {
+            assert!(matches!(child.consume_change()?, Some(None)));
+            jobs.continued(id, pid);
             assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
-            assert_eq!(owner.collect_pids(), [pid]);
-            if !rapid {
-                assert!(matches!(child.consume_change()?, Some(None)));
-                jobs.continued(id, pid);
-                assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
-            }
-            // In rapid cases allow exit or a new STOP to supersede CONT.
-            drop(child.as_mut().stdin.take());
-            let event = loop {
-                child.await_change()?;
-                match child.consume_change()? {
-                    Some(None) => jobs.continued(id, pid),
-                    None => continue,
-                    event => break event,
-                }
-            };
-            match event {
-                Some(Some(ForegroundWaitStatus::Finished(status))) => {
-                    assert_eq!(next, "exit 7");
-                    jobs.reaped(Some(id), pid, status);
-                    let (status, refrozen) = rx.try_recv().unwrap()?;
-                    assert!(matches!(status, Some(ExitStatus::Exited(7))));
-                    assert!(refrozen.is_empty());
-                }
-                Some(Some(ForegroundWaitStatus::Frozen(_))) => {
-                    assert_ne!(next, "exit 7");
-                    jobs.refrozen(id);
-                    jobs.stopped(pid);
-                    let (status, refrozen) = rx.try_recv().unwrap()?;
-                    assert!(status.is_none());
-                    assert_eq!(refrozen, [id]);
-                    assert!(jobs.is_frozen(id));
-                    child.abort_start()?;
-                }
-                _ => panic!("missing stop or exit"),
-            }
-            assert!(owner.collect_pids().is_empty());
         }
+        // In rapid cases allow exit or a new STOP to supersede CONT.
+        drop(child.as_mut().stdin.take());
+        let event = loop {
+            child.await_change()?;
+            match child.consume_change()? {
+                Some(None) => jobs.continued(id, pid),
+                None => continue,
+                event => break event,
+            }
+        };
+        match event {
+            Some(Some(ForegroundWaitStatus::Finished(status))) => {
+                assert_eq!(next, "exit 7");
+                jobs.reaped(Some(id), pid, status);
+                let (status, refrozen) = rx.try_recv().unwrap()?;
+                assert!(matches!(status, Some(ExitStatus::Exited(7))));
+                assert!(refrozen.is_empty());
+            }
+            Some(Some(ForegroundWaitStatus::Frozen(_))) => {
+                assert_ne!(next, "exit 7");
+                jobs.refrozen(id);
+                jobs.stopped(pid);
+                let (status, refrozen) = rx.try_recv().unwrap()?;
+                assert!(status.is_none());
+                assert_eq!(refrozen, [id]);
+                assert!(jobs.is_frozen(id));
+                child.abort_start()?;
+            }
+            _ => panic!("missing stop or exit"),
+        }
+        assert!(owner.collect_pids().is_empty());
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resumes_cannot_share_a_pid_across_groups() {
+        // Synthetic records exercise the dispatch invariant without trying
+        // to force the operating system to reuse a PID.
+        let resume = Resume {
+            group: 42,
+            foreground: false,
+            anchor: None,
+            pending: HashSet::from([42]),
+            stopped: HashSet::from([43]),
+            observed: HashSet::new(),
+            checking_since: None,
+            selected: 42,
+            status: None,
+            owner: None,
+            first_new_id: 1,
+            done: mpsc::channel().0,
+            failed: false,
+        };
+        assert!(resume.conflicts_with(44, false, &HashSet::from([44, 42])));
+        assert!(resume.conflicts_with(44, false, &HashSet::from([44, 43])));
+        assert!(!resume.conflicts_with(44, false, &HashSet::from([44, 45])));
     }
 
     #[cfg(unix)]
@@ -1097,7 +1144,19 @@ mod tests {
         // Simulate a status already consumed outside this managed waiter.
         child.as_mut().wait()?;
         jobs.lose_wait(Some(id), pid);
-        assert!(jobs.lost_wait(id));
+        // Exercise the same error conversion under the lock as job wait.
+        let table = Mutex::new(jobs);
+        let err = table
+            .lock()
+            .unwrap()
+            .check_wait_ownership(id, crate::Span::new(10, 11))
+            .unwrap_err();
+        assert!(matches!(err, crate::ShellError::Generic(_)));
+        assert_eq!(
+            err.to_string(),
+            format!("lost wait ownership of job {}", id.get())
+        );
+        let jobs = table.lock().unwrap();
         assert!(jobs.lookup(id).is_none());
         assert!(jobs.most_recent_frozen_job_id().is_none());
         assert!(!jobs.managed.contains_key(&pid));

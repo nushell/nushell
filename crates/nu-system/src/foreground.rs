@@ -30,12 +30,37 @@ pub struct ForegroundState {
     idle: Condvar,
 }
 
+/// Each launch has its own identity, even when the OS recycles the PGID.
+/// The terminal belongs to the whole group. Any stopped member can resume it.
+#[cfg(unix)]
+#[derive(Debug)]
+struct LaunchGroup {
+    id: Pid,
+    terminal_modes: Mutex<Option<Termios>>,
+}
+
+#[cfg(unix)]
+impl LaunchGroup {
+    fn new(id: Pid) -> Self {
+        Self {
+            id,
+            terminal_modes: Mutex::new(None),
+        }
+    }
+
+    fn modes(&self) -> std::sync::MutexGuard<'_, Option<Termios>> {
+        self.terminal_modes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 #[cfg(unix)]
 #[derive(Debug, Default)]
 struct ForegroundInner {
     pgrp: u32,
     // A fresh allocation for each group we create, even if the ID is reused.
-    origin: Option<Arc<Pid>>,
+    origin: Option<Arc<LaunchGroup>>,
     count: u32,
     // A resumed group belongs to a fixed set of waiters. A late spawn
     // cannot join their barrier or replace the group behind their guard.
@@ -100,7 +125,7 @@ impl ForegroundState {
         background: bool,
         may_join: bool,
         reserved: &mut bool,
-    ) -> io::Result<(Child, Option<Arc<Pid>>)> {
+    ) -> io::Result<(Child, Option<Arc<LaunchGroup>>)> {
         use std::os::fd::AsFd;
         // The child reads the group from here, so that `command` can be spawned again.
         let group = Arc::new(AtomicU32::new(0));
@@ -165,7 +190,8 @@ impl ForegroundState {
         let leader = Pid::from_raw(child.id() as i32);
         // Detached launches can ignore setpgid failure. Never infer a
         // dedicated group from a child PID alone.
-        inner.origin = (nix::unistd::getpgid(Some(leader)) == Ok(leader)).then(|| Arc::new(leader));
+        inner.origin = (nix::unistd::getpgid(Some(leader)) == Ok(leader))
+            .then(|| Arc::new(LaunchGroup::new(leader)));
         if !background {
             // The child can only do this itself if its stdin is the terminal.
             child_pgroup::set_foreground(Pid::from_raw(child.id() as i32));
@@ -230,8 +256,33 @@ pub fn prepare_background_command(command: &mut Command) {
     }
 }
 
+/// Spawn `command` so that it keeps running after this process and its terminal are gone.
+///
+/// Caller must keep all of its stdio off the terminal.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    settle_before_fork();
+
+    #[cfg(unix)]
+    child_pgroup::prepare_detached_command(command);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        // With a console of its own that has no window, closing the terminal doesn't end it.
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | CREATE_NO_WINDOW.0);
+    }
+
+    command.spawn()
+}
+
 #[cfg(unix)]
-use nix::{sys::signal, sys::wait, unistd::Pid};
+use nix::{
+    sys::signal,
+    sys::termios::{SetArg, Termios, tcgetattr, tcsetattr},
+    sys::wait,
+    unistd::Pid,
+};
 
 /// A simple wrapper for [`std::process::Child`]
 ///
@@ -252,7 +303,7 @@ use nix::{sys::signal, sys::wait, unistd::Pid};
 pub struct ForegroundChild {
     inner: Child,
     #[cfg(unix)]
-    origin: Option<Arc<Pid>>,
+    origin: Option<Arc<LaunchGroup>>,
     #[cfg(unix)]
     pipeline_state: Option<Arc<ForegroundState>>,
 
@@ -315,6 +366,12 @@ impl ForegroundChild {
         pipeline_state: &Arc<ForegroundState>,
         may_join: bool,
     ) -> io::Result<Self> {
+        // On macOS, Rust std creates pipes without `O_CLOEXEC` before forking when a `pre_exec`
+        // hook is set. Serialize spawning so another child cannot inherit a pipe write-end
+        // between `pipe()` and `fcntl(FD_CLOEXEC)`, which can deadlock both spawns and waits.
+        #[cfg(target_os = "macos")]
+        let _spawn_guard = macos_spawn_lock();
+
         let interactive = interactive && io::stdin().is_terminal();
         settle_before_fork();
 
@@ -414,7 +471,7 @@ fn unix_wait(handle: UnfreezeHandle) -> std::io::Result<ForegroundWaitStatus> {
                 }));
             }
             Ok(wait::WaitStatus::Stopped(_, _)) => {
-                return Ok(Frozen(handle));
+                return Ok(handle.stopped());
             }
             Ok(_) => {
                 // keep waiting
@@ -439,7 +496,7 @@ pub struct UnfreezeHandle {
     #[cfg(unix)]
     child_pid: Pid,
     #[cfg(unix)]
-    origin: Option<Arc<Pid>>,
+    origin: Option<Arc<LaunchGroup>>,
 }
 
 #[cfg(unix)]
@@ -501,7 +558,7 @@ impl ForegroundChild {
                 return Ok(Some(None));
             }
             if status.stopped_signal().is_some() {
-                return Ok(Some(Some(ForegroundWaitStatus::Frozen(self.wait_handle()))));
+                return Ok(Some(Some(self.wait_handle().stopped())));
             }
             return Ok(Some(Some(status.into())));
         }
@@ -510,6 +567,23 @@ impl ForegroundChild {
 }
 
 impl UnfreezeHandle {
+    /// A background job can be resumed in the foreground and stop again.
+    /// Check which group owns the terminal at this stop, not at spawn time.
+    #[cfg(unix)]
+    fn stopped(self) -> ForegroundWaitStatus {
+        if let Ok(group) = self.launch_group()
+            && nix::unistd::tcgetpgrp(io::stdin()) == Ok(group.id)
+        {
+            // A later stop can observe changes made by another member.
+            // Keep the last valid sample if this stop cannot be sampled.
+            match tcgetattr(io::stdin()) {
+                Ok(modes) => *group.modes() = Some(modes),
+                Err(err) => log::warn!("cannot save foreground terminal modes: {err}"),
+            }
+        }
+        ForegroundWaitStatus::Frozen(self)
+    }
+
     /// Probe only. Even an undecodable signal status belongs to the original
     /// waiter, which uses raw waitpid and publishes under the jobs lock.
     #[cfg(unix)]
@@ -560,16 +634,21 @@ impl UnfreezeHandle {
     /// The launch group, never a group chosen by the program after exec.
     #[cfg(unix)]
     pub fn original_group(&self) -> io::Result<i32> {
+        Ok(self.launch_group()?.id.as_raw())
+    }
+
+    #[cfg(unix)]
+    fn launch_group(&self) -> io::Result<&LaunchGroup> {
         let group = self
             .origin
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| io::Error::other("unknown launch group"))?;
-        if self.group()? != group.as_raw()
+        if self.group()? != group.id.as_raw()
             || nix::unistd::getsid(Some(self.child_pid))? != nix::unistd::getsid(None)?
         {
             return Err(io::Error::other("process changed group or session"));
         }
-        Ok(group.as_raw())
+        Ok(group)
     }
 
     /// Compare launch generations, not just recyclable numeric PGIDs.
@@ -593,15 +672,13 @@ impl UnfreezeHandle {
     ) -> io::Result<Option<ForegroundGuard>> {
         use nix::unistd::{getpgrp, tcgetpgrp};
         let target = Pid::from_raw(group);
-        if group <= 1
-            || target == getpgrp()
-            || self.original_group()? != group
-            || self.change_pending()?
-        {
+        let origin = self.launch_group()?;
+        if group <= 1 || target == getpgrp() || origin.id != target || self.change_pending()? {
             return Err(io::Error::other("invalid foreground process group"));
         }
         let Some(state) = state else {
             signal::killpg(target, signal::SIGCONT)?;
+            *origin.modes() = None;
             return Ok(None);
         };
         // SAFETY: borrowed only for terminal ioctls.
@@ -615,10 +692,24 @@ impl UnfreezeHandle {
         if inner.count != 0 || tcgetpgrp(&terminal)? != getpgrp() {
             return Err(io::Error::other("terminal already in use"));
         }
-        nix::unistd::tcsetpgrp(&terminal, target)?;
+        // Apply the job's modes while Nu still owns the terminal. Keep the
+        // shell's modes for rollback if the handoff or SIGCONT fails.
+        let mut modes = origin.modes();
+        let previous = if let Some(saved) = modes.as_ref() {
+            let shell = tcgetattr(&terminal).map_err(|err| {
+                io::Error::other(format!("cannot read shell terminal modes: {err}"))
+            })?;
+            tcsetattr(&terminal, SetArg::TCSANOW, saved).map_err(|err| {
+                io::Error::other(format!("cannot apply job terminal modes: {err}"))
+            })?;
+            Some(shell)
+        } else {
+            None
+        };
         // Publish the lease only on success. An ordinary guard drop
         // would reclaim the terminal even if another group took over.
         let handoff = || -> io::Result<()> {
+            nix::unistd::tcsetpgrp(&terminal, target)?;
             if self.original_group()? != group || self.change_pending()? {
                 return Err(io::Error::other("process group or state changed"));
             }
@@ -629,13 +720,32 @@ impl UnfreezeHandle {
             Ok(())
         };
         if let Err(error) = handoff() {
-            if let Err(rollback) = self.return_cancelled_terminal() {
-                return Err(io::Error::other(format!(
-                    "{error}; terminal rollback: {rollback}"
-                )));
+            let error = match self.return_cancelled_terminal() {
+                Ok(()) => error,
+                Err(rollback) => {
+                    io::Error::other(format!("{error}. Terminal rollback failed: {rollback}"))
+                }
+            };
+            if let Some(shell) = previous {
+                // Never write the shell's modes into a different foreground job.
+                let restored = match tcgetpgrp(&terminal) {
+                    Ok(owner) if owner == getpgrp() => {
+                        tcsetattr(&terminal, SetArg::TCSANOW, &shell).map_err(io::Error::from)
+                    }
+                    Ok(_) => Err(io::Error::other("terminal changed hands")),
+                    Err(err) => Err(err.into()),
+                };
+                if let Err(err) = restored {
+                    return Err(io::Error::other(format!(
+                        "{error}. Cannot restore shell terminal modes: {err}"
+                    )));
+                }
             }
             return Err(error);
         }
+        // A failed handoff can be retried. Only a successful resume consumes the snapshot.
+        *modes = None;
+        drop(modes);
         inner.pgrp = group as u32;
         inner.origin = self.origin.clone();
         inner.selected = Some(UnfreezeHandle {
@@ -808,6 +918,18 @@ impl Drop for ForegroundGuard {
     }
 }
 
+/// Serialize spawning processes on macOS.
+///
+/// Rust std creates pipes without `O_CLOEXEC` on macOS, so a concurrent `fork()` can give a
+/// child another spawn's pipe write-end. The child then keeps that pipe alive and can deadlock
+/// the spawn waiting for EOF, or another process waiting for the child's stdin to close.
+/// Hold this lock around creating any pipe in the shell as well as around spawning.
+#[cfg(target_os = "macos")]
+pub fn macos_spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+    SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Have the system libraries ready for a fork that follows. On macOS, the system spawns most
 /// commands without forking, but std forks one that [`child_pgroup`] prepares, and one whose
 /// program is looked up in a `PATH` of its own, such as a script plugin's interpreter. Elsewhere
@@ -906,6 +1028,27 @@ mod child_pgroup {
         }
     }
 
+    /// Like [`prepare_isolated_command`], with the signals that the shell ignores set back.
+    pub fn prepare_detached_command(command: &mut Command) {
+        prepare_isolated_command(command);
+        // SAFETY: `sigaction` is async-signal-safe, see `prepare_command`.
+        unsafe {
+            command.pre_exec(|| {
+                reset_signals();
+                Ok(())
+            });
+        }
+    }
+
+    /// `terminal.rs` makes the shell process ignore some signals, so we set them to their default
+    /// behavior for our child. Async-signal-safe.
+    fn reset_signals() {
+        let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
+            let _ = unsafe { sigaction(signal, &default) };
+        }
+    }
+
     /// Returned from `pre_exec` if the group to join has no processes left. `exec` never fails with
     /// this error.
     const GROUP_GONE: Errno = Errno::ESRCH;
@@ -948,13 +1091,7 @@ mod child_pgroup {
                     join_group(target, background)?;
                 }
 
-                // `terminal.rs` makes the shell process ignore some signals,
-                //  so we set them to their default behavior for our child
-                let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-
-                let _ = sigaction(Signal::SIGQUIT, &default);
-                let _ = sigaction(Signal::SIGTSTP, &default);
-                let _ = sigaction(Signal::SIGTERM, &default);
+                reset_signals();
 
                 Ok(())
             });
@@ -1040,6 +1177,8 @@ mod tests {
             .collect();
         for child in &mut children {
             drop(child.as_mut().stdin.take());
+        }
+        for child in &mut children {
             let _ = child.wait();
         }
 
@@ -1128,7 +1267,7 @@ mod tests {
             inner.count = 2;
             inner.selected = Some(UnfreezeHandle {
                 child_pid: Pid::from_raw(43),
-                origin: Some(Arc::new(Pid::from_raw(42))),
+                origin: Some(Arc::new(LaunchGroup::new(Pid::from_raw(42)))),
             });
         }
         let check = state.clone();

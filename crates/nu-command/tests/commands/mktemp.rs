@@ -1,4 +1,5 @@
 use nu_path::AbsolutePath;
+use nu_protocol::shell_error::ErrorSite;
 use nu_test_support::prelude::*;
 
 #[test]
@@ -84,5 +85,21 @@ fn list_argument_to_template_has_no_spread_hint() -> Result {
         }
         other => panic!("expected a conversion error, got: {other:?}"),
     }
+    Ok(())
+}
+
+#[test]
+fn error_points_at_the_command() -> Result {
+    let mut tester = test();
+    let err = match tester.run("mktemp file.XX").expect_shell_error()? {
+        ShellError::Generic(err) => err,
+        other => panic!("expected a generic error, got: {other:?}"),
+    };
+
+    assert_contains("too few X's in template", &err.error);
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected a span in the command, got: {:?}", err.site);
+    };
+    assert_eq!(tester.engine_state.get_span_contents(span), b"mktemp");
     Ok(())
 }

@@ -90,11 +90,9 @@ fn run_uname(call: &Call) -> Result<PipelineData, ShellError> {
         os: false,
     };
     let output = uu_uname::UNameOutput::new(&opts).map_err(|e| {
-        ShellError::Generic(GenericError::new(
-            format!("{e}"),
-            translate!(&e.to_string()),
-            span,
-        ))
+        let msg = e.to_string();
+        let translated = translate!(&msg);
+        ShellError::Generic(GenericError::new(msg, translated, span))
     })?;
     let outputs = [
         output.kernel_name,

@@ -24,6 +24,63 @@ fn str() -> Result {
         .expect_value_eq(Filesize::from(2000))
 }
 
+#[rstest]
+#[case("'10G' | into filesize --units binary", 10 * 1024_i64.pow(3))]
+#[case("'10MB' | into filesize --units binary", 10_485_760)]
+#[case("'10MB' | into filesize --units metric", 10_000_000)]
+#[case("'10MiB' | into filesize --units metric", 10_485_760)]
+#[case("'1.5GiB' | into filesize --units binary", 1_610_612_736)]
+#[case("'0.00000096M' | into filesize --units binary", 1)]
+#[case("'-1.5 kb' | into filesize --units binary", -1536)]
+#[case(
+    "'9007199254740993B' | into filesize --units binary",
+    9_007_199_254_740_993
+)]
+#[case("'42' | into filesize --units binary", 42)]
+#[case("'-8EB' | into filesize --units binary", i64::MIN)]
+#[case("'-8EiB' | into filesize", i64::MIN)]
+#[case("'9223372036854775807.0B' | into filesize --units binary", i64::MAX)]
+#[case("'0.0000000000000000009E' | into filesize --units binary", 1)]
+fn units(#[case] code: &str, #[case] bytes: i64) -> Result {
+    test().run(code).expect_value_eq(Filesize::from(bytes))
+}
+
+#[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "de_DE.UTF-8")]
+fn units_in_localized_column() -> Result {
+    test()
+        .run("[[size]; ['1.234,5kB']] | into filesize --units binary size | get 0.size")
+        .expect_value_eq(Filesize::from(1_264_128))
+}
+
+#[test]
+fn units_require_string_input() -> Result {
+    let err = test()
+        .run("10MB | into filesize --units binary")
+        .expect_shell_error()?;
+    assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
+    Ok(())
+}
+
+#[rstest]
+#[case("'8EB' | into filesize --units binary")]
+#[case("'-9223372036854775809B' | into filesize --units binary")]
+#[case("'-9007199254740992.5K' | into filesize --units binary")]
+fn units_reject_overflow(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert_matches!(err, ShellError::CantConvert { .. });
+    Ok(())
+}
+
+#[test]
+fn units_reject_unknown_policy() -> Result {
+    let err = test()
+        .run("'1MB' | into filesize --units MB")
+        .expect_shell_error()?;
+    assert_matches!(err, ShellError::InvalidValue { .. });
+    Ok(())
+}
+
 #[test]
 fn str_newline() -> Result {
     test()

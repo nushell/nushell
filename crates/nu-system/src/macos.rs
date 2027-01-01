@@ -145,6 +145,8 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
                     .then(|| getsid(Some(Pid::from_raw(pid))).ok())
                     .flatten()
                     .map(|sid| sid.as_raw().into()),
+                // Controlling terminal resolution is only implemented on Linux.
+                tty: None,
                 // The Mach task priority
                 priority: ptinfo.map(|info| info.pti_priority.into()),
                 nice: kinfo.map(|kinfo| kinfo.p_nice.into()),

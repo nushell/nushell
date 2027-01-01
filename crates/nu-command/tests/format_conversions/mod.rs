@@ -1,5 +1,6 @@
 mod csv;
 mod dotenv;
+mod file;
 mod html;
 mod json;
 mod markdown;

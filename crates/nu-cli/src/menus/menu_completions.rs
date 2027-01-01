@@ -12,7 +12,10 @@ use nu_protocol::{
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
 };
-use reedline::{Completer, CompletionResult, Suggestion, menu_functions::parse_selection_char};
+use reedline::{
+    Completer, CompletionResult, Suggestion,
+    menu_functions::{Pick, parse_selection_char},
+};
 use std::sync::Arc;
 
 const SELECTION_CHAR: char = '!';
@@ -77,7 +80,12 @@ impl Completer for NuMenuCompleter {
         // Reedline finds the selector in the text it supplied. Only a Diff
         // fragment starts at an offset into the original buffer.
         let selector = if matches!(self.mode, SourceMode::List { .. }) {
-            parsed.marker.and_then(|marker| {
+            parsed.marked.and_then(|(marker, pick)| {
+                // `!git` runs to the end of the text, but only its `!` is a selector.
+                let marker = match pick {
+                    Pick::Prefixed(prefix) => marker.strip_suffix(prefix).unwrap_or(marker),
+                    _ => marker,
+                };
                 let input_start = if diff {
                     pos.checked_sub(line.len())?
                 } else {
@@ -342,13 +350,8 @@ mod tests {
     }
 
     fn set_editor_line(editor: &mut Editor, line: &str) {
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer(line.to_owned());
-                buffer.set_insertion_point(line.len());
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer(line.to_owned(), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(line.len());
     }
 
     #[rstest]
@@ -444,12 +447,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::cursor_prefix(InputMode::CursorPrefix, "é!0".len())]
-    #[case::full_buffer(InputMode::FullBuffer, "é!0".len())]
-    #[case::full_buffer_with_cursor_before_selector(InputMode::FullBuffer, "é".len())]
+    #[case::cursor_prefix(InputMode::CursorPrefix, "é!0", "é!0".len(), "charlie | pwd")]
+    #[case::full_buffer(InputMode::FullBuffer, "é!0", "é!0".len(), "charlie | pwd")]
+    #[case::full_buffer_with_cursor_before_selector(InputMode::FullBuffer, "é!0", "é".len(), "charlie | pwd")]
+    #[case::word_after_the_marker(InputMode::FullBuffer, "é!x", "é!x".len(), "charliex | pwd")]
     fn accepting_a_live_list_row_keeps_text_after_the_selector(
         #[case] input_mode: InputMode,
+        #[case] query: &str,
         #[case] cursor: usize,
+        #[case] expected: &str,
     ) {
         let (mut menu, mut completer) =
             list_menu("{|| [charlie]}", input_mode, OutputMode::SuggestedSpan);
@@ -458,17 +464,12 @@ mod tests {
         menu.menu_event(MenuEvent::Activate(false));
         menu.update_values(&mut editor, &mut completer);
 
-        editor.edit_buffer(
-            |buffer| {
-                buffer.set_buffer("é!0 | pwd".into());
-                buffer.set_insertion_point(cursor);
-            },
-            UndoBehavior::CreateUndoPoint,
-        );
+        editor.set_buffer(format!("{query} | pwd"), UndoBehavior::CreateUndoPoint);
+        editor.set_insertion_point(cursor);
         menu.menu_event(MenuEvent::Edit(false));
         menu.update_values(&mut editor, &mut completer);
         menu.replace_in_buffer(&mut editor);
-        assert_eq!(editor.get_buffer(), "charlie | pwd");
+        assert_eq!(editor.get_buffer(), expected);
     }
 
     #[rstest]

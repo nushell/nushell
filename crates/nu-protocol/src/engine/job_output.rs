@@ -22,6 +22,63 @@ const PARTIAL_LINE_IDLE: Duration = Duration::from_millis(100);
 #[derive(Debug, Default)]
 pub struct JobOutput {
     state: Mutex<State>,
+    status_line: Mutex<Option<ShownStatusLine>>,
+}
+
+/// Something drawn on the last line of the terminal while a pipeline runs, like a progress bar.
+pub trait StatusLine: Send + Sync {
+    /// Take the line off the terminal and draw nothing until [`show`](Self::show).
+    fn hide(&self);
+
+    /// Draw the line again, from the start of the line that the cursor is on.
+    fn show(&self);
+}
+
+struct ShownStatusLine {
+    line: Arc<dyn StatusLine>,
+    /// The last output didn't end its line, so the status line would be drawn over it.
+    is_line_open: bool,
+    /// How many [`HiddenStatusLine`]s there are
+    hidden: usize,
+}
+
+impl ShownStatusLine {
+    fn show_if_possible(&self) {
+        if !self.is_line_open && self.hidden == 0 {
+            self.line.show();
+        }
+    }
+}
+
+impl std::fmt::Debug for ShownStatusLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShownStatusLine").finish_non_exhaustive()
+    }
+}
+
+/// Shows a [`StatusLine`] until this is dropped. Take the line off the terminal before that.
+#[derive(Debug)]
+pub struct StatusLineGuard(Arc<JobOutput>);
+
+impl Drop for StatusLineGuard {
+    fn drop(&mut self) {
+        *self.0.lock_status_line() = None;
+    }
+}
+
+/// Keeps the [`StatusLine`] off the terminal until this is dropped, for something that uses the
+/// terminal itself, such as a prompt.
+#[derive(Debug)]
+pub struct HiddenStatusLine<'a>(&'a JobOutput);
+
+impl Drop for HiddenStatusLine<'_> {
+    fn drop(&mut self) {
+        if let Some(shown) = self.0.lock_status_line().as_mut() {
+            shown.hidden = shown.hidden.saturating_sub(1);
+            shown.is_line_open = false;
+            shown.show_if_possible();
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -48,6 +105,39 @@ impl JobOutput {
         self.state
             .lock()
             .unwrap_or_else(|poisoned_error| poisoned_error.into_inner())
+    }
+
+    fn lock_status_line(&self) -> MutexGuard<'_, Option<ShownStatusLine>> {
+        self.status_line
+            .lock()
+            .unwrap_or_else(|poisoned_error| poisoned_error.into_inner())
+    }
+
+    /// Write what nushell prints above `line` from now on. `None` if there is a status line
+    /// already, since the terminal has only one last line.
+    pub fn show_status_line(
+        self: &Arc<Self>,
+        line: Arc<dyn StatusLine>,
+    ) -> Option<StatusLineGuard> {
+        let mut status_line = self.lock_status_line();
+        if status_line.is_some() {
+            return None;
+        }
+        *status_line = Some(ShownStatusLine {
+            line,
+            is_line_open: false,
+            hidden: 0,
+        });
+        Some(StatusLineGuard(self.clone()))
+    }
+
+    /// Keep the status line off the terminal, if there is one.
+    pub fn hide_status_line(&self) -> HiddenStatusLine<'_> {
+        if let Some(shown) = self.lock_status_line().as_mut() {
+            shown.hidden += 1;
+            shown.line.hide();
+        }
+        HiddenStatusLine(self)
     }
 
     /// Start queueing: the REPL is about to hand the terminal to the line editor.
@@ -186,6 +276,8 @@ impl Drop for RunningJob {
 pub struct JobOutputWriter<'a, W> {
     /// The queue, for a background job's output. `None` writes straight to `inner`.
     job_output: Option<&'a JobOutput>,
+    /// Where to look for a status line to write above
+    status_line: Option<&'a JobOutput>,
     inner: W,
     /// Whether `inner` reaches the terminal the line editor paints on.
     is_terminal: fn(&W) -> bool,
@@ -199,10 +291,17 @@ impl<'a, W: Write> JobOutputWriter<'a, W> {
     pub fn new(job_output: Option<&'a JobOutput>, inner: W, is_terminal: fn(&W) -> bool) -> Self {
         Self {
             job_output,
+            status_line: None,
             inner,
             is_terminal,
             reaches_terminal: None,
         }
+    }
+
+    /// Write above the [`StatusLine`] of `job_output` while it shows one.
+    pub fn above_status_line(mut self, job_output: &'a JobOutput) -> Self {
+        self.status_line = Some(job_output);
+        self
     }
 
     fn reaches_terminal(&mut self) -> bool {
@@ -214,6 +313,20 @@ impl<'a, W: Write> JobOutputWriter<'a, W> {
 
 impl<W: Write> Write for JobOutputWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(status_line) = self.status_line
+            && let Some(shown) = status_line.lock_status_line().as_mut()
+            && self.reaches_terminal()
+        {
+            shown.line.hide();
+            self.inner.write_all(buf)?;
+            self.inner.flush()?;
+            if let Some(last) = buf.last() {
+                shown.is_line_open = *last != b'\n';
+            }
+            shown.show_if_possible();
+            return Ok(buf.len());
+        }
+
         let Some(job_output) = self.job_output else {
             return self.inner.write(buf);
         };
@@ -565,5 +678,64 @@ mod tests {
 
         drop(second);
         assert!(!output.needs_polling());
+    }
+
+    /// Logs `<` when it is taken off the terminal and `>` when it is put back.
+    struct LoggedLine(Arc<Mutex<Vec<u8>>>);
+
+    impl StatusLine for LoggedLine {
+        fn hide(&self) {
+            self.0.lock().expect("no panic").extend(b"<");
+        }
+
+        fn show(&self) {
+            self.0.lock().expect("no panic").extend(b">");
+        }
+    }
+
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Log {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("no panic").extend(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn hides_the_status_line_for_output() -> io::Result<()> {
+        let output = Arc::new(JobOutput::new());
+        let log = Arc::new(Mutex::new(vec![]));
+        let write = |text: &str, reaches_terminal: fn(&Log) -> bool| {
+            JobOutputWriter::new(None, Log(log.clone()), reaches_terminal)
+                .above_status_line(&output)
+                .write_all(text.as_bytes())
+        };
+
+        let guard = output.show_status_line(Arc::new(LoggedLine(log.clone())));
+        assert!(guard.is_some());
+        // The terminal only has one last line.
+        let second = output.show_status_line(Arc::new(LoggedLine(log.clone())));
+        assert!(second.is_none());
+
+        write("a\n", |_| true)?;
+        // An unfinished line is written right away, and the status line waits until it ends.
+        write("b", |_| true)?;
+        write("file\n", |_| false)?;
+        write("c\n", |_| true)?;
+        // A prompt
+        let hidden = output.hide_status_line();
+        write("d\n", |_| true)?;
+        drop(hidden);
+        drop(guard);
+        write("e\n", |_| true)?;
+
+        let log = log.lock().expect("no panic");
+        assert_eq!(String::from_utf8_lossy(&log), "<a\n><bfile\n<c\n><<d\n>e\n");
+        Ok(())
     }
 }

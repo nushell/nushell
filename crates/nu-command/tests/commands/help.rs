@@ -22,6 +22,24 @@ fn help_shows_signature() -> Result {
     let outcome: String = tester.run("help alias")?;
     assert!(!outcome.contains("Input/output types"));
 
+    let outcome: String = tester.run("help try | ansi strip")?;
+    assert_contains(r#""catch" + <oneof<closure(), closure(any)>>"#, &outcome);
+    assert_contains(r#""finally" + <oneof<closure(), closure(any)>>"#, &outcome);
+
+    let outcome: String = tester.run("alias t = try; help commands t | ansi strip")?;
+    assert_contains(
+        "> t <try_block> (catch <catch>) (finally <finally>)",
+        &outcome,
+    );
+
+    let outcome: String =
+        tester.run("alias bound = try { 42 }; help commands bound | ansi strip")?;
+    assert_contains("> bound (catch <catch>) (finally <finally>)", &outcome);
+
+    let outcome: String =
+        tester.run("alias tf = try {} finally {}; help commands tf | ansi strip")?;
+    assert!(outcome.lines().any(|line| line.trim() == "> tf"));
+
     Ok(())
 }
 
@@ -1094,5 +1112,23 @@ fn help_commands_alias_resolution_terminates(#[case] code: &str) -> Result {
 fn help_commands_resolves_alias_subcommand() -> Result {
     let text: String = test().run(r#"alias st = str; help commands "st trim" | ansi strip"#)?;
     assert_contains("st trim", &text);
+    Ok(())
+}
+
+#[rstest]
+#[case::unannotated("def foo [--bar] {}", true)]
+#[case::explicit_any("def foo []: any -> any {}", false)]
+fn help_custom_command_input_output_types(#[case] def: &str, #[case] inline: bool) -> Result {
+    let outcome: String = test().run(format!("{def}; help foo | ansi strip"))?;
+    assert_eq!(
+        outcome.contains("Input/output types: any -> any"),
+        inline,
+        "unexpected help output:\n{outcome}"
+    );
+    assert_eq!(
+        outcome.contains("Input/output types:\n"),
+        !inline,
+        "unexpected help output:\n{outcome}"
+    );
     Ok(())
 }

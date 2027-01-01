@@ -67,12 +67,7 @@ Frozen jobs cannot be waited for, as they don't make progress until they are res
 
         loop {
             #[cfg(unix)]
-            if jobs.lost_wait(id) {
-                return Err(ShellError::Io(IoError::new_internal(
-                    std::io::Error::other(format!("lost wait ownership of job {}", id.get())),
-                    "child exit status unavailable",
-                )));
-            }
+            jobs.check_wait_ownership(id, span)?;
             match jobs.lookup(id) {
                 None => return Ok(Value::nothing(head).into_pipeline_data()),
                 Some(Job::Frozen(_)) if jobs.is_frozen(id) => {

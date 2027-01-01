@@ -95,7 +95,7 @@ def structure_tokenizes_a_command_line [] {
 
     let tokens = structure "ls -a | where name == foo"
     assert equal ($tokens | get text) [ls -a "|" where name "==" foo]
-    assert equal ($tokens | get kind) [internalcall flag pipe internalcall string operator string]
+    assert equal ($tokens | get kind) [internalcall flag pipe keyword string operator string]
 
     # the parser's duplicate spans are collapsed to one row each
     assert equal ($tokens | length) ($tokens | get span | uniq | length)

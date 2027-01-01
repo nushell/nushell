@@ -496,11 +496,8 @@ enum Unwound {
 /// that block was going to resume, so e.g. `return` inside `finally` wins over the error that
 /// led there.
 fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: Span) -> Unwound {
-    // A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the
-    // interrupt that came with it must not reach the `finally` blocks.
-    if let Some(code) = nu_protocol::take_termination() {
-        ctx.engine_state.signals().reset();
-        unwind = Unwind::Error(ShellError::Exit { code, abort: false }.into_spanned(span));
+    if let Some(exit) = take_exit_of_signal(ctx, span) {
+        unwind = exit;
     }
 
     loop {
@@ -549,6 +546,9 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                         Ok(data) => Unwind::Return(data),
                         Err(err) => Unwind::Error(err),
                     };
+                    if let Some(exit) = take_exit_of_signal(ctx, span) {
+                        unwind = exit;
+                    }
                 }
                 match unwind {
                     // `exit` is not something `catch` can handle; only `finally` runs for it.
@@ -563,7 +563,7 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => {}
                 }
             }
-            TryHandler::Finally(handler, _) => {
+            TryHandler::Finally(handler, waiting) => {
                 // `finally` must not start until the value being returned has been fully
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
@@ -571,6 +571,9 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                         Ok(data) => Unwind::Return(data),
                         Err(err) => Unwind::Error(err),
                     };
+                }
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
                 }
                 // An external that handles Ctrl-C itself, like `ssh`, can fail because of it
                 // while the interrupt is still pending. The interrupt wins over that failure, as
@@ -596,6 +599,12 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                     _ => None,
                 };
                 prepare_error_handler(ctx, handler, error);
+                // The signal may have come only now. After this, the block counts as running, and
+                // another signal ends it.
+                drop(waiting);
+                if let Some(exit) = take_exit_of_signal(ctx, span) {
+                    unwind = exit;
+                }
                 ctx.stack.error_handlers.push(TryHandler::RunningFinally);
                 ctx.finally_resumes.push(Some(unwind));
                 return Unwound::Branch(handler.handler_index);
@@ -615,10 +624,20 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
     }
 }
 
+/// A signal such as SIGTERM ends the script like `exit`: `catch` can't stop it, and the interrupt
+/// that came with it must not reach the `finally` blocks.
+fn take_exit_of_signal(ctx: &EvalContext<'_>, span: Span) -> Option<Unwind> {
+    let code = nu_protocol::take_termination()?;
+    ctx.engine_state.signals().reset();
+    Some(Unwind::Error(
+        ShellError::Exit { code, abort: false }.into_spanned(span),
+    ))
+}
+
 /// Collect a value that is being returned from a `try`, like `try-collect` does at the end of the
 /// `try` body.
 fn collect_returned(
-    ctx: &EvalContext<'_>,
+    #[cfg_attr(not(feature = "os"), allow(unused_variables))] ctx: &EvalContext<'_>,
     data: PipelineExecutionData,
     span: Span,
 ) -> Result<PipelineExecutionData, Spanned<ShellError>> {
@@ -1069,12 +1088,14 @@ fn eval_instruction<D: DebugContext>(
             };
             match src.body.write_stdout_to(file.as_ref()) {
                 Ok(rest) => {
-                    let mut rest = PipelineExecutionData::from(rest);
-                    // An external left with its stderr for the next command, which waits for it.
-                    #[cfg(feature = "os")]
-                    if !matches!(rest.body, PipelineData::Empty) {
-                        rest.exit = src.exit;
-                    }
+                    let rest = PipelineExecutionData {
+                        body: rest,
+                        // Keep the exit statuses even when nothing is left to pass on, so that
+                        // pipefail still checks the externals before this command.
+                        #[cfg(feature = "os")]
+                        exit: src.exit,
+                        early_return: false,
+                    };
                     ctx.put_reg(*src_reg, rest);
                     Ok(Continue)
                 }
@@ -1111,7 +1132,8 @@ fn eval_instruction<D: DebugContext>(
                 _ => (),
             }
             // Keep the exit status futures from both the input and the call result so that
-            // `pipefail` still sees externals whose output came back through a custom command.
+            // `pipefail` still sees externals whose output came back through a custom command or a
+            // command such as `do`.
             #[cfg(feature = "os")]
             {
                 let mut exit = input.exit;
@@ -1568,11 +1590,14 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::BeginFinally => {
             // Fall-through entry into a `finally` block: swap the handler for a running marker
-            // with nothing to resume afterwards. Unwinding entries do this swap themselves.
+            // with nothing to resume afterwards, unless a signal has come since the last check.
+            // Unwinding entries do this swap themselves.
             match ctx.stack.error_handlers.pop(ctx.error_handler_base) {
-                Some(TryHandler::Finally(..)) => {
+                Some(TryHandler::Finally(_, waiting)) => {
+                    drop(waiting);
                     ctx.stack.error_handlers.push(TryHandler::RunningFinally);
-                    ctx.finally_resumes.push(None);
+                    let exit = take_exit_of_signal(ctx, *span);
+                    ctx.finally_resumes.push(exit);
                     Ok(Continue)
                 }
                 handler => Err(ShellError::IrEvalError {
@@ -2013,8 +2038,9 @@ fn eval_call<D: DebugContext>(
 ///
 /// The input is type checked and record spreads become flags. A custom command binds its
 /// parameters and runs its block; any other command goes through
-/// [`Command::run`](nu_protocol::engine::Command::run). Use this rather than calling `run` on a
-/// command found by name, like a `from <ext>` converter, because it may be a custom command.
+/// [`Command::run_with_exit_status`](nu_protocol::engine::Command::run_with_exit_status). Use this
+/// rather than calling `run` on a command found by name, like a `from <ext>` converter, because it
+/// may be a custom command.
 ///
 /// This takes the builder so that a caller can't forget to clean up: the call's arguments are off
 /// the stack when this returns, whatever the result. A caller that builds a call and then doesn't
@@ -2183,8 +2209,7 @@ fn eval_call_frame<D: DebugContext>(
             v.inject_signals(engine_state);
         }
         // Run the call
-        decl.run(engine_state, caller_stack, &call, input)
-            .map(PipelineExecutionData::from)
+        decl.run_with_exit_status(engine_state, caller_stack, &call, input)
     }
 }
 
@@ -2316,11 +2341,21 @@ fn gather_arguments(
                 let next = (!always_spread).then(|| positional_iter.next()).flatten();
                 if let Some((positional_arg, required)) = next {
                     let var_id = expect_positional_var_id(positional_arg, span)?;
+                    // By checking the type of the bound variable rather than converting the
+                    // SyntaxShape here, we might be able to save some allocations and effort. The
+                    // type of an optional parameter without a default value includes `nothing`.
+                    let variable = engine_state.get_var(var_id);
+                    // As for a flag, null selects the default value, unless the type accepts null.
+                    let val = match &positional_arg.default_value {
+                        Some(default)
+                            if val.is_nothing() && !val.is_assignable_to(&variable.ty) =>
+                        {
+                            default.clone()
+                        }
+                        _ => val,
+                    };
+                    check_type(&val, &variable.ty)?;
                     if required {
-                        // By checking the type of the bound variable rather than converting the
-                        // SyntaxShape here, we might be able to save some allocations and effort
-                        let variable = engine_state.get_var(var_id);
-                        check_type(&val, &variable.ty)?;
                         remaining_required = remaining_required.saturating_sub(1);
                     }
                     callee_stack.add_var(var_id, val);
@@ -2392,9 +2427,20 @@ fn gather_arguments(
                 ..
             } => {
                 // Null should already have been dropped in `normalize_call_arguments`
-                // when the flag type does not accept nothing. If still present, bind it.
+                // when the flag type does not accept nothing. Check computed flag values
+                // against the declared type because the parser may not know their type.
                 let flag = find_named_flag(&block.signature, &data[name], &data[short], span)?;
-                check_switch_value(flag, &val, span)?;
+                if let Some(shape) = &flag.arg {
+                    let ty = shape.to_type();
+                    // Keep parser-compatible custom values available to the command.
+                    if !matches!(&val, Value::Custom { .. })
+                        || !val.get_type().is_assignable_to(&ty)
+                    {
+                        check_type(&val, &ty)?;
+                    }
+                } else {
+                    check_switch_value(flag, &val, span)?;
+                }
                 callee_stack.add_var(expect_named_var_id(flag, span)?, val)
             }
             Argument::ParserInfo { .. } => (),
@@ -2405,6 +2451,15 @@ fn gather_arguments(
     if let Some(rest_arg) = &block.signature.rest_positional {
         let rest_span = rest_span.unwrap_or(call_head);
         let var_id = expect_positional_var_id(rest_arg, rest_span)?;
+        // The arguments of `def --wrapped` are for an external command, which gets text anyway.
+        if !block.signature.allows_unknown_args
+            && let Type::List(item_type) = &engine_state.get_var(var_id).ty
+            && **item_type != Type::Any
+        {
+            for val in &rest {
+                check_type(val, item_type)?;
+            }
+        }
         callee_stack.add_var(var_id, Value::list(rest, rest_span));
     }
 
@@ -2420,12 +2475,18 @@ fn gather_arguments(
         );
     }
 
+    // Defaults pushed below never match a later flag, so only the variables bound so far need
+    // checking, and each default can be pushed without `add_var`'s scan.
+    let bound = callee_stack.vars.len();
     for named_arg in &block.signature.named {
         if let Some(var_id) = named_arg.var_id {
             // For named arguments, we do this check by looking to see if the variable was set yet on
             // the stack. This assumes that the stack's variables was previously empty, but that's a
             // fair assumption for a brand new callee stack.
-            if !callee_stack.vars.iter().any(|(id, _)| *id == var_id) {
+            if !callee_stack.vars[..bound]
+                .iter()
+                .any(|(id, _)| *id == var_id)
+            {
                 let val = if named_arg.arg.is_none() {
                     Value::bool(false, call_head)
                 } else if let Some(value) = &named_arg.default_value {
@@ -2433,7 +2494,7 @@ fn gather_arguments(
                 } else {
                     Value::nothing(call_head)
                 };
-                callee_stack.add_var(var_id, val);
+                callee_stack.vars.push((var_id, val));
             }
         }
     }
@@ -2582,10 +2643,14 @@ fn get_var_with_origin(
     var_id: VarId,
     span: Span,
 ) -> Result<Value, ShellError> {
-    let value = ctx
-        .stack
-        .get_var_with_origin(var_id, span)
-        .or_else(|err| ctx.engine_state.get_constant(var_id).cloned().ok_or(err))?;
+    let value = ctx.stack.get_var_with_origin(var_id, span).or_else(|err| {
+        if var_id == nu_protocol::NU_VARIABLE_ID {
+            ctx.engine_state.get_nu_constant(ctx.stack)
+        } else {
+            ctx.engine_state.get_constant(var_id).cloned()
+        }
+        .ok_or(err)
+    })?;
     let origin = value.span().fallback(span);
     Ok(value.with_span(origin))
 }
@@ -2593,6 +2658,12 @@ fn get_var_with_origin(
 /// Get variable from [`Stack`] or [`EngineState`]
 fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value, ShellError> {
     match var_id {
+        // $nu
+        nu_protocol::NU_VARIABLE_ID => ctx
+            .engine_state
+            .get_nu_constant(ctx.stack)
+            .map(|val| val.with_span(span))
+            .ok_or(ShellError::VariableNotFoundAtRuntime { span }),
         // $env
         ENV_VARIABLE_ID => {
             let env_vars = ctx.stack.get_env_vars(ctx.engine_state);
@@ -2614,7 +2685,6 @@ fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value
             ctx.stack.get_var(var_id, span)
         }
         _ => ctx.stack.get_var(var_id, span).or_else(|err| {
-            // $nu is handled by getting constant
             if let Some(const_val) = ctx.engine_state.get_constant(var_id).cloned() {
                 Ok(const_val.with_span(span))
             } else {

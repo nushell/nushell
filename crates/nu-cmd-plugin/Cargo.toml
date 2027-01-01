@@ -20,3 +20,6 @@ nu-protocol = { workspace = true, features = ["plugin"] }
 nu-plugin-engine.workspace = true
 
 itertools = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
