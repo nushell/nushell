@@ -3,8 +3,8 @@ use nu_engine::{command_prelude::*, glob_from};
 use nu_glob::MatchOptions;
 use nu_path::{expand_path_with, expand_to_real_path};
 use nu_protocol::{
-    DateTime, ESCAPE_FILENAMES_METADATA_KEY, ListStream, NuGlob, PackedPathMeta, PathFileType,
-    PathMetadataCache, PipelineMetadata, Signals,
+    DateTime, ListStream, NuGlob, PackedPathMeta, PathFileType, PathMetadataCache,
+    PipelineMetadata, Signals,
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use pathdiff::diff_paths;
@@ -285,22 +285,21 @@ impl Command for Ls {
         let paths_resolvable_from_cwd = !short_names || (input_pattern_arg.is_none() && !directory);
         let path_metadata_cache =
             PathMetadataCache::new(cwd.clone(), !use_mime_type, paths_resolvable_from_cwd);
-        let metadata = ls_pipeline_metadata(call_span, long, path_metadata_cache.clone());
+        let mut metadata = ls_pipeline_metadata(call_span, long, path_metadata_cache.clone());
         let local_tz = jiff::tz::TimeZone::system();
 
-        match input_pattern_arg {
-            None => Ok(ls_for_one_pattern(
+        let entries = match input_pattern_arg {
+            None => ls_for_one_pattern(
                 None,
                 args,
                 engine_state.signals().clone(),
                 cwd,
                 local_tz,
                 path_metadata_cache,
-            )?
-            .set_metadata(Some(metadata))),
+            )?,
             Some(mut patterns) if patterns.len() == 1 => {
                 let pat = patterns.remove(0);
-                Ok(ls_for_one_pattern(
+                ls_for_one_pattern(
                     Some(pat),
                     args,
                     engine_state.signals().clone(),
@@ -308,7 +307,6 @@ impl Command for Ls {
                     local_tz,
                     path_metadata_cache,
                 )?
-                .set_metadata(Some(metadata)))
             }
             Some(pattern) => {
                 let signals = engine_state.signals().clone();
@@ -335,9 +333,25 @@ impl Command for Ls {
                     .unwrap_or_else(|err| PipelineData::value(Value::error(err, call_span), None))
                 });
 
-                Ok(entries.into_pipeline_data_with_metadata(call_span, stream_signals, metadata))
+                entries.into_pipeline_data(call_span, stream_signals)
             }
-        }
+        };
+
+        // Record only names actually yielded, including threaded and multi-pattern listings.
+        let track = metadata.track_filenames();
+        entries.set_metadata(Some(metadata)).map(
+            move |row| {
+                if let Value::Record { val, .. } = &row
+                    // Search from the front: both row builders put the name first.
+                    && let Some((_, Value::String { val: name, .. })) =
+                        val.iter().find(|(key, _)| *key == "name")
+                {
+                    track(name);
+                }
+                row
+            },
+            engine_state.signals(),
+        )
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -408,11 +422,6 @@ fn ls_pipeline_metadata(
         path_metadata_cache,
         ..Default::default()
     };
-
-    // Keep the actual names for scripts. Only viewers need to escape control characters.
-    metadata
-        .custom
-        .insert(ESCAPE_FILENAMES_METADATA_KEY, Value::bool(true, span));
 
     // Keep long listings close to legacy layout; priority hints are most useful in compact views.
     if !long {

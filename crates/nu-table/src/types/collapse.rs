@@ -26,7 +26,13 @@ fn collapsed_table(mut value: Value, opts: TableOpts<'_>) -> StringResult {
         prepend_index_column(&mut value, &opts, indexes);
     }
 
-    let mut table = UnstructuredTable::new(value, opts.config);
+    // Compare raw keys when deciding whether records form a table. Only style
+    // the labels once the columns are known.
+    let style = std::cell::LazyCell::new(|| get_index_style(&opts.style_computer));
+    let mut table = UnstructuredTable::with_headers(value, opts.config, &|key| {
+        let label = opts.header(key);
+        colorize_text(&label, style.color_style).unwrap_or(label)
+    });
     if opts.header_remove {
         table.remove_headers();
     }
@@ -47,22 +53,9 @@ fn colorize_value(value: &mut Value, config: &Config, style_computer: &StyleComp
 
     match value {
         Value::Record { val, .. } => {
-            let style = get_index_style(style_computer);
-            // Take ownership of the record and reassign to &mut
-            // We do this to have owned keys through `.into_iter`
-            let record = std::mem::take(val);
-            *val = SharedCow::new(
-                record
-                    .into_owned()
-                    .into_iter()
-                    .map(|(mut header, mut val)| {
-                        colorize_value(&mut val, config, style_computer);
-                        header = colorize_text(&header, style.color_style).unwrap_or(header);
-
-                        (header, val)
-                    })
-                    .collect(),
-            );
+            for (_, value) in val.to_mut() {
+                colorize_value(value, config, style_computer);
+            }
         }
         Value::List { vals, .. } => {
             for val in vals.to_mut() {
@@ -154,8 +147,6 @@ fn prepend_index_column(value: &mut Value, opts: &TableOpts<'_>, indexes: Vec<St
         return;
     };
 
-    let styled_header = colorize_text("#", index_style.color_style).unwrap_or("#".to_string());
-
     for (item, index_text) in vals.to_mut().iter_mut().zip(indexes) {
         let styled_index =
             colorize_text(&index_text, index_style.color_style).unwrap_or(index_text);
@@ -163,7 +154,7 @@ fn prepend_index_column(value: &mut Value, opts: &TableOpts<'_>, indexes: Vec<St
         if let Value::Record { val, .. } = item {
             let old_record = std::mem::take(val);
             let mut new_record = Record::with_capacity(old_record.len() + 1);
-            new_record.push(&styled_header, Value::string(styled_index, span));
+            new_record.push("#", Value::string(styled_index, span));
             for (col, cell) in old_record.into_owned().into_iter() {
                 new_record.push(col, cell);
             }

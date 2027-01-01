@@ -158,29 +158,47 @@ fn scalar_colors_only_affect_final_display(
 }
 
 #[cfg(unix)]
-#[test]
-fn filename_scalar_is_escaped_for_display_but_print_raw_keeps_the_name(
-    playground: Playground,
+#[rstest::rstest]
+#[case::null("null", "ls | get name.0")]
+#[case::empty("''", "ls | get name.0")]
+#[case::whitespace("'   '", "ls | get name.0")]
+#[case::empty_closure("{|| }", "ls | get name.0")]
+#[case::listing("''", "ls")]
+#[case::groups("{|| }", "ls | get name | group-by")]
+#[case::typed_stream("''", "ls | get name | metadata set --content-type text/plain")]
+#[case::typed_list(
+    "{|| }",
+    "ls | get name | collect | metadata set --content-type text/plain"
+)]
+#[case::typed_record("{|| }", "ls | get name.0 | to text | wrap file")]
+#[case::typed_scalar("''", "ls | get name.0 | metadata set --content-type text/plain")]
+#[case::raw("''", "ls | get name.0 | print --raw")]
+fn filename_display_with_reset_hook(
+    #[case] hook: &str,
+    #[case] pipeline: &str,
+    #[ignore] playground: Playground,
 ) -> TestResult {
     playground.empty_file("a\tb")?;
-    for (code, expected) in [
-        ("ls | get name.0", "a\\u{9}b\n"),
-        (
-            "$env.config.hooks.display_output = null; ls | get name.0",
-            "a\\u{9}b\n",
-        ),
-        ("ls | get name.0 | print --raw", "a\tb\n"),
-    ] {
-        let output = Command::new(cargo_bin!())
-            .current_dir(playground.path())
-            .args([
-                "-n",
-                "-c",
-                &format!("$env.config.use_ansi_coloring = true; {code}"),
-            ])
-            .output()?;
-        assert!(output.status.success(), "{code}: {output:?}");
-        assert_eq!(String::from_utf8(output.stdout)?, expected, "{code}");
+    let output = Command::new(cargo_bin!())
+        .current_dir(playground.path())
+        .args([
+            "-n",
+            "-c",
+            &format!("$env.config.use_ansi_coloring = true; $env.config.hooks.display_output = {hook}; {pipeline}"),
+        ])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let shown = String::from_utf8(output.stdout)?;
+    match pipeline {
+        "ls" => {
+            assert!(shown.contains(r"name: a\u{9}b"), "{shown:?}");
+            assert!(!shown.contains('\t'), "{shown:?}");
+        }
+        "ls | get name | group-by" => assert_eq!(shown, "{a\\u{9}b: [a\\u{9}b]}\n"),
+        "ls | get name.0 | to text | wrap file" => assert_eq!(shown, "{file: a\\u{9}b}\n"),
+        "ls | get name.0 | metadata set --content-type text/plain"
+        | "ls | get name.0 | print --raw" => assert_eq!(shown, "a\tb\n"),
+        _ => assert_eq!(shown, "a\\u{9}b\n"),
     }
     Ok(())
 }

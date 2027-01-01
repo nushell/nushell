@@ -110,7 +110,7 @@ impl Command for MetadataSet {
                 )
             })?;
 
-            metadata = parse_metadata_from_record(result_record);
+            metadata = parse_metadata_from_record(result_record, &metadata);
             return Ok(input.set_metadata(Some(metadata)));
         }
 

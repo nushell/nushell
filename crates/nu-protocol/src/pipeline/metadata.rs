@@ -1,10 +1,10 @@
 use std::{
-    collections::{HashMap, hash_map::RandomState},
+    collections::{HashMap, HashSet, hash_map::RandomState},
     fmt,
     hash::BuildHasher,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -17,6 +17,44 @@ use crate::{Record, Span, Value, record};
 pub const TABLE_WIDTH_PRIORITY_COLUMNS_METADATA_KEY: &str = "table_width_priority_columns";
 pub const SEARCH_HIGHLIGHT_METADATA_KEY: &str = "search_highlight";
 pub const ESCAPE_FILENAMES_METADATA_KEY: &str = "escape_filenames";
+
+/// Control-containing names emitted so far by one `ls`. A later projection can
+/// still display any of them, even after the bounded path cache is discarded.
+/// Keep one copy per distinct name for the lifetime of the display hint.
+#[derive(Default)]
+pub struct FilenameSet(OnceLock<Mutex<HashSet<Box<str>>>>);
+
+impl FilenameSet {
+    /// No need to traverse ordinary rows before the first such name appears.
+    pub fn is_empty(&self) -> bool {
+        self.0.get().is_none()
+    }
+
+    /// Match the whole string. A generated identical copy gets the same label.
+    /// Ordinary strings never take the lock or require a hash lookup.
+    pub fn contains(&self, text: &str) -> bool {
+        self.0.get().is_some_and(|names| {
+            text.chars().any(char::is_control)
+                && names
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(text)
+        })
+    }
+}
+
+// Keep transient display state out of diagnostics and metadata comparisons.
+impl fmt::Debug for FilenameSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FilenameSet").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for FilenameSet {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
 
 /// What `find` searched for. Commands that show the results highlight the matches, so that the
 /// data itself stays as it is.
@@ -311,6 +349,9 @@ pub struct PipelineMetadata {
     #[doc(hidden)]
     #[serde(skip)]
     pub path_metadata_cache: PathMetadataCache,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub filenames: Option<Arc<FilenameSet>>,
 }
 
 impl PipelineMetadata {
@@ -361,18 +402,29 @@ impl PipelineMetadata {
         }
     }
 
-    /// Escape the `name` column or its extracted strings when displaying `ls` output.
-    /// The span of the listing also helps viewers recognize unchanged cells after a rename.
-    pub fn filename_source(&self) -> Option<Span> {
-        self.custom
-            .get(ESCAPE_FILENAMES_METADATA_KEY)
-            .filter(|hint| hint.is_true())
-            .map(Value::span)
+    /// Return a recorder for the streaming producer. Only consumers holding
+    /// the display hint keep the names alive. Ordinary names take no lock.
+    pub fn track_filenames(&mut self) -> impl Fn(&str) + use<> {
+        let filenames = Arc::new(FilenameSet::default());
+        let sink = Arc::downgrade(&filenames);
+        self.filenames = Some(filenames);
+        move |name| {
+            if name.chars().any(char::is_control)
+                && let Some(filenames) = sink.upgrade()
+            {
+                filenames
+                    .0
+                    .get_or_init(Mutex::default)
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(name.into());
+            }
+        }
     }
 
     /// The output no longer represents filenames from `ls`.
     pub fn clear_escape_filenames(&mut self) {
-        self.custom.remove(ESCAPE_FILENAMES_METADATA_KEY);
+        self.filenames = None;
     }
 
     /// Ask the command that shows the data to highlight matches.
@@ -448,6 +500,7 @@ impl PipelineMetadata {
             content_type,
             custom,
             mut path_metadata_cache,
+            filenames,
         } = self;
 
         // Transform FilePath to None after collect
@@ -465,6 +518,7 @@ impl PipelineMetadata {
             && path_columns.is_empty()
             && content_type.is_none()
             && custom.is_empty()
+            && filenames.is_none()
         {
             None
         } else {
@@ -474,6 +528,7 @@ impl PipelineMetadata {
                 content_type,
                 custom,
                 path_metadata_cache,
+                filenames,
             })
         }
     }
@@ -494,6 +549,29 @@ pub enum DataSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filename_tracking_is_sparse_and_follows_the_display_hint() {
+        let mut metadata = PipelineMetadata::default();
+        let track = metadata.track_filenames();
+        let mut collected = metadata.clone().for_collect().expect("display hint");
+        metadata.clear_escape_filenames();
+        assert!(metadata.filenames.is_none());
+
+        let names = collected.filenames.as_ref().expect("shared names");
+        track("plain");
+        assert!(names.is_empty());
+        track("a\tb");
+        track("a\tb");
+        assert!(names.contains("a\tb"));
+        assert!(!names.contains("prefix a\tb"));
+        assert_eq!(names.0.get().unwrap().lock().unwrap().len(), 1);
+        let json = serde_json::to_string(&collected).expect("serialize metadata");
+        assert!(!json.contains("filenames"));
+        let weak = Arc::downgrade(names);
+        collected.clear_escape_filenames();
+        assert!(weak.upgrade().is_none());
+    }
 
     fn sample_meta(file_type: PathFileType) -> PackedPathMeta {
         PackedPathMeta {

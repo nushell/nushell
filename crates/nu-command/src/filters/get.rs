@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use crate::viewers::is_filename_path;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Signals, ast::PathMember};
 
@@ -258,15 +257,6 @@ fn action(
     }
 
     let mut metadata = input.take_metadata();
-
-    // Row indices preserve the listing. Only extracting the name column
-    // should carry filename escaping over to a list of strings or a scalar.
-    if let Some(metadata) = &mut metadata
-        && metadata.filename_source().is_some()
-        && !cell_paths.iter().any(is_filename_path)
-    {
-        metadata.clear_escape_filenames();
-    }
 
     if cell_paths.len() == 1 && !has_spread {
         let cell_path = cell_paths.remove(0);

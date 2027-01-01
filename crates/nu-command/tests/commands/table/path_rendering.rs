@@ -1,4 +1,6 @@
 use nu_test_support::prelude::*;
+#[cfg(unix)]
+use rstest::rstest;
 use std::path::Path;
 
 /// Runs a `nu` snippet with ANSI coloring enabled, fixed datetime formatting (to avoid
@@ -19,76 +21,71 @@ fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
 }
 
 #[cfg(unix)]
-#[test]
-fn ls_escapes_filenames_with_colors_disabled(playground: Playground) -> Result {
+#[rstest]
+#[case::rows("ls | table")]
+#[case::record("ls | first | table")]
+#[case::list("ls | get name | table")]
+#[case::scalar("ls | get name.0 | table")]
+#[case::trim("ls | get name | str trim | table")]
+#[case::rename("ls | rename file | table")]
+#[case::nested("ls | group-by type | table --expand --width 180")]
+#[case::group("ls | group-by type | get file | where name starts-with a | get name | table")]
+#[case::items(
+    "ls | group-by type --to-table | get items.0 | where name starts-with a | get name | table"
+)]
+#[case::stream("ls | wrap files | get files | table")]
+#[case::metadata("ls | metadata set { |m| $m } | table")]
+#[case::collect("ls -l | get name | collect | table")]
+#[case::grid("ls | grid")]
+#[case::grid_column("ls | grid name")]
+#[case::grid_nested("ls | group-by type --to-table | grid items --width 240")]
+#[case::grid_list("ls | get name | grid")]
+fn ls_escapes_filenames_with_colors_disabled(
+    #[case] pipeline: &str,
+    #[ignore] playground: Playground,
+) -> Result {
     playground.empty_file("a\tb\nc.txt")?;
-    for pipeline in [
-        "ls | table",
-        "ls -l | table --expand --width 240",
-        "ls | select name | table --collapse",
-        "ls | select NAME! | table",
-        "ls | first | table",
-        "ls | get name | table",
-        "ls | get name.0 | table",
-        "ls | get NAME!.0 | table",
-        "ls | get --ignore-case NAME.0 | table",
-        "ls | get 0.name | table",
-        "ls | get name | first | table",
-        "ls | get name | str trim | table",
-        "ls | rename file | table",
-        "ls | rename file name | table",
-        "ls | rename file name | first | table",
-        "ls | group-by type | table --expand --width 180",
-        "ls | group-by type --to-table | table --expand --width 180",
-        "ls | get name | wrap file | table",
-        "ls | grid",
-        "ls | grid name",
-        "ls | grid NAME!",
-        "ls | group-by type --to-table | grid items --width 240",
-        "ls | rename file | grid file",
-        "ls | get name | grid",
-    ] {
-        let shown: String = test().cwd(playground.path()).run(format!(
-            "$env.config.use_ansi_coloring = false; $env.config.ls.use_ls_colors = false; {pipeline}"
-        ))?;
-        assert!(
-            shown.contains(r"a\u{9}b\u{a}c.txt"),
-            "{pipeline}: {shown:?}"
-        );
-    }
+    let shown: String = test().cwd(playground.path()).run(format!(
+        "$env.config.use_ansi_coloring = false; $env.config.ls.use_ls_colors = false; {pipeline}"
+    ))?;
+    assert!(shown.contains(r"a\u{9}b\u{a}c.txt"), "{shown:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::cached("ls -s sub | table --icons", 1)]
+#[case::renamed("ls sub | rename file | metadata set --path-columns [file] | table", 1)]
+#[case::both(
+    "ls sub | select name NAME! | metadata set --path-columns [name NAME] | table",
+    2
+)]
+fn ls_decorates_the_actual_path_and_escapes_only_the_label(
+    #[case] pipeline: &str,
+    #[case] copies: usize,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("sub/tab\tname.rs")?;
+    playground.empty_file(r"sub/tab\u{9}name.rs")?;
+    let listing = run_table_ansi(playground.path(), true, pipeline)?;
+    assert_eq!(
+        listing.matches("/sub/tab%09name.rs").count(),
+        copies,
+        "{listing:?}"
+    );
+    assert_eq!(
+        listing.matches("/sub/tab%5Cu%7B9%7Dname.rs").count(),
+        copies,
+        "{listing:?}"
+    );
+    assert_eq!(listing.matches(r"tab\u{9}name.rs").count(), 2 * copies);
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn ls_decorates_the_actual_path_and_escapes_only_the_label(playground: Playground) -> Result {
+fn ls_highlights_the_label_and_links_the_original_path(playground: Playground) -> Result {
     playground.empty_file("sub/tab\tname.rs")?;
-    playground.empty_file(r"sub/tab\u{9}name.rs")?;
-    for (pipeline, copies) in [
-        ("ls -s sub | table --icons", 1),
-        (
-            "ls sub | rename file | metadata set --path-columns [file] | table",
-            1,
-        ),
-        (
-            "ls sub | select name NAME! | metadata set --path-columns [name NAME] | table",
-            2,
-        ),
-    ] {
-        let listing = run_table_ansi(playground.path(), true, pipeline)?;
-        assert_eq!(
-            listing.matches("/sub/tab%09name.rs").count(),
-            copies,
-            "{listing:?}"
-        );
-        assert_eq!(
-            listing.matches("/sub/tab%5Cu%7B9%7Dname.rs").count(),
-            copies,
-            "{listing:?}"
-        );
-        assert_eq!(listing.matches(r"tab\u{9}name.rs").count(), 2 * copies);
-    }
-
     let shown = run_table_ansi(
         playground.path(),
         true,
@@ -97,57 +94,186 @@ fn ls_decorates_the_actual_path_and_escapes_only_the_label(playground: Playgroun
     assert!(shown.contains("/sub/tab%09name.rs"), "{shown:?}");
     assert!(shown.contains(r"\u{9}name.rs"), "{shown:?}");
     assert!(!shown.contains('\t'), "{shown:?}");
-
-    let grid = run_table_ansi(playground.path(), false, "ls sub | grid -ci name")?;
-    assert!(grid.contains(r"tab\u{9}name.rs"), "{grid:?}");
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn ls_group_keys_remain_distinct_when_escaped(playground: Playground) -> Result {
+fn ls_grid_escapes_both_labels(playground: Playground) -> Result {
+    playground.empty_file("sub/tab\tname.rs")?;
+    playground.empty_file(r"sub/tab\u{9}name.rs")?;
+    let grid = run_table_ansi(playground.path(), false, "ls sub | grid -ci name")?;
+    assert_eq!(grid.matches(r"tab\u{9}name.rs").count(), 2, "{grid:?}");
+    assert!(!grid.contains('\t'), "{grid:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::indexed("table")]
+#[case::no_index("table -i false")]
+#[case::expanded("table -e")]
+#[case::collapsed("table -c")]
+fn ls_lookalike_headers_keep_separate_columns(
+    #[case] viewer: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("a\tb")?;
+    let shown: String = test().cwd(playground.path()).run(format!(
+        r#"$env.config.use_ansi_coloring = false
+        $env.config.table.missing_value_symbol = 'missing'
+        ls | select name | rename "a\tb" | append {{'a\u{{9}}b': literal}} | {viewer}"#
+    ))?;
+    // Both headers and the first value share a label. Collapsed tables show
+    // heterogeneous records vertically, the other modes show two sparse columns.
+    assert_eq!(shown.matches(r"a\u{9}b").count(), 3, "{shown:?}");
+    assert!(shown.contains("literal"), "{shown:?}");
+    if viewer != "table -c" {
+        assert_eq!(shown.matches("missing").count(), 2, "{shown:?}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::grid(r#"ls | select type | rename "a\tb" | grid"#, 1)]
+#[case::paged(
+    r#"$env.config.table.stream_page_size = 1
+       ls | select type | rename "a\tb" | prepend {'a\u{9}b': literal} | table"#,
+    2
+)]
+fn ls_renders_keys_when_the_name_arrives(
+    #[case] pipeline: &str,
+    #[case] labels: usize,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("a\tb")?;
+    let shown: String = test().cwd(playground.path()).run(pipeline)?;
+    assert_eq!(shown.matches(r"a\u{9}b").count(), labels, "{shown:?}");
+    assert!(!shown.contains('\t'), "{shown:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::rows("table")]
+#[case::record("first | table")]
+#[case::theme_source(r#"metadata set { merge {source: "into html --list"} } | table"#)]
+fn ls_renamed_header_keeps_path_and_search_metadata(
+    #[case] viewer: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("a\tb")?;
+    let pipeline = r#"ls | select name | rename "a\tb"
+        | metadata set --path-columns ["a\tb"]
+        | metadata set { merge {search_highlight: {regex: a columns: ["a\tb"]}} }"#;
+    let shown = run_table_ansi(playground.path(), true, &format!("{pipeline} | {viewer}"))?;
+    assert!(shown.contains("/a%09b"), "{shown:?}");
+    assert!(shown.contains("\x1b[41;39ma"), "{shown:?}");
+    assert!(shown.contains(r"a\u{9}b"), "{shown:?}");
+    assert!(!shown.contains('\t'), "{shown:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::general("table")]
+#[case::expanded("table -e")]
+fn ls_renamed_header_keeps_width_priority(
+    #[case] viewer: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("a\tb")?;
+    let pipeline = r#"ls | select name | rename "a\tb" | update "a\tb" priority_value_12345
+        | insert b value_1111111111111111 | insert c value_2222222222222222
+        | insert d value_3333333333333333 | metadata set --table-width-priority-columns"#;
+    let render = |key| -> Result<String> {
+        test()
+            .cwd(playground.path())
+            .run(format!("{pipeline} [{key}] | {viewer} -w 65"))
+    };
+    assert!(render(r#""a\tb""#)?.contains("priority_value_12345"));
+    assert!(!render(r"'a\u{9}b'")?.contains("priority_value_12345"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::rows("ls | group-by name | table -e -w 180")]
+#[case::names("ls | get name | group-by | table -e -w 180")]
+#[case::nested("ls | group-by type name | table -e -w 220")]
+#[case::collapsed("ls | group-by type name | table -c -w 220")]
+fn ls_group_keys_remain_distinct_when_escaped(
+    #[case] pipeline: &str,
+    #[ignore] playground: Playground,
+) -> Result {
     playground.empty_file("a\tb")?;
     playground.empty_file(r"a\u{9}b")?;
-    for pipeline in [
-        "ls | group-by name | table -e -w 180",
-        "ls | get name | group-by | table -e -w 180",
-    ] {
-        let groups = run_table_ansi(playground.path(), false, pipeline)?;
-        assert!(!groups.contains('\t'), "{groups:?}");
-        // Both labels and the first key show the tab escape. The other key quotes the backslash.
-        assert_eq!(groups.matches(r"a\u{9}b").count(), 3, "{groups:?}");
-        assert!(groups.contains(r"a\\u{9}b"), "{groups:?}");
-    }
+    playground.empty_file(r"other\name")?;
+    let groups = run_table_ansi(playground.path(), false, pipeline)?;
+    assert!(!groups.contains('\t'), "{groups:?}");
+    // The raw keys and values stay separate even though their labels coincide.
+    assert_eq!(groups.matches(r"a\u{9}b").count(), 4, "{groups:?}");
+    assert_eq!(groups.matches(r"other\name").count(), 2, "{groups:?}");
     Ok(())
 }
 
 #[cfg(unix)]
-#[test]
-fn filename_display_leaves_other_strings_alone(playground: Playground) -> Result {
+#[rstest]
+#[case::updated(r#"ls | update name "x\ty" | get name.0 | table"#, "x\ty")]
+#[case::note(r#"ls | insert note "x\ty" | get note.0 | table"#, "x\ty")]
+#[case::grid(r#"ls | insert NAME "x\ty" | grid NAME"#, "x\ty\n")]
+#[case::appended(r#"ls | get name | append "x\ty" | grid"#, "a\\u{9}b │ x\ty\n")]
+#[case::modified(
+    r#"ls | get name | str replace a "prefix a" | first | table"#,
+    "prefix a\tb"
+)]
+#[case::copy(
+    r#"ls | get name | append "a\tb" | str trim | grid"#,
+    "a\\u{9}b │ a\\u{9}b\n"
+)]
+#[case::same_note(r#"ls | insert note "a\tb" | get note.0 | table"#, r"a\u{9}b")]
+#[case::each(r#"ls | each { "a\tb" } | first | table"#, "a\tb")]
+#[case::par_each(r#"ls | par-each { "a\tb" } | first | table"#, "a\tb")]
+#[case::assignment("let name = (ls | get name.0); $name | table", "a\tb")]
+#[case::removed(
+    "ls | metadata set { reject escape_filenames } | get name.0 | table",
+    "a\tb"
+)]
+fn filename_display_matches_whole_names_while_marked(
+    #[case] pipeline: &str,
+    #[case] expected: &str,
+    #[ignore] playground: Playground,
+) -> Result {
     playground.empty_file("a\tb")?;
-    for pipeline in [
-        r#"ls | insert note "x\ty" | get note.0 | table"#,
-        r#"ls | insert NAME "x\ty" | get NAME.0 | table"#,
-        r#"ls | each { "x\ty" } | first | table"#,
-        r#"ls | par-each { "x\ty" } | first | table"#,
-        r#""x\ty" | table"#,
-    ] {
-        test()
-            .cwd(playground.path())
-            .run(pipeline)
-            .expect_value_eq("x\ty")?;
-    }
-    for column in ["note", "NAME"] {
-        test()
-            .cwd(playground.path())
-            .run(format!(r#"ls | insert {column} "x\ty" | grid {column}"#))
-            .expect_value_eq("x\ty\n")?;
-    }
-    // Assignment keeps the string, but loses the listing's display hint.
     test()
         .cwd(playground.path())
-        .run("let name = (ls | get name.0); $name | table")
-        .expect_value_eq("a\tb")
+        .run(pipeline)
+        .expect_value_eq(expected)
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::update(r#"ls | where name == plain.txt | update name {|f| $"(ansi green)($f.name)(ansi reset)" } | table"#, "\x1b[32mplain.txt\x1b[0m")]
+#[case::link(
+    "ls | where name == plain.txt | ansi link name | table",
+    "\x1b]8;;plain.txt"
+)]
+#[case::replace(
+    r#"ls | get name | str replace plain $"(ansi red)plain(ansi reset)" | table"#,
+    "\x1b[31mplain\x1b[0m.txt"
+)]
+fn filename_display_preserves_added_styling(
+    #[case] pipeline: &str,
+    #[case] style: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("a\tb")?;
+    playground.empty_file("plain.txt")?;
+    let shown = run_table_ansi(playground.path(), true, pipeline)?;
+    assert!(shown.contains(style), "{shown:?}");
+    assert!(!shown.contains(r"\u{1b}"), "{shown:?}");
+    Ok(())
 }
 
 #[test]

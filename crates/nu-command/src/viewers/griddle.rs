@@ -1,10 +1,10 @@
-use super::{escape_filename, is_filename_path};
 use devicons::icon_for_file;
 use lscolors::{LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
 use nu_engine::{command_prelude::*, env_to_string};
 use nu_protocol::shell_error::generic::GenericError;
-use nu_protocol::{Config, PipelineMetadata};
+use nu_protocol::{Config, FilenameSet};
+use nu_table::common::{expanded_with_filenames, filename_label};
 use nu_term_grid::grid::{Alignment, Cell, Direction, Filling, Grid, GridOptions};
 use nu_utils::{get_ls_colors_cached, terminal_size};
 use std::borrow::Cow;
@@ -83,16 +83,14 @@ the 'name' column is missing, the entire record is rendered instead."
             None
         };
         let cwd = engine_state.cwd(Some(stack))?;
-        let filename_source = input
-            .metadata_ref()
-            .and_then(PipelineMetadata::filename_source);
+        let filenames = input.metadata_ref().and_then(|m| m.filenames.clone());
 
         let items = match input {
             PipelineData::Value(Value::List { vals, .. }, ..) => {
-                convert_to_list(vals, cell_path, config, filename_source)?
+                convert_to_list(vals, cell_path, config, filenames.as_deref())?
             }
             PipelineData::ListStream(stream, ..) => {
-                convert_to_list(stream, cell_path, config, filename_source)?
+                convert_to_list(stream, cell_path, config, filenames.as_deref())?
             }
             other => return Ok(other),
         };
@@ -246,33 +244,34 @@ fn convert_to_list(
     iter: impl IntoIterator<Item = Value>,
     cell_path: Option<CellPath>,
     config: &Config,
-    filename_source: Option<Span>,
+    filenames: Option<&FilenameSet>,
 ) -> Result<Vec<(String, Option<String>)>, ShellError> {
-    let name_column = cell_path.as_ref().is_none_or(is_filename_path);
     iter.into_iter()
         .map(|item| {
-            if let Value::Error { error, .. } = item {
-                return Err(*error);
-            }
-            let mut value = if let Some(path) = &cell_path {
+            let value = if let Some(path) = &cell_path {
                 item.follow_cell_path(&path.members)?
             } else if let Value::Record { val, .. } = &item {
                 Cow::Borrowed(val.get("name").unwrap_or(&item))
             } else {
                 Cow::Owned(item)
             };
-            if cell_path.is_none()
-                && let Value::Error { error, .. } = value.as_ref()
-            {
+            if let Value::Error { error, .. } = value.as_ref() {
                 return Err(*error.clone());
             }
-            let original = filename_source
-                .and_then(|source| escape_filename(value.to_mut(), source, name_column));
+            if let Some(names) = filenames.filter(|names| !names.is_empty()) {
+                if let Value::String { val, .. } = value.as_ref() {
+                    if let Cow::Owned(label) = filename_label(val, names) {
+                        return Ok((label, Some(val.clone())));
+                    }
+                } else {
+                    return Ok((expanded_with_filenames(&value, ", ", config, names), None));
+                }
+            }
             let label = match value {
                 Cow::Owned(Value::String { val, .. }) => val,
                 value => value.to_expanded_string(", ", config),
             };
-            Ok((label, original))
+            Ok((label, None))
         })
         .collect()
 }
