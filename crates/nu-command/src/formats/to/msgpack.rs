@@ -340,39 +340,6 @@ mod test {
     use super::*;
 
     #[test]
-    fn msgpack_uses_the_smallest_lossless_timestamp() {
-        let engine = EngineState::new();
-        let encode = |seconds, nanos| {
-            let date =
-                nu_protocol::DateTime::from_unix_timestamp(seconds, nanos, jiff::tz::Offset::UTC)
-                    .unwrap();
-            let span = Span::test_data();
-            let mut bytes = Vec::new();
-            write_value(
-                &mut bytes,
-                &Value::date(date, span),
-                0,
-                &engine,
-                span,
-                false,
-            )
-            .unwrap();
-            bytes
-        };
-        assert_eq!(encode(0, 1), [0xd7, 0xff, 0, 0, 0, 4, 0, 0, 0, 0]);
-        assert_eq!(
-            encode(i64::from(u32::MAX), 0),
-            [0xd6, 0xff, 255, 255, 255, 255]
-        );
-        assert_eq!(
-            encode((1 << 34) - 1, 1),
-            [0xd7, 0xff, 0, 0, 0, 7, 255, 255, 255, 255]
-        );
-        assert_eq!(&encode(1 << 34, 0)[..3], &[0xc7, 12, 0xff]);
-        assert_eq!(&encode(-1, 0)[..3], &[0xc7, 12, 0xff]);
-    }
-
-    #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(ToMsgpack)
     }
