@@ -1,4 +1,6 @@
-use crate::formats::nu_xml_format::{COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLUMN_TAG_NAME};
+use crate::formats::nu_xml_format::{
+    COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLUMN_TAG_NAME, is_valid_xml_char,
+};
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
 use nu_protocol::engine::named_flags::call_has_flag;
@@ -234,6 +236,7 @@ impl Job {
             .with_content_type(Some(content_type.into()));
         let value = input.into_value(head)?;
 
+        let span = value.span();
         self.write_xml_entry(value, true).and_then(|_| {
             let b = self.writer.into_inner().into_inner();
             let s = if let Ok(s) = String::from_utf8(b) {
@@ -241,6 +244,17 @@ impl Job {
             } else {
                 return Err(ShellError::NonUtf8 { span: head });
             };
+            // Check the whole document, including comments and processing instructions.
+            if !self.html
+                && let Some(c) = s.chars().find(|&c| !is_valid_xml_char(c))
+            {
+                return Err(ShellError::CantConvert {
+                    to_type: "XML".into(),
+                    from_type: "record".into(),
+                    span,
+                    help: Some(format!("U+{:04X} is not allowed in XML 1.0", c as u32)),
+                });
+            }
             Ok(Value::string(s, head).into_pipeline_data_with_metadata(Some(metadata)))
         })
     }
