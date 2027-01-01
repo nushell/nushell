@@ -1,3 +1,4 @@
+use nu_experimental::REORDER_CELL_PATHS;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -96,4 +97,129 @@ fn into_int_rejects_a_separator_outside_a_group() -> Result {
     let err = test().run("'5,9' | into int").expect_shell_error()?;
     assert!(matches!(err, ShellError::CantConvert { .. }), "{err:?}");
     Ok(())
+}
+
+#[test]
+fn into_int_row_cell_path_on_scalar_list() -> Result {
+    test()
+        .run("[(date now) ('tomorrow' | into datetime)] | into int $.0 | each { describe }")
+        .expect_value_eq(test_value!(["int", "datetime"]))?;
+
+    test()
+        .run("['1' '2'] | into int 0 0")
+        .expect_value_eq(test_value!([1, "2"]))
+}
+
+#[test]
+fn into_int_optional_and_oob_row_cell_paths() -> Result {
+    test()
+        .run("[] | into int $.0?")
+        .expect_value_eq(test_value!([]))?;
+    test()
+        .run("[1] | into int $.5?")
+        .expect_value_eq(test_value!([1]))?;
+    test()
+        .run("[] | each { $in } | into int $.0?")
+        .expect_value_eq(test_value!([]))?;
+    test()
+        .run("[1] | each { $in } | into int $.5?")
+        .expect_value_eq(test_value!([1]))?;
+
+    let err = test().run("[] | into int $.0").expect_shell_error()?;
+    assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
+
+    let err = test()
+        .run("[] | each { $in } | into int $.0")
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
+
+    let err = test().run("[1] | into int $.5").expect_shell_error()?;
+    assert!(matches!(
+        err,
+        ShellError::AccessBeyondEnd { max_idx: 0, .. }
+    ));
+
+    let err = test()
+        .run("[1] | each { $in } | into int $.5")
+        .expect_shell_error()?;
+    assert!(matches!(
+        err,
+        ShellError::AccessBeyondEnd { max_idx: 0, .. }
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn into_int_mixed_paths_respect_argument_order() -> Result {
+    let err_a = test()
+        .run("[{a: 'not_a', b: 'not_b'}] | into int 0.a b")
+        .expect_shell_error()?;
+    assert!(matches!(
+        err_a,
+        ShellError::CantConvert {
+            help: Some(ref help),
+            ..
+        } if help.contains("not_a")
+    ));
+
+    let err_b = test()
+        .run("[{a: 'not_a', b: 'not_b'}] | into int b 0.a")
+        .expect_shell_error()?;
+    assert!(matches!(
+        err_b,
+        ShellError::CantConvert {
+            help: Some(ref help),
+            ..
+        } if help.contains("not_b")
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn into_string_lazy_streams_and_ranges_with_row_cell_path() -> Result {
+    test()
+        .run("0.. | each { $in } | into string $.1 | first 4")
+        .expect_value_eq(test_value!([0, "1", 2, 3]))?;
+
+    test()
+        .run("do {|| 0.. | into string $.1 } | first 4")
+        .expect_value_eq(test_value!([0, "1", 2, 3]))?;
+
+    test()
+        .run("0.. | each { $in } | into string $.1000000? | first 3")
+        .expect_value_eq(test_value!([0, 1, 2]))
+}
+
+#[test]
+#[exp(REORDER_CELL_PATHS = false)]
+fn into_string_list_valued_column_without_reorder() -> Result {
+    test()
+        .run("[{a: [1 2]} {a: [3 4]}] | into string a.0")
+        .expect_value_eq(test_value!([{a: ["1", 2]}, {a: ["3", 4]}]))
+}
+
+#[test]
+#[exp(REORDER_CELL_PATHS)]
+fn into_string_record_list_field_not_reordered() -> Result {
+    test()
+        .run("{a: [1 2]} | into string a.0")
+        .expect_value_eq(test_value!({a: ["1", 2]}))
+}
+
+#[test]
+fn into_string_propagates_value_error_with_row_cell_path() -> Result {
+    for path in ["$.0", "$.1", "$.5"] {
+        let code = format!(
+            "[1 2] | each {{|x| if $x == 1 {{ error make {{msg: 'boom'}} }} else {{ $x }} }} | into string {path}"
+        );
+        let err = test().run(code).expect_shell_error()?;
+        assert_contains("boom", format!("{err:?}"));
+    }
+
+    let code = "[1 2] | each {|x| if $x == 1 { error make {msg: 'boom'} } else { $x } } | into string $.1 | each {|c| try { $c | ignore; $c } catch { 'caught' } }";
+    test()
+        .run(code)
+        .expect_value_eq(test_value!(["caught", "2"]))
 }

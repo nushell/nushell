@@ -1,5 +1,6 @@
 use core::slice;
 use indexmap::IndexMap;
+use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::CallExt;
 use nu_protocol::{
     IntoPipelineData, PipelineData, Range, Record, ShellError, Signals, Span, Value,
@@ -297,10 +298,33 @@ pub fn run_with_function_with_cell_paths_const(
     )
 }
 
+struct ElementwiseArgs<F> {
+    op: F,
+    cell_paths: Option<Vec<CellPath>>,
+}
+
+impl<F> CmdArgument for ElementwiseArgs<F> {
+    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
+        self.cell_paths.take()
+    }
+}
+
+fn apply_elementwise<F: Fn(Value) -> Value>(
+    old: &Value,
+    args: &ElementwiseArgs<F>,
+    head: Span,
+) -> Value {
+    match map_elementwise(old, &args.op) {
+        Ok(val) => val,
+        Err(e) => Value::error(e, head),
+    }
+}
+
 /// Apply an element-wise operation (`op`) across pipeline input.
 ///
-/// - With cell paths: update those columns **per pipeline item** (row-by-row for
-///   tables), mapping list cells element-wise.
+/// - With cell paths: update values at the given cell paths (row-by-row for
+///   column paths, or at targeted rows for row-indexed paths), mapping list cells
+///   element-wise.
 /// - With a record and no cell paths: map every column element-wise (lists keep
 ///   their shape; scalars are transformed in place).
 /// - Otherwise: optionally reject empty input, ensure ranges are bounded, then
@@ -318,24 +342,14 @@ pub fn run_with_elementwise(
     op: impl Fn(Value) -> Value + Send + Sync + 'static,
 ) -> Result<PipelineData, ShellError> {
     if !cell_paths.is_empty() {
-        let op = Arc::new(op);
-        return input.map(
-            move |mut v| {
-                for path in &cell_paths {
-                    let op = op.clone();
-                    let r = v.update_cell_path(
-                        &path.members,
-                        Box::new(move |old| match map_elementwise(old, op.as_ref()) {
-                            Ok(val) => val,
-                            Err(e) => Value::error(e, head),
-                        }),
-                    );
-                    if let Err(error) = r {
-                        return Value::error(error, head);
-                    }
-                }
-                v
+        return operate(
+            apply_elementwise,
+            ElementwiseArgs {
+                op,
+                cell_paths: Some(cell_paths),
             },
+            input,
+            head,
             signals,
         );
     }

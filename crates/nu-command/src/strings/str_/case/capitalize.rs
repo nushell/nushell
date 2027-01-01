@@ -1,3 +1,4 @@
+use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -48,7 +49,8 @@ impl Command for StrCapitalize {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let column_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
-        operate(engine_state, call, input, column_paths)
+        let args = CellPathOnlyArgs::from(column_paths);
+        operate(action, args, input, call.head, engine_state.signals())
     }
 
     fn run_const(
@@ -59,7 +61,14 @@ impl Command for StrCapitalize {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let column_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
-        operate(working_set.permanent(), call, input, column_paths)
+        let args = CellPathOnlyArgs::from(column_paths);
+        operate(
+            action,
+            args,
+            input,
+            call.head,
+            working_set.permanent().signals(),
+        )
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -86,34 +95,7 @@ impl Command for StrCapitalize {
     }
 }
 
-fn operate(
-    engine_state: &EngineState,
-    call: &Call,
-    input: PipelineData,
-    column_paths: Vec<CellPath>,
-) -> Result<PipelineData, ShellError> {
-    let head = call.head;
-    input.map(
-        move |v| {
-            if column_paths.is_empty() {
-                action(&v, head)
-            } else {
-                let mut ret = v;
-                for path in &column_paths {
-                    let r =
-                        ret.update_cell_path(&path.members, Box::new(move |old| action(old, head)));
-                    if let Err(error) = r {
-                        return Value::error(error, head);
-                    }
-                }
-                ret
-            }
-        },
-        engine_state.signals(),
-    )
-}
-
-fn action(input: &Value, head: Span) -> Value {
+fn action(input: &Value, _args: &CellPathOnlyArgs, head: Span) -> Value {
     match input {
         Value::String { val, .. } => Value::string(uppercase_helper(val), head),
         Value::Error { .. } => input.clone(),

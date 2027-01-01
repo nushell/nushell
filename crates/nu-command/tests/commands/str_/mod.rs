@@ -3,6 +3,7 @@ mod join;
 
 #[cfg(unix)]
 use nu_experimental::PIPE_FAIL;
+use nu_experimental::REORDER_CELL_PATHS;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -896,4 +897,85 @@ fn str_predicates_external_stream_trim_and_exit() -> Result {
             .expect_error_code_eq("nu::shell::non_zero_exit_code")?;
     }
     Ok(())
+}
+
+#[test]
+fn str_case_commands_support_row_cell_paths() -> Result {
+    test()
+        .run("[{name: 'a'} {name: 'b'}] | str upcase $.1.name")
+        .expect_value_eq(test_value!([{name: "a"}, {name: "B"}]))?;
+
+    test()
+        .run("[{name: 'A'} {name: 'B'}] | str downcase $.1.name")
+        .expect_value_eq(test_value!([{name: "A"}, {name: "b"}]))?;
+
+    test()
+        .run("[{name: 'hello'} {name: 'world'}] | str capitalize $.0.name")
+        .expect_value_eq(test_value!([{name: "Hello"}, {name: "world"}]))?;
+
+    test()
+        .run("[{pat: 'a.b'} {pat: 'c.d'}] | str escape-regex $.1.pat")
+        .expect_value_eq(test_value!([{pat: "a.b"}, {pat: "c\\.d"}]))?;
+
+    test()
+        .run("[{name: 'a'}] | str upcase $.5?.name")
+        .expect_value_eq(test_value!([{name: "a"}]))
+}
+
+#[test]
+fn str_upcase_mixed_and_duplicate_cell_paths() -> Result {
+    let expected = test_value!([
+        {a: "AA", b: "BB"},
+        {a: "cc", b: "DD"},
+    ]);
+
+    test()
+        .run("[{a: 'aa', b: 'bb'} {a: 'cc', b: 'dd'}] | str upcase 0.a b")
+        .expect_value_eq(expected.clone())?;
+
+    test()
+        .run("[{a: 'aa', b: 'bb'} {a: 'cc', b: 'dd'}] | str upcase b 0.a")
+        .expect_value_eq(expected)?;
+
+    test()
+        .run("['abcd' 'efgh'] | str substring 1.. 0 0")
+        .expect_value_eq(test_value!(["cd", "efgh"]))?;
+
+    test()
+        .run("[{a: 'abcd'} {a: 'efgh'}] | str substring 1.. 0.a a")
+        .expect_value_eq(test_value!([{a: "cd"}, {a: "fgh"}]))
+}
+
+#[test]
+fn str_upcase_on_ls_list_stream(playground: Playground) -> Result {
+    playground.file("alpha.txt", "")?;
+    playground.file("beta.txt", "")?;
+
+    // `ls` emits a ListStream; verify row 0 is uppercased while row 1 remains lowercase.
+    let code = "let res = (ls | str upcase $.0.name); [($res.0.name == ($res.0.name | str upcase)), ($res.1.name == ($res.1.name | str downcase))]";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!([true, true]))
+}
+
+#[test]
+#[exp(REORDER_CELL_PATHS)]
+fn str_upcase_reorders_column_then_row_cell_path(playground: Playground) -> Result {
+    playground.file("alpha.txt", "")?;
+    playground.file("beta.txt", "")?;
+
+    test()
+        .run("[{name: 'a'} {name: 'b'}] | str upcase $.name.1")
+        .expect_value_eq(test_value!([{name: "a"}, {name: "B"}]))?;
+
+    test()
+        .run("[{name: 'a'} {name: 'b'}] | each { $in } | str upcase $.name.1")
+        .expect_value_eq(test_value!([{name: "a"}, {name: "B"}]))?;
+
+    let code = "let res = (ls | str upcase $.name.1); [($res.0.name == ($res.0.name | str downcase)), ($res.1.name == ($res.1.name | str upcase))]";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!([true, true]))
 }

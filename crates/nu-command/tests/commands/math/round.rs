@@ -110,3 +110,22 @@ fn extreme_precision_stays_finite(
         .run(format!("{input} | math round --precision {precision}"))
         .expect_value_eq(expected)
 }
+
+#[test]
+fn round_row_cell_paths() -> Result {
+    test()
+        .run("[1.5 2.5] | math round $.0")
+        .expect_value_eq(test_value!([2, 2.5]))?;
+
+    test()
+        .run("(1.5)..(2.5)..(3.5) | math round $.1")
+        .expect_value_eq(test_value!([1.5, 3, 3.5]))?;
+
+    test()
+        .run("{a: [1.5 2.5], b: [3.5 4.5]} | math round a.0")
+        .expect_value_eq(test_value!({a: [2, 2.5], b: [3.5, 4.5]}))?;
+
+    test()
+        .run("[1.5 2.5] | math round $.5?")
+        .expect_value_eq(test_value!([1.5, 2.5]))
+}

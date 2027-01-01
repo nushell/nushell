@@ -1,4 +1,5 @@
 use nu_ansi_term::{Color, Rgb, Style};
+use nu_cmd_base::input_handler::{CmdArgument, operate as input_operate};
 use nu_engine::command_prelude::*;
 use std::fmt::Write;
 
@@ -482,27 +483,26 @@ fn operate(
         });
     }
 
-    input.map(
-        move |v| {
-            if column_paths.is_empty() {
-                action(&v, &options, head)
-            } else {
-                let mut ret = v;
-                for path in &column_paths {
-                    let options = &options;
-                    let r = ret.update_cell_path(
-                        &path.members,
-                        Box::new(move |old| action(old, options, head)),
-                    );
-                    if let Err(error) = r {
-                        return Value::error(error, head);
-                    }
-                }
-                ret
-            }
-        },
-        engine_state.signals(),
-    )
+    let args = Arguments {
+        options,
+        cell_paths: (!column_paths.is_empty()).then_some(column_paths),
+    };
+    input_operate(action_with_args, args, input, head, engine_state.signals())
+}
+
+struct Arguments {
+    options: GradientOptions<'static>,
+    cell_paths: Option<Vec<CellPath>>,
+}
+
+impl CmdArgument for Arguments {
+    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
+        self.cell_paths.take()
+    }
+}
+
+fn action_with_args(input: &Value, args: &Arguments, command_span: Span) -> Value {
+    action(input, &args.options, command_span)
 }
 
 fn action(input: &Value, options: &GradientOptions<'_>, command_span: Span) -> Value {

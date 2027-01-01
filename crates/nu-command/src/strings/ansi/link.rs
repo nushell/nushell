@@ -1,4 +1,16 @@
+use nu_cmd_base::input_handler::{CmdArgument, operate as input_operate};
 use nu_engine::command_prelude::*;
+
+struct Arguments {
+    text: Option<String>,
+    cell_paths: Option<Vec<CellPath>>,
+}
+
+impl CmdArgument for Arguments {
+    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
+        self.cell_paths.take()
+    }
+}
 
 #[derive(Clone)]
 pub struct AnsiLink;
@@ -86,41 +98,18 @@ fn operate(
     let text = text.map(|e| e.item);
     let column_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
 
-    let command_span = call.head;
-
-    if column_paths.is_empty() {
-        input.map(
-            move |v| process_value(&v, text.as_deref()),
-            engine_state.signals(),
-        )
-    } else {
-        input.map(
-            move |v| process_each_path(v, &column_paths, text.as_deref(), command_span),
-            engine_state.signals(),
-        )
-    }
+    let args = Arguments {
+        text,
+        cell_paths: (!column_paths.is_empty()).then_some(column_paths),
+    };
+    input_operate(action, args, input, call.head, engine_state.signals())
 }
 
-fn process_each_path(
-    mut value: Value,
-    column_paths: &[CellPath],
-    text: Option<&str>,
-    command_span: Span,
-) -> Value {
-    for path in column_paths {
-        let ret = value.update_cell_path(&path.members, Box::new(|v| process_value(v, text)));
-        if let Err(error) = ret {
-            return Value::error(error, command_span);
-        }
-    }
-    value
-}
-
-fn process_value(value: &Value, text: Option<&str>) -> Value {
+fn action(value: &Value, args: &Arguments, _head: Span) -> Value {
     let span = value.span();
     match value {
         Value::String { val, .. } => {
-            let text = text.unwrap_or(val.as_str());
+            let text = args.text.as_deref().unwrap_or(val.as_str());
             let result = add_osc_link(text, val.as_str());
             Value::string(result, span)
         }

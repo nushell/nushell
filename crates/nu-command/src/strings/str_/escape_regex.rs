@@ -1,8 +1,9 @@
+use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::CallExt;
 use nu_protocol::{
     Category, Example, PipelineData, ShellError, Signature, Span, SyntaxShape, Type, Value,
     ast::CellPath,
-    engine::{Call, Command, EngineState},
+    engine::{Call, Command, EngineState, Stack, StateWorkingSet},
     record,
 };
 
@@ -44,24 +45,32 @@ impl Command for StrEscapeRegex {
 
     fn run(
         &self,
-        engine_state: &nu_protocol::engine::EngineState,
-        stack: &mut nu_protocol::engine::Stack,
-        call: &nu_protocol::engine::Call,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let column_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
-        operate(engine_state, call, input, column_paths)
+        let args = CellPathOnlyArgs::from(column_paths);
+        operate(action, args, input, call.head, engine_state.signals())
     }
 
     fn run_const(
         &self,
-        working_set: &nu_protocol::engine::StateWorkingSet,
-        stack: &mut nu_protocol::engine::Stack,
-        call: &nu_protocol::engine::Call,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let column_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
-        operate(working_set.permanent(), call, input, column_paths)
+        let args = CellPathOnlyArgs::from(column_paths);
+        operate(
+            action,
+            args,
+            input,
+            call.head,
+            working_set.permanent().signals(),
+        )
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -91,34 +100,7 @@ impl Command for StrEscapeRegex {
     }
 }
 
-fn operate(
-    engine_state: &EngineState,
-    call: &Call,
-    input: PipelineData,
-    column_paths: Vec<CellPath>,
-) -> Result<PipelineData, ShellError> {
-    let head = call.head;
-    input.map(
-        move |v| {
-            if column_paths.is_empty() {
-                action(&v, head)
-            } else {
-                let mut ret = v;
-                for path in &column_paths {
-                    let r =
-                        ret.update_cell_path(&path.members, Box::new(move |old| action(old, head)));
-                    if let Err(error) = r {
-                        return Value::error(error, head);
-                    }
-                }
-                ret
-            }
-        },
-        engine_state.signals(),
-    )
-}
-
-fn action(input: &Value, head: Span) -> Value {
+fn action(input: &Value, _args: &CellPathOnlyArgs, head: Span) -> Value {
     match input {
         Value::String { val, .. } => Value::string(fancy_regex::escape(val), head),
         Value::Error { .. } => input.clone(),
