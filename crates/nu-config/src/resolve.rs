@@ -534,32 +534,12 @@ mod tests {
         assert_eq!(warnings, []);
 
         // The other config would be ignored without a word.
-        write_history(&dot_config, "config.nu");
+        write_history(&dot_config, name);
         let (dirs, warnings) = on_macos(root);
         assert_eq!(dirs.config_home, platform);
         let file = platform.join(name);
         assert_eq!(
             warnings,
-            [ConfigWarning::DotConfigIgnored { dot_config, file }]
-        );
-    }
-
-    #[rstest]
-    #[case::env("env.nu")]
-    #[case::login("login.nu")]
-    #[case::autoload("autoload")]
-    #[case::plugins("plugin.msgpackz")]
-    fn macos_warns_about_each_part_of_an_ignored_config(
-        #[case] name: &str,
-        #[ignore] playground: Playground,
-    ) {
-        let root = playground.path();
-        let (platform, dot_config) = macos_dirs(root);
-        write_history(&platform, "config.nu");
-        write_history(&dot_config, name);
-        let file = platform.join("config.nu");
-        assert_eq!(
-            on_macos(root).1,
             [ConfigWarning::DotConfigIgnored { dot_config, file }]
         );
     }
