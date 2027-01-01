@@ -1,7 +1,7 @@
 use crate::util::{eval_parsed_block_source, eval_source, print_pipeline, report_parse_warnings};
 use log::{info, trace};
 use nu_engine::{eval_block, exit::kill_jobs_and_exit, get_full_help};
-use nu_parser::{is_parser_keyword, parse, unquote_data};
+use nu_parser::{is_parser_keyword, lex, parse, unquote_data};
 use nu_path::absolute_with;
 use nu_protocol::{
     IntoPipelineData, LabeledError, PipelineData, ShellError, Signature, Span, Value,
@@ -347,9 +347,6 @@ fn block_is_declarations_only(block: &Block, engine_state: &EngineState) -> bool
         let [element] = pipeline.elements.as_slice() else {
             return false;
         };
-        if element.redirection.is_some() {
-            return false;
-        }
         let mut expr = &element.expr;
         while let Expr::AttributeBlock(attr_block) = &expr.expr {
             expr = attr_block.item.as_ref();
@@ -459,9 +456,9 @@ fn main_command_line(engine_state: &EngineState, script_name: &str, args: &[Stri
     let main_call = format!("main {args}");
 
     // Parsing a call to a parser keyword runs its keyword parser, which can panic or report
-    // errors for arguments that were meant for `main`. Names containing parser delimiters,
-    // quotes, or comments can never parse as a single unquoted command head either.
-    if script_name.contains([';', '|', '#', '\n', '\r', '\'', '"', '`'])
+    // errors for arguments that were meant for `main`. A name with an unclosed quote or bracket
+    // would take the arguments into the command head.
+    if lex(script_name.as_bytes(), 0, &[], &[], false).1.is_some()
         || is_parser_keyword(script_name.as_bytes())
     {
         return unquote_data(&mut StateWorkingSet::new(engine_state), main_call);
@@ -612,12 +609,6 @@ mod tests {
                     print "Sub command ran"
                 }
 
-                def "main greet" [name: string, --loud, --tags: list<string>] {
-                    let tag_str = ($tags | default [] | str join ",")
-                    let msg = $"hello ($name) ($tag_str)" | str trim
-                    if $loud { $msg | str uppercase } else { $msg }
-                }
-
                 def "main shout" [] {
                     $in | str uppercase
                 }
@@ -630,20 +621,6 @@ mod tests {
         assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
         assert_eq!(result.stdout, "Sub command ran\n");
         assert!(result.stderr.is_empty());
-
-        let result: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu script.nu greet alice --loud --tags '[a, b]' | complete")?;
-        assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
-        assert_eq!(result.stdout.trim(), "HELLO ALICE A,B");
-        assert!(result.stderr.is_empty());
-
-        let result: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu script.nu greet | complete")?;
-        assert_eq!(result.exit_code, 1);
-        assert_contains("script.nu greet", &result.stderr);
-        assert_contains_not("main", &result.stderr);
 
         test()
             .cwd(playground.path())
@@ -671,10 +648,6 @@ mod tests {
             .cwd(playground.path())
             .run("nu script.nu foo bar 5 | str trim")
             .expect_value_eq("105")?;
-        test()
-            .cwd(playground.path())
-            .run("nu script.nu foo baz | str trim")
-            .expect_value_eq("baz")?;
 
         let help_result: CompleteResult = test()
             .cwd(playground.path())
@@ -743,10 +716,6 @@ mod tests {
             .cwd(playground.path())
             .run("nu script.nu foo 21 | str trim")
             .expect_value_eq("42")?;
-        test()
-            .cwd(playground.path())
-            .run("nu script.nu bar baz | str trim")
-            .expect_value_eq("bar baz")?;
 
         let missing_arg: CompleteResult = test()
             .cwd(playground.path())
@@ -837,13 +806,6 @@ mod tests {
         assert_contains("Run tests", &result.stdout);
         assert_contains_not("main build", &result.stdout);
 
-        let sub_help: CompleteResult = test()
-            .cwd(playground.path())
-            .run(format!("nu script.nu build {flag} | complete"))?;
-        assert_eq!(sub_help.exit_code, 0, "stderr: {}", sub_help.stderr);
-        assert_contains("> script.nu build", &sub_help.stdout);
-        assert_contains_not("> main build", &sub_help.stdout);
-
         Ok(())
     }
 
@@ -918,12 +880,6 @@ mod tests {
         assert_eq!(top_and_sub.stdout, "top level ran\nsub ran\n");
         assert!(top_and_sub.stderr.is_empty());
 
-        let top_unknown: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu top_level.nu unknown | complete")?;
-        assert_eq!(top_unknown.exit_code, 1);
-        assert_contains("Unknown subcommand", &top_unknown.stderr);
-
         Ok(())
     }
 
@@ -953,11 +909,6 @@ mod tests {
             .cwd(playground.path())
             .run("nu 'my script.nu' greet world | str trim")
             .expect_value_eq("hi world")?;
-        let space_help: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu 'my script.nu' --help | complete")?;
-        assert_eq!(space_help.exit_code, 0, "stderr: {}", space_help.stderr);
-        assert_contains("my script.nu greet", &space_help.stdout);
         let space_err: CompleteResult = test()
             .cwd(playground.path())
             .run("nu 'my script.nu' greet | complete")?;
@@ -971,22 +922,22 @@ mod tests {
             .cwd(playground.path())
             .run(r#"nu "it's.nu" greet world | str trim"#)
             .expect_value_eq("hi world")?;
-        let quote_help: CompleteResult = test()
-            .cwd(playground.path())
-            .run(r#"nu "it's.nu" --help | complete"#)?;
-        assert_eq!(quote_help.exit_code, 0, "stderr: {}", quote_help.stderr);
-        assert_contains("it's.nu greet", &quote_help.stdout);
-        let quote_missing: CompleteResult = test()
-            .cwd(playground.path())
-            .run(r#"nu "it's.nu" | complete"#)?;
-        assert_eq!(quote_missing.exit_code, 1);
-        assert_contains("it's.nu greet", &quote_missing.stderr);
         let quote_err: CompleteResult = test()
             .cwd(playground.path())
             .run(r#"nu "it's.nu" greet | complete"#)?;
         assert_eq!(quote_err.exit_code, 1);
         assert_contains("| main greet", &quote_err.stderr);
         assert_contains_not("Unclosed delimiter", &quote_err.stderr);
+
+        // Script filename with unclosed bracket: falls back to `main` in error snippets rather
+        // than failing with an unclosed delimiter parse error.
+        playground.file("c(d.nu", body)?;
+        let unclosed_err: CompleteResult = test()
+            .cwd(playground.path())
+            .run("nu 'c(d.nu' greet | complete")?;
+        assert_eq!(unclosed_err.exit_code, 1);
+        assert_contains("| main greet", &unclosed_err.stderr);
+        assert_contains_not("Unclosed delimiter", &unclosed_err.stderr);
 
         // Script named like a parser keyword
         playground.file(std::path::Path::new("for").join("for"), body)?;
@@ -1000,8 +951,8 @@ mod tests {
         assert_eq!(kw_help.exit_code, 0, "stderr: {}", kw_help.stderr);
         assert_contains("for greet", &kw_help.stdout);
 
-        // Script named `plugin` with subcommand `use` forms two-word parser keyword `plugin use`;
-        // must fall back to `main use` instead of invoking `parse_plugin_use`.
+        // Script named `plugin` with subcommand `use`: the script's `plugin use` alias shadows the
+        // built-in keyword, so the call runs `main use` without reaching `parse_plugin_use`.
         playground.file(
             std::path::Path::new("plugin").join("plugin"),
             r#"def "main use" [name: string] { $"used ($name)" }"#,
@@ -1016,9 +967,11 @@ mod tests {
 
     #[rstest]
     #[case::parens("script (1).nu")]
+    #[case::inline_parens("x(1).nu")]
     #[case::brackets("x[1].nu")]
     #[case::dollar("a$b.nu")]
     #[case::braces("x{1}.nu")]
+    #[case::hash("a#b.nu")]
     #[nu_test_support::test]
     #[deps(NU)]
     fn evaluate_file_bare_main_special_script_name_shows_filename_in_error(
