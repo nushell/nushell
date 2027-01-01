@@ -391,3 +391,112 @@ fn table_icons_with_and_without_ansi_coloring_respects_nu_cwd(playground: Playgr
 
     Ok(())
 }
+
+#[test]
+fn table_icons_theme_dark_light_and_default(playground: Playground) -> Result {
+    playground.empty_file("README.md")?;
+    playground.empty_file("main.rs")?;
+
+    let cwd = playground.path();
+
+    // devicons colors:
+    // README.md (.md): dark #dddddd (221, 221, 221), light #4a4a4a (74, 74, 74), icon \u{f48a}
+    // main.rs (.rs):   dark #dea584 (222, 165, 132), light #6f5242 (111, 82, 66), icon \u{e68b}
+    let dark_md = "\x1b[38;2;221;221;221m\u{f48a}\x1b[0m";
+    let light_md = "\x1b[38;2;74;74;74m\u{f48a}\x1b[0m";
+    let dark_rs = "\x1b[38;2;222;165;132m\u{e68b}\x1b[0m";
+    let light_rs = "\x1b[38;2;111;82;66m\u{e68b}\x1b[0m";
+
+    let default_out = run_table_ansi(cwd, false, "ls | table --icons --width 120")?;
+    let dark_out = run_table_ansi(
+        cwd,
+        false,
+        "ls | table --icons --icon-theme dark --width 120",
+    )?;
+    let light_out = run_table_ansi(
+        cwd,
+        false,
+        "ls | table --icons --icon-theme light --width 120",
+    )?;
+    let upper_light_out = run_table_ansi(
+        cwd,
+        false,
+        "ls | table --icons --icon-theme LIGHT --width 120",
+    )?;
+    let uncached_light_out = run_table_ansi(
+        cwd,
+        false,
+        "ls | metadata set --path-columns [name] | table --icons --icon-theme light --width 120",
+    )?;
+
+    assert_eq!(default_out, dark_out);
+    assert_eq!(light_out, upper_light_out);
+    assert_eq!(light_out, uncached_light_out);
+    assert_ne!(dark_out, light_out);
+
+    assert!(
+        dark_out.contains(dark_md) && dark_out.contains(dark_rs),
+        "expected dark devicon ANSI colors, got: {dark_out:?}"
+    );
+    assert!(
+        !dark_out.contains(light_md) && !dark_out.contains(light_rs),
+        "unexpected light devicon ANSI colors in dark output: {dark_out:?}"
+    );
+    assert!(
+        light_out.contains(light_md) && light_out.contains(light_rs),
+        "expected light devicon ANSI colors, got: {light_out:?}"
+    );
+    assert!(
+        !light_out.contains(dark_md) && !light_out.contains(dark_rs),
+        "unexpected dark devicon ANSI colors in light output: {light_out:?}"
+    );
+
+    // Single-record rendering (`handle_record` path) also honors `--icon-theme`.
+    let record_dark = run_table_ansi(
+        cwd,
+        false,
+        "ls README.md | first | table --icons --icon-theme dark --width 120",
+    )?;
+    let record_light = run_table_ansi(
+        cwd,
+        false,
+        "ls README.md | first | table --icons --icon-theme light --width 120",
+    )?;
+    assert!(
+        record_dark.contains(dark_md) && !record_dark.contains(light_md),
+        "expected dark devicon in record table, got: {record_dark:?}"
+    );
+    assert!(
+        record_light.contains(light_md) && !record_light.contains(dark_md),
+        "expected light devicon in record table, got: {record_light:?}"
+    );
+
+    // `--icon-theme` without `--icons` does not emit icons.
+    let no_icons = run_table_ansi(cwd, false, "ls | table --icon-theme light --width 120")?;
+    assert!(
+        !no_icons.contains('\u{f48a}') && !no_icons.contains('\u{e68b}'),
+        "unexpected icons when --icons is not passed: {no_icons:?}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn table_icons_theme_invalid_value_errors() -> Result {
+    for (bad_theme, expected_actual) in [("solarized", "'solarized'"), ("''", "''")] {
+        let err = test()
+            .run(format!(
+                "[[a]; [1]] | table --icons --icon-theme {bad_theme}"
+            ))
+            .expect_shell_error()?;
+        match err {
+            ShellError::InvalidValue { valid, actual, .. } => {
+                assert_eq!(valid, "'dark' or 'light'");
+                assert_eq!(actual, expected_actual);
+            }
+            other => panic!("expected InvalidValue, got {other:?}"),
+        }
+    }
+
+    Ok(())
+}

@@ -1,3 +1,4 @@
+use super::IconTheme;
 use devicons::icon_for_file;
 use lscolors::{LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
@@ -41,6 +42,12 @@ impl Command for Griddle {
                 "Draw output with icons (assumes nerd font is used).",
                 Some('i'),
             )
+            .param(
+                Flag::new("icon-theme")
+                    .arg(SyntaxShape::String)
+                    .desc("Color theme for icons ('dark' (default) or 'light'); used with --icons and --color.")
+                    .completion(Completion::new_list(IconTheme::NAMES)),
+            )
             .named(
                 "separator",
                 SyntaxShape::String,
@@ -69,6 +76,9 @@ the 'name' column is missing, the entire record is rendered instead."
         let color_param: bool = call.has_flag(engine_state, stack, "color")?;
         let separator_param: Option<String> = call.get_flag(engine_state, stack, "separator")?;
         let icons_param: bool = call.has_flag(engine_state, stack, "icons")?;
+        let icon_theme: IconTheme = call
+            .get_flag(engine_state, stack, "icon-theme")?
+            .unwrap_or_default();
         let config = &stack.get_config(engine_state);
         let use_color: bool = color_param && config.use_ansi_coloring.get(engine_state);
         let ls_colors = if use_color {
@@ -93,6 +103,7 @@ the 'name' column is missing, the entire record is rendered instead."
                     ls_colors,
                     separator_param,
                     icons_param,
+                    icon_theme,
                     cwd.as_ref(),
                 )
             }
@@ -106,6 +117,7 @@ the 'name' column is missing, the entire record is rendered instead."
                     ls_colors,
                     separator_param,
                     icons_param,
+                    icon_theme,
                     cwd.as_ref(),
                 )
             }
@@ -144,6 +156,11 @@ the 'name' column is missing, the entire record is rendered instead."
                 example: "ls | grid --icons --color name",
                 result: None,
             },
+            Example {
+                description: "Render a grid with icons colored for a light terminal background",
+                example: "ls | grid --icons --color --icon-theme light",
+                result: None,
+            },
         ]
     }
 }
@@ -156,6 +173,7 @@ fn create_grid_output(
     ls_colors: Option<Arc<LsColors>>,
     separator_param: Option<String>,
     icons_param: bool,
+    icon_theme: IconTheme,
     cwd: &Path,
 ) -> Result<PipelineData, ShellError> {
     let cols = if let Some(col) = width_param {
@@ -176,12 +194,14 @@ fn create_grid_output(
         filling: Filling::Text(sep),
     });
 
+    let devicons_theme = icon_theme.to_devicons();
+
     for value in items {
         if let Some(ls_colors) = ls_colors.as_deref() {
             if icons_param {
                 let no_ansi = nu_utils::strip_ansi_unlikely(&value);
                 let path = cwd.join(no_ansi.as_ref());
-                let file_icon = icon_for_file(&path, &None);
+                let file_icon = icon_for_file(&path, &devicons_theme);
                 let ls_colors_style = ls_colors.style_for_path(path);
                 let icon_style = lookup_ansi_color_style(file_icon.color);
 
@@ -210,7 +230,7 @@ fn create_grid_output(
         } else if icons_param {
             let no_ansi = nu_utils::strip_ansi_unlikely(&value);
             let path = cwd.join(no_ansi.as_ref());
-            let file_icon = icon_for_file(&path, &None);
+            let file_icon = icon_for_file(&path, &devicons_theme);
             let item = format!("{} {}", String::from(file_icon.icon), value);
             let mut cell = Cell::from(item);
             cell.alignment = Alignment::Left;
