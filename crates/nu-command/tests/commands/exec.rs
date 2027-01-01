@@ -62,26 +62,10 @@ fn exec_restarts_startup_time() -> Result {
 #[test]
 #[deps(NU)]
 fn exec_preserves_relative_program_name(playground: Playground) -> Result {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-
-    let script = playground.file("test.sh", "#!/bin/sh\necho \"$0\"\n")?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    super::generate_completions::write_script(&playground, "test.sh", "#!/bin/sh\necho \"$0\"\n");
     playground.dir("sub")?;
-
-    let mut attempts = 0;
-    loop {
-        let result: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu -n --no-std-lib -c 'cd sub; exec ../test.sh' | complete")?;
-        if result.exit_code == 0 {
-            assert_eq!(result.stdout, "../test.sh\n");
-            return Ok(());
-        }
-        attempts += 1;
-        if !result.stderr.contains("Text file busy") || attempts == 5 {
-            panic!("exec failed (code {}): {}", result.exit_code, result.stderr);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    test()
+        .cwd(playground.path())
+        .run("nu -n --no-std-lib -c 'cd sub; exec ../test.sh'")
+        .expect_value_eq("../test.sh")
 }

@@ -780,6 +780,24 @@ fn non_executable_shebang_interpreter_error(
     }
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::dot_slash("./test.sh", "./test.sh")]
+#[case::cd_deep_then_ndots("cd sub/deep; .../test.sh", "../../test.sh")]
+#[nu_test_support::test]
+fn shebang_script_preserves_relative_dollar_zero(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    super::generate_completions::write_script(&playground, "test.sh", "#!/bin/sh\necho \"$0\"\n");
+    playground.dir("sub/deep")?;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(expected)
+}
+
 /// `sleep` keeps the pipe open after `sh` has exited, so without the interrupt these would wait
 /// for it (#18113). It holds only one of stdout and stderr, or `complete` would wait for the other.
 #[cfg(unix)]

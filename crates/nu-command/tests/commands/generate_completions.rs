@@ -441,7 +441,7 @@ fn stops_a_tool_that_prints_too_much(
 /// for that (see https://github.com/rust-lang/rust/issues/114554). Starting the script shows
 /// it's no longer busy, so it is stopped right away: it may not end on its own.
 #[cfg(unix)]
-fn write_script(playground: &Playground, name: &str, content: &str) {
+pub(super) fn write_script(playground: &Playground, name: &str, content: &str) {
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
