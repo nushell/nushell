@@ -276,7 +276,7 @@ fn main() -> Result<()> {
                 };
                 report_shell_error(None, &engine_state, &err);
             }
-            ConfigWarning::OldConfigDirHasFiles { .. } => {
+            ConfigWarning::OldConfigDirHasFiles { .. } | ConfigWarning::DotConfigIgnored { .. } => {
                 // Commands and scripts leave the config directory alone unless `--login` or
                 // `--interactive` loads it (except `plugin add` and `history import`). Every other
                 // mode can put files there, and then the warning never comes back.

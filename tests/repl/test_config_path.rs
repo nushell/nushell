@@ -431,7 +431,9 @@ fn use_last_config_path() -> Result {
 #[test]
 #[env(XDG_CONFIG_HOME = "")]
 fn test_xdg_config_empty() -> Result {
-    let (dirs, warnings) = resolve_paths(&SystemEnv, &CliOverrides::default()).unwrap();
+    let (dirs, mut warnings) = resolve_paths(&SystemEnv, &CliOverrides::default()).unwrap();
+    // On macOS, the real home can have a config in `~/.config/nushell` as well.
+    warnings.retain(|w| !matches!(w, ConfigWarning::DotConfigIgnored { .. }));
     assert!(warnings.is_empty(), "warnings={warnings:?}");
 
     let mut tester = test();
@@ -449,7 +451,9 @@ fn test_xdg_config_empty() -> Result {
 #[deps(NU)]
 fn test_xdg_config_bad() -> Result {
     let xdg_config_home = r#"mn2''6t\/k*((*&^//k//: "#;
-    let (dirs, warnings) = resolve_paths(&SystemEnv, &CliOverrides::default()).unwrap();
+    let (dirs, mut warnings) = resolve_paths(&SystemEnv, &CliOverrides::default()).unwrap();
+    // On macOS, the real home can have a config in `~/.config/nushell` as well.
+    warnings.retain(|w| !matches!(w, ConfigWarning::DotConfigIgnored { .. }));
     assert!(
         matches!(
             warnings.as_slice(),

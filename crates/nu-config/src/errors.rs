@@ -38,4 +38,13 @@ pub enum ConfigWarning {
         old.display(),
     )]
     OldConfigDirHasFiles { old: PathBuf, new: PathBuf },
+
+    /// On macOS, `~/.config/nushell` has a config, but the platform default has one as well and
+    /// is used.
+    #[display(
+        "WARNING: Nushell doesn't use the config in {}, because {} exists.",
+        dot_config.display(),
+        file.display(),
+    )]
+    DotConfigIgnored { dot_config: PathBuf, file: PathBuf },
 }
