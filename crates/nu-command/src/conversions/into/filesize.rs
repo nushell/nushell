@@ -263,7 +263,9 @@ fn parse_byte_size(input: &str, locale: &Locale, binary: bool) -> Option<bytesiz
     Some(bytesize::ByteSize::b(bytes))
 }
 
-fn remove_grouping_separators(input: &str, locale: &Locale) -> Option<String> {
+/// `input` without the thousands separators of `locale`, or `None` if it has one that doesn't
+/// form a group, like `.` in `3.50` under de_DE.
+pub(super) fn remove_grouping_separators(input: &str, locale: &Locale) -> Option<String> {
     let separator = locale.separator();
     if separator.is_empty() || !input.contains(separator) {
         return Some(input.to_owned());

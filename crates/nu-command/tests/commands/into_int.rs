@@ -79,3 +79,21 @@ fn into_int_float_not_representable(#[case] code: &str) -> Result {
 fn into_int_float_in_range(#[case] code: &str, #[case] expected: i64) -> Result {
     test().run(code).expect_value_eq(expected)
 }
+
+/// Where `.` is the thousands separator, one that doesn't form a group is a decimal point, as
+/// for `into filesize`.
+#[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "de_DE.UTF-8")]
+fn into_int_string_in_dot_grouping_locale() -> Result {
+    test()
+        .run("['5.9' '-5.9' '1234.567' '0.123' '1.5e3' '1.234' '-1.234.567'] | into int")
+        .expect_value_eq([5, -5, 1234, 0, 1500, 1234, -1_234_567])
+}
+
+#[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
+fn into_int_rejects_a_separator_outside_a_group() -> Result {
+    let err = test().run("'5,9' | into int").expect_shell_error()?;
+    assert!(matches!(err, ShellError::CantConvert { .. }), "{err:?}");
+    Ok(())
+}
