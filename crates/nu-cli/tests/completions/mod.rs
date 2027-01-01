@@ -670,6 +670,81 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     vec!["foo test bar".into()],
     8
 )]
+#[case::prefix_extern_alias_subcommands_partial(r#"
+    extern "pueue status" []
+    extern "pueue add" []
+    alias pu = pueue"#,
+    "pu st", None,
+    vec!["pueue status".into()],
+    5
+)]
+#[case::prefix_builtin_alias_subcommands(
+    "alias st = str",
+    "st repl", None,
+    vec!["str replace".into()],
+    7
+)]
+#[case::prefix_multiword_extern_alias_subcommands(r#"
+    extern "git add" []
+    extern "git remote add" []
+    alias gr = git remote"#,
+    "gr a", None,
+    vec!["git remote add".into()],
+    4
+)]
+#[case::prefix_alias_with_flag_does_not_drop_flag(r#"
+    def animals [] { [cat dog eel] }
+    def cmd [--opt: string@animals] {}
+    def "cmd dog" [] {}
+    alias a = cmd --opt"#,
+    "a d", None,
+    vec!["dog".into()],
+    1
+)]
+#[case::prefix_alias_preserves_direct_subcommands(r#"
+    def foo [i?: string] {}
+    def "foo bar" [] {}
+    alias zz = foo
+    def "zz baz" [] {}"#,
+    "zz ", None,
+    vec!["zz baz".into(), "foo bar".into()],
+    3
+)]
+#[case::prefix_alias_with_env_extern_does_not_drop_env(r#"
+    extern "pueue status" []
+    alias pu = FOO=1 pueue"#,
+    "pu st", None,
+    vec![],
+    0
+)]
+#[case::prefix_alias_with_env_builtin_does_not_drop_env(
+    "alias st = FOO=1 str",
+    "st repl", None,
+    vec![],
+    0
+)]
+#[case::prefix_alias_with_quoted_space_arg_does_not_split(r#"
+    extern "git a b sub" []
+    alias g = git "a b""#,
+    "g s", None,
+    vec![],
+    0
+)]
+#[case::prefix_alias_after_user_env(r#"
+    extern "pueue status" []
+    alias pu = pueue"#,
+    "FOO=1 pu st", None,
+    vec!["pueue status".into()],
+    5
+)]
+#[case::prefix_utf8_alias_subcommands(r#"
+    def カフェ [i?: string] {}
+    def "カフェ 状態" [] {}
+    alias ぷ = カフェ"#,
+    "ぷ 状", None,
+    vec!["カフェ 状態".into()],
+    "ぷ 状".len()
+)]
 #[case::fuzzy_alias_subcommands(r#"
     $env.config.completions.algorithm = "fuzzy"
     def foo [i?: string] {}
@@ -820,9 +895,48 @@ fn command_argument_completions(
     let suggestions = completer.complete_blocking(input, span_end);
     match_suggestions_by_string(&expected, &suggestions);
 
-    let last_res = suggestions.last().unwrap();
-    assert_eq!(last_res.span.start, span_end - span_size);
-    assert_eq!(last_res.span.end, span_end);
+    if let Some(last_res) = suggestions.last() {
+        assert_eq!(last_res.span.start, span_end - span_size);
+        assert_eq!(last_res.span.end, span_end);
+    }
+}
+
+/// An alias from a file the commandline loads is parsed after it, so its words have
+/// later spans than the alias name. They still belong to the alias.
+#[rstest]
+#[case::external_words(
+    r#"extern "git add" []; extern "git remote add" []"#,
+    "export alias gr = git remote",
+    "gr a",
+    vec!["git remote add"]
+)]
+#[case::internal_flag(
+    r#"def foo [--x] {}; def "foo bar" [] {}"#,
+    "export alias zz = foo --x",
+    "zz b",
+    vec![]
+)]
+fn alias_from_loaded_file_keeps_its_arguments(
+    #[ignore] playground: Playground,
+    #[case] setup: &str,
+    #[case] aliases: &str,
+    #[case] line: &str,
+    #[case] expected: Vec<&str>,
+) -> Result {
+    playground.file("aliases.nu", aliases)?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+    let (_, _, mut engine, mut stack) = new_engine_helper(pwd);
+    assert!(support::merge_input(setup.as_bytes(), &mut engine, &mut stack).is_ok());
+
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let input = format!("use ./aliases.nu *; {line}");
+    let suggestions = completer.complete_blocking(&input, input.len());
+    match_suggestions(&expected, &suggestions);
+    if let Some(last_res) = suggestions.last() {
+        assert_eq!(last_res.span.start, input.len() - line.len());
+        assert_eq!(last_res.span.end, input.len());
+    }
+    Ok(())
 }
 
 #[rstest]
