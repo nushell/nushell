@@ -1,3 +1,4 @@
+use super::filesize::remove_grouping_separators;
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 
@@ -396,10 +397,16 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
     let locale = get_system_locale();
 
     // Now that we know the locale, get the thousands separator and remove it
-    // so strings like 1,123,456 can be parsed as 1123456
-    let no_comma_string = a_string.replace(locale.separator(), "");
+    // so strings like 1,123,456 can be parsed as 1123456. Where it is a `.`, as in
+    // de_DE, the one in 5.9 doesn't form a group and is a decimal point.
+    let a_string = a_string.trim();
+    let no_comma_string = if ["0b", "0o", "0x"].iter().any(|p| a_string.starts_with(p)) {
+        a_string.replace(locale.separator(), "")
+    } else {
+        remove_grouping_separators(a_string, &locale).unwrap_or_else(|| a_string.to_owned())
+    };
 
-    let trimmed = no_comma_string.trim();
+    let trimmed = no_comma_string.as_str();
     match trimmed {
         b if b.starts_with("0b") => {
             let num = match i64::from_str_radix(b.trim_start_matches("0b"), 2) {
@@ -449,13 +456,12 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
             Ok(n) => Ok(n),
             // Parse a plain decimal's integer digits exactly: f64 rounds values just past i64 onto ±2^63.
             Err(_) => match a_string
-                .trim()
                 .split_once('.')
                 .filter(|(_, frac)| frac.bytes().all(|b| b.is_ascii_digit()))
-                .map_or(a_string.trim(), |(int, _)| int)
+                .map_or(a_string, |(int, _)| int)
                 .parse::<i128>()
                 .map(|n| i64::try_from(n).ok())
-                .unwrap_or_else(|_| a_string.trim().parse::<f64>().ok().and_then(float_to_i64))
+                .unwrap_or_else(|_| a_string.parse::<f64>().ok().and_then(float_to_i64))
             {
                 Some(n) => Ok(n),
                 None => Err(ShellError::CantConvert {
