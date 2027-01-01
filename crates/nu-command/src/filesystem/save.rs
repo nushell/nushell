@@ -26,6 +26,7 @@ use std::{
 };
 
 use nu_utils::time::Instant;
+use uucore::fs::{FileInformation, infos_refer_to_same_file};
 
 #[derive(Clone)]
 pub struct Save;
@@ -128,14 +129,14 @@ impl Command for Save {
             PipelineData::ListStream(ls, pipeline_metadata)
                 if raw || prepare_path(&path, append, force)?.0.extension().is_none() =>
             {
-                check_saving_to_source_file(
+                let is_other_name_of_source = check_saving_to_source_file(
                     pipeline_metadata.as_ref(),
                     &path,
                     stderr_path.as_ref(),
                 )?;
 
                 // As a byte stream, all of it is read before the source gets emptied.
-                if is_other_name_of_source(pipeline_metadata.as_ref(), &path.item) {
+                if is_other_name_of_source {
                     let lines = ls.into_iter().map(move |val| {
                         let mut line = value_to_bytes(val, span)?;
                         line.push(b'\n');
@@ -276,29 +277,23 @@ fn saving_to_source_file_error(dest: &Spanned<PathBuf>) -> ShellError {
     )
 }
 
-/// Whether both paths lead to the same file, for example through a link.
-fn is_same_file(left: &Path, right: &Path) -> bool {
-    left == right
-        || left.is_file()
-            && right.is_file()
-            && same_file::is_same_file(left, right).unwrap_or(false)
-}
-
-/// Whether `dest` is another name for the file that the input comes from.
-fn is_other_name_of_source(metadata: Option<&PipelineMetadata>, dest: &Path) -> bool {
-    matches!(
-        metadata.map(|meta| &meta.data_source),
-        Some(DataSource::FilePath(source)) if dest != source && is_same_file(dest, source)
-    )
-}
-
+/// Returns an error if the output would go to the file that the input is read from. If `dest` is
+/// another name for that file, like a link, this returns `true` instead.
 fn check_saving_to_source_file(
     metadata: Option<&PipelineMetadata>,
     dest: &Spanned<PathBuf>,
     stderr_dest: Option<&Spanned<PathBuf>>,
-) -> Result<(), ShellError> {
+) -> Result<bool, ShellError> {
     let Some(DataSource::FilePath(source)) = metadata.map(|meta| &meta.data_source) else {
-        return Ok(());
+        return Ok(false);
+    };
+    let is_source = |path: &Path| {
+        path == source
+            || path.is_file()
+                && infos_refer_to_same_file(
+                    FileInformation::from_path(path, true),
+                    FileInformation::from_path(source, true),
+                )
     };
 
     if &dest.item == source {
@@ -306,12 +301,12 @@ fn check_saving_to_source_file(
     }
 
     if let Some(dest) = stderr_dest
-        && is_same_file(&dest.item, source)
+        && is_source(&dest.item)
     {
         return Err(saving_to_source_file_error(dest));
     }
 
-    Ok(())
+    Ok(is_source(&dest.item))
 }
 
 fn preserve_toml_output(
@@ -668,7 +663,8 @@ fn stream_byte_stream_to_file(
     let span = context.span;
     let progress = context.progress;
 
-    check_saving_to_source_file(context.metadata, context.path, context.stderr_path)?;
+    let is_other_name_of_source =
+        check_saving_to_source_file(context.metadata, context.path, context.stderr_path)?;
 
     let signals = context.engine_state.signals();
     let open_files = || {
@@ -681,7 +677,7 @@ fn stream_byte_stream_to_file(
         )
     };
 
-    if is_other_name_of_source(context.metadata, &context.path.item) {
+    if is_other_name_of_source {
         // Opening the file can empty it, so read all of the source before that.
         let bytes = stream.into_bytes()?;
         // Ctrl-C ends the input early, so the output can be incomplete.
