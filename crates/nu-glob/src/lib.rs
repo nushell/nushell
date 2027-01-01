@@ -74,7 +74,6 @@ extern crate doc_comment;
 #[cfg(test)]
 doctest!("../README.md");
 
-use std::cmp;
 use std::cmp::Ordering;
 use std::error::Error;
 use std::fmt;
@@ -264,30 +263,27 @@ pub fn glob_with<I: Interruptible>(
     // make sure that the pattern is valid first, else early return with error
     Pattern::new(pattern)?;
 
-    let mut components = Path::new(pattern).components().peekable();
-    while let Some(&Component::Prefix(..)) | Some(&Component::RootDir) = components.peek() {
-        components.next();
+    let mut root_len = 0;
+    for component in Path::new(pattern).components() {
+        match component {
+            Component::Prefix(p) => root_len += p.as_os_str().len(),
+            Component::RootDir => {
+                if let Some(ch) = pattern[root_len..].chars().next()
+                    && path::is_separator(ch)
+                {
+                    root_len += ch.len_utf8();
+                }
+            }
+            _ => break,
+        }
     }
-
-    let rest = components.map(|s| s.as_os_str()).collect::<PathBuf>();
-    let normalized_pattern = Path::new(pattern).iter().collect::<PathBuf>();
-    let root_len = normalized_pattern
-        .to_str()
-        .expect("internal error: expected string")
-        .len()
-        - rest
-            .to_str()
-            .expect("internal error: expected string")
-            .len();
     let root = if root_len > 0 {
         Some(Path::new(&pattern[..root_len]))
     } else {
         None
     };
 
-    if root_len > 0
-        && check_windows_verbatim(root.expect("internal error: already checked for len > 0"))
-    {
+    if root.is_some_and(check_windows_verbatim) {
         // FIXME: How do we want to handle verbatim paths? I'm inclined to
         // return nothing, since we can't very well find all UNC shares with a
         // 1-letter server name.
@@ -304,7 +300,7 @@ pub fn glob_with<I: Interruptible>(
     let scope = root.map_or_else(|| PathBuf::from("."), to_scope);
 
     // Repeated separators leave empty components, which no file name can match.
-    let mut dir_patterns = pattern[cmp::min(root_len, pattern.len())..]
+    let mut dir_patterns = pattern[root_len..]
         .split(path::is_separator)
         .filter(|component| !component.is_empty())
         .map(Pattern::new)
@@ -1745,5 +1741,112 @@ mod test {
 
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(got, 2, "repeated separators must be collapsed");
+    }
+
+    #[test]
+    fn test_root_prefix_slicing() {
+        for pattern in [
+            r"\\server\share",
+            "//server/share",
+            r"\\.\CON",
+            r"\\?\C:",
+            r"\\sérver\shäre",
+        ] {
+            let paths = glob(pattern).expect("prefix-only pattern should not error or panic");
+            #[cfg(windows)]
+            {
+                assert_eq!(
+                    paths.scope.as_deref(),
+                    Some(Path::new(pattern)),
+                    "{pattern}"
+                );
+                assert_eq!(paths.dir_patterns, vec![Pattern::default()], "{pattern}");
+            }
+            #[cfg(not(windows))]
+            let _ = paths;
+        }
+
+        for pattern in [
+            r"\\?\UNC\server\share",
+            r"\\?\pictures",
+            r"\\?\é\.\b",
+            r"\\?\é\.\.\.\.\a",
+        ] {
+            let paths = glob(pattern).expect("verbatim prefix should not error or panic");
+            #[cfg(windows)]
+            {
+                let mut paths = paths;
+                assert_eq!(paths.scope, None, "{pattern}");
+                assert!(paths.dir_patterns.is_empty(), "{pattern}");
+                assert!(paths.next().is_none(), "{pattern}");
+            }
+            #[cfg(not(windows))]
+            let _ = paths;
+        }
+
+        let paths = glob(r"\\server\share\dir").expect("UNC pattern with path should not error");
+        #[cfg(windows)]
+        {
+            assert_eq!(paths.scope.as_deref(), Some(Path::new(r"\\server\share\")));
+            assert_eq!(
+                paths.dir_patterns,
+                vec![Pattern::new("dir").expect("valid literal pattern")]
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = paths;
+
+        let paths =
+            glob(r"\\?\C:\.\a").expect("verbatim disk pattern with dot should not corrupt root");
+        #[cfg(windows)]
+        {
+            assert_eq!(paths.scope.as_deref(), Some(Path::new(r"\\?\C:\")));
+            assert_eq!(
+                paths.dir_patterns,
+                vec![
+                    Pattern::new(".").expect("valid literal pattern"),
+                    Pattern::new("a").expect("valid literal pattern"),
+                ]
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = paths;
+
+        let paths = glob("///é/a").expect("repeated leading separators with UTF-8 should not fail");
+        assert_eq!(paths.scope.as_deref(), Some(Path::new("/")));
+        assert_eq!(
+            paths.dir_patterns,
+            vec![
+                Pattern::new("é").expect("valid literal pattern"),
+                Pattern::new("a").expect("valid literal pattern"),
+            ]
+        );
+
+        let paths = glob("C:/é").expect("drive root with forward slash and UTF-8 should not fail");
+        #[cfg(windows)]
+        {
+            assert_eq!(paths.scope.as_deref(), Some(Path::new("C:/")));
+            assert_eq!(
+                paths.dir_patterns,
+                vec![Pattern::new("é").expect("valid literal pattern")]
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = paths;
+
+        let paths = glob(r"C:\.\é").expect("drive root with dot and UTF-8 should not fail");
+        #[cfg(windows)]
+        {
+            assert_eq!(paths.scope.as_deref(), Some(Path::new(r"C:\")));
+            assert_eq!(
+                paths.dir_patterns,
+                vec![
+                    Pattern::new(".").expect("valid literal pattern"),
+                    Pattern::new("é").expect("valid literal pattern"),
+                ]
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = paths;
     }
 }
