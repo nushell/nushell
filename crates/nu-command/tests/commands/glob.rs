@@ -351,10 +351,10 @@ fn glob_dc_glob_recursive_wildcard_matches_newline(playground: Playground) -> Re
         .expect_value_eq(0)
 }
 
-/// With dc-glob, `--exclude` and `--dbg-glob` read `...` as `../..`, as the pattern does.
+/// With dc-glob, `--exclude` reads `...` as `../..`, as the pattern does.
 #[test]
 #[exp(nu_experimental::DC_GLOB)]
-fn glob_dc_glob_ndots_in_exclude_and_dbg_glob(playground: Playground) -> Result {
+fn glob_dc_glob_ndots_in_exclude(playground: Playground) -> Result {
     playground.empty_file("root.txt")?;
     playground.empty_file("skip/skipped.txt")?;
     playground.empty_file("a/b/local.txt")?;
@@ -362,7 +362,16 @@ fn glob_dc_glob_ndots_in_exclude_and_dbg_glob(playground: Playground) -> Result 
     test()
         .cwd(playground.path().join("a/b"))
         .run("glob '.../**/*.txt' --exclude ['.../skip/*'] | path basename | sort")
-        .expect_value_eq(["local.txt", "root.txt"])?;
+        .expect_value_eq(["local.txt", "root.txt"])
+}
+
+/// `--dbg-glob` reads `...` as `../..` too. Only debug builds have the `--dbg-*` flags.
+#[cfg(debug_assertions)]
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_dc_glob_ndots_in_dbg_glob(playground: Playground) -> Result {
+    playground.empty_file("root.txt")?;
+    playground.empty_file("a/b/local.txt")?;
 
     test()
         .cwd(playground.path().join("a/b"))
@@ -527,6 +536,7 @@ fn glob_dc_glob_ignore_case_resolves_symlink_prefix_before_tracking_cycles(
         .expect_value_eq(["alias/alias", "alias/nested"])
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[exp(nu_experimental::DC_GLOB)]
 fn glob_debug_subcommands_enabled(playground: Playground) -> Result {
@@ -579,6 +589,7 @@ fn glob_debug_subcommands_disabled(playground: Playground) -> Result {
     Ok(())
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[exp(nu_experimental::DC_GLOB)]
 fn glob_debug_subcommands_require_pattern_argument(playground: Playground) -> Result {

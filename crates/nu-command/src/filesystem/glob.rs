@@ -8,6 +8,10 @@ use wax::{
     },
 };
 
+/// Whether `glob` has the `--dbg-*` flags, which show how dc-glob reads a pattern. They are for
+/// working on dc-glob, so a release build doesn't offer them.
+const HAS_DEBUG_FLAGS: bool = cfg!(debug_assertions);
+
 #[derive(Clone)]
 pub struct Glob;
 
@@ -67,12 +71,17 @@ impl Command for Glob {
             return signature;
         }
 
+        let signature = signature.switch(
+            "ignore-case",
+            "Whether to ignore case when matching the glob pattern.",
+            Some('i'),
+        );
+
+        if !HAS_DEBUG_FLAGS {
+            return signature;
+        }
+
         signature
-            .switch(
-                "ignore-case",
-                "Whether to ignore case when matching the glob pattern.",
-                Some('i'),
-            )
             .rest(
                 "debug-args",
                 SyntaxShape::String,
@@ -215,7 +224,7 @@ impl Command for Glob {
         let span = call.head;
         let glob_pattern_input: Value = call.req(engine_state, stack, 0)?;
 
-        if nu_experimental::DC_GLOB.get() {
+        if HAS_DEBUG_FLAGS && nu_experimental::DC_GLOB.get() {
             let has_dbg_flags = call.get_flag_span(stack, "dbg-parse").is_some()
                 || call.get_flag_span(stack, "dbg-compile").is_some()
                 || call.get_flag_span(stack, "dbg-matches").is_some()
@@ -1047,10 +1056,13 @@ mod tests {
         let rendered = format!("{signature:#?}");
 
         if nu_experimental::DC_GLOB.get() {
-            assert!(
-                rendered.contains("dbg-parse") && rendered.contains("dbg-glob"),
-                "glob signature should mention dbg-* subcommands when dc-glob is enabled"
-            );
+            for name in ["dbg-parse", "dbg-glob", "debug-args"] {
+                assert_eq!(
+                    rendered.contains(name),
+                    HAS_DEBUG_FLAGS,
+                    "only a debug build's glob signature should mention {name}"
+                );
+            }
             assert!(
                 rendered.contains("ignore-case"),
                 "glob signature should mention --ignore-case when dc-glob is enabled"
