@@ -1,11 +1,13 @@
+use super::{escape_filename, is_filename_path};
 use devicons::icon_for_file;
 use lscolors::{LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
 use nu_engine::{command_prelude::*, env_to_string};
-use nu_protocol::Config;
 use nu_protocol::shell_error::generic::GenericError;
+use nu_protocol::{Config, PipelineMetadata};
 use nu_term_grid::grid::{Alignment, Cell, Direction, Filling, Grid, GridOptions};
 use nu_utils::{get_ls_colors_cached, terminal_size};
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -81,40 +83,28 @@ the 'name' column is missing, the entire record is rendered instead."
             None
         };
         let cwd = engine_state.cwd(Some(stack))?;
+        let filename_source = input
+            .metadata_ref()
+            .and_then(PipelineMetadata::filename_source);
 
-        match input {
+        let items = match input {
             PipelineData::Value(Value::List { vals, .. }, ..) => {
-                // dbg!("value::list");
-                let items = convert_to_list(vals, cell_path, config)?;
-                create_grid_output(
-                    items,
-                    call,
-                    width_param,
-                    ls_colors,
-                    separator_param,
-                    icons_param,
-                    cwd.as_ref(),
-                )
+                convert_to_list(vals, cell_path, config, filename_source)?
             }
             PipelineData::ListStream(stream, ..) => {
-                // dbg!("value::stream");
-                let items = convert_to_list(stream, cell_path, config)?;
-                create_grid_output(
-                    items,
-                    call,
-                    width_param,
-                    ls_colors,
-                    separator_param,
-                    icons_param,
-                    cwd.as_ref(),
-                )
+                convert_to_list(stream, cell_path, config, filename_source)?
             }
-            x => {
-                // dbg!("other value");
-                // dbg!(x.get_type());
-                Ok(x)
-            }
-        }
+            other => return Ok(other),
+        };
+        create_grid_output(
+            items,
+            call,
+            width_param,
+            ls_colors,
+            separator_param,
+            icons_param,
+            cwd.as_ref(),
+        )
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -150,7 +140,7 @@ the 'name' column is missing, the entire record is rendered instead."
 
 #[allow(clippy::too_many_arguments)]
 fn create_grid_output(
-    items: Vec<String>,
+    items: Vec<(String, Option<String>)>,
     call: &Call,
     width_param: Option<i64>,
     ls_colors: Option<Arc<LsColors>>,
@@ -176,12 +166,18 @@ fn create_grid_output(
         filling: Filling::Text(sep),
     });
 
-    for value in items {
-        if let Some(ls_colors) = ls_colors.as_deref() {
+    for (value, original) in items {
+        // Never look up an escaped label as a path.
+        let path = (icons_param || ls_colors.is_some()).then(|| {
+            if let Some(original) = original {
+                cwd.join(original)
+            } else {
+                cwd.join(nu_utils::strip_ansi_unlikely(&value).as_ref())
+            }
+        });
+        if let (Some(ls_colors), Some(path)) = (ls_colors.as_deref(), &path) {
             if icons_param {
-                let no_ansi = nu_utils::strip_ansi_unlikely(&value);
-                let path = cwd.join(no_ansi.as_ref());
-                let file_icon = icon_for_file(&path, &None);
+                let file_icon = icon_for_file(path, &None);
                 let ls_colors_style = ls_colors.style_for_path(path);
                 let icon_style = lookup_ansi_color_style(file_icon.color);
 
@@ -199,17 +195,13 @@ fn create_grid_output(
                 cell.alignment = Alignment::Left;
                 grid.add(cell);
             } else {
-                let no_ansi = nu_utils::strip_ansi_unlikely(&value);
-                let path = cwd.join(no_ansi.as_ref());
-                let style = ls_colors.style_for_path(path.clone());
+                let style = ls_colors.style_for_path(path);
                 let ansi_style = style.map(Style::to_nu_ansi_term_style).unwrap_or_default();
                 let mut cell = Cell::from(ansi_style.paint(value).to_string());
                 cell.alignment = Alignment::Left;
                 grid.add(cell);
             }
-        } else if icons_param {
-            let no_ansi = nu_utils::strip_ansi_unlikely(&value);
-            let path = cwd.join(no_ansi.as_ref());
+        } else if let Some(path) = path {
             let file_icon = icon_for_file(&path, &None);
             let item = format!("{} {}", String::from(file_icon.icon), value);
             let mut cell = Cell::from(item);
@@ -236,7 +228,7 @@ fn create_grid_output(
     }
 }
 
-/// Converts an iterator of values into a list of expanded strings, suitable for grid layouts.
+/// Converts items to labels, retaining the original filename when escaping changed it.
 ///
 /// This function supports two evaluation paths depending on the presence of a cell path:
 ///
@@ -254,39 +246,35 @@ fn convert_to_list(
     iter: impl IntoIterator<Item = Value>,
     cell_path: Option<CellPath>,
     config: &Config,
-) -> Result<Vec<String>, ShellError> {
-    let iter = iter.into_iter();
-
-    if let Some(cell_path) = cell_path {
-        // Path A: Explicit cell path provided (e.g., `ls | grid name`)
-        iter.map(|item| {
+    filename_source: Option<Span>,
+) -> Result<Vec<(String, Option<String>)>, ShellError> {
+    let name_column = cell_path.as_ref().is_none_or(is_filename_path);
+    iter.into_iter()
+        .map(|item| {
             if let Value::Error { error, .. } = item {
                 return Err(*error);
             }
-
-            let string = item
-                .follow_cell_path(&cell_path.members)?
-                .to_expanded_string(", ", config);
-
-            Ok(string)
-        })
-        .collect()
-    } else {
-        // Path B: Implicit fallback (e.g., `ls | grid`). Matches the "name" column if present.
-
-        iter.map(|item| {
-            let target_value = match &item {
-                Value::Record { val, .. } => val.get("name").unwrap_or(&item),
-                item => item,
+            let mut value = if let Some(path) = &cell_path {
+                item.follow_cell_path(&path.members)?
+            } else if let Value::Record { val, .. } = &item {
+                Cow::Borrowed(val.get("name").unwrap_or(&item))
+            } else {
+                Cow::Owned(item)
             };
-
-            match target_value {
-                Value::Error { error, .. } => Err(*error.clone()),
-                val => Ok(val.to_expanded_string(", ", config)),
+            if cell_path.is_none()
+                && let Value::Error { error, .. } = value.as_ref()
+            {
+                return Err(*error.clone());
             }
+            let original = filename_source
+                .and_then(|source| escape_filename(value.to_mut(), source, name_column));
+            let label = match value {
+                Cow::Owned(Value::String { val, .. }) => val,
+                value => value.to_expanded_string(", ", config),
+            };
+            Ok((label, original))
         })
         .collect()
-    }
 }
 #[cfg(test)]
 mod test {

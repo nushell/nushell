@@ -85,7 +85,11 @@ fn run(
 ) -> Result<PipelineData, ShellError> {
     let span = call.head;
 
-    let metadata = input.take_metadata();
+    let mut metadata = input.take_metadata();
+    // The result is formatted text. Escaping it after `collect` would escape the separator too.
+    if let Some(metadata) = &mut metadata {
+        metadata.clear_escape_filenames();
+    }
     let mut iter = input.into_iter();
     let mut first = true;
 

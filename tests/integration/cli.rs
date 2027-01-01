@@ -157,6 +157,34 @@ fn scalar_colors_only_affect_final_display(
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn filename_scalar_is_escaped_for_display_but_print_raw_keeps_the_name(
+    playground: Playground,
+) -> TestResult {
+    playground.empty_file("a\tb")?;
+    for (code, expected) in [
+        ("ls | get name.0", "a\\u{9}b\n"),
+        (
+            "$env.config.hooks.display_output = null; ls | get name.0",
+            "a\\u{9}b\n",
+        ),
+        ("ls | get name.0 | print --raw", "a\tb\n"),
+    ] {
+        let output = Command::new(cargo_bin!())
+            .current_dir(playground.path())
+            .args([
+                "-n",
+                "-c",
+                &format!("$env.config.use_ansi_coloring = true; {code}"),
+            ])
+            .output()?;
+        assert!(output.status.success(), "{code}: {output:?}");
+        assert_eq!(String::from_utf8(output.stdout)?, expected, "{code}");
+    }
+    Ok(())
+}
+
 #[test]
 fn hidden_force_color_does_not_color_a_scalar() -> TestResult {
     let output = Command::new(cargo_bin!())

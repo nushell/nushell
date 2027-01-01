@@ -192,9 +192,10 @@ draws over it, so pipe or redirect its output, for example into `ignore`."#
         let progress =
             |input: &PipelineData| progress.then(|| ItemProgress::new(engine_state, input));
 
-        // The closure makes new values, which nobody searched.
+        // The closure can replace the input with unrelated values.
         if let Some(metadata) = input.metadata_mut() {
             metadata.clear_search_highlight();
+            metadata.clear_escape_filenames();
         }
 
         let mut result = match input {

@@ -262,9 +262,10 @@ draws over it, so pipe or redirect its output, for example into `ignore`."
             .then(|| Arc::new(ItemProgress::new(engine_state, &input)));
         let mut input = input.into_stream_or_original(engine_state);
         let mut metadata = input.take_metadata();
-        // The closure makes new values, which nobody searched.
+        // The closure can replace the input with unrelated values.
         if let Some(metadata) = &mut metadata {
             metadata.clear_search_highlight();
+            metadata.clear_escape_filenames();
         }
 
         // A helper function sorts the output if needed

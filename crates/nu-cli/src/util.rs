@@ -291,11 +291,15 @@ pub fn print_pipeline(
     let default_hook =
         matches!(hook, Some(Value::String { val, .. }) if val == Hooks::DEFAULT_DISPLAY_OUTPUT);
     // Only the current value and its metadata determine whether to color it.
-    // Let the table renderer handle search highlights and preserve typed output.
+    // Leave filename escaping and search highlights to the table renderer.
     let is_bare_scalar = |data: &PipelineData| match data {
-        PipelineData::Value(Value::String { .. }, metadata) => metadata
-            .as_ref()
-            .is_none_or(|m| m.content_type.is_none() && m.search_highlight().is_none()),
+        PipelineData::Value(Value::String { val, .. }, metadata) => {
+            metadata.as_ref().is_none_or(|m| {
+                m.content_type.is_none()
+                    && m.search_highlight().is_none()
+                    && !(m.filename_source().is_some() && val.contains(char::is_control))
+            })
+        }
         PipelineData::Value(
             Value::Bool { .. }
             | Value::Int { .. }

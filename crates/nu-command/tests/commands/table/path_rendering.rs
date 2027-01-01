@@ -18,6 +18,148 @@ fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
     test().cwd(cwd).run(&code)
 }
 
+#[cfg(unix)]
+#[test]
+fn ls_escapes_filenames_with_colors_disabled(playground: Playground) -> Result {
+    playground.empty_file("a\tb\nc.txt")?;
+    for pipeline in [
+        "ls | table",
+        "ls -l | table --expand --width 240",
+        "ls | select name | table --collapse",
+        "ls | select NAME! | table",
+        "ls | first | table",
+        "ls | get name | table",
+        "ls | get name.0 | table",
+        "ls | get NAME!.0 | table",
+        "ls | get --ignore-case NAME.0 | table",
+        "ls | get 0.name | table",
+        "ls | get name | first | table",
+        "ls | get name | str trim | table",
+        "ls | rename file | table",
+        "ls | rename file name | table",
+        "ls | rename file name | first | table",
+        "ls | group-by type | table --expand --width 180",
+        "ls | group-by type --to-table | table --expand --width 180",
+        "ls | get name | wrap file | table",
+        "ls | grid",
+        "ls | grid name",
+        "ls | grid NAME!",
+        "ls | group-by type --to-table | grid items --width 240",
+        "ls | rename file | grid file",
+        "ls | get name | grid",
+    ] {
+        let shown: String = test().cwd(playground.path()).run(format!(
+            "$env.config.use_ansi_coloring = false; $env.config.ls.use_ls_colors = false; {pipeline}"
+        ))?;
+        assert!(
+            shown.contains(r"a\u{9}b\u{a}c.txt"),
+            "{pipeline}: {shown:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ls_decorates_the_actual_path_and_escapes_only_the_label(playground: Playground) -> Result {
+    playground.empty_file("sub/tab\tname.rs")?;
+    playground.empty_file(r"sub/tab\u{9}name.rs")?;
+    for (pipeline, copies) in [
+        ("ls -s sub | table --icons", 1),
+        (
+            "ls sub | rename file | metadata set --path-columns [file] | table",
+            1,
+        ),
+        (
+            "ls sub | select name NAME! | metadata set --path-columns [name NAME] | table",
+            2,
+        ),
+    ] {
+        let listing = run_table_ansi(playground.path(), true, pipeline)?;
+        assert_eq!(
+            listing.matches("/sub/tab%09name.rs").count(),
+            copies,
+            "{listing:?}"
+        );
+        assert_eq!(
+            listing.matches("/sub/tab%5Cu%7B9%7Dname.rs").count(),
+            copies,
+            "{listing:?}"
+        );
+        assert_eq!(listing.matches(r"tab\u{9}name.rs").count(), 2 * copies);
+    }
+
+    let shown = run_table_ansi(
+        playground.path(),
+        true,
+        "ls -s sub | find tab | sort-by name | first | table",
+    )?;
+    assert!(shown.contains("/sub/tab%09name.rs"), "{shown:?}");
+    assert!(shown.contains(r"\u{9}name.rs"), "{shown:?}");
+    assert!(!shown.contains('\t'), "{shown:?}");
+
+    let grid = run_table_ansi(playground.path(), false, "ls sub | grid -ci name")?;
+    assert!(grid.contains(r"tab\u{9}name.rs"), "{grid:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ls_group_keys_remain_distinct_when_escaped(playground: Playground) -> Result {
+    playground.empty_file("a\tb")?;
+    playground.empty_file(r"a\u{9}b")?;
+    for pipeline in [
+        "ls | group-by name | table -e -w 180",
+        "ls | get name | group-by | table -e -w 180",
+    ] {
+        let groups = run_table_ansi(playground.path(), false, pipeline)?;
+        assert!(!groups.contains('\t'), "{groups:?}");
+        // Both labels and the first key show the tab escape. The other key quotes the backslash.
+        assert_eq!(groups.matches(r"a\u{9}b").count(), 3, "{groups:?}");
+        assert!(groups.contains(r"a\\u{9}b"), "{groups:?}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn filename_display_leaves_other_strings_alone(playground: Playground) -> Result {
+    playground.empty_file("a\tb")?;
+    for pipeline in [
+        r#"ls | insert note "x\ty" | get note.0 | table"#,
+        r#"ls | insert NAME "x\ty" | get NAME.0 | table"#,
+        r#"ls | each { "x\ty" } | first | table"#,
+        r#"ls | par-each { "x\ty" } | first | table"#,
+        r#""x\ty" | table"#,
+    ] {
+        test()
+            .cwd(playground.path())
+            .run(pipeline)
+            .expect_value_eq("x\ty")?;
+    }
+    for column in ["note", "NAME"] {
+        test()
+            .cwd(playground.path())
+            .run(format!(r#"ls | insert {column} "x\ty" | grid {column}"#))
+            .expect_value_eq("x\ty\n")?;
+    }
+    // Assignment keeps the string, but loses the listing's display hint.
+    test()
+        .cwd(playground.path())
+        .run("let name = (ls | get name.0); $name | table")
+        .expect_value_eq("a\tb")
+}
+
+#[test]
+fn joining_filenames_keeps_the_separator_after_collect(playground: Playground) -> Result {
+    playground.empty_file("a")?;
+    playground.empty_file("b")?;
+    test()
+        .cwd(playground.path())
+        .run(r#"ls | get name | sort | str join "\n" | collect | table"#)
+        .expect_value_eq("a\nb")
+}
+
 #[test]
 fn cached_ls_matches_uncached_table_for_files_dirs_symlinks_unicode_and_flags(
     playground: Playground,

@@ -14,6 +14,36 @@ fn lists_regular_files(playground: Playground) -> Result {
         .expect_value_eq(["andres.txt", "jt.txt", "yehuda.txt"])
 }
 
+#[cfg(unix)]
+#[test]
+fn ls_preserves_filenames_for_path_lookup(playground: Playground) -> Result {
+    // The displayed escape can itself be the name of a different entry.
+    let names = ["plain.txt", "tab\tname.txt", r"tab\u{9}name.txt"];
+    playground.empty_file(names[0])?;
+    playground.empty_file(names[1])?;
+    playground.dir(names[2])?;
+    let cwd = playground.path();
+
+    for mode in ["", "--long", "--short-names", "--full-paths"] {
+        let expected = names.map(|name| {
+            if mode == "--full-paths" {
+                cwd.join(name).to_string_lossy().into_owned()
+            } else {
+                name.to_owned()
+            }
+        });
+        let listed: Vec<String> = test()
+            .cwd(cwd)
+            .run(format!("ls {mode} | get name | sort"))?;
+        assert_eq!(listed, expected, "ls {mode}");
+        test()
+            .cwd(cwd)
+            .run(format!("ls {mode} | get name | sort | path type"))
+            .expect_value_eq(["file", "file", "dir"])?;
+    }
+    Ok(())
+}
+
 #[test]
 fn lists_multiple_directory_arguments(playground: Playground) -> Result {
     playground.empty_file("one/a.txt")?;
@@ -1342,13 +1372,18 @@ fn ls_metadata_exposes_no_internal_cache_keys(playground: Playground) -> Result 
         .run("ls | metadata | columns | sort")?;
     assert_eq!(
         cols,
-        vec!["path_columns", "span", "table_width_priority_columns"]
+        vec![
+            "escape_filenames",
+            "path_columns",
+            "span",
+            "table_width_priority_columns"
+        ]
     );
 
     let long_cols: Vec<String> = test()
         .cwd(playground.path())
         .run("ls -l | metadata | columns | sort")?;
-    assert_eq!(long_cols, vec!["path_columns", "span"]);
+    assert_eq!(long_cols, vec!["escape_filenames", "path_columns", "span"]);
 
     Ok(())
 }

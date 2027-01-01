@@ -16,6 +16,7 @@ use crate::{Record, Span, Value, record};
 
 pub const TABLE_WIDTH_PRIORITY_COLUMNS_METADATA_KEY: &str = "table_width_priority_columns";
 pub const SEARCH_HIGHLIGHT_METADATA_KEY: &str = "search_highlight";
+pub const ESCAPE_FILENAMES_METADATA_KEY: &str = "escape_filenames";
 
 /// What `find` searched for. Commands that show the results highlight the matches, so that the
 /// data itself stays as it is.
@@ -358,6 +359,20 @@ impl PipelineMetadata {
                 Value::list(columns, span),
             );
         }
+    }
+
+    /// Escape the `name` column or its extracted strings when displaying `ls` output.
+    /// The span of the listing also helps viewers recognize unchanged cells after a rename.
+    pub fn filename_source(&self) -> Option<Span> {
+        self.custom
+            .get(ESCAPE_FILENAMES_METADATA_KEY)
+            .filter(|hint| hint.is_true())
+            .map(Value::span)
+    }
+
+    /// The output no longer represents filenames from `ls`.
+    pub fn clear_escape_filenames(&mut self) {
+        self.custom.remove(ESCAPE_FILENAMES_METADATA_KEY);
     }
 
     /// Ask the command that shows the data to highlight matches.

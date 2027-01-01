@@ -3,8 +3,8 @@ use nu_engine::{command_prelude::*, glob_from};
 use nu_glob::MatchOptions;
 use nu_path::{expand_path_with, expand_to_real_path};
 use nu_protocol::{
-    DateTime, ListStream, NuGlob, PackedPathMeta, PathFileType, PathMetadataCache,
-    PipelineMetadata, Signals,
+    DateTime, ESCAPE_FILENAMES_METADATA_KEY, ListStream, NuGlob, PackedPathMeta, PathFileType,
+    PathMetadataCache, PipelineMetadata, Signals,
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use pathdiff::diff_paths;
@@ -408,6 +408,11 @@ fn ls_pipeline_metadata(
         path_metadata_cache,
         ..Default::default()
     };
+
+    // Keep the actual names for scripts. Only viewers need to escape control characters.
+    metadata
+        .custom
+        .insert(ESCAPE_FILENAMES_METADATA_KEY, Value::bool(true, span));
 
     // Keep long listings close to legacy layout; priority hints are most useful in compact views.
     if !long {
@@ -1041,27 +1046,6 @@ pub fn get_file_type(md: &std::fs::Metadata, display_name: &str, use_mime_type: 
     }
 }
 
-/// Escape control characters in filenames so they are displayed visibly
-/// rather than being interpreted by the terminal.
-///
-/// Returns `Cow::Borrowed` when no control characters are present so callers can
-/// avoid allocating a copy of the filename.
-fn escape_filename_control_chars(name: &str) -> Cow<'_, str> {
-    if !name.chars().any(|c| c.is_control()) {
-        return Cow::Borrowed(name);
-    }
-
-    let mut buf = String::with_capacity(name.len());
-    for c in name.chars() {
-        if c.is_control() {
-            buf.extend(c.escape_unicode());
-        } else {
-            buf.push(c);
-        }
-    }
-    Cow::Owned(buf)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn dir_entry_dict(
     filename: &std::path::Path, // absolute path
@@ -1089,15 +1073,7 @@ fn dir_entry_dict(
         ));
     }
 
-    let (escaped_owned, display_name_escaped) = match escape_filename_control_chars(&display_name) {
-        Cow::Borrowed(_) => (None, false),
-        Cow::Owned(escaped) => (Some(escaped), true),
-    };
-
-    if !display_name_escaped
-        && is_valid_utf8_path
-        && let Some(md) = metadata
-    {
+    if is_valid_utf8_path && let Some(md) = metadata {
         path_metadata_cache.insert(&display_name, packed_meta_from_metadata(md), filename);
     }
 
@@ -1113,10 +1089,7 @@ fn dir_entry_dict(
     };
     let mut record = Record::with_capacity(capacity);
 
-    record.push(
-        "name",
-        Value::string(escaped_owned.unwrap_or(display_name), span),
-    );
+    record.push("name", Value::string(display_name, span));
     record.push("type", type_val);
 
     if long && let Some(md) = metadata {
@@ -1293,11 +1266,7 @@ mod windows_helper {
     ) -> Value {
         let mut record = Record::with_capacity(if long { 8 } else { 4 });
 
-        let name = match escape_filename_control_chars(&display_name) {
-            Cow::Borrowed(_) => display_name,
-            Cow::Owned(escaped) => escaped,
-        };
-        record.push("name", Value::string(name, span));
+        record.push("name", Value::string(display_name, span));
 
         let find_data = match find_first_file(filename, span) {
             Ok(fd) => fd,
@@ -1513,27 +1482,6 @@ fn read_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn escape_filename_control_chars_renders_control_chars_visibly() {
-        // Normal filenames pass through unchanged (zero-copy borrow)
-        assert!(matches!(
-            escape_filename_control_chars("hello.txt"),
-            Cow::Borrowed("hello.txt")
-        ));
-        // ESC (0x1b) is escaped to its unicode representation
-        assert_eq!(escape_filename_control_chars("hooks\x1bE"), "hooks\\u{1b}E");
-        // NUL byte
-        assert_eq!(
-            escape_filename_control_chars("file\x00name"),
-            "file\\u{0}name"
-        );
-        // Multiple control characters
-        assert_eq!(
-            escape_filename_control_chars("\x01a\x02b"),
-            "\\u{1}a\\u{2}b"
-        );
-    }
 
     #[test]
     fn display_name_returns_dot_when_path_equals_cwd_prefix() {
