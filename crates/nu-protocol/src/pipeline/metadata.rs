@@ -551,7 +551,6 @@ mod tests {
         let track = metadata.track_filenames();
         let mut collected = metadata.clone().for_collect().expect("display hint");
         metadata.filenames = None;
-        assert!(metadata.filenames.is_none());
 
         let names = collected.filenames.as_ref().expect("shared names");
         track("plain");

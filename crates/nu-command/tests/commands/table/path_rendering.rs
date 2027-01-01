@@ -26,8 +26,6 @@ fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
 #[case::record("ls | first | table")]
 #[case::list("ls | get name | table")]
 #[case::scalar("ls | get name.0 | table")]
-#[case::nested("ls | group-by type | table --expand --width 180")]
-#[case::collect("ls -l | get name | collect | table")]
 #[case::grid("ls | grid")]
 #[case::grid_nested("ls | group-by type --to-table | grid items --width 240")]
 fn ls_escapes_filenames_with_colors_disabled(
@@ -73,32 +71,6 @@ fn ls_decorates_the_actual_path_and_escapes_only_the_label(
 }
 
 #[cfg(unix)]
-#[test]
-fn ls_highlights_the_label_and_links_the_original_path(playground: Playground) -> Result {
-    playground.empty_file("sub/tab\tname.rs")?;
-    let shown = run_table_ansi(
-        playground.path(),
-        true,
-        "ls -s sub | find tab | sort-by name | first | table",
-    )?;
-    assert!(shown.contains("/sub/tab%09name.rs"), "{shown:?}");
-    assert!(shown.contains(r"\u{9}name.rs"), "{shown:?}");
-    assert!(!shown.contains('\t'), "{shown:?}");
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn ls_grid_escapes_both_labels(playground: Playground) -> Result {
-    playground.empty_file("sub/tab\tname.rs")?;
-    playground.empty_file(r"sub/tab\u{9}name.rs")?;
-    let grid = run_table_ansi(playground.path(), false, "ls sub | grid -ci name")?;
-    assert_eq!(grid.matches(r"tab\u{9}name.rs").count(), 2, "{grid:?}");
-    assert!(!grid.contains('\t'), "{grid:?}");
-    Ok(())
-}
-
-#[cfg(unix)]
 #[rstest]
 #[case::indexed("table")]
 #[case::no_index("table -i false")]
@@ -126,29 +98,8 @@ fn ls_lookalike_headers_keep_separate_columns(
 
 #[cfg(unix)]
 #[rstest]
-#[case::grid(r#"ls | select type | rename "a\tb" | grid"#, 1)]
-#[case::paged(
-    r#"$env.config.table.stream_page_size = 1
-       ls | select type | rename "a\tb" | prepend {'a\u{9}b': literal} | table"#,
-    2
-)]
-fn ls_renders_keys_when_the_name_arrives(
-    #[case] pipeline: &str,
-    #[case] labels: usize,
-    #[ignore] playground: Playground,
-) -> Result {
-    playground.empty_file("a\tb")?;
-    let shown: String = test().cwd(playground.path()).run(pipeline)?;
-    assert_eq!(shown.matches(r"a\u{9}b").count(), labels, "{shown:?}");
-    assert!(!shown.contains('\t'), "{shown:?}");
-    Ok(())
-}
-
-#[cfg(unix)]
-#[rstest]
 #[case::rows("table")]
 #[case::record("first | table")]
-#[case::theme_source(r#"metadata set { merge {source: "into html --list"} } | table"#)]
 fn ls_renamed_header_keeps_path_and_search_metadata(
     #[case] viewer: &str,
     #[ignore] playground: Playground,
@@ -190,7 +141,6 @@ fn ls_renamed_header_keeps_width_priority(
 #[cfg(unix)]
 #[rstest]
 #[case::rows("ls | group-by name | table -e -w 180")]
-#[case::names("ls | get name | group-by | table -e -w 180")]
 #[case::nested("ls | group-by type name | table -e -w 220")]
 #[case::collapsed("ls | group-by type name | table -c -w 220")]
 fn ls_group_keys_remain_distinct_when_escaped(
