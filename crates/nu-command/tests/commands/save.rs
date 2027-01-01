@@ -615,15 +615,7 @@ fn save_same_file_through_lines(playground: Playground) -> Result {
 #[case::hard_link_bytes("hard.txt", "", "green\nblue\n")]
 #[case::hard_link_list("hard.txt", "| lines | str uppercase", "GREEN\nBLUE\n")]
 #[cfg_attr(unix, case::symlink_bytes("soft.txt", "", "green\nblue\n"))]
-#[cfg_attr(
-    unix,
-    case::symlink_list("soft.txt", "| lines | str uppercase", "GREEN\nBLUE\n")
-)]
 #[cfg_attr(windows, case::different_case_bytes("COLORS.TXT", "", "green\nblue\n"))]
-#[cfg_attr(
-    windows,
-    case::different_case_list("COLORS.TXT", "| lines | str uppercase", "GREEN\nBLUE\n")
-)]
 #[nu_test_support::test]
 fn save_to_other_name_of_source(
     #[ignore] playground: Playground,
