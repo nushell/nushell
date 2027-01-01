@@ -210,10 +210,15 @@ pub(crate) fn write_value(
             // Whole seconds rounded down and the nanoseconds after them, as the extension holds.
             let seconds = val.unix_seconds();
             let subsec = val.subsec_nanos();
-            if subsec == 0 && seconds >= 0 && seconds < u32::MAX as i64 {
+            if subsec == 0 && u32::try_from(seconds).is_ok() {
                 // Timestamp extension type, 32-bit. u32 seconds since UNIX epoch only.
                 mp::write_ext_meta(out, 4, -1).err_span(span)?;
                 out.write_u32::<BigEndian>(seconds as u32).err_span(span)?;
+            } else if (0..(1_i64 << 34)).contains(&seconds) {
+                // Timestamp 64 packs 30 bits of nanoseconds above 34 bits of seconds.
+                let packed = (u64::from(subsec) << 34) | seconds as u64;
+                mp::write_ext_meta(out, 8, -1).err_span(span)?;
+                out.write_u64::<BigEndian>(packed).err_span(span)?;
             } else {
                 // Timestamp extension type, 96-bit. u32 nanoseconds and i64 seconds.
                 mp::write_ext_meta(out, 12, -1).err_span(span)?;
@@ -333,6 +338,39 @@ mod test {
     use crate::{Get, Metadata};
 
     use super::*;
+
+    #[test]
+    fn msgpack_uses_the_smallest_lossless_timestamp() {
+        let engine = EngineState::new();
+        let encode = |seconds, nanos| {
+            let date =
+                nu_protocol::DateTime::from_unix_timestamp(seconds, nanos, jiff::tz::Offset::UTC)
+                    .unwrap();
+            let span = Span::test_data();
+            let mut bytes = Vec::new();
+            write_value(
+                &mut bytes,
+                &Value::date(date, span),
+                0,
+                &engine,
+                span,
+                false,
+            )
+            .unwrap();
+            bytes
+        };
+        assert_eq!(encode(0, 1), [0xd7, 0xff, 0, 0, 0, 4, 0, 0, 0, 0]);
+        assert_eq!(
+            encode(i64::from(u32::MAX), 0),
+            [0xd6, 0xff, 255, 255, 255, 255]
+        );
+        assert_eq!(
+            encode((1 << 34) - 1, 1),
+            [0xd7, 0xff, 0, 0, 0, 7, 255, 255, 255, 255]
+        );
+        assert_eq!(&encode(1 << 34, 0)[..3], &[0xc7, 12, 0xff]);
+        assert_eq!(&encode(-1, 0)[..3], &[0xc7, 12, 0xff]);
+    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
