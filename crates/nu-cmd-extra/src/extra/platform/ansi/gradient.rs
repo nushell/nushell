@@ -487,7 +487,13 @@ fn operate(
         options,
         cell_paths: (!column_paths.is_empty()).then_some(column_paths),
     };
-    input_operate(action_with_args, args, input, head, engine_state.signals())
+    input_operate(
+        |input, args: &Arguments, span| action(input, &args.options, span),
+        args,
+        input,
+        head,
+        engine_state.signals(),
+    )
 }
 
 struct Arguments {
@@ -499,10 +505,6 @@ impl CmdArgument for Arguments {
     fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
         self.cell_paths.take()
     }
-}
-
-fn action_with_args(input: &Value, args: &Arguments, command_span: Span) -> Value {
-    action(input, &args.options, command_span)
 }
 
 fn action(input: &Value, options: &GradientOptions<'_>, command_span: Span) -> Value {

@@ -2,7 +2,6 @@ use nu_protocol::{
     IntoInterruptiblePipelineData, PipelineData, ShellError, Signals, Span, Value,
     ast::{CellPath, PathMember},
 };
-use std::sync::Arc;
 
 pub trait CmdArgument {
     fn take_cell_paths(&mut self) -> Option<Vec<CellPath>>;
@@ -40,20 +39,19 @@ fn update_value_cell_path<C, A>(
     v: &mut Value,
     members: &[PathMember],
     cmd: C,
-    arg: &Arc<A>,
+    arg: &A,
     span: Span,
 ) -> Result<(), ShellError>
 where
-    A: Send + Sync + 'static,
-    C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static + Clone + Copy,
+    A: CmdArgument,
+    C: Fn(&Value, &A, Span) -> Value,
 {
-    let opt = arg.clone();
     v.update_cell_path(
         members,
         Box::new(move |old| match old {
             // Propagate errors inside the input
             Value::Error { .. } => old.clone(),
-            _ => cmd(old, &opt, span),
+            _ => cmd(old, arg, span),
         }),
     )
 }
@@ -63,14 +61,14 @@ where
 /// a path requires are read first, so a missing row is an error before any output.
 fn operate_sequence<C, A>(
     cmd: C,
-    arg: Arc<A>,
+    arg: A,
     span: Span,
     input: PipelineData,
     paths: Vec<CellPath>,
     signals: &Signals,
 ) -> Result<PipelineData, ShellError>
 where
-    A: Send + Sync + 'static,
+    A: CmdArgument + Send + Sync + 'static,
     C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static + Clone + Copy,
 {
     let stream_span = input.span().unwrap_or(span);
@@ -167,7 +165,6 @@ where
             signals,
         ),
         Some(column_paths) => {
-            let arg = Arc::new(arg);
             let is_sequence = match &input {
                 PipelineData::ListStream(..)
                 | PipelineData::Value(Value::List { .. } | Value::Range { .. }, _) => true,
@@ -202,18 +199,19 @@ where
 mod tests {
     use super::*;
     use nu_protocol::{DataSource, ListStream, PipelineMetadata};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
 
     fn double(v: &Value, _arg: &CellPathOnlyArgs, span: Span) -> Value {
         Value::int(v.as_int().expect("int input") * 2, span)
     }
 
-    fn cell_path(members: Vec<PathMember>) -> CellPath {
-        CellPath { members }
-    }
-
-    fn int_member(val: usize, optional: bool) -> PathMember {
-        PathMember::test_int(val, optional)
+    fn row_arg(val: usize, optional: bool) -> CellPathOnlyArgs {
+        CellPathOnlyArgs::from(vec![CellPath {
+            members: vec![PathMember::test_int(val, optional)],
+        }])
     }
 
     #[test]
@@ -230,7 +228,7 @@ mod tests {
         );
         let out = operate(
             double,
-            CellPathOnlyArgs::from(vec![cell_path(vec![int_member(1, false)])]),
+            row_arg(1, false),
             PipelineData::list_stream(stream, None),
             Span::test_data(),
             &Signals::empty(),
@@ -267,7 +265,7 @@ mod tests {
         );
         let out = operate(
             double,
-            CellPathOnlyArgs::from(vec![cell_path(vec![int_member(1_000_000, true)])]),
+            row_arg(1_000_000, true),
             PipelineData::list_stream(stream, None),
             Span::test_data(),
             &Signals::empty(),
@@ -290,7 +288,7 @@ mod tests {
 
         let out = operate(
             double,
-            CellPathOnlyArgs::from(vec![cell_path(vec![int_member(0, false)])]),
+            row_arg(0, false),
             PipelineData::value(Value::test_list(vec![Value::test_int(3)]), meta.clone()),
             Span::test_data(),
             &Signals::empty(),
@@ -309,7 +307,7 @@ mod tests {
         );
         let err = operate(
             double,
-            CellPathOnlyArgs::from(vec![cell_path(vec![int_member(5, false)])]),
+            row_arg(5, false),
             PipelineData::list_stream(stream, None),
             Span::test_data(),
             &interrupted,
