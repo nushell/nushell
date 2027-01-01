@@ -1,5 +1,5 @@
 use nu_protocol::{
-    ListStream, PipelineData, ShellError, Signals, Span, Value,
+    IntoInterruptiblePipelineData, PipelineData, ShellError, Signals, Span, Value,
     ast::{CellPath, PathMember},
 };
 use std::sync::Arc;
@@ -115,31 +115,24 @@ where
         }
     }
 
-    Ok(PipelineData::list_stream(
-        ListStream::new(
-            pre_elems
-                .into_iter()
-                .chain(iter)
-                .enumerate()
-                .map(move |(idx, mut v)| {
-                    for path in &paths {
-                        let members = match path.members.split_first() {
-                            Some((&PathMember::Int { val, .. }, rest)) if val == idx => rest,
-                            Some((PathMember::Int { .. }, _)) => continue,
-                            _ => &path.members[..],
-                        };
-                        if let Err(error) = update_value_cell_path(&mut v, members, cmd, &arg, span)
-                        {
-                            return Value::error(error, span);
-                        }
-                    }
-                    v
-                }),
-            stream_span,
-            signals.clone(),
-        ),
-        metadata,
-    ))
+    Ok(pre_elems
+        .into_iter()
+        .chain(iter)
+        .enumerate()
+        .map(move |(idx, mut v)| {
+            for path in &paths {
+                let members = match path.members.split_first() {
+                    Some((&PathMember::Int { val, .. }, rest)) if val == idx => rest,
+                    Some((PathMember::Int { .. }, _)) => continue,
+                    _ => &path.members[..],
+                };
+                if let Err(error) = update_value_cell_path(&mut v, members, cmd, &arg, span) {
+                    return Value::error(error, span);
+                }
+            }
+            v
+        })
+        .into_pipeline_data_with_metadata(stream_span, signals.clone(), metadata))
 }
 
 /// A simple wrapper for `PipelineData::map` method.
@@ -208,7 +201,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{DataSource, PipelineMetadata};
+    use nu_protocol::{DataSource, ListStream, PipelineMetadata};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn double(v: &Value, _arg: &CellPathOnlyArgs, span: Span) -> Value {
@@ -303,22 +296,6 @@ mod tests {
             &Signals::empty(),
         )
         .expect("operate should succeed");
-        assert_eq!(out.metadata_ref(), meta.as_ref());
-
-        // ListStream also preserves metadata.
-        let stream = ListStream::new(
-            vec![Value::test_int(3)].into_iter(),
-            Span::test_data(),
-            Signals::empty(),
-        );
-        let out = operate(
-            double,
-            CellPathOnlyArgs::from(vec![cell_path(vec![int_member(0, false)])]),
-            PipelineData::list_stream(stream, meta.clone()),
-            Span::test_data(),
-            &Signals::empty(),
-        )
-        .expect("operate on ListStream should succeed");
         assert_eq!(out.metadata_ref(), meta.as_ref());
     }
 

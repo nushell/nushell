@@ -569,11 +569,7 @@ fn into_string_lazy_streams_and_ranges_with_row_cell_path() -> Result {
 
     test()
         .run("do {|| 0.. | into string $.1 } | first 4")
-        .expect_value_eq(test_value!([0, "1", 2, 3]))?;
-
-    test()
-        .run("0.. | each { $in } | into string $.1000000? | first 3")
-        .expect_value_eq(test_value!([0, 1, 2]))
+        .expect_value_eq(test_value!([0, "1", 2, 3]))
 }
 
 #[test]

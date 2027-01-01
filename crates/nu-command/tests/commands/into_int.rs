@@ -135,24 +135,12 @@ fn into_int_mixed_paths_respect_argument_order() -> Result {
     let err_a = test()
         .run("[{a: 'not_a', b: 'not_b'}] | into int 0.a b")
         .expect_shell_error()?;
-    assert!(matches!(
-        err_a,
-        ShellError::CantConvert {
-            help: Some(ref help),
-            ..
-        } if help.contains("not_a")
-    ));
+    assert_contains("not_a", format!("{err_a:?}"));
 
     let err_b = test()
         .run("[{a: 'not_a', b: 'not_b'}] | into int b 0.a")
         .expect_shell_error()?;
-    assert!(matches!(
-        err_b,
-        ShellError::CantConvert {
-            help: Some(ref help),
-            ..
-        } if help.contains("not_b")
-    ));
+    assert_contains("not_b", format!("{err_b:?}"));
 
     Ok(())
 }

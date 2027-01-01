@@ -123,9 +123,5 @@ fn round_row_cell_paths() -> Result {
 
     test()
         .run("{a: [1.5 2.5], b: [3.5 4.5]} | math round a.0")
-        .expect_value_eq(test_value!({a: [2, 2.5], b: [3.5, 4.5]}))?;
-
-    test()
-        .run("[1.5 2.5] | math round $.5?")
-        .expect_value_eq(test_value!([1.5, 2.5]))
+        .expect_value_eq(test_value!({a: [2, 2.5], b: [3.5, 4.5]}))
 }

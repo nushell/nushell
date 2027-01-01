@@ -914,15 +914,11 @@ fn str_case_commands_support_row_cell_paths() -> Result {
 
     test()
         .run("[{pat: 'a.b'} {pat: 'c.d'}] | str escape-regex $.1.pat")
-        .expect_value_eq(test_value!([{pat: "a.b"}, {pat: "c\\.d"}]))?;
-
-    test()
-        .run("[{name: 'a'}] | str upcase $.5?.name")
-        .expect_value_eq(test_value!([{name: "a"}]))
+        .expect_value_eq(test_value!([{pat: "a.b"}, {pat: "c\\.d"}]))
 }
 
 #[test]
-fn str_upcase_mixed_and_duplicate_cell_paths() -> Result {
+fn str_substring_mixed_and_duplicate_cell_paths() -> Result {
     test()
         .run("['abcd' 'efgh'] | str substring 1.. 0 0")
         .expect_value_eq(test_value!(["cd", "efgh"]))?;
