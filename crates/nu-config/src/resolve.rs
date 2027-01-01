@@ -213,6 +213,8 @@ fn find_config(dir: &Path) -> Option<PathBuf> {
         "env.nu",
         "login.nu",
         "autoload",
+        "scripts",
+        "plugins",
         "plugin.msgpackz",
     ]
     .iter()
@@ -520,7 +522,9 @@ mod tests {
     #[case::env("env.nu")]
     #[case::login("login.nu")]
     #[case::autoload("autoload")]
-    #[case::plugins("plugin.msgpackz")]
+    #[case::scripts("scripts")]
+    #[case::plugins("plugins")]
+    #[case::plugin_registry("plugin.msgpackz")]
     fn macos_prefers_a_config_in_the_platform_dir(
         #[case] name: &str,
         #[ignore] playground: Playground,
