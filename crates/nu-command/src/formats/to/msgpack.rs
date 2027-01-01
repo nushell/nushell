@@ -210,10 +210,15 @@ pub(crate) fn write_value(
             // Whole seconds rounded down and the nanoseconds after them, as the extension holds.
             let seconds = val.unix_seconds();
             let subsec = val.subsec_nanos();
-            if subsec == 0 && seconds >= 0 && seconds < u32::MAX as i64 {
+            if subsec == 0 && u32::try_from(seconds).is_ok() {
                 // Timestamp extension type, 32-bit. u32 seconds since UNIX epoch only.
                 mp::write_ext_meta(out, 4, -1).err_span(span)?;
                 out.write_u32::<BigEndian>(seconds as u32).err_span(span)?;
+            } else if (0..(1_i64 << 34)).contains(&seconds) {
+                // Timestamp 64 packs 30 bits of nanoseconds above 34 bits of seconds.
+                let packed = (u64::from(subsec) << 34) | seconds as u64;
+                mp::write_ext_meta(out, 8, -1).err_span(span)?;
+                out.write_u64::<BigEndian>(packed).err_span(span)?;
             } else {
                 // Timestamp extension type, 96-bit. u32 nanoseconds and i64 seconds.
                 mp::write_ext_meta(out, 12, -1).err_span(span)?;
