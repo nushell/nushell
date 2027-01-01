@@ -1,5 +1,6 @@
 use nu_test_support::prelude::*;
 use nu_utils::consts::LINE_SEPARATOR_STR;
+use rstest::rstest;
 use std::{fs, io::Write};
 
 #[test]
@@ -606,6 +607,58 @@ fn save_same_file_through_lines(playground: Playground) -> Result {
             ))
             .expect_value_eq(2)?;
     }
+    Ok(())
+}
+
+#[rstest]
+// Without a filter `save` gets the bytes of the file, `lines` gives it a list.
+#[case::hard_link_bytes("hard.txt", "", "green\nblue\n")]
+#[case::hard_link_list("hard.txt", "| lines | str uppercase", "GREEN\nBLUE\n")]
+#[cfg_attr(unix, case::symlink_bytes("soft.txt", "", "green\nblue\n"))]
+#[cfg_attr(windows, case::different_case_bytes("COLORS.TXT", "", "green\nblue\n"))]
+#[nu_test_support::test]
+fn save_to_other_name_of_source(
+    #[ignore] playground: Playground,
+    #[case] other_name: &str,
+    #[case] filter: &str,
+    #[case] expected: &str,
+) -> Result {
+    let source = playground.file("colors.txt", "green\nblue\n")?;
+    fs::hard_link(&source, playground.path().join("hard.txt"))?;
+    #[cfg(unix)]
+    playground.symlink("colors.txt", "soft.txt")?;
+
+    let () = test().cwd(playground.path()).run(format!(
+        "open --raw colors.txt {filter} | save --raw --force {other_name}"
+    ))?;
+    assert_eq!(fs::read_to_string(&source)?, expected);
+    Ok(())
+}
+
+#[rstest]
+#[case::error_in_input(
+    "each {|color| if $color == blue { error make 'no blue' } else { $color } } | save -rf link.txt",
+    "no blue"
+)]
+#[case::stderr(
+    "save -rf out.txt --stderr link.txt",
+    "pipeline input and output are the same file"
+)]
+#[nu_test_support::test]
+fn save_error_keeps_source_under_other_name(
+    #[ignore] playground: Playground,
+    #[case] save: &str,
+    #[case] message: &str,
+) -> Result {
+    let source = playground.file("colors.txt", "green\nblue\n")?;
+    fs::hard_link(&source, playground.path().join("link.txt"))?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run(format!("open --raw colors.txt | lines | {save}"))
+        .expect_error()?;
+    assert_contains(message, err.to_string());
+    assert_eq!(fs::read_to_string(source)?, "green\nblue\n");
     Ok(())
 }
 

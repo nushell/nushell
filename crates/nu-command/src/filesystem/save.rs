@@ -26,6 +26,7 @@ use std::{
 };
 
 use nu_utils::time::Instant;
+use uucore::fs::{FileInformation, infos_refer_to_same_file};
 
 #[derive(Clone)]
 pub struct Save;
@@ -128,11 +129,24 @@ impl Command for Save {
             PipelineData::ListStream(ls, pipeline_metadata)
                 if raw || prepare_path(&path, append, force)?.0.extension().is_none() =>
             {
-                check_saving_to_source_file(
+                let is_other_name_of_source = check_saving_to_source_file(
                     pipeline_metadata.as_ref(),
                     &path,
                     stderr_path.as_ref(),
                 )?;
+
+                // As a byte stream, all of it is read before the source gets emptied.
+                if is_other_name_of_source {
+                    let lines = ls.into_iter().map(move |val| {
+                        let mut line = value_to_bytes(val, span)?;
+                        line.push(b'\n');
+                        Ok(line)
+                    });
+                    let signals = engine_state.signals().clone();
+                    let stream =
+                        ByteStream::from_result_iter(lines, span, signals, ByteStreamType::Unknown);
+                    return save_byte_stream(stream, pipeline_metadata.as_ref());
+                }
 
                 let (mut file, _) =
                     get_files(engine_state, &path, stderr_path.as_ref(), append, force)?;
@@ -263,13 +277,23 @@ fn saving_to_source_file_error(dest: &Spanned<PathBuf>) -> ShellError {
     )
 }
 
+/// Returns an error if the output would go to the file that the input is read from. If `dest` is
+/// another name for that file, like a link, this returns `true` instead.
 fn check_saving_to_source_file(
     metadata: Option<&PipelineMetadata>,
     dest: &Spanned<PathBuf>,
     stderr_dest: Option<&Spanned<PathBuf>>,
-) -> Result<(), ShellError> {
+) -> Result<bool, ShellError> {
     let Some(DataSource::FilePath(source)) = metadata.map(|meta| &meta.data_source) else {
-        return Ok(());
+        return Ok(false);
+    };
+    let is_source = |path: &Path| {
+        path == source
+            || path.is_file()
+                && infos_refer_to_same_file(
+                    FileInformation::from_path(path, true),
+                    FileInformation::from_path(source, true),
+                )
     };
 
     if &dest.item == source {
@@ -277,12 +301,12 @@ fn check_saving_to_source_file(
     }
 
     if let Some(dest) = stderr_dest
-        && &dest.item == source
+        && is_source(&dest.item)
     {
         return Err(saving_to_source_file_error(dest));
     }
 
-    Ok(())
+    Ok(is_source(&dest.item))
 }
 
 fn preserve_toml_output(
@@ -639,18 +663,35 @@ fn stream_byte_stream_to_file(
     let span = context.span;
     let progress = context.progress;
 
-    check_saving_to_source_file(context.metadata, context.path, context.stderr_path)?;
+    let is_other_name_of_source =
+        check_saving_to_source_file(context.metadata, context.path, context.stderr_path)?;
 
-    let (file, stderr_file) = get_files(
-        context.engine_state,
-        context.path,
-        context.stderr_path,
-        context.append,
-        context.force,
-    )?;
-
-    let size = stream.known_size();
     let signals = context.engine_state.signals();
+    let open_files = || {
+        get_files(
+            context.engine_state,
+            context.path,
+            context.stderr_path,
+            context.append,
+            context.force,
+        )
+    };
+
+    if is_other_name_of_source {
+        // Opening the file can empty it, so read all of the source before that.
+        let bytes = stream.into_bytes()?;
+        // Ctrl-C ends the input early, so the output can be incomplete.
+        signals.check(&span)?;
+        let (file, _) = open_files()?;
+        let size = Some(bytes.len() as u64);
+        // From here on Ctrl-C would only cut the file short.
+        let signals = Signals::empty();
+        stream_to_file(bytes.as_slice(), size, &signals, file, span, progress)?;
+        return Ok(PipelineData::empty());
+    }
+
+    let (file, stderr_file) = open_files()?;
+    let size = stream.known_size();
 
     match stream.into_source() {
         ByteStreamSource::Read(read) => {
