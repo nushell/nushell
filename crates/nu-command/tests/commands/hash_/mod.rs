@@ -79,3 +79,15 @@ fn sha256_works_with_file() -> Result {
         .run(code)
         .expect_value_eq("2f5050e7eea415c1f3d80b5d93355efd15043ec9157a2bb167a9e73f2ae651f2")
 }
+
+#[test]
+fn sha512_works_with_file() -> Result {
+    let code = "
+    open sample.db --raw | hash sha512
+    ";
+
+    test()
+        .cwd("tests/fixtures/formats")
+        .run(code)
+        .expect_value_eq("84d267f3081bec64b241e0157ab429906820c17604017056b33577dd1a9b32129c77d56a9cd39bc0e1fb66d36ece4c05e41a72be564d366ababe1c5cb6bd842d")
+}
