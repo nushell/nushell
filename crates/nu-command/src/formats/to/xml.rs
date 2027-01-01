@@ -255,7 +255,7 @@ impl Job {
                 // Attribute::from re-escapes, so pre-escaped values must be set directly.
                 element.push_attribute(Attribute {
                     key: QName(k.as_str()),
-                    value: Self::partial_escape_attribute(v),
+                    value: self.partial_escape_attribute(v),
                 });
             } else {
                 element.push_attribute((k.as_str(), v.as_str()));
@@ -263,7 +263,7 @@ impl Job {
         }
     }
 
-    fn partial_escape_attribute(raw: &str) -> Cow<'_, str> {
+    fn partial_escape_attribute<'a>(&self, raw: &'a str) -> Cow<'a, str> {
         let mut escaped = String::new();
         let mut last = 0;
         for (idx, ch) in raw.char_indices() {
@@ -272,6 +272,10 @@ impl Job {
                 '>' => Some("&gt;"),
                 '&' => Some("&amp;"),
                 '"' => Some("&quot;"),
+                // XML readers normalize literal whitespace in attributes to spaces.
+                '\t' if !self.html => Some("&#9;"),
+                '\n' if !self.html => Some("&#10;"),
+                '\r' if !self.html => Some("&#13;"),
                 _ => None,
             };
             if let Some(replacement) = replacement {

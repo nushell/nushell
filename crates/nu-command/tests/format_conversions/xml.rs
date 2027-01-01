@@ -78,6 +78,16 @@ fn to_xml_error_tag_not_string() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::default_escape("")]
+#[case::partial_escape("--partial-escape")]
+fn to_xml_attribute_whitespace_round_trip(#[case] flag: &str) -> Result {
+    let code = format!(
+        r#"{{tag: a, attributes: {{x: "a\tb\r\nc & d"}}}} | to xml {flag} | from xml | get attributes.x"#
+    );
+    test().run(code).expect_value_eq("a\tb\r\nc & d")
+}
+
 #[test]
 fn to_xml_partial_escape() -> Result {
     let code = r#"
@@ -368,6 +378,10 @@ fn from_xml_keeps_comment_and_pi_nodes() -> Result {
 #[case::noscript(
     "{tag: noscript, content: [{tag: br} 'a < b']}",
     "<noscript><br>a &lt; b</noscript>"
+)]
+#[case::attribute_whitespace(
+    r#"{tag: p, attributes: {title: "a\tb\nc"}}"#,
+    "<p title=\"a\tb\nc\"></p>"
 )]
 fn to_xml_html(#[case] input: &str, #[case] expected: &str) -> Result {
     test()
