@@ -465,8 +465,21 @@ fn fragment(
                 };
 
                 let value_string = data.to_expanded_string("|", config);
+                let escaped = escape_value(value_string, escape_md, escape_html, false);
+                if markup == "> " && escaped.contains('\n') {
+                    // Blank lines also need a marker to keep the next paragraph in the quote.
+                    for line in escaped.lines() {
+                        out.push('>');
+                        if !line.is_empty() {
+                            out.push(' ');
+                            out.push_str(line);
+                        }
+                        out.push('\n');
+                    }
+                    return out;
+                }
                 out.push_str(markup);
-                out.push_str(&escape_value(value_string, escape_md, escape_html, false));
+                out.push_str(&escaped);
             }
             _ => {
                 out = table(

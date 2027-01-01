@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 #[ignore = "incorrect test"]
@@ -216,4 +217,18 @@ fn const_md_errors_fail_at_parse_time() -> Result {
         .expect_parse_error()?;
     assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
+}
+
+#[rstest]
+#[case::paragraphs(r#"[{blockquote: "one\n\ntwo"}] | to md"#, "> one\n>\n> two")]
+#[case::crlf(
+    r#"[{BLOCKQUOTE: "one\r\n# two"}] | to md --escape-md"#,
+    "> one\n> \\# two"
+)]
+#[case::followed_by_heading(
+    r#"[{blockquote: "one\n- two"} {h1: End}] | to md --per-element"#,
+    "> one\n> - two\n# End"
+)]
+fn to_md_multiline_blockquote(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
 }
