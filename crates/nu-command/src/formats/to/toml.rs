@@ -269,9 +269,7 @@ fn to_toml_datetime(datetime: &nu_protocol::DateTime) -> Option<toml::value::Dat
     let datetime = datetime.to_minute_offset();
     let civil = datetime.parts();
     let date = toml::value::Date {
-        year: u16::try_from(civil.year)
-            .ok()
-            .filter(|&year| year <= 9999)?,
+        year: u16::try_from(civil.year).ok()?,
         month: civil.month as u8,
         day: civil.day as u8,
     };
