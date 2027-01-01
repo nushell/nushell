@@ -34,6 +34,31 @@
 # a particular key. Merging a new config record is also possible. See the
 # Configuration chapter of the book for more information.
 
+# ----------------
+# Autoload Scripts
+# ----------------
+
+# Set these in config.nu. Nu reads both settings once, after config.nu and
+# login.nu (for login shells), before loading any autoload scripts.
+# Vendor scripts run first, then user scripts. Disabling a group leaves its
+# directory list in $nu unchanged. You can still `source` scripts explicitly.
+
+# autoload.vendor (bool): Load .nu files from $nu.vendor-autoload-dirs.
+# This includes vendor directories under your home directory, such as
+# ~/.local/share/nushell/vendor/autoload on Linux.
+# Default: true
+$env.config.autoload.vendor = true
+
+# autoload.user (bool): Load .nu files from $nu.user-autoload-dirs
+# (typically ~/.config/nushell/autoload on Linux).
+# Default: true
+$env.config.autoload.user = true
+
+# Skip only vendor scripts:
+# $env.config.autoload.vendor = false
+# Skip both groups:
+# $env.config.autoload = { vendor: false, user: false }
+
 # ------------------------
 # History-related Settings
 # ------------------------

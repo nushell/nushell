@@ -251,26 +251,33 @@ fn read_and_sort_directory(path: &Path) -> Result<Vec<String>> {
     Ok(entries)
 }
 
-pub(crate) fn read_vendor_autoload_files(engine_state: &mut EngineState, stack: &mut Stack) {
+pub(crate) fn read_autoload_files(engine_state: &mut EngineState, stack: &mut Stack) {
     info!(
-        "read_vendor_autoload_files() {}:{}:{}",
+        "read_autoload_files() {}:{}:{}",
         file!(),
         line!(),
         column!()
     );
 
-    // Read from the pre-resolved autoload directories (resolved in
-    // `nu_config::resolve_paths()` during startup). Vendor dirs are evaluated
-    // first, then user dirs, so users can override vendor autoload files.
-    // Clone the dir lists to avoid borrowing engine_state twice (once for the
-    // iter and again inside the closure for eval_config_contents).
-    let vendor_dirs = engine_state.config_dirs.vendor_autoload_dirs.clone();
-    let user_dirs = engine_state.config_dirs.user_autoload_dirs.clone();
+    // Snapshot both settings before evaluating any scripts. Clone only enabled
+    // directories so evaluation can mutate engine_state without changing the
+    // resolved paths in $nu. User scripts run last so they can override vendors.
+    let autoload = stack.get_config(engine_state).autoload;
+    let vendor_dirs = if autoload.vendor {
+        engine_state.config_dirs.vendor_autoload_dirs.clone()
+    } else {
+        Vec::new()
+    };
+    let user_dirs = if autoload.user {
+        engine_state.config_dirs.user_autoload_dirs.clone()
+    } else {
+        Vec::new()
+    };
     vendor_dirs
         .iter()
         .chain(user_dirs.iter())
         .inspect(|autoload_dir| {
-            info!("read_vendor_autoload_files: {}", autoload_dir.display());
+            info!("read_autoload_files: {}", autoload_dir.display());
         })
         // Autoload files are executable startup configuration. Keep this
         // boundary defensive even if an upstream resolver regresses or a new
@@ -368,8 +375,7 @@ pub(crate) fn setup_config(
         if is_login_shell {
             read_loginshell_file(engine_state, stack, false);
         }
-        // read and auto load vendor autoload files
-        read_vendor_autoload_files(engine_state, stack);
+        read_autoload_files(engine_state, stack);
     }));
     if result.is_err() {
         eprintln!(
