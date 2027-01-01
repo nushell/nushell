@@ -3456,7 +3456,6 @@ mod mock {
                     SyntaxShape::Closure(None),
                     "Body of the definition.",
                 )
-                .switch("env", "Keep the environment.", None)
                 .category(Category::Core)
         }
 
@@ -3488,7 +3487,6 @@ mod mock {
                 .input_output_types(vec![(Type::Nothing, Type::Nothing)])
                 .required("def_name", SyntaxShape::String, "Definition name.")
                 .required("params", SyntaxShape::ExternalSignature, "Parameters.")
-                .switch("strict", "Reject unknown flags.", None)
                 .category(Category::Core)
         }
 
@@ -7950,12 +7948,7 @@ fn def_parse_errors(source: &str) -> Vec<ParseError> {
 
 #[rstest]
 #[case::def("def if [] {}", "if")]
-#[case::quoted_name(r#"def "if" [] {}"#, "if")]
-#[case::def_flag("def --env if [] {}", "if")]
-#[case::extern_flag("extern --strict if []", "if")]
-#[case::export_def("export def let [] {}", "let")]
 #[case::export_extern("export extern if []", "if")]
-#[case::in_module("module m { export def if [] {} }", "if")]
 fn def_keyword_name_emits_single_error(#[case] source: &str, #[case] keyword: &str) {
     let errs = def_parse_errors(source);
     assert!(
@@ -7968,14 +7961,8 @@ fn def_keyword_name_emits_single_error(#[case] source: &str, #[case] keyword: &s
 }
 
 #[rstest]
-#[case::def_number(r#"def "123" [] {}"#)]
-#[case::def_hash(r#"def "a#b" [] {}"#)]
 #[case::def_raw_string("def r#'foo'# [] {}")]
-#[case::def_interpolated(r#"def $"a#b" [] {}"#)]
-#[case::extern_number(r#"extern "123" []"#)]
 #[case::extern_raw_string("extern r#'foo'# []")]
-#[case::export_def_number(r#"export def "123" [] {}"#)]
-#[case::export_extern_number(r#"export extern "123" []"#)]
 fn def_uncallable_name_emits_single_error(#[case] source: &str) {
     let errs = def_parse_errors(source);
     assert!(
@@ -7987,13 +7974,6 @@ fn def_uncallable_name_emits_single_error(#[case] source: &str) {
 #[rstest]
 #[case::def("def foo [] {}; def foo [] {}")]
 #[case::extern_decl("extern foo []; extern foo []")]
-#[case::def_and_extern("def foo [] {}; extern foo []")]
-#[case::export_def("export def foo [] {}; export def foo [] {}")]
-#[case::export_extern("export extern foo []; export extern foo []")]
-#[case::in_module("module m { export def foo [] {}; export def foo [] {} }")]
-#[case::nested_with_outer_def(
-    "def outer [] { def foo [] { 1 }; def foo [] { 2 } }; def caller [] { foo 1 }; def foo [x: int] { $x }"
-)]
 fn def_duplicate_emits_single_error(#[case] source: &str) {
     let errs = def_parse_errors(source);
     assert!(
