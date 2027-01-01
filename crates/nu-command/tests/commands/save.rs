@@ -611,29 +611,35 @@ fn save_same_file_through_lines(playground: Playground) -> Result {
 }
 
 #[rstest]
-#[case::hard_link("hard.txt")]
-#[cfg_attr(unix, case::symlink("soft.txt"))]
-#[cfg_attr(windows, case::different_case("COLORS.TXT"))]
+// Without a filter `save` gets the bytes of the file, `lines` gives it a list.
+#[case::hard_link_bytes("hard.txt", "", "green\nblue\n")]
+#[case::hard_link_list("hard.txt", "| lines | str uppercase", "GREEN\nBLUE\n")]
+#[cfg_attr(unix, case::symlink_bytes("soft.txt", "", "green\nblue\n"))]
+#[cfg_attr(
+    unix,
+    case::symlink_list("soft.txt", "| lines | str uppercase", "GREEN\nBLUE\n")
+)]
+#[cfg_attr(windows, case::different_case_bytes("COLORS.TXT", "", "green\nblue\n"))]
+#[cfg_attr(
+    windows,
+    case::different_case_list("COLORS.TXT", "| lines | str uppercase", "GREEN\nBLUE\n")
+)]
 #[nu_test_support::test]
 fn save_to_other_name_of_source(
     #[ignore] playground: Playground,
     #[case] other_name: &str,
+    #[case] filter: &str,
+    #[case] expected: &str,
 ) -> Result {
     let source = playground.file("colors.txt", "green\nblue\n")?;
     fs::hard_link(&source, playground.path().join("hard.txt"))?;
     #[cfg(unix)]
     playground.symlink("colors.txt", "soft.txt")?;
 
-    // Without a filter `save` gets the bytes of the file, `lines` gives it a list.
-    for (filter, expected) in [
-        ("", "green\nblue\n"),
-        ("| lines | str uppercase", "GREEN\nBLUE\n"),
-    ] {
-        let () = test().cwd(playground.path()).run(format!(
-            "open --raw colors.txt {filter} | save --raw --force {other_name}"
-        ))?;
-        assert_eq!(fs::read_to_string(&source)?, expected);
-    }
+    let () = test().cwd(playground.path()).run(format!(
+        "open --raw colors.txt {filter} | save --raw --force {other_name}"
+    ))?;
+    assert_eq!(fs::read_to_string(&source)?, expected);
     Ok(())
 }
 
