@@ -1,5 +1,22 @@
 use nu_test_support::prelude::*;
 
+#[rstest::rstest]
+#[case::delimiters(
+    "{scheme: https, host: example.org, path: 'a?b#c', query: 'page=1', fragment: end} | url join",
+    "https://example.org/a%3Fb%23c?page=1#end"
+)]
+#[case::unicode(
+    "{scheme: https, host: example.org, path: '/café au lait/a+b'} | url join",
+    "https://example.org/caf%C3%A9%20au%20lait/a+b"
+)]
+#[case::encoded(
+    "'https://example.org/a%2Fb/c%23d?q=1#f' | url parse | url join",
+    "https://example.org/a%2Fb/c%23d?q=1#f"
+)]
+fn url_join_encodes_path_segments(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn url_join_simple() -> Result {
     let code = r#"
