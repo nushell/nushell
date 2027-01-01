@@ -22,6 +22,19 @@ fn capture_errors_works_for_external() -> Result {
 }
 
 #[test]
+#[deps(TESTBIN_ECHO_ENV_STDERR_FAIL)]
+fn capture_errors_returns_external_stderr_on_failure() -> Result {
+    let err = test()
+        .run("$env.FOO = 'diagnostic-on-stderr'; do -c { echo_env_stderr_fail FOO } | complete")
+        .expect_shell_error()?;
+    assert_matches!(
+        err,
+        ShellError::ExternalCommand { help, .. } if help.contains("diagnostic-on-stderr")
+    );
+    Ok(())
+}
+
+#[test]
 #[deps(TESTBIN_FAIL)]
 fn capture_errors_works_for_external_with_pipeline() -> Result {
     let err = test()

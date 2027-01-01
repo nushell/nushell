@@ -283,7 +283,23 @@ impl Command for Do {
                         };
 
                         child.ignore_error(false);
-                        child.wait()?;
+                        if let Err(err) = child.wait() {
+                            // Return the intercepted stderr with the failure instead of dropping it.
+                            return Err(match err {
+                                ShellError::NonZeroExitCode { exit_code, span }
+                                    if !stderr_msg.is_empty() =>
+                                {
+                                    ShellError::ExternalCommand {
+                                        label: format!(
+                                            "External command failed with exit code {exit_code}"
+                                        ),
+                                        help: stderr_msg,
+                                        span,
+                                    }
+                                }
+                                err => err,
+                            });
+                        }
 
                         let mut child = ChildProcess::from_raw(None, None, None, span);
                         if let Some(stdout) = stdout {
