@@ -57,3 +57,41 @@ fn exec_restarts_startup_time() -> Result {
     "#;
     test().run(code).expect_value_eq(true)
 }
+
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn exec_preserves_relative_program_name(playground: Playground) -> Result {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let script = playground.file("test.sh", "#!/bin/sh\necho \"$0\"\n")?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let sub_script = playground.file("sub/test.sh", "#!/bin/sh\necho \"$0\"\n")?;
+    fs::set_permissions(&sub_script, fs::Permissions::from_mode(0o755))?;
+    symlink("/bin/sh", playground.path().join("mysh"))?;
+
+    let run_exec = |code: &str| -> Result<String> {
+        let mut attempts = 0;
+        loop {
+            let result: CompleteResult = test().cwd(playground.path()).run_with_data(
+                "let code = $in; nu -n --no-std-lib -c $code | complete",
+                code,
+            )?;
+            if result.exit_code == 0 {
+                return Ok(result.stdout.trim_end_matches('\n').to_owned());
+            }
+            attempts += 1;
+            if !result.stderr.contains("Text file busy") || attempts == 5 {
+                panic!("exec failed (code {}): {}", result.exit_code, result.stderr);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+
+    assert_eq!(run_exec("exec ./test.sh")?, "./test.sh");
+    assert_eq!(run_exec("cd sub; exec ./test.sh")?, "./test.sh");
+    assert_eq!(run_exec("cd sub; exec ../test.sh")?, "../test.sh");
+    assert_eq!(run_exec(r#"exec ./mysh -c 'echo "$0"'"#)?, "./mysh");
+    Ok(())
+}
