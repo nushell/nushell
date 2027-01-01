@@ -309,17 +309,6 @@ impl<F> CmdArgument for ElementwiseArgs<F> {
     }
 }
 
-fn apply_elementwise<F: Fn(Value) -> Value>(
-    old: &Value,
-    args: &ElementwiseArgs<F>,
-    head: Span,
-) -> Value {
-    match map_elementwise(old, &args.op) {
-        Ok(val) => val,
-        Err(e) => Value::error(e, head),
-    }
-}
-
 /// Apply an element-wise operation (`op`) across pipeline input.
 ///
 /// - With cell paths: update values at the given cell paths (row-by-row for
@@ -343,7 +332,9 @@ pub fn run_with_elementwise(
 ) -> Result<PipelineData, ShellError> {
     if !cell_paths.is_empty() {
         return operate(
-            apply_elementwise,
+            |old: &Value, args: &ElementwiseArgs<_>, head| {
+                map_elementwise(old, &args.op).unwrap_or_else(|e| Value::error(e, head))
+            },
             ElementwiseArgs {
                 op,
                 cell_paths: Some(cell_paths),

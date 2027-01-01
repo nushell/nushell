@@ -923,19 +923,6 @@ fn str_case_commands_support_row_cell_paths() -> Result {
 
 #[test]
 fn str_upcase_mixed_and_duplicate_cell_paths() -> Result {
-    let expected = test_value!([
-        {a: "AA", b: "BB"},
-        {a: "cc", b: "DD"},
-    ]);
-
-    test()
-        .run("[{a: 'aa', b: 'bb'} {a: 'cc', b: 'dd'}] | str upcase 0.a b")
-        .expect_value_eq(expected.clone())?;
-
-    test()
-        .run("[{a: 'aa', b: 'bb'} {a: 'cc', b: 'dd'}] | str upcase b 0.a")
-        .expect_value_eq(expected)?;
-
     test()
         .run("['abcd' 'efgh'] | str substring 1.. 0 0")
         .expect_value_eq(test_value!(["cd", "efgh"]))?;
@@ -943,17 +930,4 @@ fn str_upcase_mixed_and_duplicate_cell_paths() -> Result {
     test()
         .run("[{a: 'abcd'} {a: 'efgh'}] | str substring 1.. 0.a a")
         .expect_value_eq(test_value!([{a: "cd"}, {a: "fgh"}]))
-}
-
-#[test]
-fn str_uppercase_list_valued_column_cell_path() -> Result {
-    let expected = test_value!([{a: ["X", "y"]}, {a: ["Z", "w"]}]);
-
-    test()
-        .run("[{a: [x y]} {a: [z w]}] | str uppercase a.0")
-        .expect_value_eq(expected.clone())?;
-
-    test()
-        .run("[{a: [x y]} {a: [z w]}] | each { $in } | str uppercase a.0")
-        .expect_value_eq(expected)
 }

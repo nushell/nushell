@@ -1,5 +1,5 @@
 use nu_protocol::{
-    ListStream, PipelineData, PipelineMetadata, ShellError, Signals, Span, Value,
+    ListStream, PipelineData, ShellError, Signals, Span, Value,
     ast::{CellPath, PathMember},
 };
 use std::sync::Arc;
@@ -36,78 +36,6 @@ impl From<Vec<CellPath>> for CellPathOnlyArgs {
     }
 }
 
-/// Normalized representation of a cell path when operating on a sequence
-/// (`Value::List`, `Value::Range`, iterable `Value::Custom`, or `PipelineData::ListStream`).
-enum SequencePath {
-    /// Targets a single row/index in the sequence.
-    Row {
-        index: usize,
-        span: Span,
-        optional: bool,
-        /// Remaining path members inside that row. Empty means transform the row itself.
-        rest: Vec<PathMember>,
-    },
-    /// Applies to every row/element in the sequence.
-    PerRow(Vec<PathMember>),
-}
-
-struct RowOp<C, A> {
-    cmd: C,
-    arg: A,
-    span: Span,
-}
-
-fn has_sequence_row_path(column_paths: &[CellPath]) -> bool {
-    column_paths
-        .iter()
-        .any(|path| matches!(path.members.first(), Some(PathMember::Int { .. })))
-}
-
-fn into_sequence_paths(column_paths: Vec<CellPath>) -> Vec<SequencePath> {
-    column_paths
-        .into_iter()
-        .map(|path| match path.members.split_first() {
-            Some((
-                &PathMember::Int {
-                    val,
-                    span,
-                    optional,
-                },
-                rest,
-            )) => SequencePath::Row {
-                index: val,
-                span,
-                optional,
-                rest: rest.to_vec(),
-            },
-            _ => SequencePath::PerRow(path.members),
-        })
-        .collect()
-}
-
-fn check_row_bounds(paths: &[SequencePath], len: usize) -> Result<(), ShellError> {
-    for path in paths {
-        if let SequencePath::Row {
-            index,
-            span,
-            optional: false,
-            ..
-        } = path
-            && *index >= len
-        {
-            return if len == 0 {
-                Err(ShellError::AccessEmptyContent { span: *span })
-            } else {
-                Err(ShellError::AccessBeyondEnd {
-                    max_idx: len - 1,
-                    span: *span,
-                })
-            };
-        }
-    }
-    Ok(())
-}
-
 fn update_value_cell_path<C, A>(
     v: &mut Value,
     members: &[PathMember],
@@ -130,109 +58,62 @@ where
     )
 }
 
-fn apply_paths_to_row<C, A>(
-    mut v: Value,
-    row_idx: usize,
-    paths: &[SequencePath],
+/// Runs `cmd` on the rows of a list, range or stream. A path that starts with a row number
+/// changes only that row, and the other paths change every row. The rows up to the highest one
+/// a path requires are read first, so a missing row is an error before any output.
+fn operate_sequence<C, A>(
     cmd: C,
-    arg: &Arc<A>,
+    arg: Arc<A>,
     span: Span,
-) -> Value
-where
-    A: Send + Sync + 'static,
-    C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static + Clone + Copy,
-{
-    for path in paths {
-        let members = match path {
-            SequencePath::Row { index, rest, .. } if *index == row_idx => rest,
-            SequencePath::Row { .. } => continue,
-            SequencePath::PerRow(members) => members,
-        };
-        if let Err(error) = update_value_cell_path(&mut v, members, cmd, arg, span) {
-            return Value::error(error, span);
-        }
-    }
-    v
-}
-
-fn map_paths<C, A>(
-    op: RowOp<C, A>,
     input: PipelineData,
-    column_paths: Vec<CellPath>,
+    paths: Vec<CellPath>,
     signals: &Signals,
 ) -> Result<PipelineData, ShellError>
 where
     A: Send + Sync + 'static,
     C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static + Clone + Copy,
 {
-    let arg = Arc::new(op.arg);
-    let cmd = op.cmd;
-    let span = op.span;
-    input.map(
-        move |mut v| {
-            for path in &column_paths {
-                if let Err(error) = update_value_cell_path(&mut v, &path.members, cmd, &arg, span) {
-                    return Value::error(error, span);
-                }
-            }
-            v
-        },
-        signals,
-    )
-}
+    let stream_span = input.span().unwrap_or(span);
+    let metadata = input.metadata_ref().cloned();
+    let mut iter = input.into_iter();
 
-fn operate_sequence_iter<C, A, I>(
-    op: RowOp<C, A>,
-    mut iter: I,
-    stream_span: Span,
-    metadata: Option<PipelineMetadata>,
-    seq_paths: Vec<SequencePath>,
-    signals: &Signals,
-) -> Result<PipelineData, ShellError>
-where
-    A: Send + Sync + 'static,
-    C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static + Clone + Copy,
-    I: Iterator<Item = Value> + Send + 'static,
-{
-    let max_required_row = seq_paths
+    let max_required_row = paths
         .iter()
-        .filter_map(|p| match p {
-            SequencePath::Row {
-                index,
+        .filter_map(|path| match path.members.first() {
+            Some(&PathMember::Int {
+                val,
+                span,
                 optional: false,
-                ..
-            } => Some(*index),
+            }) => Some((val, span)),
             _ => None,
         })
-        .max();
+        .max_by_key(|&(val, _)| val);
 
-    let mut pre_elems = Vec::new();
-    if let Some(max_req) = max_required_row {
+    let mut pre_elems: Vec<Value> = Vec::new();
+    if let Some((max_req, max_span)) = max_required_row {
         // Cap pre-allocation so a huge out-of-bounds index on a short stream cannot OOM.
         pre_elems.reserve(max_req.saturating_add(1).min(1024));
         for _ in 0..=max_req {
-            signals.check(&op.span)?;
-            if let Some(v) = iter.next() {
-                pre_elems.push(v);
-            } else {
-                signals.check(&op.span)?;
-                // Stream ended before reaching `max_req`. Surface any error item we already read
-                // before discarding `pre_elems`, then report the first out-of-bounds required path.
+            signals.check(&span)?;
+            let Some(v) = iter.next() else {
+                signals.check(&span)?;
+                // The input ended before `max_req`. Surface any error item read so far, then
+                // report the missing row.
                 let len = pre_elems.len();
-                for v in pre_elems.drain(..) {
-                    if let Value::Error { error, .. } = v {
-                        return Err(*error);
-                    }
+                for v in pre_elems {
+                    v.unwrap_error()?;
                 }
-                check_row_bounds(&seq_paths, len)?;
-                break;
-            }
+                return Err(match len.checked_sub(1) {
+                    Some(max_idx) => ShellError::AccessBeyondEnd {
+                        max_idx,
+                        span: max_span,
+                    },
+                    None => ShellError::AccessEmptyContent { span: max_span },
+                });
+            };
+            pre_elems.push(v);
         }
     }
-
-    let arg = Arc::new(op.arg);
-    let cmd = op.cmd;
-    let span = op.span;
 
     Ok(PipelineData::list_stream(
         ListStream::new(
@@ -240,7 +121,20 @@ where
                 .into_iter()
                 .chain(iter)
                 .enumerate()
-                .map(move |(idx, v)| apply_paths_to_row(v, idx, &seq_paths, cmd, &arg, span)),
+                .map(move |(idx, mut v)| {
+                    for path in &paths {
+                        let members = match path.members.split_first() {
+                            Some((&PathMember::Int { val, .. }, rest)) if val == idx => rest,
+                            Some((PathMember::Int { .. }, _)) => continue,
+                            _ => &path.members[..],
+                        };
+                        if let Err(error) = update_value_cell_path(&mut v, members, cmd, &arg, span)
+                        {
+                            return Value::error(error, span);
+                        }
+                    }
+                    v
+                }),
             stream_span,
             signals.clone(),
         ),
@@ -280,69 +174,33 @@ where
             signals,
         ),
         Some(column_paths) => {
-            let op = RowOp { cmd, arg, span };
-            if !has_sequence_row_path(&column_paths) {
-                return map_paths(op, input, column_paths, signals);
+            let arg = Arc::new(arg);
+            let is_sequence = match &input {
+                PipelineData::ListStream(..)
+                | PipelineData::Value(Value::List { .. } | Value::Range { .. }, _) => true,
+                PipelineData::Value(Value::Custom { val, .. }, _) => val.is_iterable(),
+                _ => false,
+            };
+            if is_sequence
+                && column_paths
+                    .iter()
+                    .any(|path| matches!(path.members.first(), Some(PathMember::Int { .. })))
+            {
+                return operate_sequence(cmd, arg, span, input, column_paths, signals);
             }
-
-            match input {
-                PipelineData::ListStream(stream, metadata) => {
-                    let stream_span = stream.span();
-                    let seq_paths = into_sequence_paths(column_paths);
-                    operate_sequence_iter(
-                        op,
-                        stream.into_iter(),
-                        stream_span,
-                        metadata,
-                        seq_paths,
-                        signals,
-                    )
-                }
-                PipelineData::Value(value, metadata) => {
-                    let val_span = value.span();
-                    let value = match value {
-                        Value::Custom { ref val, .. } if val.is_iterable() => {
-                            val.to_base_value(val_span)?
+            input.map(
+                move |mut v| {
+                    for path in &column_paths {
+                        if let Err(error) =
+                            update_value_cell_path(&mut v, &path.members, cmd, &arg, span)
+                        {
+                            return Value::error(error, span);
                         }
-                        other => other,
-                    };
-                    match value {
-                        Value::List { vals, .. } => operate_sequence_iter(
-                            op,
-                            vals.into_iter(),
-                            val_span,
-                            metadata,
-                            into_sequence_paths(column_paths),
-                            signals,
-                        ),
-                        Value::Range {
-                            val,
-                            signals: range_signals,
-                            ..
-                        } => {
-                            let iter = val.into_range_iter(
-                                val_span,
-                                range_signals.unwrap_or_else(|| signals.clone()),
-                            );
-                            operate_sequence_iter(
-                                op,
-                                iter,
-                                val_span,
-                                metadata,
-                                into_sequence_paths(column_paths),
-                                signals,
-                            )
-                        }
-                        other => map_paths(
-                            op,
-                            PipelineData::value(other, metadata),
-                            column_paths,
-                            signals,
-                        ),
                     }
-                }
-                other => map_paths(op, other, column_paths, signals),
-            }
+                    v
+                },
+                signals,
+            )
         }
     }
 }
@@ -350,21 +208,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::DataSource;
+    use nu_protocol::{DataSource, PipelineMetadata};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    fn upcase_or_double(v: &Value, _arg: &CellPathOnlyArgs, span: Span) -> Value {
-        match v {
-            Value::String { val, .. } => Value::string(val.to_uppercase(), span),
-            Value::Int { val, .. } => Value::int(val * 2, span),
-            other => Value::error(
-                ShellError::TypeMismatch {
-                    err_message: format!("unexpected {}", other.get_type()),
-                    span: other.span(),
-                },
-                span,
-            ),
-        }
+    fn double(v: &Value, _arg: &CellPathOnlyArgs, span: Span) -> Value {
+        Value::int(v.as_int().expect("int input") * 2, span)
     }
 
     fn cell_path(members: Vec<PathMember>) -> CellPath {
@@ -388,7 +236,7 @@ mod tests {
             Signals::empty(),
         );
         let out = operate(
-            upcase_or_double,
+            double,
             CellPathOnlyArgs::from(vec![cell_path(vec![int_member(1, false)])]),
             PipelineData::list_stream(stream, None),
             Span::test_data(),
@@ -425,7 +273,7 @@ mod tests {
             Signals::empty(),
         );
         let out = operate(
-            upcase_or_double,
+            double,
             CellPathOnlyArgs::from(vec![cell_path(vec![int_member(1_000_000, true)])]),
             PipelineData::list_stream(stream, None),
             Span::test_data(),
@@ -448,7 +296,7 @@ mod tests {
         });
 
         let out = operate(
-            upcase_or_double,
+            double,
             CellPathOnlyArgs::from(vec![cell_path(vec![int_member(0, false)])]),
             PipelineData::value(Value::test_list(vec![Value::test_int(3)]), meta.clone()),
             Span::test_data(),
@@ -464,7 +312,7 @@ mod tests {
             Signals::empty(),
         );
         let out = operate(
-            upcase_or_double,
+            double,
             CellPathOnlyArgs::from(vec![cell_path(vec![int_member(0, false)])]),
             PipelineData::list_stream(stream, meta.clone()),
             Span::test_data(),
@@ -483,7 +331,7 @@ mod tests {
             interrupted.clone(),
         );
         let err = operate(
-            upcase_or_double,
+            double,
             CellPathOnlyArgs::from(vec![cell_path(vec![int_member(5, false)])]),
             PipelineData::list_stream(stream, None),
             Span::test_data(),

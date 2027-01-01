@@ -1,4 +1,3 @@
-use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -48,9 +47,9 @@ impl Command for StrCapitalize {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let column_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
-        let args = CellPathOnlyArgs::from(column_paths);
-        operate(action, args, input, call.head, engine_state.signals())
+        let cell_paths = call.rest(engine_state, stack, 0)?;
+        let signals = engine_state.signals();
+        super::operate(call, input, cell_paths, signals, &uppercase_helper)
     }
 
     fn run_const(
@@ -60,15 +59,9 @@ impl Command for StrCapitalize {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let column_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
-        let args = CellPathOnlyArgs::from(column_paths);
-        operate(
-            action,
-            args,
-            input,
-            call.head,
-            working_set.permanent().signals(),
-        )
+        let cell_paths = call.rest_const(stack, 0)?;
+        let signals = working_set.permanent().signals();
+        super::operate(call, input, cell_paths, signals, &uppercase_helper)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -92,22 +85,6 @@ impl Command for StrCapitalize {
                 })])),
             },
         ]
-    }
-}
-
-fn action(input: &Value, _args: &CellPathOnlyArgs, head: Span) -> Value {
-    match input {
-        Value::String { val, .. } => Value::string(uppercase_helper(val), head),
-        Value::Error { .. } => input.clone(),
-        _ => Value::error(
-            ShellError::OnlySupportsThisInputType {
-                exp_input_type: "string".into(),
-                wrong_type: input.get_type().to_string(),
-                dst_span: head,
-                src_span: input.span(),
-            },
-            head,
-        ),
     }
 }
 

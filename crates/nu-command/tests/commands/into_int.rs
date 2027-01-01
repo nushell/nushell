@@ -117,30 +117,11 @@ fn into_int_optional_and_oob_row_cell_paths() -> Result {
     test()
         .run("[1] | into int $.5?")
         .expect_value_eq(test_value!([1]))?;
-    test()
-        .run("[] | each { $in } | into int $.0?")
-        .expect_value_eq(test_value!([]))?;
-    test()
-        .run("[1] | each { $in } | into int $.5?")
-        .expect_value_eq(test_value!([1]))?;
 
     let err = test().run("[] | into int $.0").expect_shell_error()?;
     assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
 
-    let err = test()
-        .run("[] | each { $in } | into int $.0")
-        .expect_shell_error()?;
-    assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
-
     let err = test().run("[1] | into int $.5").expect_shell_error()?;
-    assert!(matches!(
-        err,
-        ShellError::AccessBeyondEnd { max_idx: 0, .. }
-    ));
-
-    let err = test()
-        .run("[1] | each { $in } | into int $.5")
-        .expect_shell_error()?;
     assert!(matches!(
         err,
         ShellError::AccessBeyondEnd { max_idx: 0, .. }

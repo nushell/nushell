@@ -12,6 +12,7 @@ pub use upcase::StrUppercase;
 
 use nu_cmd_base::input_handler::{CmdArgument, operate as general_operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Signals;
 
 struct Arguments<F: Fn(&str) -> String + Send + Sync + 'static> {
     case_operation: &'static F,
@@ -25,22 +26,21 @@ impl<F: Fn(&str) -> String + Send + Sync + 'static> CmdArgument for Arguments<F>
 }
 
 pub fn operate<F>(
-    engine_state: &EngineState,
-    stack: &mut Stack,
     call: &Call,
     input: PipelineData,
+    cell_paths: Vec<CellPath>,
+    signals: &Signals,
     case_operation: &'static F,
 ) -> Result<PipelineData, ShellError>
 where
     F: Fn(&str) -> String + Send + Sync + 'static,
 {
-    let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
     let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
     let args = Arguments {
         case_operation,
         cell_paths,
     };
-    general_operate(action, args, input, call.head, engine_state.signals())
+    general_operate(action, args, input, call.head, signals)
 }
 
 fn action<F>(input: &Value, args: &Arguments<F>, head: Span) -> Value

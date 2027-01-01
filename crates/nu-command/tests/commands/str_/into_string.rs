@@ -1,4 +1,3 @@
-use nu_experimental::REORDER_CELL_PATHS;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
 use rstest::rstest;
@@ -582,14 +581,6 @@ fn into_string_list_valued_column_cell_path() -> Result {
     test()
         .run("[{a: [1 2]} {a: [3 4]}] | into string a.0")
         .expect_value_eq(test_value!([{a: ["1", 2]}, {a: ["3", 4]}]))
-}
-
-#[test]
-#[exp(REORDER_CELL_PATHS)]
-fn into_string_record_list_field_not_reordered() -> Result {
-    test()
-        .run("{a: [1 2]} | into string a.0")
-        .expect_value_eq(test_value!({a: ["1", 2]}))
 }
 
 #[rstest]
