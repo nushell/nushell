@@ -219,6 +219,28 @@ impl Type {
         })
     }
 
+    /// The type of a variable without an annotation, from the type of its default or first value.
+    ///
+    /// A `null` there stands for a value that isn't known yet, and a variable of type `nothing`
+    /// couldn't take any other. So `nothing` becomes `any`, on its own and as the type of a field, a
+    /// column or a list item. As a member of a `oneof` it stays, since the other members already name
+    /// the other values.
+    pub fn nothing_as_any(&self) -> Type {
+        match self {
+            Type::Nothing => Type::Any,
+            Type::List(item) => Type::list(item.nothing_as_any()),
+            Type::Record(fields) => Type::Record(fields.map(Type::nothing_as_any)),
+            Type::Table(columns) => Type::Table(columns.map(Type::nothing_as_any)),
+            // Members can become the same type, so take their union instead of a `oneof` of one type.
+            Type::OneOf(types) => Type::supertype_of(types.iter().map(|ty| match ty {
+                Type::Nothing => Type::Nothing,
+                ty => ty.nothing_as_any(),
+            }))
+            .unwrap_or(Type::Any),
+            ty => ty.clone(),
+        }
+    }
+
     pub fn is_numeric(&self) -> bool {
         matches!(self, Type::Int | Type::Float | Type::Number)
     }

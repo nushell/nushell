@@ -397,6 +397,10 @@ fn field_added_at_runtime_keeps_its_type(#[case] code: &str, #[case] expected: &
 #[case::under_any(r#"mut x: record<a: any> = {a: {b: 1}}; $x.a.b = "s"; $x.a.b"#, "s")]
 #[case::column_of_any_items(r#"mut l: list<any> = [{a: 1}]; $l.a = "s"; $l.0.a"#, "s")]
 #[case::null("mut x = {}; $x.a = null; $x.a = 'set'; $x.a", "set")]
+#[case::null_inside(
+    "mut x = {}; $x.a = [{n: null}]; $x.a ++= [{n: 2}]; $x.a.n | to nuon",
+    "[null, 2]"
+)]
 #[case::append_to_mixed_list("mut x = {}; $x.a = [1 b]; $x.a ++= [2]; $x.a | str join", "1b2")]
 #[case::append_to_empty_list("mut x = {}; $x.a = []; $x.a ++= [2]; $x.a | str join", "2")]
 #[nu_test_support::test]

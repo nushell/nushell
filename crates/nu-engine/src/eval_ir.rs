@@ -2559,10 +2559,11 @@ fn is_added_at_runtime(ty: &Type, path: &[PathMember]) -> bool {
 }
 
 /// The type of the existing cells that assigning to `path` would overwrite: one cell, or one in
-/// each row for a column. `None` if there are none, or if they are `null` (#18953).
+/// each row for a column. `None` if there are none, or if they are `null`, and a `null` inside them
+/// counts as `any`, as in the first value of a `mut`.
 fn assigned_cell_type(value: &Value, path: &[PathMember]) -> Option<Type> {
     let Some((member, rest)) = path.split_first() else {
-        return (!value.is_nothing()).then(|| value.get_type());
+        return (!value.is_nothing()).then(|| value.get_type().nothing_as_any());
     };
     match (value, member) {
         (Value::Record { val: record, .. }, PathMember::String { val, casing, .. }) => {
