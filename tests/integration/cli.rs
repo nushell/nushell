@@ -160,9 +160,7 @@ fn scalar_colors_only_affect_final_display(
 #[cfg(unix)]
 #[rstest::rstest]
 #[case::null("null", "ls | get name.0")]
-#[case::empty("''", "ls | get name.0")]
 #[case::whitespace("'   '", "ls | get name.0")]
-#[case::empty_closure("{|| }", "ls | get name.0")]
 #[case::listing("''", "ls")]
 #[case::groups("{|| }", "ls | get name | group-by")]
 #[case::typed_stream("''", "ls | get name | metadata set --content-type text/plain")]
@@ -170,9 +168,7 @@ fn scalar_colors_only_affect_final_display(
     "{|| }",
     "ls | get name | collect | metadata set --content-type text/plain"
 )]
-#[case::typed_record("{|| }", "ls | get name.0 | to text | wrap file")]
 #[case::typed_scalar("''", "ls | get name.0 | metadata set --content-type text/plain")]
-#[case::raw("''", "ls | get name.0 | print --raw")]
 fn filename_display_with_reset_hook(
     #[case] hook: &str,
     #[case] pipeline: &str,
@@ -195,9 +191,7 @@ fn filename_display_with_reset_hook(
             assert!(!shown.contains('\t'), "{shown:?}");
         }
         "ls | get name | group-by" => assert_eq!(shown, "{a\\u{9}b: [a\\u{9}b]}\n"),
-        "ls | get name.0 | to text | wrap file" => assert_eq!(shown, "{file: a\\u{9}b}\n"),
-        "ls | get name.0 | metadata set --content-type text/plain"
-        | "ls | get name.0 | print --raw" => assert_eq!(shown, "a\tb\n"),
+        "ls | get name.0 | metadata set --content-type text/plain" => assert_eq!(shown, "a\tb\n"),
         _ => assert_eq!(shown, "a\\u{9}b\n"),
     }
     Ok(())

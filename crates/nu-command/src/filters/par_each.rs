@@ -265,7 +265,6 @@ draws over it, so pipe or redirect its output, for example into `ignore`."
         // The closure can replace the input with unrelated values.
         if let Some(metadata) = &mut metadata {
             metadata.clear_search_highlight();
-            metadata.clear_escape_filenames();
         }
 
         // A helper function sorts the output if needed

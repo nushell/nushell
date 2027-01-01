@@ -422,11 +422,6 @@ impl PipelineMetadata {
         }
     }
 
-    /// The output no longer represents filenames from `ls`.
-    pub fn clear_escape_filenames(&mut self) {
-        self.filenames = None;
-    }
-
     /// Ask the command that shows the data to highlight matches.
     pub fn set_search_highlight(&mut self, span: Span, highlight: &SearchHighlight) {
         let columns = highlight
@@ -555,7 +550,7 @@ mod tests {
         let mut metadata = PipelineMetadata::default();
         let track = metadata.track_filenames();
         let mut collected = metadata.clone().for_collect().expect("display hint");
-        metadata.clear_escape_filenames();
+        metadata.filenames = None;
         assert!(metadata.filenames.is_none());
 
         let names = collected.filenames.as_ref().expect("shared names");
@@ -569,7 +564,7 @@ mod tests {
         let json = serde_json::to_string(&collected).expect("serialize metadata");
         assert!(!json.contains("filenames"));
         let weak = Arc::downgrade(names);
-        collected.clear_escape_filenames();
+        collected.filenames = None;
         assert!(weak.upgrade().is_none());
     }
 

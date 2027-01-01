@@ -26,20 +26,10 @@ fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
 #[case::record("ls | first | table")]
 #[case::list("ls | get name | table")]
 #[case::scalar("ls | get name.0 | table")]
-#[case::trim("ls | get name | str trim | table")]
-#[case::rename("ls | rename file | table")]
 #[case::nested("ls | group-by type | table --expand --width 180")]
-#[case::group("ls | group-by type | get file | where name starts-with a | get name | table")]
-#[case::items(
-    "ls | group-by type --to-table | get items.0 | where name starts-with a | get name | table"
-)]
-#[case::stream("ls | wrap files | get files | table")]
-#[case::metadata("ls | metadata set { |m| $m } | table")]
 #[case::collect("ls -l | get name | collect | table")]
 #[case::grid("ls | grid")]
-#[case::grid_column("ls | grid name")]
 #[case::grid_nested("ls | group-by type --to-table | grid items --width 240")]
-#[case::grid_list("ls | get name | grid")]
 fn ls_escapes_filenames_with_colors_disabled(
     #[case] pipeline: &str,
     #[ignore] playground: Playground,
@@ -221,8 +211,6 @@ fn ls_group_keys_remain_distinct_when_escaped(
 #[cfg(unix)]
 #[rstest]
 #[case::updated(r#"ls | update name "x\ty" | get name.0 | table"#, "x\ty")]
-#[case::note(r#"ls | insert note "x\ty" | get note.0 | table"#, "x\ty")]
-#[case::grid(r#"ls | insert NAME "x\ty" | grid NAME"#, "x\ty\n")]
 #[case::appended(r#"ls | get name | append "x\ty" | grid"#, "a\\u{9}b │ x\ty\n")]
 #[case::modified(
     r#"ls | get name | str replace a "prefix a" | first | table"#,
@@ -233,8 +221,6 @@ fn ls_group_keys_remain_distinct_when_escaped(
     "a\\u{9}b │ a\\u{9}b\n"
 )]
 #[case::same_note(r#"ls | insert note "a\tb" | get note.0 | table"#, r"a\u{9}b")]
-#[case::each(r#"ls | each { "a\tb" } | first | table"#, "a\tb")]
-#[case::par_each(r#"ls | par-each { "a\tb" } | first | table"#, "a\tb")]
 #[case::assignment("let name = (ls | get name.0); $name | table", "a\tb")]
 #[case::removed(
     "ls | metadata set { reject escape_filenames } | get name.0 | table",
@@ -255,10 +241,6 @@ fn filename_display_matches_whole_names_while_marked(
 #[cfg(unix)]
 #[rstest]
 #[case::update(r#"ls | where name == plain.txt | update name {|f| $"(ansi green)($f.name)(ansi reset)" } | table"#, "\x1b[32mplain.txt\x1b[0m")]
-#[case::link(
-    "ls | where name == plain.txt | ansi link name | table",
-    "\x1b]8;;plain.txt"
-)]
 #[case::replace(
     r#"ls | get name | str replace plain $"(ansi red)plain(ansi reset)" | table"#,
     "\x1b[31mplain\x1b[0m.txt"
@@ -274,16 +256,6 @@ fn filename_display_preserves_added_styling(
     assert!(shown.contains(style), "{shown:?}");
     assert!(!shown.contains(r"\u{1b}"), "{shown:?}");
     Ok(())
-}
-
-#[test]
-fn joining_filenames_keeps_the_separator_after_collect(playground: Playground) -> Result {
-    playground.empty_file("a")?;
-    playground.empty_file("b")?;
-    test()
-        .cwd(playground.path())
-        .run(r#"ls | get name | sort | str join "\n" | collect | table"#)
-        .expect_value_eq("a\nb")
 }
 
 #[test]

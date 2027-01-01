@@ -131,7 +131,10 @@ fn create_table_with_header(
     }
 
     if !opts.header_remove {
-        table.set_row(0, collect_headers(headers, with_index, opts));
+        let index = with_index.then(|| "#".to_string());
+        let labels = headers.into_iter().map(|key| opts.header(key));
+        let row = index.into_iter().chain(labels).map(NuRecordsValue::new);
+        table.set_row(0, row.collect());
     }
 
     Ok(Some(table))
@@ -255,20 +258,6 @@ fn get_string_value(item: &Value, opts: &TableOpts) -> NuText {
     }
 
     (text, style)
-}
-
-fn collect_headers(headers: Vec<String>, index: bool, opts: &TableOpts<'_>) -> Vec<NuRecordsValue> {
-    let mut v = Vec::with_capacity(headers.len() + usize::from(index));
-
-    if index {
-        v.push(NuRecordsValue::new("#".into()));
-    }
-
-    for text in headers {
-        v.push(NuRecordsValue::new(opts.header(text)));
-    }
-
-    v
 }
 
 #[cfg(test)]

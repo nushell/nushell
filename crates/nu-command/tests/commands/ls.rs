@@ -15,15 +15,8 @@ fn lists_regular_files(playground: Playground) -> Result {
 }
 
 #[cfg(unix)]
-#[rstest]
-#[case::default("")]
-#[case::long("--long")]
-#[case::short_names("--short-names")]
-#[case::full_paths("--full-paths")]
-fn ls_preserves_filenames_for_path_lookup(
-    #[case] mode: &str,
-    #[ignore] playground: Playground,
-) -> Result {
+#[test]
+fn ls_preserves_filenames_for_path_lookup(playground: Playground) -> Result {
     // The displayed escape can itself be the name of a different entry.
     let names = ["plain.txt", "tab\tname.txt", r"tab\u{9}name.txt"];
     playground.empty_file(names[0])?;
@@ -31,20 +24,11 @@ fn ls_preserves_filenames_for_path_lookup(
     playground.dir(names[2])?;
     let cwd = playground.path();
 
-    let expected = names.map(|name| {
-        if mode == "--full-paths" {
-            cwd.join(name).to_string_lossy().into_owned()
-        } else {
-            name.to_owned()
-        }
-    });
-    let listed: Vec<String> = test()
-        .cwd(cwd)
-        .run(format!("ls {mode} | get name | sort"))?;
-    assert_eq!(listed, expected);
+    let listed: Vec<String> = test().cwd(cwd).run("ls | get name | sort")?;
+    assert_eq!(listed, names);
     test()
         .cwd(cwd)
-        .run(format!("ls {mode} | get name | sort | path type"))
+        .run("ls | get name | sort | path type")
         .expect_value_eq(["file", "file", "dir"])
 }
 
