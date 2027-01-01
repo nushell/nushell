@@ -213,7 +213,8 @@ fn split(line: &str, pos: &[usize], trim_space: bool) -> Vec<String> {
             start_char = end_char;
         }
 
-        w += UnicodeWidthChar::width(line_chars[p]).unwrap_or(0);
+        // Control chars have no width of their own; count them as one column, like `lookup_blanks` does.
+        w += UnicodeWidthChar::width(line_chars[p]).unwrap_or(1);
     }
 
     // add last part.
@@ -667,5 +668,12 @@ nu_plugin_from_sse = '0.4.0'            # Nushell plugin to convert a HTTP serve
         let num_split = 2;
         let table = to_table_n(lines, header, num_split, trim_space);
         assert_eq!(table, want);
+    }
+
+    #[test]
+    fn test_guess_width_control_char_takes_one_column() {
+        let lines = vec!["A\tB   C".into(), "1\t2   3".into(), "4\t5   6".into()];
+        let want = vec![vec!["A\tB", "C"], vec!["1\t2", "3"], vec!["4\t5", "6"]];
+        assert_eq!(to_table(lines, 0, true), want);
     }
 }
