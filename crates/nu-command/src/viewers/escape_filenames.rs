@@ -15,12 +15,9 @@ pub fn escape_filenames_for_display(input: PipelineData, config: &Arc<Config>) -
     else {
         return input;
     };
-    // A stream can still yield its first matching name later.
-    if matches!(input, PipelineData::Value(..)) && names.is_empty() {
-        return input;
-    }
     let config = Arc::clone(config);
     let render = move |value: &mut Value| {
+        // Let the raw printer expand ordinary listings one item at a time.
         if !names.is_empty()
             && matches!(
                 value,
@@ -56,6 +53,7 @@ pub fn escape_filenames_for_display(input: PipelineData, config: &Arc<Config>) -
 /// A projection or group can move names into any column or nested container.
 /// Return the original string for path decoration before highlighting the label.
 pub(super) fn escape_filename(value: &mut Value, names: &FilenameSet) -> Option<String> {
+    // `recurse_mut` would also rewrite captures of closures that a color rule can call.
     match value {
         Value::String { val, .. } => {
             if let Cow::Owned(label) = filename_label(val, names) {

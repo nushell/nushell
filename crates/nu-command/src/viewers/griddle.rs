@@ -258,7 +258,7 @@ fn convert_to_list(
             if let Value::Error { error, .. } = value.as_ref() {
                 return Err(*error.clone());
             }
-            if let Some(names) = filenames.filter(|names| !names.is_empty()) {
+            if let Some(names) = filenames {
                 if let Value::String { val, .. } = value.as_ref() {
                     if let Cow::Owned(label) = filename_label(val, names) {
                         return Ok((label, Some(val.clone())));

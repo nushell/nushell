@@ -158,7 +158,7 @@ pub(crate) fn get_table_row_index(item: &Value, row: usize, opts: &TableOpts<'_>
     if let Value::Record { val, .. } = item
         && let Some(index) = val.get(INDEX_COLUMN_NAME)
     {
-        if let Some(names) = opts.filenames.filter(|names| !names.is_empty()) {
+        if let Some(names) = opts.filenames {
             return crate::common::expanded_with_filenames(index, "", opts.config, names);
         }
         return index.to_expanded_string("", opts.config);

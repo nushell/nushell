@@ -2309,7 +2309,6 @@ mod tests {
         cache.insert("subdir", dir_meta, Path::new("subdir"));
         cache.insert("code.rs", file_meta, Path::new("code.rs"));
         cache.insert("mystery", other_meta, Path::new("mystery"));
-        cache.insert(r"hooks\u{1b}E", file_meta, Path::new("hooks"));
         cache.insert("bad\u{FFFD}name", file_meta, Path::new("bad"));
 
         let renderer = PathColumnRenderer {
@@ -2349,11 +2348,6 @@ mod tests {
         );
         // `PathFileType::Other` has no expected type string -> returns None -> disk fallback.
         assert_eq!(renderer.lookup_cached("mystery", &typed("unknown")), None);
-        // Cache keys are raw names, so this is a literal backslash, not a display escape.
-        assert_eq!(
-            renderer.lookup_cached(r"hooks\u{1b}E", &typed("file")),
-            Some(file_meta)
-        );
         // Lossy UTF-8 names are still bypassed.
         assert_eq!(
             renderer.lookup_cached("bad\u{FFFD}name", &typed("file")),

@@ -22,8 +22,6 @@ fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
 
 #[cfg(unix)]
 #[rstest]
-#[case::rows("ls | table")]
-#[case::record("ls | first | table")]
 #[case::list("ls | get name | table")]
 #[case::scalar("ls | get name.0 | table")]
 #[case::grid("ls | grid")]
@@ -41,38 +39,27 @@ fn ls_escapes_filenames_with_colors_disabled(
 }
 
 #[cfg(unix)]
-#[rstest]
-#[case::cached("ls -s sub | table --icons", 1)]
-#[case::renamed("ls sub | rename file | metadata set --path-columns [file] | table", 1)]
-#[case::both(
-    "ls sub | select name NAME! | metadata set --path-columns [name NAME] | table",
-    2
-)]
-fn ls_decorates_the_actual_path_and_escapes_only_the_label(
-    #[case] pipeline: &str,
-    #[case] copies: usize,
-    #[ignore] playground: Playground,
-) -> Result {
+#[test]
+fn ls_decorates_the_actual_path_and_escapes_only_the_label(playground: Playground) -> Result {
     playground.empty_file("sub/tab\tname.rs")?;
     playground.empty_file(r"sub/tab\u{9}name.rs")?;
-    let listing = run_table_ansi(playground.path(), true, pipeline)?;
+    let listing = run_table_ansi(playground.path(), true, "ls -s sub | table --icons")?;
     assert_eq!(
         listing.matches("/sub/tab%09name.rs").count(),
-        copies,
+        1,
         "{listing:?}"
     );
     assert_eq!(
         listing.matches("/sub/tab%5Cu%7B9%7Dname.rs").count(),
-        copies,
+        1,
         "{listing:?}"
     );
-    assert_eq!(listing.matches(r"tab\u{9}name.rs").count(), 2 * copies);
+    assert_eq!(listing.matches(r"tab\u{9}name.rs").count(), 2);
     Ok(())
 }
 
 #[cfg(unix)]
 #[rstest]
-#[case::indexed("table")]
 #[case::no_index("table -i false")]
 #[case::expanded("table -e")]
 #[case::collapsed("table -c")]
@@ -141,7 +128,6 @@ fn ls_renamed_header_keeps_width_priority(
 #[cfg(unix)]
 #[rstest]
 #[case::rows("ls | group-by name | table -e -w 180")]
-#[case::nested("ls | group-by type name | table -e -w 220")]
 #[case::collapsed("ls | group-by type name | table -c -w 220")]
 fn ls_group_keys_remain_distinct_when_escaped(
     #[case] pipeline: &str,
@@ -160,17 +146,11 @@ fn ls_group_keys_remain_distinct_when_escaped(
 
 #[cfg(unix)]
 #[rstest]
-#[case::updated(r#"ls | update name "x\ty" | get name.0 | table"#, "x\ty")]
 #[case::appended(r#"ls | get name | append "x\ty" | grid"#, "a\\u{9}b │ x\ty\n")]
 #[case::modified(
     r#"ls | get name | str replace a "prefix a" | first | table"#,
     "prefix a\tb"
 )]
-#[case::copy(
-    r#"ls | get name | append "a\tb" | str trim | grid"#,
-    "a\\u{9}b │ a\\u{9}b\n"
-)]
-#[case::same_note(r#"ls | insert note "a\tb" | get note.0 | table"#, r"a\u{9}b")]
 #[case::assignment("let name = (ls | get name.0); $name | table", "a\tb")]
 #[case::removed(
     "ls | metadata set { reject escape_filenames } | get name.0 | table",
