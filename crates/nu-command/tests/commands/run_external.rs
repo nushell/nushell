@@ -388,6 +388,69 @@ fn external_command_expand_tilde_with_back_quotes(
     Ok(())
 }
 
+// rstest names each `#[values]` case after its text, e.g. `input_1___1kb__`,
+// which `non_snake_case` rejects; the lint is allowed for the whole module.
+#[allow(
+    non_snake_case,
+    reason = "rstest names the cases after the piped values"
+)]
+mod piped_values {
+    use super::*;
+
+    #[apply(run_external_prefixes)]
+    #[nu_test_support::test]
+    #[deps(TESTBIN_RELAY)]
+    fn external_command_receives_plain_values_as_text(
+        prefix: &str,
+        #[values(
+            ("5", "5"),
+            ("-3", "-3"),
+            ("5.12", "5.12"),
+            ("true", "true"),
+            ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05.000Z"),
+        )]
+        (input, expected): (&str, &str),
+    ) -> Result {
+        test()
+            .run(format!("{input} | {prefix}relay"))
+            .expect_value_eq(expected)
+    }
+
+    #[apply(run_external_prefixes)]
+    #[nu_test_support::test]
+    #[deps(TESTBIN_RELAY)]
+    fn external_command_receives_no_input_for_values_without_text_form(
+        prefix: &str,
+        #[values("1kb", "1hr")] input: &str,
+    ) -> Result {
+        test()
+            .run(format!("{input} | {prefix}relay"))
+            .expect_value_eq("")
+    }
+}
+
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_RELAY)]
+fn external_command_receives_null_as_no_input(prefix: &str) -> Result {
+    test()
+        .run(format!("null | {prefix}relay"))
+        .expect_value_eq("")
+}
+
+// `nonu` never reads its input, so a value it can't be given as text must not fail it.
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_NONU)]
+fn external_command_not_reading_values_without_text_form(prefix: &str) -> Result {
+    test()
+        .run(format!("[1kb 2kb] | each {{ {prefix}nonu hi }} | to nuon"))
+        .expect_value_eq("[hi, hi]")?;
+    test()
+        .run(format!("1kb | {prefix}nonu; 'continued'"))
+        .expect_value_eq("continued")
+}
+
 #[apply(run_external_prefixes)]
 #[nu_test_support::test]
 #[deps(TESTBIN_INPUT_BYTES_LENGTH)]
