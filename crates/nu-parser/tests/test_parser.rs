@@ -7215,6 +7215,7 @@ fn export_test_engine() -> EngineState {
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(mock::Const));
     working_set.add_decl(Box::new(mock::Def));
+    working_set.add_decl(Box::new(mock::Extern));
     working_set.add_decl(Box::new(mock::Alias));
     working_set.add_decl(Box::new(AttrEcho));
     working_set.add_decl(Box::new(LsTest));
@@ -7222,6 +7223,7 @@ fn export_test_engine() -> EngineState {
         "module",
         "export",
         "export def",
+        "export extern",
         "export alias",
         "export module",
         "export const",
@@ -7933,5 +7935,61 @@ fn multiline_pipe_redirection_preserves_unexpected_redirection(#[case] text: &[u
         "expected UnexpectedRedirection for {:?}, got: {:?}",
         String::from_utf8_lossy(text),
         ws.parse_errors
+    );
+}
+
+/// The errors from parsing `source` with the commands of `export_test_engine`.
+fn def_parse_errors(source: &str) -> Vec<ParseError> {
+    let engine_state = export_test_engine();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, source.as_bytes(), false);
+    working_set.parse_errors
+}
+
+#[rstest]
+#[case::def("def if [] {}", "if")]
+#[case::export_extern("export extern if []", "if")]
+fn def_keyword_name_emits_single_error(#[case] source: &str, #[case] keyword: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(
+            errs.as_slice(),
+            [ParseError::NameIsKeyword(kw, k, _)] if kw == keyword && k == "command"
+        ),
+        "{errs:?}"
+    );
+}
+
+#[rstest]
+#[case::def_raw_string("def r#'foo'# [] {}")]
+#[case::extern_raw_string("extern r#'foo'# []")]
+fn def_uncallable_name_emits_single_error(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::CommandDefNotValid(_)]),
+        "{errs:?}"
+    );
+}
+
+#[rstest]
+#[case::def("def foo [] {}; def foo [] {}")]
+#[case::extern_decl("extern foo []; extern foo []")]
+fn def_duplicate_emits_single_error(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::DuplicateCommandDef(_)]),
+        "{errs:?}"
+    );
+}
+
+// Invalid first signature must not consume a later valid definition's predeclaration.
+#[rstest]
+#[case::def("def foo bad_sig {}; def foo [] {}")]
+#[case::extern_decl("extern foo bad_sig; extern foo []")]
+fn def_invalid_first_signature_preserves_later_predecl(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::Expected("[ or (", _)]),
+        "{errs:?}"
     );
 }
