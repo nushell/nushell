@@ -514,16 +514,23 @@ fn read_ext(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, 
 }
 
 fn make_date(secs: i64, nanos: u32, span: Span) -> Result<Value, ReadError> {
+    // DateTime accepts leap second encodings, but MessagePack always requires nanos < 10^9.
+    if nanos >= 1_000_000_000 {
+        return Err(ShellError::Generic(GenericError::new(
+            "Invalid MessagePack timestamp",
+            "nanoseconds must be less than 1 billion",
+            span,
+        ))
+        .into());
+    }
+
     match DateTime::from_unix_timestamp(secs, nanos, jiff::tz::Offset::UTC) {
         Some(dt) => Ok(Value::date(dt, span)),
-        None => Err(ShellError::Generic(
-            GenericError::new(
-                "Invalid MessagePack timestamp",
-                "datetime is out of supported range",
-                span,
-            )
-            .with_help("nanoseconds must be less than 1 billion"),
-        )
+        None => Err(ShellError::Generic(GenericError::new(
+            "Invalid MessagePack timestamp",
+            "datetime is out of supported range",
+            span,
+        ))
         .into()),
     }
 }

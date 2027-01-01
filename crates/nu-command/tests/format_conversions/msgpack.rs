@@ -263,3 +263,23 @@ fn to_msgpack_uses_the_smallest_timestamp(#[case] date: &str, #[case] hex: &str)
         .run(format!("{date} | to msgpack | encode hex"))
         .expect_value_eq(hex)
 }
+
+#[rstest]
+#[case::timestamp_64("D7FFEE6B28000000003B")]
+#[case::timestamp_96("C70CFF3B9ACA00000000000000003B")]
+fn msgpack_timestamp_nanos_must_fit_in_a_second(#[case] hex: &str) -> Result {
+    let error = test()
+        .run(format!("0x[{hex}] | from msgpack"))
+        .expect_error()?;
+    assert_eq!(error.generic_error()?, "Invalid MessagePack timestamp");
+    Ok(())
+}
+
+#[rstest]
+#[case::timestamp_64("D7FFEE6B27FC0000003B")]
+#[case::timestamp_96("C70CFF3B9AC9FF000000000000003B")]
+fn msgpack_timestamp_nanos_accept_last_nanosecond(#[case] hex: &str) -> Result {
+    test()
+        .run(format!("0x[{hex}] | from msgpack | into int"))
+        .expect_value_eq(59_999_999_999_i64)
+}
