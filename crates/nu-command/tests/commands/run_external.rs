@@ -506,6 +506,66 @@ fn redirect_combine(prefix: &str, #[ignore] playground: Playground) -> Result {
 }
 
 #[cfg(windows)]
+#[nu_test_support::test]
+fn external_keeps_existing_extensions_after_append(playground: Playground) -> Result {
+    playground.file("nu_lookup.cmd", "@exit /b 23")?;
+    let result: CompleteResult = test()
+        .inherit_env_if_set("SystemRoot")
+        .cwd(playground.path())
+        .run("$env.PATHEXT = '.BAT;.CMD' | append '.NU'; ^nu_lookup | complete")?;
+    assert_eq!(result.exit_code, 23, "{}", result.stderr);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[rstest]
+#[case::hidden("hide-env PATHEXT")]
+#[case::empty("$env.PATHEXT = ''")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn external_falls_back_to_process_pathext(
+    #[case] setup: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file("nu_lookup.cmd", "@exit /b 23")?;
+    let result: CompleteResult = test()
+        .inherit_env_if_set("SystemRoot")
+        .env("PATHEXT", ".EXE;.CMD")
+        .cwd(playground.path())
+        .run_with_data(
+            "let code; nu -n -c $code | complete",
+            format!("{setup}; ^nu_lookup"),
+        )?;
+    assert_eq!(result.exit_code, 23, "{}", result.stderr);
+    Ok(())
+}
+
+// The process PATHEXT cannot satisfy both orders. Resolve the same name twice
+// to check that a previous lookup doesn't cache the order either (#7171).
+#[cfg(windows)]
+#[nu_test_support::test]
+fn external_uses_shell_pathext(playground: Playground) -> Result {
+    playground.file("nu_lookup.bat", "@exit /b 17")?;
+    playground.file("nu_lookup.cmd", "@exit /b 23")?;
+
+    let codes: Vec<i64> = test()
+        .inherit_env_if_set("SystemRoot")
+        .cwd(playground.path())
+        .run(
+            "
+            hide-env -i PATHEXT
+            overlay new ext_test
+            load-env {PathExt: '.BAT;.CMD'}
+            let first = with-env {PATHEXT: '.CMD;.BAT'} { ^nu_lookup | complete }
+            let second = with-env {PATHEXT: '.BAT;.CMD'} { ^nu_lookup | complete }
+            [$first.exit_code $second.exit_code]
+        ",
+        )?;
+    assert_eq!(codes, [23, 17]);
+    Ok(())
+}
+
+#[cfg(windows)]
 #[apply(run_external_prefixes)]
 #[nu_test_support::test]
 fn can_run_ps1_files(prefix: &str, #[ignore] playground: Playground) -> Result {
@@ -573,6 +633,33 @@ fso.CreateTextFile(fso.GetParentFolderName(WScript.ScriptFullName) & "\ran.txt",
             }
         });
         Ok(ran)
+    }
+
+    #[rstest]
+    #[case::builtin("dir")]
+    #[case::special_chars("R&D")]
+    #[nu_test_support::test]
+    #[deps(NU)]
+    fn exec_runs_the_selected_script(
+        #[case] name: &str,
+        #[ignore] playground: Playground,
+    ) -> Result {
+        let script = format!(
+            r#"If WScript.Arguments.Count <> 2 Then WScript.Quit 1
+If WScript.Arguments(0) <> "" Or WScript.Arguments(1) <> "two words" Then WScript.Quit 1
+{MARKER_VBS}"#
+        );
+        playground.file(format!("tools/{name}.vbs"), script)?;
+        let code = format!(
+            r#"nu -n -c '
+            $env.PATH = $env.PATH | prepend ($env.PWD | path join tools)
+            $env.PATHEXT = ".VBS;.CMD"
+            exec "{name}" "" "two words"
+        '"#
+        );
+        let cwd = playground.path();
+        assert!(run_marker_script(cwd, &cwd.join("tools"), &code)?);
+        Ok(())
     }
 
     // `./script.vbs` used to reach cmd.exe as typed, and cmd.exe parsed it as

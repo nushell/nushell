@@ -244,6 +244,18 @@ pub fn env_to_string(
         Err(ConversionError::CellPathError) => match value.coerce_string() {
             Ok(s) => Ok(s),
             Err(_) => {
+                // After $env.PATHEXT | append '.NU', one item may hold several
+                // extensions. join_paths would quote that whole item.
+                #[cfg(windows)]
+                if env_var_eq(env_name, "PATHEXT")
+                    && let Value::List { vals, .. } = value
+                {
+                    return Ok(vals
+                        .iter()
+                        .filter_map(|v| v.coerce_str().ok())
+                        .collect::<Vec<_>>()
+                        .join(";"));
+                }
                 if env_var_eq(env_name, var::PATH) {
                     // Try to convert PATH/Path list to a string
                     match value {
@@ -282,9 +294,25 @@ pub fn env_to_strings(
     engine_state: &EngineState,
     stack: &Stack,
 ) -> Result<HashMap<String, String>, ShellError> {
+    env_to_strings_with(engine_state, stack, None)
+}
+
+/// Reuse a variable converted during executable lookup. Its user-defined
+/// conversion may have side effects and should run only once per launch.
+pub fn env_to_strings_with(
+    engine_state: &EngineState,
+    stack: &Stack,
+    converted: Option<(&str, &str)>,
+) -> Result<HashMap<String, String>, ShellError> {
     let env_vars = stack.get_env_vars(engine_state);
     let mut env_vars_str = HashMap::new();
     for (env_name, val) in env_vars {
+        if let Some((key, value)) = converted
+            && env_var_eq(&env_name, key)
+        {
+            env_vars_str.insert(env_name, value.to_owned());
+            continue;
+        }
         match env_to_string(&env_name, &val, engine_state, stack) {
             Ok(val_str) => {
                 env_vars_str.insert(env_name, val_str);

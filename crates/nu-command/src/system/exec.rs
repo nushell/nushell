@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use nu_engine::{command_prelude::*, env_to_strings};
+use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
 pub struct Exec;
@@ -58,9 +58,10 @@ On Windows based systems, Nushell will wait for the command to finish and then e
 
         // Find the absolute path to the executable. If the command is not
         // found, display a helpful error message.
+        let sys = crate::NuWhichSys::from_env(engine_state, stack)?;
         let executable = {
             let paths = nu_engine::env::path_str(engine_state, stack, call.head)?;
-            let Some(executable) = crate::which(name_str.as_ref(), &paths, cwd.as_ref()) else {
+            let Some(executable) = sys.which(name_str.as_ref(), &paths, cwd.as_ref()) else {
                 return Err(crate::command_not_found(
                     &name_str,
                     call.head,
@@ -72,16 +73,12 @@ On Windows based systems, Nushell will wait for the command to finish and then e
             executable
         };
 
-        // Create the command.
-        let mut command = std::process::Command::new(executable);
+        let envs = sys.child_env(engine_state, stack)?;
+        let args = crate::eval_external_arguments(engine_state, stack, call_args.to_vec())?;
+        let mut command =
+            crate::command_with_args(&executable, std::path::Path::new(&*name_str), args)?;
+        command.current_dir(cwd).env_clear().envs(envs);
 
-        // Configure PWD.
-        command.current_dir(cwd);
-
-        // Configure environment variables.
-        let envs = env_to_strings(engine_state, stack)?;
-        command.env_clear();
-        command.envs(envs);
         // Decrement SHLVL as removing the current shell from the stack
         // (only works in interactive mode, same as initialization)
         if engine_state.is_interactive {
@@ -92,10 +89,6 @@ On Windows based systems, Nushell will wait for the command to finish and then e
                 .saturating_sub(1);
             command.env("SHLVL", shlvl.to_string());
         }
-
-        // Configure args.
-        let args = crate::eval_external_arguments(engine_state, stack, call_args.to_vec())?;
-        command.args(args.into_iter().map(|s| s.item));
 
         // Execute the child process, replacing/terminating the current process
         // depending on platform.
