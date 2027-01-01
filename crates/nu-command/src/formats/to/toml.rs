@@ -88,7 +88,14 @@ pub(crate) fn nu_value_to_toml_value(
         Value::Int { val, .. } => toml::Value::Integer(*val),
         Value::Filesize { val, .. } => toml::Value::Integer(val.get()),
         Value::Duration { val, .. } => toml::Value::String(val.to_string()),
-        Value::Date { val, .. } => toml::Value::Datetime(to_toml_datetime(val)),
+        Value::Date { val, .. } => toml::Value::Datetime(to_toml_datetime(val).ok_or_else(
+            || ShellError::CantConvert {
+                to_type: "TOML".into(),
+                from_type: v.get_type().to_string(),
+                span: v.span(),
+                help: Some("TOML dates require a four-digit year from 0000 to 9999".into()),
+            },
+        )?),
         Value::Range { .. } => toml::Value::String("<Range>".to_string()),
         Value::Float { val, .. } => toml::Value::Float(*val),
         Value::String { val, .. } | Value::Glob { val, .. } => toml::Value::String(val.clone()),
@@ -258,17 +265,13 @@ fn to_toml(
 /// Convert a nushell date into a toml::Value datetime. The latter uses its own ad-hoc datetime
 /// types, which makes this somewhat convoluted. TOML offsets are whole minutes, so an offset with
 /// seconds is rounded and the wall clock moves with it.
-fn to_toml_datetime(datetime: &nu_protocol::DateTime) -> toml::value::Datetime {
+fn to_toml_datetime(datetime: &nu_protocol::DateTime) -> Option<toml::value::Datetime> {
     let datetime = datetime.to_minute_offset();
     let civil = datetime.parts();
     let date = toml::value::Date {
-        // TODO: figure out what to do with BC dates, because the toml crate doesn't support
-        // them. Years before 1 CE count down from 1 BCE.
-        year: if civil.year > 0 {
-            civil.year as u16
-        } else {
-            (1 - civil.year) as u16
-        },
+        year: u16::try_from(civil.year)
+            .ok()
+            .filter(|&year| year <= 9999)?,
         month: civil.month as u8,
         day: civil.day as u8,
     };
@@ -285,16 +288,31 @@ fn to_toml_datetime(datetime: &nu_protocol::DateTime) -> toml::value::Datetime {
         minutes: (datetime.offset().seconds() / 60) as i16,
     };
 
-    toml::value::Datetime {
+    Some(toml::value::Datetime {
         date: Some(date),
         time: Some(time),
         offset: Some(offset),
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toml_preserves_year_zero_and_rejects_negative_years() {
+        let engine = EngineState::new();
+        let encode = |year| {
+            let date =
+                nu_protocol::DateTime::from_parts(year, 1, 1, 0, 0, 0, 0, jiff::tz::Offset::UTC)
+                    .unwrap();
+            nu_value_to_toml_value(&engine, &Value::date(date, Span::test_data()), false)
+        };
+        let encoded = encode(0).unwrap().to_string();
+        let decoded: toml::value::Datetime = encoded.parse().unwrap();
+        assert_eq!(decoded.date.unwrap().year, 0);
+        assert!(matches!(encode(-1), Err(ShellError::CantConvert { .. })));
+    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
@@ -341,15 +359,15 @@ mod tests {
             .unwrap()
             .with_offset(jiff::tz::Offset::from_seconds(1050).unwrap());
         assert_eq!(
-            to_toml_datetime(&leap).to_string(),
+            to_toml_datetime(&leap).unwrap().to_string(),
             "2016-12-31T23:59:59.5+00:00"
         );
         assert_eq!(
-            to_toml_datetime(&lmt).to_string(),
+            to_toml_datetime(&lmt).unwrap().to_string(),
             "1800-01-01T00:18:00.0+00:18"
         );
         for date in [leap, lmt] {
-            let back = toml_datetime_to_value(&to_toml_datetime(&date), Span::test_data());
+            let back = toml_datetime_to_value(&to_toml_datetime(&date).unwrap(), Span::test_data());
             assert_eq!(back.as_date().ok(), Some(date));
         }
         // TOML text with second 60 reads the same way.
