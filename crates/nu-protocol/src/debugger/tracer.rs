@@ -11,7 +11,7 @@ use nu_utils::{escape_quote_string, needs_quoting};
 use std::{collections::HashMap, io::Write, sync::Arc, thread::ThreadId};
 
 /// Commands that only define something while parsing. They do nothing when they run.
-const DEFINITIONS: &[&str] = &[
+pub const DEFINITIONS: &[&str] = &[
     "alias",
     "const",
     "def",

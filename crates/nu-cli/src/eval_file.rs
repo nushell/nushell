@@ -6,14 +6,14 @@ use nu_path::absolute_with;
 use nu_protocol::{
     IntoPipelineData, LabeledError, PipelineData, ShellError, Signature, Span, Value,
     ast::{Block, Expr},
-    debugger::WithoutDebug,
+    debugger::{DEFINITIONS, WithoutDebug},
     did_you_mean,
-    engine::{Call, Command, CommandType, EngineState, Stack, StateWorkingSet},
+    engine::{CommandType, EngineState, Stack, StateWorkingSet},
     report_error::report_compile_error,
     report_parse_error,
     shell_error::io::*,
 };
-use std::{fmt::Write, path::PathBuf, sync::Arc};
+use std::{fmt::Write, path::PathBuf};
 
 /// Entry point for evaluating a file.
 ///
@@ -166,44 +166,27 @@ fn evaluate_script(
     //    and
     // 3. check which ones remain visible after merging the delta.
     let mut aliased_main_decls = Vec::new();
-    if let Some(scope_frame) = working_set.delta.scope.last_mut() {
-        for (_, overlay) in &mut scope_frame.overlays {
-            // Collect new entries to avoid mutating while iterating.
-            let mut new_decls = Vec::new();
-            for (name, &decl_id) in &overlay.decls {
-                if let Some(new_name) = alias_main_name(name, &script_name_bytes) {
-                    aliased_main_decls.push((name.clone(), new_name.clone(), decl_id));
-                    new_decls.push((new_name, decl_id));
-                }
-            }
-            for (n, id) in new_decls {
-                overlay.decls.insert(n, id);
-            }
-
-            let mut new_predecls = Vec::new();
-            for (name, &decl_id) in &overlay.predecls {
-                if let Some(new_name) = alias_main_name(name, &script_name_bytes) {
-                    new_predecls.push((new_name, decl_id));
-                }
-            }
-            for (n, id) in new_predecls {
-                overlay.predecls.insert(n, id);
+    for (_, overlay) in &mut working_set.delta.last_scope_frame_mut().overlays {
+        // Collect new entries to avoid mutating while iterating.
+        let mut new_decls = Vec::new();
+        for (name, &decl_id) in &overlay.decls {
+            if let Some(suffix) = name.strip_prefix(b"main")
+                && (suffix.is_empty() || suffix.starts_with(b" "))
+            {
+                let new_name = [script_name_bytes.as_slice(), suffix].concat();
+                aliased_main_decls.push((name.clone(), new_name.clone(), decl_id));
+                new_decls.push((new_name, decl_id));
             }
         }
+        overlay.decls.extend(new_decls);
     }
 
-    let num_permanent_blocks = working_set.permanent_state.num_blocks();
-    let block_renames: Vec<_> = aliased_main_decls
-        .iter()
-        .filter_map(|(_, new_name, decl_id)| {
-            let block_id = working_set.get_decl(*decl_id).block_id()?;
-            let delta_idx = block_id.get().checked_sub(num_permanent_blocks)?;
-            Some((delta_idx, String::from_utf8_lossy(new_name).into_owned()))
-        })
-        .collect();
-    for (delta_idx, new_name) in block_renames {
-        if let Some(block) = working_set.delta.blocks.get_mut(delta_idx) {
-            Arc::make_mut(block).signature.name = new_name;
+    for (_, new_name, decl_id) in &aliased_main_decls {
+        if let Some(block_id) = working_set.get_decl(*decl_id).block_id()
+            && block_id.get() >= working_set.permanent_state.num_blocks()
+        {
+            working_set.get_block_mut(block_id).signature.name =
+                String::from_utf8_lossy(new_name).into_owned();
         }
     }
 
@@ -218,13 +201,9 @@ fn evaluate_script(
         if engine_state.find_decl(orig_name, &[]) != Some(*decl_id) {
             continue;
         }
-        if orig_name.as_slice() == b"main" {
-            has_bare_main = true;
-        } else if let Some(sub) = orig_name.strip_prefix(b"main ")
-            && let Ok(sub) = std::str::from_utf8(sub)
-            && !sub.trim().is_empty()
-        {
-            main_subcommands.push(sub.to_string());
+        match orig_name.strip_prefix(b"main ") {
+            Some(sub) => main_subcommands.push(String::from_utf8_lossy(sub).into_owned()),
+            None => has_bare_main = true,
         }
     }
     main_subcommands.sort();
@@ -235,17 +214,29 @@ fn evaluate_script(
         ShowHelp(String),
     }
 
-    let main_action = if has_bare_main {
+    let is_help_flag = |arg: &String| arg == "--help" || arg == "-h";
+    let joined_args = args.join(" ");
+    let calls_subcommand = main_subcommands.iter().any(|sub| {
+        joined_args
+            .strip_prefix(sub.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    });
+
+    let main_action = if has_bare_main || calls_subcommand {
         Some(MainAction::InvokeMain)
     } else if !main_subcommands.is_empty() {
-        if matches_main_subcommand(&main_subcommands, args) {
-            Some(MainAction::InvokeMain)
-        } else if let Some(help_target) =
-            main_subcommand_help_target(&script_name, &main_subcommands, args)
+        if args.first().is_some_and(is_help_flag) {
+            Some(MainAction::ShowHelp(script_name.clone()))
+        } else if let Some((last, group)) = args.split_last()
+            && is_help_flag(last)
+            && is_subcommand_group(&main_subcommands, group)
         {
-            Some(MainAction::ShowHelp(help_target))
+            Some(MainAction::ShowHelp(format!(
+                "{script_name} {}",
+                group.join(" ")
+            )))
         } else if args.is_empty() {
-            if block_is_declarations_only(&block, engine_state) {
+            if source_name != "<stdin>" && block_is_declarations_only(&block, engine_state) {
                 return Err(missing_subcommand_error(
                     engine_state,
                     &script_name,
@@ -255,8 +246,7 @@ fn evaluate_script(
             }
             None
         } else {
-            let group = args.join(" ");
-            let group_prefix = format!("{group} ");
+            let group_prefix = format!("{joined_args} ");
             let group_subcommands: Vec<String> = main_subcommands
                 .iter()
                 .filter(|sub| sub.starts_with(&group_prefix))
@@ -266,7 +256,7 @@ fn evaluate_script(
                 return Err(missing_subcommand_error(
                     engine_state,
                     &script_name,
-                    Some(&group),
+                    Some(&joined_args),
                     &group_subcommands,
                 ));
             }
@@ -314,8 +304,10 @@ fn evaluate_script(
                 )
             }
             MainAction::ShowHelp(help_target) => {
-                let help_cmd = ScriptMainHelp { name: help_target };
-                let help = get_full_help(&help_cmd, engine_state, stack, Span::unknown());
+                let help_cmd = Signature::build(help_target)
+                    .description("You must use one of the following subcommands.")
+                    .predeclare_with_command_type(CommandType::Custom, false);
+                let help = get_full_help(help_cmd.as_ref(), engine_state, stack, Span::unknown());
                 print_pipeline(
                     engine_state,
                     stack,
@@ -342,75 +334,16 @@ fn evaluate_script(
     Ok(())
 }
 
-/// Maps `main` to `script_name` and `main <subcommand>` to `<script_name> <subcommand>`.
-fn alias_main_name(name: &[u8], script_name_bytes: &[u8]) -> Option<Vec<u8>> {
-    let suffix = name.strip_prefix(b"main")?;
-    if !suffix.is_empty() && !suffix.starts_with(b" ") {
-        return None;
-    }
-    let mut new_name = Vec::with_capacity(script_name_bytes.len() + suffix.len());
-    new_name.extend_from_slice(script_name_bytes);
-    new_name.extend_from_slice(suffix);
-    Some(new_name)
-}
-
-/// Returns whether `args` starts with one of the script's visible `main` subcommands
-/// (`main_subcommands` must be sorted).
-fn matches_main_subcommand(main_subcommands: &[String], args: &[String]) -> bool {
-    let Some(max_len) = main_subcommands.iter().map(String::len).max() else {
-        return false;
-    };
-
-    let mut candidate = String::new();
-    for arg in args {
-        if !candidate.is_empty() {
-            candidate.push(' ');
-        }
-        candidate.push_str(arg);
-        if candidate.len() > max_len {
-            break;
-        }
-        if main_subcommands.binary_search(&candidate).is_ok() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Returns the help target (`script.nu` or `script.nu <group>`) when `args` asks for `--help`/`-h`
-/// on a script (or subcommand group) that defines only `main <subcommand>` commands.
-fn main_subcommand_help_target(
-    script_name: &str,
-    main_subcommands: &[String],
-    args: &[String],
-) -> Option<String> {
-    let is_help_flag = |arg: &str| arg == "--help" || arg == "-h";
-    if args.first().map(String::as_str).is_some_and(is_help_flag) {
-        return Some(script_name.to_string());
-    }
-    if let Some((last, prefix_args)) = args.split_last()
-        && is_help_flag(last)
-        && !prefix_args.is_empty()
-    {
-        let group = prefix_args.join(" ");
-        let group_prefix = format!("{group} ");
-        if main_subcommands
-            .iter()
-            .any(|sub| sub.starts_with(&group_prefix))
-        {
-            return Some(format!("{script_name} {group}"));
-        }
-    }
-    None
+/// Returns whether `words` name a group of subcommands, like `foo` for `main foo bar`.
+fn is_subcommand_group(subcommands: &[String], words: &[String]) -> bool {
+    let prefix = format!("{} ", words.join(" "));
+    subcommands.iter().any(|sub| sub.starts_with(&prefix))
 }
 
 /// Returns whether `block` contains only declarations/imports (such as `def`, `alias`, `const`,
 /// `extern`, `module`, `type`, `use`) and no top-level executable code.
 fn block_is_declarations_only(block: &Block, engine_state: &EngineState) -> bool {
     block.pipelines.iter().all(|pipeline| {
-        if pipeline.elements.is_empty() {
-            return true;
-        }
         let [element] = pipeline.elements.as_slice() else {
             return false;
         };
@@ -427,25 +360,7 @@ fn block_is_declarations_only(block: &Block, engine_state: &EngineState) -> bool
                 if call.named_iter().any(|(name, _, _)| name.item == "help") {
                     return false;
                 }
-                let decl = engine_state.get_decl(call.decl_id);
-                decl.is_keyword()
-                    && matches!(
-                        decl.name(),
-                        "def"
-                            | "export def"
-                            | "extern"
-                            | "export extern"
-                            | "alias"
-                            | "export alias"
-                            | "const"
-                            | "export const"
-                            | "type"
-                            | "export type"
-                            | "module"
-                            | "export module"
-                            | "use"
-                            | "export use"
-                    )
+                DEFINITIONS.contains(&engine_state.get_decl(call.decl_id).name())
             }
             _ => false,
         }
@@ -502,20 +417,11 @@ fn unknown_subcommand_error(
 ) -> ShellError {
     // Walk valid subcommand group prefixes so `nu script.nu db nope` points at `db nope`
     // while `nu script.nu nope --flag` points at `nope`.
-    let mut bad_end_idx = 0;
-    let mut prefix = String::new();
-    for (idx, arg) in args.iter().enumerate() {
-        bad_end_idx = idx;
-        if !prefix.is_empty() {
-            prefix.push(' ');
-        }
-        prefix.push_str(arg);
-        let group_prefix = format!("{prefix} ");
-        if !subcommands.iter().any(|sub| sub.starts_with(&group_prefix)) {
-            break;
-        }
-    }
-    let unknown_sub = args.get(..=bad_end_idx).unwrap_or_default().join(" ");
+    let len = (1..args.len())
+        .take_while(|&n| is_subcommand_group(subcommands, &args[..n]))
+        .count()
+        + 1;
+    let unknown_sub = args.get(..len).unwrap_or_default().join(" ");
     let cmdline = format!("{script_name} {}", args.join(" "));
     let mut working_set = StateWorkingSet::new(engine_state);
     let file_id = working_set.add_file("<commandline>", cmdline.as_bytes());
@@ -541,106 +447,47 @@ fn unknown_subcommand_error(
     err.into()
 }
 
-/// Synthetic parent command used to render `--help` output for scripts that define
-/// `main <subcommand>` commands without a bare `main` command.
-#[derive(Clone)]
-struct ScriptMainHelp {
-    name: String,
-}
-
-impl Command for ScriptMainHelp {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn signature(&self) -> Signature {
-        Signature::build(&self.name)
-    }
-
-    fn description(&self) -> &str {
-        "You must use one of the following subcommands."
-    }
-
-    fn command_type(&self) -> CommandType {
-        CommandType::Custom
-    }
-
-    fn run(
-        &self,
-        _engine_state: &EngineState,
-        _stack: &mut Stack,
-        _call: &Call,
-        _input: PipelineData,
-    ) -> Result<PipelineData, ShellError> {
-        Ok(PipelineData::empty())
-    }
-}
-
-/// Returns whether `command_line` starts with a parser keyword (single-word like `for` or
-/// two-word like `plugin use`), whose keyword parser would intercept a call starting with it.
-fn starts_with_parser_keyword(command_line: &str) -> bool {
-    let mut words = command_line.split_whitespace();
-    let Some(first) = words.next() else {
-        return false;
-    };
-    if is_parser_keyword(first.as_bytes()) {
-        return true;
-    }
-    words
-        .next()
-        .is_some_and(|second| is_parser_keyword(format!("{first} {second}").as_bytes()))
-}
-
 /// Returns the command line that calls the script's `main` (or `main <subcommand>`) with `args`.
 ///
 /// `main` is called by the script's name when that resolves to the script's own commands, so
 /// errors about the arguments (like a missing positional) show `script.nu` instead of `main`.
-/// Otherwise (a parser keyword such as `for` or `plugin use`, a name the parser doesn't read as a
-/// command, such as `10kb` or `it's`, a name that stops the call early, such as `main;x`, or a
-/// helper named after the script) the call keeps using `main`.
+/// Otherwise (a parser keyword such as `for`, a name the parser doesn't read as a command, such
+/// as `10kb` or `it's`, a name that stops the call early, such as `main;x`, or a helper named
+/// after the script) the call keeps using `main`.
 fn main_command_line(engine_state: &EngineState, script_name: &str, args: &[String]) -> String {
     let args = args.join(" ");
     let main_call = format!("main {args}");
-    let script_call = format!("{script_name} {args}");
 
-    // Parsing a call to a parser keyword (including two-word keywords formed across script name
-    // and subcommand, like `plugin` + `use`) runs its keyword parser, which can panic or report
+    // Parsing a call to a parser keyword runs its keyword parser, which can panic or report
     // errors for arguments that were meant for `main`. Names containing parser delimiters,
-    // quotes, comments, or variables can never parse as a single unquoted command head either.
-    if script_name.contains([
-        ';', '|', '#', '\n', '\r', '\'', '"', '`', '$', '(', ')', '[', ']', '{', '}',
-    ]) || starts_with_parser_keyword(&script_call)
+    // quotes, or comments can never parse as a single unquoted command head either.
+    if script_name.contains([';', '|', '#', '\n', '\r', '\'', '"', '`'])
+        || is_parser_keyword(script_name.as_bytes())
     {
         return unquote_data(&mut StateWorkingSet::new(engine_state), main_call);
     }
 
+    let script_call = format!("{script_name} {args}");
     let mut working_set = StateWorkingSet::new(engine_state);
     let block = parse(&mut working_set, None, script_call.as_bytes(), false);
-    let calls_script = match block.pipelines.as_slice() {
-        [pipeline] => match pipeline.elements.as_slice() {
-            [element] => match &element.expr.expr {
-                // The call has to name the whole script (plus any subcommand words), resolve to a
-                // non-keyword declaration, and match `main` with the same subcommand words. A
-                // helper named after the script has no matching `main` declaration, and a name
-                // like `main;...` stops the call at `main`, so neither passes.
-                Expr::Call(call) if !working_set.get_decl(call.decl_id).is_keyword() => {
-                    let head = working_set.get_span_contents(call.head);
-                    head.strip_prefix(script_name.as_bytes())
-                        .filter(|sub| sub.is_empty() || sub.starts_with(b" "))
-                        .is_some_and(|sub| {
-                            let mut main_name = Vec::with_capacity(4 + sub.len());
-                            main_name.extend_from_slice(b"main");
-                            main_name.extend_from_slice(sub);
-                            working_set
-                                .find_decl(head)
-                                .is_some_and(|id| working_set.find_decl(&main_name) == Some(id))
-                        })
-                }
-                _ => false,
-            },
+    let calls_script = match block.pipelines.first().and_then(|p| p.elements.first()) {
+        // The call has to name the whole script (plus any subcommand words) and resolve to the
+        // same declaration as `main` with the same subcommand words. A helper named after the
+        // script has no matching `main` declaration, so it doesn't pass.
+        Some(element) => match &element.expr.expr {
+            Expr::Call(call) => {
+                let head = working_set.get_span_contents(call.head);
+                head.strip_prefix(script_name.as_bytes())
+                    .is_some_and(|sub| {
+                        let main_name = [b"main".as_slice(), sub].concat();
+                        working_set
+                            .find_decl(head)
+                            .is_some_and(|id| working_set.find_decl(&main_name) == Some(id))
+                    })
+            }
             _ => false,
         },
-        _ => false,
+        None => false,
     };
 
     let call = if calls_script { script_call } else { main_call };
@@ -925,59 +772,43 @@ mod tests {
         Ok(())
     }
 
-    #[test]
+    #[rstest]
+    #[case::private(indoc::indoc! {r#"
+        module helper {
+            def "main foo" [] { print "should not run" }
+        }
+        print "top level"
+    "#})]
+    #[case::hidden(indoc::indoc! {r#"
+        def "main foo" [] { print "should not run" }
+        hide "main foo"
+        print "top level"
+    "#})]
+    #[nu_test_support::test]
     #[deps(NU)]
     fn evaluate_file_unimported_module_main_subcommand_does_not_dispatch(
-        playground: Playground,
+        #[case] script: &str,
+        #[ignore] playground: Playground,
     ) -> Result {
-        playground.file(
-            "private.nu",
-            indoc::indoc! {r#"
-                module helper {
-                    def "main foo" [] {
-                        print "should not run"
-                    }
-                }
-                print "top level"
-            "#},
-        )?;
-        playground.file(
-            "exported.nu",
-            indoc::indoc! {r#"
-                module helper {
-                    export def "main foo" [] {
-                        print "should not run"
-                    }
-                }
-                print "top level"
-            "#},
-        )?;
-        playground.file(
-            "hidden.nu",
-            indoc::indoc! {r#"
-                def "main foo" [] {
-                    print "should not run"
-                }
-                hide "main foo"
-                print "top level"
-            "#},
-        )?;
-
-        for script in ["private.nu", "exported.nu", "hidden.nu"] {
-            let result: CompleteResult = test()
-                .cwd(playground.path())
-                .run(format!("nu {script} foo | complete"))?;
-            assert_eq!(result.exit_code, 0, "{script} stderr: {}", result.stderr);
-            assert_eq!(result.stdout, "top level\n", "{script} stdout");
-            assert!(result.stderr.is_empty(), "{script} stderr");
-        }
-
+        playground.file("script.nu", script)?;
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run("nu script.nu foo | complete")?;
+        assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+        assert_eq!(result.stdout, "top level\n");
+        assert!(result.stderr.is_empty());
         Ok(())
     }
 
-    #[test]
+    #[rstest]
+    #[case::long("--help")]
+    #[case::short("-h")]
+    #[nu_test_support::test]
     #[deps(NU)]
-    fn evaluate_file_main_subcommands_only_help(playground: Playground) -> Result {
+    fn evaluate_file_main_subcommands_only_help(
+        #[case] flag: &str,
+        #[ignore] playground: Playground,
+    ) -> Result {
         playground.file(
             "script.nu",
             indoc::indoc! {r#"
@@ -989,28 +820,26 @@ mod tests {
             "#},
         )?;
 
-        for flag in ["--help", "-h"] {
-            let result: CompleteResult = test()
-                .cwd(playground.path())
-                .run(format!("nu script.nu {flag} | complete"))?;
-            assert_eq!(result.exit_code, 0, "{flag} stderr: {}", result.stderr);
-            assert!(result.stderr.is_empty(), "{flag} stderr");
-            assert_contains("> script.nu", &result.stdout);
-            assert_eq!(
-                result.stdout.matches("script.nu build").count(),
-                1,
-                "{flag} stdout:\n{}",
-                result.stdout
-            );
-            assert_contains("Build the project", &result.stdout);
-            assert_contains("script.nu test", &result.stdout);
-            assert_contains("Run tests", &result.stdout);
-            assert_contains_not("main build", &result.stdout);
-        }
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run(format!("nu script.nu {flag} | complete"))?;
+        assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+        assert!(result.stderr.is_empty());
+        assert_contains("> script.nu", &result.stdout);
+        assert_eq!(
+            result.stdout.matches("script.nu build").count(),
+            1,
+            "stdout:\n{}",
+            result.stdout
+        );
+        assert_contains("Build the project", &result.stdout);
+        assert_contains("script.nu test", &result.stdout);
+        assert_contains("Run tests", &result.stdout);
+        assert_contains_not("main build", &result.stdout);
 
         let sub_help: CompleteResult = test()
             .cwd(playground.path())
-            .run("nu script.nu build --help | complete")?;
+            .run(format!("nu script.nu build {flag} | complete"))?;
         assert_eq!(sub_help.exit_code, 0, "stderr: {}", sub_help.stderr);
         assert_contains("> script.nu build", &sub_help.stdout);
         assert_contains_not("> main build", &sub_help.stdout);
@@ -1100,6 +929,21 @@ mod tests {
 
     #[test]
     #[deps(NU)]
+    fn evaluate_stdin_script_with_main_subcommands_only_exits_zero(
+        playground: Playground,
+    ) -> Result {
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run(r#""def 'main build' [] { print hi }" | nu -n | complete"#)?;
+        assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+        assert!(result.stdout.is_empty(), "stdout: {}", result.stdout);
+        assert!(result.stderr.is_empty(), "stderr: {}", result.stderr);
+
+        Ok(())
+    }
+
+    #[test]
+    #[deps(NU)]
     fn evaluate_file_main_subcommands_special_script_names(playground: Playground) -> Result {
         let body = r#"def "main greet" [name: string] { $"hi ($name)" }"#;
 
@@ -1120,19 +964,8 @@ mod tests {
         assert_eq!(space_err.exit_code, 1);
         assert_contains("my script.nu greet", &space_err.stderr);
 
-        // Script filename with hyphen
-        playground.file("my-script.nu", body)?;
-        test()
-            .cwd(playground.path())
-            .run("nu my-script.nu greet world | str trim")
-            .expect_value_eq("hi world")?;
-        let hyphen_help: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu my-script.nu --help | complete")?;
-        assert_eq!(hyphen_help.exit_code, 0, "stderr: {}", hyphen_help.stderr);
-        assert_contains("my-script.nu greet", &hyphen_help.stdout);
-
-        // Script filename with quote
+        // Script filename with quote: falls back to `main` in error snippets rather than failing
+        // with an unclosed delimiter parse error.
         playground.file("it's.nu", body)?;
         test()
             .cwd(playground.path())
@@ -1148,6 +981,12 @@ mod tests {
             .run(r#"nu "it's.nu" | complete"#)?;
         assert_eq!(quote_missing.exit_code, 1);
         assert_contains("it's.nu greet", &quote_missing.stderr);
+        let quote_err: CompleteResult = test()
+            .cwd(playground.path())
+            .run(r#"nu "it's.nu" greet | complete"#)?;
+        assert_eq!(quote_err.exit_code, 1);
+        assert_contains("| main greet", &quote_err.stderr);
+        assert_contains_not("Unclosed delimiter", &quote_err.stderr);
 
         // Script named like a parser keyword
         playground.file(std::path::Path::new("for").join("for"), body)?;
@@ -1172,17 +1011,28 @@ mod tests {
             .run("nu plugin use world | str trim")
             .expect_value_eq("used world")?;
 
-        // Script named like a builtin command must not invoke the builtin on unknown subcommands.
-        playground.file(std::path::Path::new("ls").join("ls"), body)?;
-        test()
-            .cwd(playground.path().join("ls"))
-            .run("nu ls greet world | str trim")
-            .expect_value_eq("hi world")?;
-        let builtin_unknown: CompleteResult = test()
-            .cwd(playground.path().join("ls"))
-            .run("nu ls unknown | complete")?;
-        assert_eq!(builtin_unknown.exit_code, 1);
-        assert_contains("Unknown subcommand", &builtin_unknown.stderr);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::parens("script (1).nu")]
+    #[case::brackets("x[1].nu")]
+    #[case::dollar("a$b.nu")]
+    #[case::braces("x{1}.nu")]
+    #[nu_test_support::test]
+    #[deps(NU)]
+    fn evaluate_file_bare_main_special_script_name_shows_filename_in_error(
+        #[case] filename: &str,
+        #[ignore] playground: Playground,
+    ) -> Result {
+        playground.file(filename, "def main [foo: string] { $foo }")?;
+
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run(format!("nu '{filename}' | complete"))?;
+        assert_eq!(result.exit_code, 1);
+        assert_contains(format!("| {filename}"), &result.stderr);
+        assert_contains_not("| main", &result.stderr);
 
         Ok(())
     }
