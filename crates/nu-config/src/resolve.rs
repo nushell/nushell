@@ -51,19 +51,7 @@ fn resolve_paths_on(
             .map(|home| home.join(".config").join("nushell"))
         && dot_config.is_dir()
     {
-        // The platform config dir is the data dir as well, so other programs can have put files
-        // there.
-        let file = [
-            "config.nu",
-            "env.nu",
-            "login.nu",
-            "autoload",
-            "plugin.msgpackz",
-        ]
-        .iter()
-        .map(|name| config_home.join(name))
-        .find(|path| path.symlink_metadata().is_ok());
-        match file {
+        match find_config(&config_home) {
             None => config_home = dot_config,
             Some(file) => warnings.extend(dot_config_ignored(dot_config, file)),
         }
@@ -217,12 +205,25 @@ fn resolve_config_home_with_source(
     Ok((base.join("nushell"), ConfigHomeSource::PlatformDefault))
 }
 
+/// Find a part of a config in `dir`. Its existence isn't enough: on macOS, the platform config dir
+/// is the data dir as well, so other programs can have put files there.
+fn find_config(dir: &Path) -> Option<PathBuf> {
+    [
+        "config.nu",
+        "env.nu",
+        "login.nu",
+        "autoload",
+        "plugin.msgpackz",
+    ]
+    .iter()
+    .map(|name| dir.join(name))
+    .find(|path| path.symlink_metadata().is_ok())
+}
+
 /// The warning for a config in `dot_config` that isn't used because of `file`, unless that's a
 /// link into `dot_config`.
 fn dot_config_ignored(dot_config: PathBuf, file: PathBuf) -> Option<ConfigWarning> {
-    let has_config = ["config.nu", "env.nu"]
-        .iter()
-        .any(|name| dot_config.join(name).exists());
+    let has_config = find_config(&dot_config).is_some();
     let is_link = match (file.canonicalize(), dot_config.canonicalize()) {
         (Ok(file), Ok(dot_config)) => file.starts_with(dot_config),
         _ => false,
@@ -539,6 +540,26 @@ mod tests {
         let file = platform.join(name);
         assert_eq!(
             warnings,
+            [ConfigWarning::DotConfigIgnored { dot_config, file }]
+        );
+    }
+
+    #[rstest]
+    #[case::env("env.nu")]
+    #[case::login("login.nu")]
+    #[case::autoload("autoload")]
+    #[case::plugins("plugin.msgpackz")]
+    fn macos_warns_about_each_part_of_an_ignored_config(
+        #[case] name: &str,
+        #[ignore] playground: Playground,
+    ) {
+        let root = playground.path();
+        let (platform, dot_config) = macos_dirs(root);
+        write_history(&platform, "config.nu");
+        write_history(&dot_config, name);
+        let file = platform.join("config.nu");
+        assert_eq!(
+            on_macos(root).1,
             [ConfigWarning::DotConfigIgnored { dot_config, file }]
         );
     }
