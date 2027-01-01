@@ -1,3 +1,4 @@
+use crate::strings::ChunkWriter;
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use std::{fmt::Write, marker::PhantomData};
@@ -102,8 +103,9 @@ where
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
 
         if let PipelineData::ByteStream(stream, ..) = input {
-            let bytes = stream.into_bytes()?;
-            let digest = D::digest(&bytes);
+            let mut hasher = D::new();
+            stream.write_to(ChunkWriter(|bytes: &[u8]| hasher.update(bytes)))?;
+            let digest = hasher.finalize();
             if binary {
                 Ok(
                     Value::binary(<[u8]>::to_vec(AsRef::<[u8]>::as_ref(&digest)), head)
