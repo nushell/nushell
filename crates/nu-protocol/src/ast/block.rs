@@ -11,6 +11,12 @@ use std::sync::Arc;
 pub struct Block {
     pub signature: Box<Signature>,
     pub pipelines: Vec<Pipeline>,
+    /// Spans of `;` statement separators inside this block, in source order.
+    ///
+    /// Kept alongside `pipelines` so AST flattening (`ast --flatten`, syntax
+    /// highlighting) and IDE tooling do not lose semicolons between pipelines.
+    #[serde(default)]
+    pub semicolons: Vec<Span>,
     pub captures: Vec<(VarId, Span)>,
     pub redirect_env: bool,
     /// The block compiled to IR instructions. Not available for subexpressions.
@@ -34,6 +40,9 @@ pub struct Block {
     /// snapshots as `None`. Needed so `source` does not reuse a `source-env` parse.
     #[serde(skip)]
     pub parsed_scoped: bool,
+    /// Innermost file module whose scope was used to parse this cached block.
+    #[serde(skip)]
+    pub module_file: Option<Span>,
     /// For a file parsed without a scope of its own (`scoped = false`), the names the parse bound
     /// in the caller's scope frame, or `None` if it changed that frame in other ways too.
     ///
@@ -75,6 +84,7 @@ impl Block {
         Self {
             signature: Box::new(Signature::new("")),
             pipelines: vec![],
+            semicolons: vec![],
             captures: vec![],
             redirect_env: false,
             ir_block: None,
@@ -82,6 +92,7 @@ impl Block {
             parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }
@@ -90,6 +101,7 @@ impl Block {
         Self {
             signature: Box::new(Signature::new("")),
             pipelines: Vec::with_capacity(capacity),
+            semicolons: vec![],
             captures: vec![],
             redirect_env: false,
             ir_block: None,
@@ -97,6 +109,7 @@ impl Block {
             parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }
@@ -110,14 +123,15 @@ impl Block {
     }
 
     /// Replace any `$in` variables in the initial element of pipelines within the block
-    pub fn replace_in_variable(
+    pub fn replace_variable(
         &mut self,
         working_set: &mut StateWorkingSet<'_>,
+        old_var_id: VarId,
         new_var_id: VarId,
     ) {
         for pipeline in self.pipelines.iter_mut() {
             if let Some(element) = pipeline.elements.first_mut() {
-                element.replace_in_variable(working_set, new_var_id);
+                element.replace_variable(working_set, old_var_id, new_var_id);
             }
         }
     }
@@ -131,6 +145,7 @@ where
         Self {
             signature: Box::new(Signature::new("")),
             pipelines: pipelines.collect(),
+            semicolons: vec![],
             captures: vec![],
             redirect_env: false,
             ir_block: None,
@@ -138,6 +153,7 @@ where
             parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            module_file: None,
             bound_names: None,
         }
     }

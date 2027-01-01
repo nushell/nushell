@@ -31,7 +31,7 @@ impl Command for Ps {
     fn extra_description(&self) -> &str {
         "The columns are the same on every platform. `cpu` is the percent of one CPU core the process used during a short (about 100ms) sample, like `top` shows, and `cpu_time` is the total CPU time it has used since it started. `mem` is resident memory.
 
-With `--long`, `virtual` is the size of the process's virtual address space and `private` is the memory only it uses, the number Activity Monitor and Task Manager show as \"Memory\". `read` and `written` count bytes of storage I/O since the process started; on Windows they count all I/O, including pipes and network. `user_id` is the numeric user id on unix and the SID string (for example `S-1-5-18`) on Windows. Windows has priority classes rather than nice values, so its `nice` is the priority class on the nice scale, the way libuv and Node.js map it, and its `process_group_id` is the console process group.
+With `--long`, `virtual` is the size of the process's virtual address space and `private` is the memory only it uses, the number Activity Monitor and Task Manager show as \"Memory\". `read` and `written` count bytes of storage I/O since the process started; on Windows they count all I/O, including pipes and network. `user_id` is the numeric user id on unix and the SID string (for example `S-1-5-18`) on Windows. `tty` is the controlling terminal of the process (for example `pts/0` or `tty1`), reported on Linux and null on other platforms or for processes without a controlling terminal. Windows has priority classes rather than nice values, so its `nice` is the priority class on the nice scale, the way libuv and Node.js map it, and its `process_group_id` is the console process group.
 
 A column is null when the operating system doesn't make that value available for a process: for example, macOS only shows the CPU, memory, threads, environment and working directory of other users' processes to root (their `command` is the executable's path), and the BSDs count disk I/O in blocks rather than bytes. Null sorts after every number and can't be matched with `=~`, so use `compact` to drop those rows before sorting or matching text."
     }
@@ -89,6 +89,11 @@ A column is null when the operating system doesn't make that value available for
                 example: "ps | where pid == $nu.pid | get ppid",
                 result: None,
             },
+            Example {
+                description: "List processes attached to a controlling terminal",
+                example: "ps -l | compact tty | select pid name tty",
+                result: None,
+            },
         ]
     }
 }
@@ -135,6 +140,7 @@ fn run_ps(
                 record.push("user_id", proc.user_id().into_value(span));
                 record.push("process_group_id", proc.process_group_id().into_value(span));
                 record.push("session_id", proc.session_id().into_value(span));
+                record.push("tty", proc.tty().into_value(span));
                 record.push("priority", proc.priority().into_value(span));
                 record.push("nice", proc.nice().into_value(span));
                 record.push("threads", proc.thread_count().into_value(span));

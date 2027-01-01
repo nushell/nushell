@@ -1,11 +1,11 @@
 use super::super::{
     config::ExploreConfig,
-    nu_common::{NuText, run_command_with_value},
+    nu_common::{NuText, record_cells, run_command_with_value},
     pager::{
         Frame, Transition, ViewInfo,
         report::{Report, Severity},
     },
-    views::{Layout, Orientation, Preview, RecordView, View, ViewConfig},
+    views::{Layout, Preview, RecordView, View, ViewConfig},
 };
 use super::ViewCommand;
 use anyhow::Result;
@@ -286,13 +286,13 @@ where
     let _ = sender.send(StreamMessage::Done);
 }
 
-/// Convert a Value to a row based on expected columns
+/// Convert a Value to a row based on deduplicated `cols`.
 fn value_to_row(cols: &[String], value: &Value) -> Vec<Value> {
     if cols.is_empty() {
         vec![value.clone()]
     } else if let Value::Record { val, .. } = value {
-        cols.iter()
-            .map(|col| val.get(col).cloned().unwrap_or_default())
+        record_cells(cols, val)
+            .map(|cell| cell.cloned().unwrap_or_default())
             .collect()
     } else {
         // Non-record value in a list - put it in the first column
@@ -441,7 +441,7 @@ impl NuView {
                     RecordView::new(cols, self.rows.clone(), self.explore_config.clone());
 
                 if self.is_record {
-                    view.set_top_layer_orientation(Orientation::Left);
+                    view.show_as_record();
                 }
 
                 self.state = ViewState::Records(Box::new(view));

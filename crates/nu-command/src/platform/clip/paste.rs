@@ -3,7 +3,7 @@ use crate::{
     platform::clip::get_config::get_clip_config_with_plugin_fallback, try_json_str_to_value,
 };
 use nu_engine::command_prelude::*;
-use nu_protocol::{Config, Signals, shell_error::generic::GenericError};
+use nu_protocol::{Config, Signals};
 
 #[derive(Clone)]
 pub struct ClipPaste;
@@ -37,14 +37,9 @@ impl Command for ClipPaste {
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let config = stack.get_config(engine_state);
+        // A clipboard with no text already fails inside `get_text`. Text that is empty or only
+        // whitespace is still clipboard content, so it is returned as is.
         let text = create_clipboard(&config, engine_state, stack).get_text()?;
-        if text.trim().is_empty() {
-            return Err(ShellError::Generic(GenericError::new(
-                "Clipboard is empty.",
-                "No text data is currently available in the clipboard.",
-                call.head,
-            )));
-        }
 
         let default_raw = get_default_raw(&config, engine_state, stack);
         if default_raw != call.has_flag(engine_state, stack, "raw")? {

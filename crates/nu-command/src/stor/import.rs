@@ -59,17 +59,24 @@ impl Command for StorImport {
             }
         };
 
-        // `Connection::restore` opens the source with `OpenFlags::default()`, which includes
-        // `SQLITE_OPEN_CREATE`, so a missing path is created as an empty database and then
-        // restored over the in-memory one, discarding its contents without reporting an
-        // error. Reject the path up front so that cannot happen.
+        // Restore uses SQLITE_OPEN_CREATE, so a missing source would be created.
+        // SQLite also accepts an existing empty file as an empty database. Either
+        // restore would discard the in-memory data. Check before opening the path
+        // so a non-regular file such as a FIFO cannot block the open.
         let path = std::path::PathBuf::from(&file_name.item);
-        match path.try_exists() {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(IoError::new(ErrorKind::FileNotFound, file_name.span, path).into());
-            }
-            Err(err) => return Err(IoError::new(err, file_name.span, path).into()),
+        let metadata = std::fs::metadata(&path)
+            .map_err(|err| IoError::new(err.not_found_as(NotFound::File), file_name.span, path))?;
+        // A database needs at least one 512-byte page. On Unix, SQLite can
+        // report a one-byte file as empty.
+        if !metadata.is_file() || metadata.len() < 512 {
+            return Err(ShellError::Generic(GenericError::new(
+                "Not a SQLite file",
+                format!(
+                    "'{}' is not a regular file or is too small to be a database",
+                    file_name.item
+                ),
+                file_name.span,
+            )));
         }
 
         let mut conn = get_shared_mem_conn()?;

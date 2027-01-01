@@ -9,9 +9,14 @@ use nu_plugin_protocol::{
 };
 use nu_protocol::{
     ByteStream, ByteStreamSource, ByteStreamType, DataSource, ListStream, PipelineData,
-    PipelineMetadata, ShellError, Signals, Span, Value, engine::Sequence, shell_error::io::IoError,
+    PipelineMetadata, Range, ShellError, Signals, Span, Value, engine::Sequence,
+    shell_error::io::IoError,
 };
-use std::{path::Path, sync::Arc};
+use std::{
+    ops::Bound,
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 fn test_metadata() -> PipelineMetadata {
     PipelineMetadata {
@@ -195,6 +200,53 @@ fn read_pipeline_data_list_stream() -> Result<(), ShellError> {
     assert_eq!(100, count);
 
     assert!(test.has_unconsumed_write());
+
+    Ok(())
+}
+
+/// Values lose their signals on the way over, so reading gives the ranges in them the ones it
+/// reads with, for a value and for each item of a list stream.
+#[test]
+fn read_pipeline_data_gives_ranges_signals() -> Result<(), ShellError> {
+    let test = TestCase::new();
+    let mut manager = TestInterfaceManager::new(&test);
+    let signals = Signals::new(Arc::new(AtomicBool::new(false)));
+    let ranges = || {
+        Value::test_list(vec![Value::test_range(Range::new_int(
+            1,
+            None,
+            Bound::Included(3),
+        ))])
+    };
+    let range_has_signals = |value: &Value| match value {
+        Value::List { vals, .. } => matches!(
+            vals[0],
+            Value::Range {
+                signals: Some(_),
+                ..
+            }
+        ),
+        _ => false,
+    };
+
+    let header = PipelineDataHeader::Value(ranges(), None);
+    let PipelineData::Value(value, _) = manager.read_pipeline_data(header, &signals)? else {
+        panic!("not a value");
+    };
+    assert!(range_has_signals(&value), "{value:?}");
+
+    test.add(StreamMessage::Data(7, ranges().into()));
+    test.add(StreamMessage::End(7));
+    let header = PipelineDataHeader::ListStream(ListStreamInfo {
+        id: 7,
+        span: Span::test_data(),
+        metadata: None,
+    });
+    let pipe = manager.read_pipeline_data(header, &signals)?;
+    manager.consume_all()?;
+    let items = pipe.into_iter().collect::<Vec<_>>();
+    assert_eq!(items.len(), 1);
+    assert!(range_has_signals(&items[0]), "{items:?}");
 
     Ok(())
 }

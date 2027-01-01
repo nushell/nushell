@@ -168,6 +168,44 @@ fn http_get_with_custom_headers_as_records() -> Result {
 }
 
 #[test]
+fn http_get_omits_null_headers() -> Result {
+    let mut server = Server::new();
+    let mock = server
+        .mock("GET", "/")
+        .match_header("x-optional", mockito::Matcher::Missing)
+        .match_header("x-keep", "yes")
+        .with_body("ok")
+        .expect(2)
+        .create();
+    for headers in [
+        "{X-Optional: null, X-Keep: yes}",
+        "[X-Optional null X-Keep yes]",
+    ] {
+        test()
+            .run_with_data(format!("http get -H {headers} $in"), server.url())
+            .expect_value_eq("ok")?;
+    }
+    mock.assert();
+    Ok(())
+}
+
+#[test]
+fn http_get_with_unconvertible_custom_header_value_errors() -> Result {
+    let mut server = Server::new();
+    let mock = server.mock("GET", "/").expect(0).create();
+
+    let err = test()
+        .run_with_data("http get -H {X-Token: [a b]} $in", server.url())
+        .expect_shell_error()?;
+    assert!(
+        matches!(err, ShellError::CantConvert { .. }),
+        "expected cant_convert, got {err:?}"
+    );
+    mock.assert();
+    Ok(())
+}
+
+#[test]
 fn http_get_full_response() -> Result {
     let mut server = Server::new();
 
@@ -212,6 +250,89 @@ fn http_get_follows_redirect() -> Result {
     test()
         .run_with_data("let url = $in; http get $'($url)/foo'", server.url())
         .expect_value_eq("bar")
+}
+
+#[test]
+fn http_get_redirect_without_location_returns_response() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .with_status(307)
+        .with_header("content-type", "text/plain")
+        .with_body("redirect body")
+        .create();
+
+    test()
+        .run_with_data("http get $in", server.url())
+        .expect_value_eq("redirect body")
+}
+
+#[test]
+fn http_get_redirect_without_location_full_allow_errors_returns_response() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .with_status(307)
+        .with_header("content-type", "text/plain")
+        .with_body("redirect body")
+        .create();
+
+    #[derive(Debug, FromValue)]
+    struct Response {
+        status: u16,
+        body: String,
+    }
+
+    let response: Response =
+        test().run_with_data("http get --full --allow-errors $in", server.url())?;
+    assert_eq!(response.status, 307);
+    assert_eq!(response.body, "redirect body");
+    Ok(())
+}
+
+#[test]
+fn http_get_redirect_with_malformed_location_returns_response() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .with_status(307)
+        .with_header("location", "http://exa mple.com/")
+        .with_body("redirect body")
+        .create();
+
+    test()
+        .run_with_data("http get $in", server.url())
+        .expect_value_eq("redirect body")
+}
+
+#[test]
+fn http_get_redirect_chain_ending_without_location_still_errors() -> Result {
+    let mut server = Server::new();
+    let _first = server
+        .mock("GET", "/chain")
+        .with_status(302)
+        .with_header("Location", "/noloc")
+        .with_body("first hop body")
+        .create();
+    let _second = server
+        .mock("GET", "/noloc")
+        .with_status(307)
+        .with_body("redirect body")
+        .create();
+
+    let err = test()
+        .run_with_data(
+            "let url = $in; http get --full $'($url)/chain'",
+            server.url(),
+        )
+        .expect_shell_error()?;
+    match err {
+        ShellError::NetworkFailure { msg, .. } => {
+            assert_eq!(msg, "protocol: missing a location header");
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
 }
 
 // IPv6 literals are wrapped in brackets in URLs (e.g. `http://[::1]:8080/`).
@@ -906,4 +1027,21 @@ fn http_get_allow_errors_post_echo_type_mismatch() -> Result {
         "expected type_mismatch, got {err:?}"
     );
     Ok(())
+}
+
+#[test]
+fn http_get_omits_null_auth_flags() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/")
+        .match_header("authorization", mockito::Matcher::Missing)
+        .with_body("foo")
+        .create();
+
+    let code = format!(
+        "def fetch [url: string --user: string --password: string] {{ http get $url --user=$user --password=$password }}; fetch {url}",
+        url = server.url()
+    );
+
+    test().run(code).expect_value_eq("foo")
 }

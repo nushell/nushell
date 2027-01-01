@@ -909,3 +909,18 @@ fn parse_bare_string_interpolation_with_two_paren_groups() {
         "expected StringInterpolation, got {expr:?}"
     );
 }
+
+#[rstest]
+#[case::err_pipe(b"ls e>|; ls", 106, 107)]
+#[case::out_err_pipe(b"ls o+e>|; ls", 108, 109)]
+#[case::out_err_pipe_after_newline(b"ls o+e>|\n; ls", 109, 110)]
+#[case::err_pipe_after_comment(b"ls e>| # comment\n; ls", 117, 118)]
+fn lex_semicolon_after_pipe_redirection_is_extra_tokens(
+    #[case] file: &[u8],
+    #[case] start: usize,
+    #[case] end: usize,
+) {
+    let (_, err) = lex(file, 100, &[], &[], false);
+
+    assert_eq!(err, Some(ParseError::ExtraTokens(Span::new(start, end))));
+}

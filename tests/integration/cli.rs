@@ -1,4 +1,5 @@
 use assert_cmd::cargo_bin;
+use nu_test_support::prelude::*;
 use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -36,6 +37,136 @@ fn help_has_no_ansi_when_stdout_is_not_terminal() -> TestResult {
         "redirected help output should not contain ANSI escape sequences"
     );
 
+    Ok(())
+}
+
+const SCALAR_COLOR_SETTINGS: &str = "
+    $env.config.use_ansi_coloring = true
+    $env.config.color_config.string = 'red'
+    $env.config.color_config.bool = 'red'
+    $env.config.color_config.int = { |n| if $n == 42 { 'blue' } else { 'red' } }
+    $env.config.color_config.float = 'red'
+    $env.config.color_config.datetime = 'red'
+    $env.config.color_config.nothing = 'red'
+    $env.config.datetime_format.normal = '%Y-%m-%d'
+";
+
+#[rstest::rstest]
+#[case::string("'hello'", "\x1b[31mhello\x1b[0m\n")]
+#[case::source_metadata("'text' | metadata set -f file", "\x1b[31mtext\x1b[0m\n")]
+#[case::integer("42", "\x1b[34m42\x1b[0m\n")]
+#[case::float_precision("1.2345678", "\x1b[31m1.2345678\x1b[0m\n")]
+#[case::date_format("2024-03-04", "\x1b[31m2024-03-04\x1b[0m\n")]
+#[case::boolean("true", "\x1b[31mtrue\x1b[0m\n")]
+#[case::nothing("null", "")]
+#[case::table_preserves_input_type("42 | table | describe", "\x1b[31mint\x1b[0m\n")]
+#[case::already_colored("$'(ansi green)hello(ansi reset)'", "\x1b[32mhello\x1b[0m\n")]
+#[case::trailing_newline("'hello' + (char nl)", "\x1b[31mhello\n\x1b[0m\n")]
+#[case::empty_string("''", "\n")]
+#[case::json_integer("42 | metadata set -c application/json", "42\n")]
+#[case::remove_string_type(
+    "'hello' | metadata set -c text/plain | metadata set -c null",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::json_text("42 | to json -r", "42\n")]
+#[case::stored_string("let x = (42 | to json -r); $x", "\x1b[31m42\x1b[0m\n")]
+#[case::no_hook("$env.config.hooks.display_output = null; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::converted_search_result(
+    "$env.config.hooks.display_output = null; '42' | find '4' | into int",
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::blank_hook("$env.config.hooks.display_output = ' '; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::empty_closure("$env.config.hooks.display_output = {||}; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::custom_hook("$env.config.hooks.display_output = {|| 'custom' }; 42", "custom\n")]
+#[case::shadowed_table("def table [--expand(-e)] { 'custom' }; 'x'", "custom\n")]
+#[case::alias_pipeline(
+    "def 'term size' [] { {columns: 200, rows: 50} }
+             alias 'table -e' = if true { table | math abs }
+             -42",
+    "42\n"
+)]
+#[case::custom_integer(
+    "def 'term size' [] { {columns: 200, rows: 50} }
+             def 'table -e' [] { math abs }
+             42",
+    "42\n"
+)]
+#[case::custom_table_pipeline(
+    "def 'term size' [] { {columns: 200, rows: 50} }
+             def 'table -e' [] { table | math abs }
+             42",
+    "42\n"
+)]
+#[case::unused_renderer(
+    "def 'term size' [] { {columns: 80, rows: 50} }
+             def 'table -e' [] { 'custom' }
+             42",
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::empty_date_format("$env.config.datetime_format.normal = ''; 2024-03-04", "\n")]
+#[case::formatted_date(
+    "$env.config.color_config.datetime = {|| error make {msg: 'unexpected styling'} }
+             $env.config.datetime_format.normal = $'(ansi green)%Y(ansi reset)'
+             2024-03-04",
+    "\x1b[32m2024\x1b[0m\n"
+)]
+#[case::ansi_disabled("$env.config.use_ansi_coloring = false; 42", "42\n")]
+#[case::renderer_disables_ansi(
+    "def --env 'term size' [] {
+                $env.config.use_ansi_coloring = false
+                {columns: 80, rows: 24}
+             }
+             'hello'",
+    "hello\n"
+)]
+#[case::metadata_hook(
+    "$env.config.hooks.display_output = 'metadata | columns | str join'; {PORT: 8080} | to dotenv",
+    "span"
+)]
+#[case::force_without_hook(
+    "$env.config.hooks.display_output = null; $env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
+    "\x1b[31mtrue\x1b[0m\n"
+)]
+#[case::force_with_hook(
+    "$env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
+    "\x1b[31mtrue\x1b[0m\n"
+)]
+#[case::empty_closure_string(
+    "$env.config.hooks.display_output = {||}; 'hello'",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::uncolored_pipeline("'hello' | str length", "\x1b[31m5\x1b[0m\n")]
+fn scalar_colors_only_affect_final_display(
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> TestResult {
+    let output = Command::new(cargo_bin!())
+        .args([
+            "-n",
+            "--no-std-lib",
+            "-c",
+            &format!("{SCALAR_COLOR_SETTINGS}{code}"),
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stderr.is_empty(),
+        "{code}: {stderr}"
+    );
+    assert_eq!(String::from_utf8(output.stdout)?, expected, "{code}");
+    Ok(())
+}
+
+#[test]
+fn hidden_force_color_does_not_color_a_scalar() -> TestResult {
+    let output = Command::new(cargo_bin!())
+        .env_clear()
+        .env("FORCE_COLOR", "1")
+        .env("NO_COLOR", "1")
+        .args(["-n", "--no-std-lib", "-c", "hide-env FORCE_COLOR; true"])
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"true\n");
     Ok(())
 }
 
@@ -538,6 +669,31 @@ fn error_style_flag_accepts_value() -> TestResult {
     Ok(())
 }
 
+#[rstest::rstest]
+#[case::commands(&["-c", "let x = "])]
+#[case::script_file(&["script.nu"])]
+#[case::repl(&["--execute", "let x = "])]
+#[case::repl_after_config_update(&["--execute", "$env.config.show_banner = false; error make {msg: boom}"])]
+fn error_style_plain_applies_to(
+    #[case] args: &[&str],
+    #[ignore] playground: Playground,
+) -> TestResult {
+    playground.file("script.nu", "let x = ")?;
+    let output = Command::new(cargo_bin!())
+        .current_dir(playground.path())
+        .args(["--no-config-file", "--no-std-lib", "--error-style", "plain"])
+        .args(args)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Diagnostic severity: error"),
+        "expected a plain error report, got: {stderr}"
+    );
+    Ok(())
+}
+
 #[test]
 fn error_style_rejects_invalid_value() -> TestResult {
     let mut cmd = Command::new(cargo_bin!());
@@ -586,8 +742,11 @@ fn ide_flags_accept_values() -> TestResult {
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
 
+    // No script is given, so the first IDE command fails reading the empty path. That has to be
+    // the same reported error in debug and release builds, not a debug assertion going off.
     assert!(!output.status.success());
-    assert!(stderr.contains("ide") || stderr.contains("panicked"));
+    assert!(stderr.contains("Could not read file"));
+    assert!(!stderr.contains("panicked"));
 
     Ok(())
 }
@@ -606,6 +765,42 @@ fn ide_check_missing_file_reports_error() -> TestResult {
     assert!(stderr.contains("Could not read file"));
     assert!(stderr.contains("File not found"));
     assert!(stderr.contains("does not exist"));
+
+    Ok(())
+}
+
+/// A module that can't be loaded is reported once, by the error that says why.
+#[test]
+fn ide_check_reports_module_error_once(playground: Playground) -> TestResult {
+    playground.dir("no_mod_nu")?;
+
+    for (script, message) in [
+        ("use missing/module", "Module not found."),
+        ("module missing/module", "Module not found."),
+        ("use no_mod_nu", "Missing mod.nu file."),
+        ("use script.nu", "Circular import."),
+        ("overlay use missing/module", "Module not found."),
+        ("overlay use no_mod_nu", "Missing mod.nu file."),
+        ("overlay use script.nu", "Circular import."),
+    ] {
+        playground.file("script.nu", script)?;
+        let output = Command::new(cargo_bin!())
+            .current_dir(playground.path())
+            .args(["--no-config-file", "--no-std-lib", "--ide-check", "5"])
+            .arg("script.nu")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let errors: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.contains(r#""severity":"Error""#))
+            .collect();
+
+        assert_eq!(errors.len(), 1, "`{script}` reported: {errors:?}");
+        assert!(
+            errors[0].contains(message),
+            "`{script}` reported: {errors:?}"
+        );
+    }
 
     Ok(())
 }
@@ -651,6 +846,32 @@ fn ide_complete_out_of_range_locations() -> TestResult {
         let json: serde_json::Value = serde_json::from_str(&stdout)?;
         assert!(json["completions"].is_array());
         assert!(!stderr.contains("panicked"));
+    }
+
+    let _ = std::fs::remove_file(&script_path);
+    Ok(())
+}
+
+#[test]
+fn ide_goto_def_negative_location() -> TestResult {
+    let script_path = unique_temp_script_path("ide_goto_def_negative_location");
+    std::fs::write(&script_path, "let x = 1")?;
+
+    for flag in ["--ide-goto-def", "--ide-hover"] {
+        let query = |position: &str| {
+            let output = Command::new(cargo_bin!())
+                .args(["--no-config-file", "--no-std-lib", flag, position])
+                .arg(&script_path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{flag}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        assert_eq!(query("-1"), query("0"), "{flag}");
     }
 
     let _ = std::fs::remove_file(&script_path);
@@ -733,9 +954,7 @@ fn server_startup_files_receive_converted_path() -> TestResult {
                 r#"
                 $env.PATH = $env.PATH | where $it !~ "mcp-path-excluded"
                 $env.PATH | to json | save --force $env.MCP_PATH_OUTPUT
-                if $nu.is-mcp {
-                    ^$nu.current-exe --no-config-file --no-std-lib -c "'startup output'"
-                }
+                ^$nu.current-exe --no-config-file --no-std-lib -c "'startup output'"
             "#,
             )?;
 
@@ -772,6 +991,172 @@ fn server_startup_files_receive_converted_path() -> TestResult {
         }
     }
 
+    Ok(())
+}
+
+/// A server's stdout carries its protocol, so nothing the startup files run may write there. Each
+/// file runs an external in an early statement, in a `def`, with no trailing newline, and in its
+/// last statement; that output goes to stderr. A first run, which creates the files, says so on
+/// stderr too.
+#[cfg(any(feature = "mcp", feature = "lsp", feature = "dap"))]
+#[test]
+fn server_startup_output_stays_off_stdout() -> TestResult {
+    use serde_json::json;
+
+    let content_length = |messages: &[serde_json::Value]| -> String {
+        messages
+            .iter()
+            .map(|message| {
+                let body = message.to_string();
+                format!("Content-Length: {}\r\n\r\n{body}", body.len())
+            })
+            .collect()
+    };
+    let lsp_session = content_length(&[
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+        json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ]);
+    let dap_session = content_length(&[
+        json!({ "seq": 1, "type": "request", "command": "initialize", "arguments": { "adapterID": "nushell" } }),
+        json!({ "seq": 2, "type": "request", "command": "disconnect", "arguments": {} }),
+    ]);
+    let mcp_session: String = [
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    ]
+    .iter()
+    .map(|message| format!("{message}\n"))
+    .collect();
+
+    for (flag, session) in [
+        #[cfg(feature = "lsp")]
+        ("--lsp", &lsp_session),
+        #[cfg(feature = "dap")]
+        ("--dap", &dap_session),
+        #[cfg(feature = "mcp")]
+        ("--mcp", &mcp_session),
+    ] {
+        for first_run in [false, true] {
+            let root = tempfile::tempdir()?;
+            let config_home = root.path().join("nushell");
+            if !first_run {
+                std::fs::create_dir(&config_home)?;
+                for file in ["env.nu", "config.nu"] {
+                    std::fs::write(
+                        config_home.join(file),
+                        // The `--stdin` child would swallow the protocol if it
+                        // inherited the server's stdin, leaving nothing to answer.
+                        format!(
+                            r#"
+                            ^$nu.current-exe -n --no-std-lib --stdin -c "$'{file} read stdin: ($in | into string | str length)'"
+                            ^$nu.current-exe -n --no-std-lib -c "'{file} early'"
+                            def from-def [] {{ ^$nu.current-exe -n --no-std-lib -c "'{file} def'" }}
+                            from-def
+                            ^$nu.current-exe -n --no-std-lib -c "print --no-newline '{file} no newline'"
+                            ^$nu.current-exe -n --no-std-lib -c "'{file} last'"
+                            "#
+                        ),
+                    )?;
+                }
+            }
+
+            let output = assert_cmd::Command::new(cargo_bin!())
+                .args(["--no-std-lib", flag, "--config-home"])
+                .arg(&config_home)
+                .write_stdin(session.as_str())
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            if flag == "--mcp" {
+                assert!(!stdout.is_empty(), "{flag}: no reply: {stderr}");
+                for line in stdout.lines() {
+                    assert!(
+                        serde_json::from_str::<serde_json::Value>(line).is_ok(),
+                        "{flag} first run {first_run}: not JSON-RPC: {line:?}"
+                    );
+                }
+            } else {
+                assert!(
+                    stdout.starts_with("Content-Length:"),
+                    "{flag} first run {first_run}: stdout starts with {:?}",
+                    stdout.get(..80).unwrap_or(&stdout)
+                );
+            }
+
+            let expected: &[&str] = if first_run {
+                &["file created at"]
+            } else {
+                &[
+                    "env.nu read stdin: 0",
+                    "env.nu early",
+                    "env.nu def",
+                    "env.nu no newline",
+                    "env.nu last",
+                    "config.nu read stdin: 0",
+                    "config.nu early",
+                    "config.nu def",
+                    "config.nu no newline",
+                    "config.nu last",
+                ]
+            };
+            for text in expected {
+                assert!(
+                    stderr.contains(text),
+                    "{flag}: {text:?} missing from stderr: {stderr}"
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// A server mustn't wait for a process that the last statement of a startup file leaves in the
+/// background. That process holds whatever stdout the external got. It runs until the test's
+/// temporary directory is gone, and if it gives up first it creates `gave_up`. If startup waits
+/// for it, the server can only answer after `gave_up` exists. The order holds at any machine speed.
+#[cfg(all(unix, feature = "lsp"))]
+#[test]
+fn server_startup_does_not_wait_for_background_process() -> TestResult {
+    use serde_json::json;
+
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("start"))?;
+    let session: String = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+        json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ]
+    .iter()
+    .map(|message| {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    })
+    .collect();
+    let config = r#"
+        $env.HOLD = $nu.config-path
+        $env.GAVE_UP = $nu.config-path | path dirname | path join gave_up
+        ^sh -c '(i=0; while [ -e "$HOLD" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; [ -e "$HOLD" ] && : > "$GAVE_UP") &'
+    "#;
+
+    let stdout = run_server_session("--lsp", root.path(), config, &session)?;
+    let gave_up = root.path().join("gave_up").exists();
+
+    assert!(
+        stdout.contains("capabilities"),
+        "no initialize reply: {stdout}"
+    );
+    assert!(!gave_up, "the server waited for the background process");
     Ok(())
 }
 
@@ -818,6 +1203,55 @@ fn mcp_evaluate_receives_converted_path_without_config() -> TestResult {
         .find(|response| response["id"] == 2)
         .ok_or_else(|| format!("missing evaluate response: {stdout}\n{stderr}"))?;
     assert_eq!(response["result"]["structuredContent"]["output"], "list");
+    Ok(())
+}
+
+/// An external in an early statement of an MCP tool call writes to stderr, not onto the protocol's
+/// stdout. Only the last statement is captured for the response.
+#[cfg(feature = "mcp")]
+#[test]
+fn mcp_evaluate_keeps_early_external_output_off_stdout() -> TestResult {
+    use serde_json::json;
+
+    let session: String = [
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "evaluate", "arguments": {
+                "input": "^$nu.current-exe -n --no-std-lib -c \"'early external'\"; 'last value'"
+            } }
+        }),
+    ]
+    .iter()
+    .map(|message| format!("{message}\n"))
+    .collect();
+    let output = assert_cmd::Command::new(cargo_bin!())
+        .args(["--no-config-file", "--no-std-lib", "--mcp"])
+        .write_stdin(session)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let responses: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let response = responses
+        .iter()
+        .find(|response| response["id"] == 2)
+        .ok_or_else(|| format!("missing evaluate response: {stdout}\n{stderr}"))?;
+    assert_eq!(
+        response["result"]["structuredContent"]["output"],
+        "last value"
+    );
+    assert!(stderr.contains("early external"), "{stderr}");
     Ok(())
 }
 
@@ -1247,19 +1681,29 @@ fn experimental_options_accepts_unquoted_bracketed_multivalue() -> TestResult {
 
 #[test]
 fn experimental_options_accepts_all() -> TestResult {
-    let mut cmd = Command::new(cargo_bin!());
-    let output = cmd
-        .args([
-            "--no-config-file",
-            "--no-std-lib",
-            "--experimental-options",
-            "all",
-            "-c",
-            "print 'test'",
-        ])
-        .output()?;
+    for (options, expected) in [
+        ("all", "dc-glob=true"),
+        ("all=true", "dc-glob=true"),
+        ("all = true", "dc-glob=true"),
+        ("all,all=false", "dc-glob=false"),
+    ] {
+        let output = Command::new(cargo_bin!())
+            .args([
+                "--no-config-file",
+                "--no-std-lib",
+                "--experimental-options",
+                options,
+                "-c",
+                "version | get experimental_options",
+            ])
+            .output()?;
 
-    assert!(output.status.success());
+        assert!(output.status.success(), "{options}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{options}: {output:?}"
+        );
+    }
     Ok(())
 }
 
@@ -2150,6 +2594,21 @@ fn commands_flag_exits_after_execution() -> TestResult {
     Ok(())
 }
 
+// A pipe has no canonical pathname. An explicit script path must still be
+// readable, with the remaining arguments passed to the script's main.
+#[cfg(target_os = "linux")]
+#[test]
+fn script_fd_reads_a_pipe_without_starting_the_repl() -> TestResult {
+    let output = assert_cmd::Command::new(cargo_bin!())
+        .args(["--no-config-file", "--no-std-lib", "/proc/self/fd/0", "41"])
+        .write_stdin("def main [n: int] { $n + 1 }\n")
+        .output()?;
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout)?.trim(), "42");
+    Ok(())
+}
+
 // Test stdin flag with piped input
 #[test]
 fn stdin_flag_with_commands_receives_input() -> TestResult {
@@ -2280,5 +2739,196 @@ fn mixed_long_and_short_flags_work() -> TestResult {
 
     assert!(output.status.success());
     assert_eq!(stdout.trim(), "ok");
+    Ok(())
+}
+
+#[test]
+fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("bad.nu");
+    std::fs::write(&script, "if $foo { print 2 }\n")?;
+
+    let mut cmd = Command::new(cargo_bin!());
+    let output = cmd
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "nu-check --debug bad.nu",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(stderr.contains("Variable not found"), "stderr: {stderr}");
+    assert!(stderr.contains("bad.nu"), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in stderr: {stderr}"
+    );
+
+    let each_output = Command::new(cargo_bin!())
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "ls bad.nu | each {|f| nu-check --debug $f.name }",
+        ])
+        .output()?;
+    let each_stderr = String::from_utf8_lossy(&each_output.stderr);
+
+    assert!(!each_output.status.success());
+    assert!(
+        each_stderr.contains("Variable not found"),
+        "stderr: {each_stderr}"
+    );
+    assert!(
+        !each_stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in each stderr: {each_stderr}"
+    );
+
+    let script_path = dir.path().join("script.nu");
+    std::fs::write(&script_path, "greet \"world\"\n")?;
+    let module_output = Command::new(cargo_bin!())
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "nu-check --debug --as-module script.nu",
+        ])
+        .output()?;
+    let module_stderr = String::from_utf8_lossy(&module_output.stderr);
+
+    assert!(!module_output.status.success());
+    assert!(
+        module_stderr.contains("If the content is intended to be a script"),
+        "missing --as-module hint in stderr: {module_stderr}"
+    );
+    assert!(
+        !module_stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in --as-module stderr: {module_stderr}"
+    );
+
+    Ok(())
+}
+
+/// Run `script` like `echo $script | nu` does.
+fn pipe_into_nu(dir: &std::path::Path, args: &[&str], script: &str) -> Result<CompleteResult> {
+    let code = format!(
+        "let script; $script | nu --no-std-lib {} | complete",
+        args.join(" ")
+    );
+    test().cwd(dir).run_with_data(code, script)
+}
+
+#[rstest::rstest]
+#[case::pipeline("1 + 2", "3")]
+#[case::several_lines("def double [x] {\n  $x * 2\n}\nprint (double 4)", "8")]
+#[case::main("def main [] { 'from main' }", "from main")]
+#[case::stdin_is_used_up("^nu -n --no-std-lib --stdin -c '$in | str length'", "0")]
+#[case::empty("", "")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn runs_a_script_from_stdin(
+    #[case] script: &str,
+    #[case] expected: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    let output = pipe_into_nu(playground.path(), &["-n"], script)?;
+    assert_eq!(output.stdout.trim(), expected);
+    assert_eq!(output.stderr, "");
+    assert_eq!(output.exit_code, 0);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_reports_errors(playground: Playground) -> Result {
+    let output = pipe_into_nu(
+        playground.path(),
+        &["-n"],
+        "print before\nerror make {msg: oops}",
+    )?;
+    assert_eq!(output.stdout.trim(), "before");
+    assert_contains("oops", &output.stderr);
+    assert_contains("<stdin>:2", &output.stderr);
+    assert_eq!(output.exit_code, 1);
+
+    let output = pipe_into_nu(playground.path(), &["-n"], "print before\nlet = 1")?;
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.exit_code, 1);
+
+    // `--stdin` is for the data of `-c` or a script file, so it must not run as code.
+    let output = pipe_into_nu(playground.path(), &["-n", "--stdin"], "print before")?;
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.exit_code, 1);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_in_a_login_shell_keeps_experimental_options(playground: Playground) -> Result {
+    let script = "debug experimental-options | where identifier == dc-glob | get 0.enabled";
+    for (args, enabled) in [(&["--login"][..], "true"), (&[], "false")] {
+        let code = format!(
+            "let script; $script
+            | NU_EXPERIMENTAL_OPTIONS=dc-glob nu --no-std-lib --config-home . {}
+            | str trim",
+            args.join(" ")
+        );
+        let () = test()
+            .cwd(playground.path())
+            .run_with_data(code, script)
+            .expect_value_eq(enabled)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn script_from_stdin_in_a_login_shell_sees_the_config(playground: Playground) -> Result {
+    playground.file("config.nu", "def greet [] { 'hello' }")?;
+    playground.file("env.nu", "")?;
+    let args = ["--config-home", ".", "--login"];
+    let output = pipe_into_nu(playground.path(), &args, "greet")?;
+    assert_eq!(output.stdout.trim(), "hello", "{}", output.stderr);
+    Ok(())
+}
+
+/// `nu script.nu | head -1` ends like other programs do, without an error message.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::text("1..100000 | to text")]
+#[case::table("1..100000")]
+#[case::print("loop { print x }")]
+#[case::print_in_closure("1..100000 | each {|x| print $x } | ignore")]
+#[case::main("def main [] { 1..100000 | to text }")]
+#[case::before_main("loop { print x }\ndef main [] { loop { print x } }")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn closed_stdout_is_no_error(#[case] code: &str, #[values(false, true)] script: bool) -> Result {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("script.nu");
+    std::fs::write(&file, code)?;
+    let mut nu = Command::new(NU.path());
+    nu.arg("-n");
+    if script {
+        nu.arg(&file);
+    } else {
+        nu.args(["-c", code]);
+    }
+    let mut nu = nu.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Nobody reads the output.
+    drop(nu.stdout.take());
+    let output = nu.wait_with_output()?;
+
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(output.status.signal(), Some(nix::libc::SIGPIPE));
     Ok(())
 }

@@ -460,24 +460,45 @@ fn match_list_equals_is_a_string(#[case] code: &str, #[case] expected: Value) ->
     test().run(code).expect_value_eq(expected)
 }
 
+/// A range pattern matches a number between the range's ends, as `in` does, not only the numbers
+/// the range counts through.
 #[rstest]
-#[case::float_in_int_range("match 3.5 { 1..5 => true, _ => false }", true)]
-#[case::float_range("match 1.5 { 1.0..2.0 => true, _ => false }", true)]
-#[case::stepped("match 2 { 1..3..9 => true, _ => false }", true)]
-#[case::stepped_float("match 2.5 { 1.0..1.5..3.0 => true, _ => false }", true)]
-#[case::open_start("match (-3) { ..0 => true, _ => false }", true)]
+#[case::int("match 3 { 1..5 => true, _ => false }", true)]
+#[case::float_equal_to_an_item("match 3.0 { 1..5 => true, _ => false }", true)]
+#[case::float_between_items("match 3.5 { 1..5 => true, _ => false }", true)]
+#[case::float_range_item("match 2.0 { 1.0..2.0 => true, _ => false }", true)]
+#[case::float_range_between_items("match 1.5 { 1.0..2.0 => true, _ => false }", true)]
+#[case::fractional_step("match 0.3 { 0.1..0.5 => true, _ => false }", true)]
+#[case::open_start_is_zero("match 0 { ..0 => true, _ => false }", true)]
+#[case::open_start_below("match (-3) { ..0 => true, _ => false }", false)]
 #[case::open_start_above("match 1 { ..0 => true, _ => false }", false)]
 #[case::open_end("match 100 { 1.. => true, _ => false }", true)]
-#[case::descending("match 3 { 5..1 => true, _ => false }", true)]
-#[case::descending_exclusive_end("match 1 { 5..<1 => true, _ => false }", false)]
 #[case::exclusive_end("match 5 { 1..<5 => true, _ => false }", false)]
+#[case::exclusive_end_float("match 4.9 { 1..<5 => true, _ => false }", true)]
 #[case::not_a_number("match '3' { 1..5 => true, _ => false }", false)]
 #[case::large_ints(
     "match 9007199254740993 { 9007199254740992..9007199254740992 => true, _ => false }",
     false
 )]
-#[case::parenthesized("match 3.5 { (1..5) => true, _ => false }", true)]
-#[case::nested("match [3.5] { [1..5] => true, _ => false }", true)]
-fn range_is_interval(#[case] code: &str, #[case] expected: bool) -> Result {
+#[case::parenthesized("match 3 { (1..5) => true, _ => false }", true)]
+#[case::nested("match [3] { [1..5] => true, _ => false }", true)]
+#[case::list_is_not_its_range("match [1 2 3] { 1..3 => true, _ => false }", false)]
+// A range whose end is below its start holds no numbers.
+#[case::descending("match 3 { 5..1 => true, _ => false }", false)]
+#[case::descending_exclusive("match 1 { 5..<1 => true, _ => false }", false)]
+#[case::negative_end("match 0 { 1..-1 => true, _ => false }", false)]
+#[case::open_start_negative_end("match (-2) { ..-3 => true, _ => false }", false)]
+fn range_pattern_matches_like_in(#[case] code: &str, #[case] expected: bool) -> Result {
     test().run(code).expect_value_eq(expected)
+}
+
+/// "On a step" and "between the ends" disagree, so a range pattern with a step is a parse error,
+/// as `in` with one is an error. A step that counts down can't make a range at all.
+#[rstest]
+#[case::stepped("match 7 { 1..3..9 => true, _ => false }")]
+#[case::stepped_float("match 2.5 { 1.0..1.5..3.0 => true, _ => false }")]
+#[case::stepped_down("match 3 { 5..4..1 => true, _ => false }")]
+fn range_pattern_with_a_step_is_an_error(#[case] code: &str) -> Result {
+    test().run(code).expect_parse_error()?;
+    Ok(())
 }

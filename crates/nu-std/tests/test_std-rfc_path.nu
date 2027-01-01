@@ -21,6 +21,14 @@ def path_with_extension_for_list [] {
 }
 
 @test
+def path_with_extension_replaces_a_trailing_dot [] {
+    let paths = ["report.", "report..", ".env.", "report..txt"]
+    assert equal ($paths | path with-extension "rs") ["report.rs", "report..rs", ".env.rs", "report..rs"]
+    assert equal ("report." | path with-extension ".rs") "report.rs"
+    assert equal ("report." | path with-extension "") "report"
+}
+
+@test
 def path_with_stem [] {
     let new_path = $"(char psep)usr(char psep)bin" | path with-stem "share"
     assert equal $new_path $"(char psep)usr(char psep)share"

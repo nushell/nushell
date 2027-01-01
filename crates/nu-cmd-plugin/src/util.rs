@@ -3,13 +3,13 @@ use nu_protocol::{
     PluginRegistryFile,
     engine::StateWorkingSet,
     shell_error::{
-        self,
         generic::GenericError,
         io::{IoError, IoErrorExt, NotFound},
     },
 };
 use std::{
     fs::{self, File},
+    io::{BufRead, BufReader},
     path::PathBuf,
 };
 
@@ -43,26 +43,24 @@ pub(crate) fn read_plugin_file(
     span: Span,
     custom_path: &Option<Spanned<String>>,
 ) -> Result<PluginRegistryFile, ShellError> {
-    let plugin_registry_file_path =
-        get_plugin_registry_file_path(engine_state, stack, span, custom_path)?;
+    let path = get_plugin_registry_file_path(engine_state, stack, span, custom_path)?;
 
     let file_span = custom_path.as_ref().map(|p| p.span).unwrap_or(span);
 
-    // Try to read the plugin file if it exists
-    if fs::metadata(&plugin_registry_file_path).is_ok_and(|m| m.len() > 0) {
-        PluginRegistryFile::read_from(
-            File::open(&plugin_registry_file_path)
-                .map_err(|err| IoError::new(err, file_span, plugin_registry_file_path))?,
-            Some(file_span),
-        )
-    } else if let Some(path) = custom_path {
-        Err(ShellError::Io(IoError::new(
-            shell_error::io::ErrorKind::FileNotFound,
-            path.span,
-            PathBuf::from(&path.item),
-        )))
-    } else {
-        Ok(PluginRegistryFile::default())
+    // A pipe can report length zero while it has data. Peek without consuming it.
+    let reader = File::open(&path).and_then(|file| {
+        let mut reader = BufReader::new(file);
+        Ok((!reader.fill_buf()?.is_empty()).then_some(reader))
+    });
+    match reader {
+        Ok(Some(reader)) => PluginRegistryFile::read_from(reader, Some(file_span)),
+        Ok(None) => Ok(PluginRegistryFile::default()),
+        // An unreadable regular file may still contain registered plugins.
+        Err(err) if custom_path.is_some() || path.is_file() => {
+            Err(IoError::new(err.not_found_as(NotFound::File), file_span, path).into())
+        }
+        // Startup has already reported an error on the session's own registry
+        Err(_) => Ok(PluginRegistryFile::default()),
     }
 }
 
@@ -123,7 +121,7 @@ pub(crate) fn canonicalize_possible_filename_arg(
     if let Ok(cwd) = engine_state.cwd(Some(stack)) {
         let path = nu_path::expand_path_with(arg, &cwd, true);
         // Try to canonicalize
-        nu_path::locate_in_dirs(&path, &cwd, || get_plugin_dirs(engine_state, stack))
+        nu_path::locate_in_dirs(arg, &cwd, || get_plugin_dirs(engine_state, stack))
             // If we couldn't locate it, return the expanded path alone
             .unwrap_or(path)
     } else {
@@ -155,4 +153,35 @@ pub(crate) fn get_plugin_dirs(
         .flat_map(|list_item| list_item.coerce_into_string().ok());
 
     dirs_from_const.chain(dirs_from_env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalize_possible_filename_arg_finds_plugin_in_plugin_dirs() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let plugins_dir = temp.path().join("plugins");
+        fs::create_dir(&plugins_dir).expect("create plugin directory");
+        let plugin_path = plugins_dir.join("nu_plugin_foo");
+        File::create(&plugin_path).expect("create plugin file");
+
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        stack.add_env_var(
+            "PWD".into(),
+            Value::test_string(temp.path().to_string_lossy()),
+        );
+        stack.add_env_var(
+            "NU_PLUGIN_DIRS".into(),
+            Value::test_list(vec![Value::test_string(plugins_dir.to_string_lossy())]),
+        );
+
+        assert_eq!(
+            canonicalize_possible_filename_arg(&engine_state, &stack, "nu_plugin_foo"),
+            nu_path::canonicalize_with(&plugin_path, temp.path())
+                .expect("canonicalize plugin path")
+        );
+    }
 }

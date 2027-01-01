@@ -7,7 +7,11 @@ use crate::parse_patterns::{annotate_binding, parse_binding_pattern};
 use crate::{
     Token, TokenContents,
     lex::lex_signature,
-    parse_helpers::{SPREAD_OPERATOR, earlier_use, garbage, is_variable},
+    lex_once::record_bracket_table,
+    parse_helpers::{
+        SPREAD_OPERATOR, earlier_use, garbage, invalid_flag_name, invalid_variable_name,
+        is_variable,
+    },
     parse_shape_specs::{completer_position, parse_completer, parse_shape_name, parse_type},
     type_check::type_compatible,
 };
@@ -254,11 +258,8 @@ pub fn parse_var_with_opt_type(
             let ty = parse_annotation(working_set, spans, spans_idx);
 
             if !is_variable(&var_name) {
-                working_set.error(ParseError::Expected(
-                    "valid variable name",
-                    spans[*spans_idx - 1],
-                ));
-                return (garbage(working_set, spans[*spans_idx - 1]), None);
+                working_set.error(invalid_variable_name(&var_name, name_span));
+                return (garbage(working_set, name_span), None);
             }
 
             ensure_not_reserved_variable_name(working_set, &var_name, name_span);
@@ -271,10 +272,7 @@ pub fn parse_var_with_opt_type(
             )
         } else {
             if !is_variable(&var_name) {
-                working_set.error(ParseError::Expected(
-                    "valid variable name",
-                    spans[*spans_idx],
-                ));
+                working_set.error(invalid_variable_name(&var_name, spans[*spans_idx]));
                 return (garbage(working_set, spans[*spans_idx]), None);
             }
 
@@ -292,10 +290,7 @@ pub fn parse_var_with_opt_type(
         let var_name = bytes.to_vec();
 
         if !is_variable(&var_name) {
-            working_set.error(ParseError::Expected(
-                "valid variable name",
-                spans[*spans_idx],
-            ));
+            working_set.error(invalid_variable_name(&var_name, spans[*spans_idx]));
             return (garbage(working_set, spans[*spans_idx]), None);
         }
 
@@ -591,6 +586,13 @@ pub fn parse_row_condition(working_set: &mut StateWorkingSet, spans: &[Span]) ->
             // Successfully parsed a closure
             return Expression::new(working_set, Expr::RowCondition(block_id), span, Type::Bool);
         }
+        // Avoid exponential re-parsing when the closure attempt already hit the nesting limit.
+        if working_set.parse_errors[err_count..]
+            .iter()
+            .any(|err| matches!(err, ParseError::NestingTooDeep(_)))
+        {
+            return expression;
+        }
         // Couldn't parse a closure, roll back the errors and try parsing it as a row condition
         working_set.parse_errors.truncate(err_count);
     }
@@ -681,8 +683,41 @@ pub fn parse_signature(
         return garbage(working_set, span);
     }
 
-    if (has_paren && bytes.ends_with(b")")) || (!has_paren && bytes.ends_with(b"]")) {
+    let closing = if has_paren { b')' } else { b']' };
+    if bytes.ends_with(&[closing]) {
         end -= 1;
+    } else if bytes.ends_with(&[closing, b':'])
+        && record_bracket_table(bytes, span.start, &[], &[], false)
+            .1
+            .close_of(span.start)
+            == Some(end - 2)
+    {
+        // The signature itself is closed; the trailing `:` starts an input/output
+        // type annotation, but its type was not part of this token (for example it
+        // was written on the next line). Point at the colon instead of reporting
+        // the already-closed signature as an unclosed delimiter, then drop the
+        // colon so the parameters still parse. Require the opener at `span.start`
+        // to close at `end - 2`, so a missing outer closer whose last `]` actually
+        // belongs to a nested list still reports the unclosed signature.
+        working_set.error(ParseError::Expected(
+            "a type after ':'",
+            Span::new(end - 1, end),
+        ));
+        end -= 2;
+    } else if let Some(closing) = record_bracket_table(bytes, span.start, &[], &[], false)
+        .1
+        .close_of(span.start)
+        .map(|close| close - span.start)
+        .filter(|&pos| bytes.get(pos + 1) == Some(&b'{'))
+    {
+        // The block was glued to the signature token because there is no space between them,
+        // e.g. `def foo [param]{ }`. Point at the missing space and still parse the signature
+        // up to its real closing delimiter.
+        working_set.error(ParseError::MissingSpaceBeforeBlock(Span::new(
+            span.start + closing + 1,
+            span.start + closing + 2,
+        )));
+        end = span.start + closing;
     } else {
         let open = ParseError::opener_span(span, 1);
         working_set.error(ParseError::unclosed("] or )", open, Span::new(end, end)));
@@ -716,6 +751,29 @@ pub fn parse_closure_signature(
     (signature, patterns)
 }
 
+/// The type of a parameter or a `mut` without an annotation, from the type of its default or first
+/// value.
+///
+/// A `null` there stands for a value that isn't known yet, and a variable of type `nothing`
+/// couldn't take any other. So `nothing` becomes `any`, on its own and as the type of a field, a
+/// column or a list item. As a member of a `oneof` it stays, since the other members already name
+/// the other values.
+pub(crate) fn type_from_default(ty: &Type) -> Type {
+    match ty {
+        Type::Nothing => Type::Any,
+        Type::List(item) => Type::list(type_from_default(item)),
+        Type::Record(fields) => Type::Record(fields.map(type_from_default)),
+        Type::Table(columns) => Type::Table(columns.map(type_from_default)),
+        // Members can become the same type, so take their union instead of a `oneof` of one type.
+        Type::OneOf(types) => Type::supertype_of(types.iter().map(|ty| match ty {
+            Type::Nothing => Type::Nothing,
+            ty => type_from_default(ty),
+        }))
+        .unwrap_or(Type::Any),
+        ty => ty.clone(),
+    }
+}
+
 /// [`parse_signature_helper`], with `patterns` collecting the pattern parameters where a
 /// signature can have them (see [`parse_closure_signature`]).
 fn parse_signature_inner(
@@ -724,6 +782,9 @@ fn parse_signature_inner(
     is_external: bool,
     mut patterns: Option<&mut Vec<(VarId, MatchPattern)>>,
 ) -> Box<Signature> {
+    let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
+        return Box::new(Signature::new(""));
+    };
     enum ParseMode {
         Arg,
         AfterCommaArg,
@@ -915,10 +976,7 @@ fn parse_signature_inner(
                                 }
 
                                 if !is_variable(&variable_name) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this long flag",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_flag_name(&variable_name, span, true))
                                 }
 
                                 let var_id = check_and_add_variable(
@@ -1007,9 +1065,10 @@ fn parse_signature_inner(
                                 let variable_name = encoded_var_name[0..len].to_vec();
 
                                 if !is_variable(&variable_name) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this short flag",
+                                    working_set.error(invalid_flag_name(
+                                        &variable_name,
                                         span,
+                                        false,
                                     ))
                                 }
 
@@ -1117,10 +1176,7 @@ fn parse_signature_inner(
                                 let name = String::from_utf8_lossy(optional_param).to_string();
 
                                 if !is_variable(optional_param) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this optional parameter",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_variable_name(optional_param, span))
                                 }
 
                                 let var_id = check_and_add_variable(
@@ -1150,10 +1206,7 @@ fn parse_signature_inner(
                                 let contents_vec: Vec<u8> = contents.to_vec();
 
                                 if !is_variable(&contents_vec) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this rest parameter",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_variable_name(&contents_vec, span))
                                 }
 
                                 let var_id = check_and_add_variable(
@@ -1179,10 +1232,7 @@ fn parse_signature_inner(
                                 let contents_vec = contents.to_vec();
 
                                 if !is_variable(&contents_vec) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this parameter",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_variable_name(&contents_vec, span))
                                 }
 
                                 let var_id = check_and_add_variable(
@@ -1310,6 +1360,7 @@ fn parse_signature_inner(
                                 };
 
                                 let expression = parse_value(working_set, span, &shape, None);
+                                let inferred_type = type_from_default(&expression.ty);
 
                                 //TODO check if we're replacing a custom parameter already
                                 match last {
@@ -1328,7 +1379,7 @@ fn parse_signature_inner(
                                         let var_type = &working_set.get_variable(var_id).ty;
                                         if var_type == &Type::Any && !*type_annotated {
                                             working_set
-                                                .set_variable_type(var_id, expression.ty.clone());
+                                                .set_variable_type(var_id, inferred_type.clone());
                                         }
 
                                         *default_value = if let Ok(constant) =
@@ -1343,7 +1394,7 @@ fn parse_signature_inner(
                                         };
 
                                         if !*type_annotated {
-                                            *shape = expression.ty.to_shape();
+                                            *shape = inferred_type.to_shape();
                                         }
                                         *required = false;
                                     }
@@ -1378,15 +1429,14 @@ fn parse_signature_inner(
                                         };
 
                                         let var_id = var_id.expect("internal error: all custom parameters must have var_ids");
-                                        let expression_ty = expression.ty.clone();
 
                                         // Flags without type annotations are present/not-present
                                         // switches *except* when they have a default value
                                         // assigned. In that case they are regular flags and take
                                         // on the type of their default value.
                                         if !*type_annotated {
-                                            *arg = Some(expression_ty.to_shape());
-                                            working_set.set_variable_type(var_id, expression_ty);
+                                            *arg = Some(inferred_type.to_shape());
+                                            working_set.set_variable_type(var_id, inferred_type);
                                         }
                                     }
                                 }

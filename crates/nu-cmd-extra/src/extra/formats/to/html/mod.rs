@@ -1,7 +1,7 @@
 use fancy_regex::Regex;
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
-use nu_protocol::{Config, DataSource, PipelineMetadata};
+use nu_protocol::{Config, DataSource, PipelineMetadata, engine::named_flags::call_has_flag};
 use nu_utils::IgnoreCaseExt;
 use std::{collections::HashMap, fmt::Write};
 use theme::HtmlTheme;
@@ -97,6 +97,20 @@ impl Command for ToHtml {
         "Screenshots of the themes can be browsed here: https://github.com/mbadolato/iTerm2-Color-Schemes."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -104,7 +118,7 @@ impl Command for ToHtml {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        to_html(input, call, engine_state, stack)
+        to_html(self, input, call, engine_state, stack)
     }
 }
 
@@ -112,8 +126,8 @@ fn get_theme_from_asset_file(
     is_dark: bool,
     theme: Option<&Spanned<String>>,
 ) -> Result<HashMap<&'static str, String>, ShellError> {
-    let theme_name = match theme {
-        Some(s) => &s.item,
+    let (theme_name, theme_span) = match theme {
+        Some(s) => (&s.item, s.span),
         None => {
             return Ok(convert_html_theme_to_hash_map(
                 is_dark,
@@ -121,8 +135,6 @@ fn get_theme_from_asset_file(
             ));
         }
     };
-
-    let theme_span = theme.map(|s| s.span).unwrap_or(Span::unknown());
 
     let themes = HtmlTheme::list();
 
@@ -181,18 +193,19 @@ fn convert_html_theme_to_hash_map(
 }
 
 fn to_html(
+    cmd: &dyn Command,
     input: PipelineData,
     call: &Call,
     engine_state: &EngineState,
     stack: &mut Stack,
 ) -> Result<PipelineData, ShellError> {
     let head = call.head;
-    let html_color = call.has_flag(engine_state, stack, "html-color")?;
-    let no_color = call.has_flag(engine_state, stack, "no-color")?;
-    let dark = call.has_flag(engine_state, stack, "dark")?;
-    let partial = call.has_flag(engine_state, stack, "partial")?;
-    let list = call.has_flag(engine_state, stack, "list")?;
-    let raw = call.has_flag(engine_state, stack, "raw")?;
+    let html_color = call_has_flag(call, stack, cmd, "html-color")?;
+    let no_color = call_has_flag(call, stack, cmd, "no-color")?;
+    let dark = call_has_flag(call, stack, cmd, "dark")?;
+    let partial = call_has_flag(call, stack, cmd, "partial")?;
+    let list = call_has_flag(call, stack, cmd, "list")?;
+    let raw = call_has_flag(call, stack, cmd, "raw")?;
     let theme: Option<Spanned<String>> = call.get_flag(engine_state, stack, "theme")?;
     let config = &stack.get_config(engine_state);
 
@@ -207,26 +220,7 @@ fn to_html(
         // Being essentially a 'help' option, this can afford to be relatively unoptimized
         return Ok(theme_demo(head));
     }
-    let theme_span = match &theme {
-        Some(v) => v.span,
-        None => head,
-    };
-
-    let color_hm = match get_theme_from_asset_file(dark, theme.as_ref()) {
-        Ok(c) => c,
-        Err(e) => match e {
-            ShellError::TypeMismatch {
-                err_message,
-                span: _,
-            } => {
-                return Err(ShellError::TypeMismatch {
-                    err_message,
-                    span: theme_span,
-                });
-            }
-            _ => return Err(e),
-        },
-    };
+    let color_hm = get_theme_from_asset_file(dark, theme.as_ref())?;
 
     // change the color of the page
     if !partial {
@@ -261,7 +255,9 @@ fn to_html(
             Some(headers) => html_table(vec_of_values, headers, raw, config),
             None => {
                 let value = &vec_of_values[0];
-                html_value(value.clone(), raw, config)
+                let mut out = String::new();
+                push_html_value(&mut out, value, raw, config);
+                out
             }
         },
         _ => match headers {
@@ -310,7 +306,7 @@ fn html_list(list: Vec<Value>, raw: bool, config: &Config) -> String {
     output_string.push_str("<ol>");
     for value in list {
         output_string.push_str("<li>");
-        output_string.push_str(&html_value(value, raw, config));
+        push_html_value(&mut output_string, &value, raw, config);
         output_string.push_str("</li>");
     }
     output_string.push_str("</ol>");
@@ -320,9 +316,7 @@ fn html_list(list: Vec<Value>, raw: bool, config: &Config) -> String {
 fn html_table(table: Vec<Value>, headers: Vec<String>, raw: bool, config: &Config) -> String {
     let mut output_string = String::new();
 
-    output_string.push_str("<table>");
-
-    output_string.push_str("<thead><tr>");
+    output_string.push_str("<table><thead><tr>");
     for header in &headers {
         output_string.push_str("<th>");
         output_string.push_str(&v_htmlescape::escape_fmt(header).to_string());
@@ -331,16 +325,21 @@ fn html_table(table: Vec<Value>, headers: Vec<String>, raw: bool, config: &Confi
     output_string.push_str("</tr></thead><tbody>");
 
     for row in table {
-        let span = row.span();
         if let Value::Record { val: row, .. } = row {
             output_string.push_str("<tr>");
-            for header in &headers {
-                let data = row
-                    .get(header)
-                    .cloned()
-                    .unwrap_or_else(|| Value::nothing(span));
+            // A row whose columns are exactly the headers is read in order. Any other row goes
+            // through a map, which keeps the last of repeated columns like `Record::get` does.
+            let by_name: Option<HashMap<&str, &Value>> = (!row.columns().eq(&headers))
+                .then(|| row.iter().map(|(k, v)| (k.as_str(), v)).collect());
+            for (i, header) in headers.iter().enumerate() {
+                let data = match &by_name {
+                    None => row.get_index(i).map(|(_, v)| v),
+                    Some(map) => map.get(header.as_str()).copied(),
+                };
                 output_string.push_str("<td>");
-                output_string.push_str(&html_value(data, raw, config));
+                if let Some(val) = data {
+                    push_html_value(&mut output_string, val, raw, config);
+                }
                 output_string.push_str("</td>");
             }
             output_string.push_str("</tr>");
@@ -351,33 +350,27 @@ fn html_table(table: Vec<Value>, headers: Vec<String>, raw: bool, config: &Confi
     output_string
 }
 
-fn html_value(value: Value, raw: bool, config: &Config) -> String {
-    let mut output_string = String::new();
+fn push_html_value(out: &mut String, value: &Value, raw: bool, config: &Config) {
     match value {
         Value::Binary { val, .. } => {
-            let output = nu_pretty_hex::pretty_hex(&val);
-            output_string.push_str("<pre>");
-            output_string.push_str(&output);
-            output_string.push_str("</pre>");
+            out.push_str("<pre>");
+            out.push_str(&nu_pretty_hex::pretty_hex(val));
+            out.push_str("</pre>");
         }
         other => {
-            if raw {
-                output_string.push_str(
-                    &other
-                        .to_abbreviated_string(config)
-                        .to_string()
-                        .replace('\n', "<br>"),
-                )
-            } else {
-                output_string.push_str(
-                    &v_htmlescape::escape_fmt(&other.to_abbreviated_string(config))
-                        .to_string()
-                        .replace('\n', "<br>"),
-                )
+            let text = other.to_abbreviated_string(config);
+            for (i, line) in text.split('\n').enumerate() {
+                if i > 0 {
+                    out.push_str("<br>");
+                }
+                if raw {
+                    out.push_str(line);
+                } else {
+                    let _ = write!(out, "{}", v_htmlescape::escape_fmt(line));
+                }
             }
         }
     }
-    output_string
 }
 
 fn setup_html_color_regexes(
@@ -722,5 +715,37 @@ mod tests {
                 assert_eq!(span.end, 13);
             }
         }
+    }
+
+    #[test]
+    fn html_table_handles_reordered_and_missing_columns() {
+        let mut r1 = nu_protocol::Record::new();
+        r1.push("a", Value::test_int(1));
+        r1.push("b", Value::test_string("x\ny"));
+        let mut r2 = nu_protocol::Record::new();
+        r2.push("b", Value::test_string("<b>"));
+        let mut r3 = nu_protocol::Record::new();
+        r3.push("c", Value::test_int(3));
+        r3.push("a", Value::test_int(2));
+        // Repeated column keeps its last value, matching `Record::get`.
+        let mut r4 = nu_protocol::Record::new();
+        r4.push("a", Value::test_int(1));
+        r4.push("a", Value::test_int(9));
+
+        let html = html_table(
+            vec![
+                Value::test_record(r1),
+                Value::test_record(r2),
+                Value::test_record(r3),
+                Value::test_record(r4),
+            ],
+            vec!["a".into(), "b".into(), "c".into()],
+            false,
+            &Config::default(),
+        );
+        assert_eq!(
+            html,
+            "<table><thead><tr><th>a</th><th>b</th><th>c</th></tr></thead><tbody><tr><td>1</td><td>x<br>y</td><td></td></tr><tr><td></td><td>&lt;b&gt;</td><td></td></tr><tr><td>2</td><td></td><td>3</td></tr><tr><td>9</td><td></td><td></td></tr></tbody></table>"
+        );
     }
 }

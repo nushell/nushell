@@ -1,9 +1,9 @@
 use super::delimited::{
-    DelimitedReaderConfig, INFER_EXTRA_DESC, INFER_FLAG_DESC, NO_INFER_FLAG_DESC,
+    DelimitedReaderConfig, INFER_EXTRA_DESC, INFER_FLAG_DESC, NO_INFER_FLAG_DESC, ascii_byte_flag,
     from_delimited_data, infer_from_flags, no_infer_deprecation, trim_from_str,
 };
 use nu_engine::command_prelude::*;
-use nu_protocol::DeprecationEntry;
+use nu_protocol::{DeprecationEntry, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct FromTsv;
@@ -70,6 +70,20 @@ impl Command for FromTsv {
         no_infer_deprecation()
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -77,7 +91,7 @@ impl Command for FromTsv {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        from_tsv(engine_state, stack, call, input)
+        from_tsv(self, engine_state, stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -146,6 +160,7 @@ impl Command for FromTsv {
 }
 
 fn from_tsv(
+    cmd: &dyn Command,
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
@@ -153,26 +168,16 @@ fn from_tsv(
 ) -> Result<PipelineData, ShellError> {
     let name = call.head;
 
-    let comment = call
-        .get_flag(engine_state, stack, "comment")?
-        .map(|v: Value| v.as_char())
-        .transpose()?;
-    let quote = call
-        .get_flag(engine_state, stack, "quote")?
-        .map(|v: Value| v.as_char())
-        .transpose()?
-        .unwrap_or('"');
-    let escape = call
-        .get_flag(engine_state, stack, "escape")?
-        .map(|v: Value| v.as_char())
-        .transpose()?;
-    let infer = infer_from_flags(engine_state, stack, call)?;
-    let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
-    let flexible = call.has_flag(engine_state, stack, "flexible")?;
+    let comment = ascii_byte_flag(engine_state, stack, call, "comment")?;
+    let quote = ascii_byte_flag(engine_state, stack, call, "quote")?.unwrap_or(b'"');
+    let escape = ascii_byte_flag(engine_state, stack, call, "escape")?;
+    let infer = infer_from_flags(cmd, stack, call)?;
+    let noheaders = call_has_flag(call, stack, cmd, "noheaders")?;
+    let flexible = call_has_flag(call, stack, cmd, "flexible")?;
     let trim = trim_from_str(call.get_flag(engine_state, stack, "trim")?)?;
 
     let config = DelimitedReaderConfig {
-        separator: '\t',
+        separator: b'\t',
         comment,
         quote,
         escape,
@@ -226,6 +231,13 @@ mod test {
         nu_test_support::test()
             .run("scope commands | where name == 'from tsv' | get 0.deprecation_info.flag.0")
             .expect_value_eq("no-infer")
+    }
+
+    #[test]
+    fn test_non_ascii_delimiter_flag_is_rejected() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(r#""a\tb\n開\tx\nc\td" | from tsv --comment "é""#)
+            .expect_error_code_eq("nu::shell::incorrect_value")
     }
 
     #[test]

@@ -29,6 +29,18 @@ impl Command for Values {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
+                example: "[{a: 1, b: 2} {b: 3, a: 4} {a: 5}] | values",
+                description: "Rows are matched by column name, whatever their column order. A missing column leaves no gap.",
+                result: Some(Value::test_list(vec![
+                    Value::test_list(vec![
+                        Value::test_int(1),
+                        Value::test_int(4),
+                        Value::test_int(5),
+                    ]),
+                    Value::test_list(vec![Value::test_int(2), Value::test_int(3)]),
+                ])),
+            },
+            Example {
                 example: "{ mode:normal userid:31415 } | values",
                 description: "Get the values from the record (produce a list).",
                 result: Some(Value::list(
@@ -101,17 +113,26 @@ pub fn get_values<'a>(
     head: Span,
     input_span: Span,
 ) -> Result<Vec<Value>, ShellError> {
-    let mut output: IndexMap<String, Vec<Value>> = IndexMap::new();
+    let mut output: IndexMap<&'a str, Vec<Value>> = IndexMap::new();
 
     for item in input {
         match item {
             Value::Record { val, .. } => {
-                for (k, v) in &**val {
-                    if let Some(vec) = output.get_mut(k) {
+                // `output` keys are unique, so an equal column sequence guarantees
+                // one-to-one positional alignment with no duplicate keys in `val`.
+                if !output.is_empty()
+                    && output.keys().copied().eq(val.columns().map(String::as_str))
+                {
+                    for (vec, v) in output.values_mut().zip(val.values()) {
                         vec.push(v.clone());
-                    } else {
-                        output.insert(k.clone(), vec![v.clone()]);
                     }
+                    continue;
+                }
+                if output.is_empty() {
+                    output.reserve(val.len());
+                }
+                for (k, v) in &**val {
+                    output.entry(k.as_str()).or_default().push(v.clone());
                 }
             }
             Value::Error { error, .. } => return Err(*error.clone()),

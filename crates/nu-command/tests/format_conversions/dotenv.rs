@@ -101,11 +101,18 @@ fn null_values_are_written_empty() -> Result {
         .expect_value_eq("A=\nB=1\n")
 }
 
+/// As in `$env`: on Windows `A` and `a` are one key, which keeps its first spelling. Elsewhere
+/// they are two keys.
 #[test]
-fn keys_ignore_case_and_keep_their_first_spelling() -> Result {
+fn keys_differ_by_case_as_the_platform_has_it() -> Result {
+    let expected = if cfg!(windows) {
+        r#"{A: "2", B: "2"}"#
+    } else {
+        r#"{A: "1", a: "2", B: "1"}"#
+    };
     test()
         .run(r#""A=1\na=2\nB=${A}" | from dotenv | to nuon"#)
-        .expect_value_eq(r#"{A: "2", B: "2"}"#)
+        .expect_value_eq(expected)
 }
 
 #[test]

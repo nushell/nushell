@@ -190,13 +190,13 @@ impl PluginCommand for Rolling {
             },
             Example {
                 description: "Rolling sum over a 2-row integer window on a lazyframe",
-                example: r#"[[idx val]; [1 10] [2 20] [3 30] [4 40] [5 50]]
+                example: "[[idx val]; [1 10] [2 20] [3 30] [4 40] [5 50]]
     | polars into-lazy
     | polars rolling --index-column idx --period 2i
     | polars agg [(polars col val | polars sum | polars as val_sum)]
     | polars collect
     | polars sort-by idx
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

@@ -172,7 +172,7 @@ the declaration may not be in scope.
                 ))
             })?
         } else {
-            format!("{}", ir_block.display(engine_state))
+            ir_block.display(engine_state).to_string()
         };
 
         Ok(Value::string(formatted, call.head).into_pipeline_data())

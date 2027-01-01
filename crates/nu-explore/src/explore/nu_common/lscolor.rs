@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{fs::Metadata, path::Path};
 
 use super::NuText;
 use lscolors::LsColors;
@@ -59,6 +59,20 @@ pub fn get_path_style(path: &str, cwd: &str, ls_colors: &LsColors) -> Option<Sty
     }
 
     style.map(lsstyle_to_nu_style)
+}
+
+/// `LS_COLORS` style for `path`, for a caller that reads the file itself.
+/// `metadata` gives the file's `symlink_metadata`; it is called only when the
+/// name alone does not decide the style.
+pub fn get_path_style_with_metadata<'a>(
+    path: &Path,
+    ls_colors: &LsColors,
+    metadata: impl FnOnce() -> Option<&'a Metadata>,
+) -> Option<Style> {
+    ls_colors
+        .style_for_str(&path.to_string_lossy())
+        .or_else(|| ls_colors.style_for_path_with_metadata(path, metadata()))
+        .map(lsstyle_to_nu_style)
 }
 
 fn lsstyle_to_nu_style(s: &lscolors::Style) -> Style {

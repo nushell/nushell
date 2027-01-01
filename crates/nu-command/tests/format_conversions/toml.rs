@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn record_map_to_toml() -> Result {
@@ -93,4 +94,53 @@ fn big_record_to_toml_text_and_from_toml_text_back_into_record() -> Result {
         .cwd("tests/fixtures/formats")
         .run(code)
         .expect_value_eq("nu")
+}
+
+#[rstest]
+#[case::nested("{a: {b: null, c: 1}} | to toml", "[a]\nc = 1\n")]
+#[case::in_table("{a: [[b c]; [1 null]]} | to toml", "[[a]]\nb = 1\n")]
+fn null_fields_are_left_out(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn null_in_list_is_an_error() -> Result {
+    let err = test()
+        .run("{a: [1 null 2]} | to toml")
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::CantConvert { to_type, .. } if to_type == "TOML"));
+    Ok(())
+}
+
+#[test]
+fn null_field_is_removed_from_an_opened_file(playground: Playground) -> Result {
+    std::fs::write(playground.path().join("a.toml"), "# kept\na = 1\nb = 2\n")?;
+
+    test()
+        .cwd(playground.path())
+        .run("open a.toml | update b null | to toml")
+        .expect_value_eq("# kept\na = 1\n")
+}
+
+#[test]
+fn const_to_and_from_toml() -> Result {
+    test()
+        .run("const text = {a: 1, b: [2, 3]} | to toml; const data = $text | from toml; $data.b.1")
+        .expect_value_eq(3)
+}
+
+#[test]
+fn const_to_toml_serializes_closure_source() -> Result {
+    test()
+        .run("const text = attr structured [-x] { from json } | to toml --serialize; $text | from toml | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[rstest]
+#[case::invalid_toml("const x = 'a = ' | from toml; 'unused'")]
+#[case::null_in_list("const x = {a: [1 null 2]} | to toml; 'unused'")]
+fn const_toml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
 }

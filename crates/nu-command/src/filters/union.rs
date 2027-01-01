@@ -43,7 +43,11 @@ impl Command for Union {
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let metadata = input.take_metadata();
+        let mut metadata = input.take_metadata();
+        // The input's cached paths only describe its own rows, not the other list's.
+        if let Some(metadata) = &mut metadata {
+            metadata.path_metadata_cache.clear();
+        }
 
         let input_vals: Vec<Value> = input.into_iter().collect();
         let other_vals = utils::extract_other_list(engine_state, stack, call, head)?;

@@ -1,3 +1,4 @@
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
 
 #[test]
@@ -237,4 +238,55 @@ fn par_each_nested_modules_and_tests_pattern() -> Result {
     ";
 
     test().run(code).expect_value_eq(16)
+}
+
+/// Ctrl+C at the prompt only reaches the running externals. No further ones may be started then.
+#[cfg(unix)]
+#[test]
+fn starts_no_more_items_after_ctrl_c(playground: Playground) -> Result {
+    use nix::sys::signal::{SigHandler, Signal, signal};
+
+    // Externals inherit an ignored SIGINT, which is how CI on macOS runs the tests.
+    // SAFETY: restoring the default action installs no handler.
+    unsafe { signal(Signal::SIGINT, SigHandler::SigDfl) }.expect("SIGINT can be reset");
+
+    let code = "
+        ['' '--keep-order'] | each {|flag|
+            let dir = $'dir($flag)'
+            mkdir $dir
+            try {
+                1..50 | par-each -t 2 --keep-order=($flag != '') {|i|
+                    touch $'($dir)/($i)'
+                    ^sh -c 'kill -INT $$'
+                } | collect | ignore
+            }
+            glob $'($dir)/*' | length
+        }
+    ";
+
+    let started: Vec<usize> = test().inherit_path().cwd(playground.path()).run(code)?;
+    assert!(
+        started.iter().all(|count| (1..=2).contains(count)),
+        "{started:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn single_value_checks_pipefail_in_closure() -> Result {
+    test()
+        .run("1 | par-each { fail | relay }; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+/// A failed external before the last command of the closure's last pipeline is ignored, as in `let`.
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn list_items_ignore_failure_before_the_last_command() -> Result {
+    test()
+        .run("[1] | par-each { fail | relay }; 'continued'")
+        .expect_value_eq("continued")
 }

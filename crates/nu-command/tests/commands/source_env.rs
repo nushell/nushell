@@ -1,3 +1,5 @@
+use nu_experimental::PIPE_FAIL;
+use nu_protocol::ParseError;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
 use rstest::rstest;
@@ -78,6 +80,18 @@ fn can_source_dynamic_path(playground: Playground) -> Result {
         .cwd(playground.path())
         .run(&cmd)
         .expect_value_eq("foo")
+}
+
+#[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn source_env_checks_pipefail_on_earlier_externals(playground: Playground) -> Result {
+    playground.file("spam.nu", "fail | relay")?;
+
+    test()
+        .cwd(playground.path())
+        .run("source-env spam.nu; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
 }
 
 #[test]
@@ -253,6 +267,18 @@ fn source_respects_early_return() -> Result {
 }
 
 #[test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL, TESTBIN_RELAY)]
+fn source_checks_pipefail_on_earlier_externals(playground: Playground) -> Result {
+    playground.file("spam.nu", "fail | relay")?;
+
+    test()
+        .cwd(playground.path())
+        .run("source spam.nu; 'continued'")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[test]
 fn source_after_use_should_not_error(playground: Playground) -> Result {
     playground.empty_file("spam.nu")?;
 
@@ -269,5 +295,32 @@ fn use_after_source_should_not_error(playground: Playground) -> Result {
     let () = test()
         .cwd(playground.path())
         .run("source spam.nu; use spam.nu")?;
+    Ok(())
+}
+
+// The help of this error points at `run`, which runs a script as part of a pipeline.
+#[test]
+fn source_in_pipeline_is_a_parse_error() -> Result {
+    let err = test().run("source spam.nu | length").expect_parse_error()?;
+    assert_matches!(err, ParseError::SourceInPipeline(_));
+    Ok(())
+}
+
+/// Sourcing a directory says it is a directory, instead of failing at run time with
+/// "Cannot find column 'block_id'" (#12042).
+#[test]
+fn sourcing_a_directory_is_a_parse_error(playground: Playground) -> Result {
+    playground.file("lib/mod.nu", r#"export-env { $env.FOO = "foo" }"#)?;
+
+    for command in ["source-env", "source"] {
+        let err = test()
+            .cwd(playground.path())
+            .run(format!("{command} lib"))
+            .expect_parse_error()?;
+        assert_matches!(
+            err,
+            ParseError::LabeledErrorWithHelp { ref label, .. } if label == "lib is a directory"
+        );
+    }
     Ok(())
 }

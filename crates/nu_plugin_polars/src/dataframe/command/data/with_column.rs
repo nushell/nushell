@@ -50,9 +50,9 @@ impl PluginCommand for WithColumn {
         vec![
             Example {
                 description: "Adds a series to the dataframe",
-                example: r#"[[a b]; [1 2] [3 4]]
+                example: "[[a b]; [1 2] [3 4]]
     | polars into-df
-    | polars with-column ([5 6] | polars into-df) --name c"#,
+    | polars with-column ([5 6] | polars into-df) --name c",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
@@ -114,13 +114,13 @@ impl PluginCommand for WithColumn {
             },
             Example {
                 description: "Add series to a lazyframe using a record",
-                example: r#"[[a b]; [1 2] [3 4]]
+                example: "[[a b]; [1 2] [3 4]]
     | polars into-lazy
     | polars with-column {
         c: ((polars col a) * 2)
         d: ((polars col a) * 3)
       }
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
@@ -150,13 +150,13 @@ impl PluginCommand for WithColumn {
             },
             Example {
                 description: "Add series to a dataframe using a record",
-                example: r#"[[a b]; [1 2] [3 4]]
+                example: "[[a b]; [1 2] [3 4]]
     | polars into-df
     | polars with-column {
         c: ((polars col a) * 2)
         d: ((polars col a) * 3)
       }
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
@@ -186,10 +186,10 @@ impl PluginCommand for WithColumn {
             },
             Example {
                 description: "Add columns using a selector to multiply all columns by 2",
-                example: r#"[[a b]; [1 2] [3 4]]
+                example: "[[a b]; [1 2] [3 4]]
     | polars into-df
     | polars with-column ((polars selector all) * 2)
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
@@ -211,10 +211,10 @@ impl PluginCommand for WithColumn {
             },
             Example {
                 description: "Add a new column using a selector on the first column",
-                example: r#"[[a b c]; [1 2 3] [4 5 6]]
+                example: "[[a b c]; [1 2 3] [4 5 6]]
     | polars into-df
     | polars with-column ((polars selector first) * 10 | polars as a_times_10)
-    | polars collect"#,
+    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

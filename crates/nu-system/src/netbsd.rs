@@ -136,6 +136,8 @@ fn compare_procs(interval: Duration, long: bool) -> io::Result<Vec<ProcessInfo>>
                 start_time,
                 process_group_id: Some(proc.p__pgid),
                 session_id: Some(proc.p_sid.into()),
+                // Controlling terminal resolution is only implemented on Linux.
+                tty: None,
                 priority: Some(proc.p_priority as i64),
                 nice: Some(i64::from(proc.p_nice) - NZERO),
                 #[cfg(target_os = "netbsd")]

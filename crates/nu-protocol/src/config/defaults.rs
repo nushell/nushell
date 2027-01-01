@@ -18,6 +18,10 @@ fn str(s: &str) -> Value {
     Value::string(s, span())
 }
 
+fn list(vals: Vec<Value>) -> Value {
+    Value::list(vals, span())
+}
+
 fn bool(b: bool) -> Value {
     Value::bool(b, span())
 }
@@ -108,6 +112,7 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("shape_range", str("yellow_bold")),
         ("shape_record", str("cyan_bold")),
         ("shape_redirection", str("purple_bold")),
+        ("shape_semicolon", str("default")),
         ("shape_signature", str("green_bold")),
         ("shape_string", str("green")),
         ("shape_string_interpolation", str("cyan_bold")),
@@ -148,6 +153,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(false)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("columnar"),
@@ -164,6 +170,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(false)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: rec(record! {
                 "text" => str("green"),
                 "selected_text" => rec(record! { "attr" => str("r") }),
@@ -194,6 +201,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("list"),
@@ -207,6 +215,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("description"),
@@ -324,6 +333,7 @@ pub fn default_tui() -> HashMap<String, Value> {
         ("border", rec(record! { "fg" => str("dark_gray") })),
         ("border_focused", rec(record! { "fg" => str("cyan") })),
         ("border_type", str("single")),
+        ("image_protocol", str("auto")),
         ("selected", rec(record! { "attr" => str("r") })),
         (
             "header",
@@ -346,6 +356,27 @@ pub fn default_tui() -> HashMap<String, Value> {
         ),
         ("surface", rec(record! { "bg" => str("default") })),
         ("backdrop", rec(record! { "bg" => str("default") })),
+        // Rules for path cells, the first matching one winning over
+        // `LS_COLORS`. None: `LS_COLORS` colors every path.
+        ("file_styles", list(Vec::new())),
+        // Glyphs: caps round the bars and tabs (`title_caps`, `status_caps`,
+        // `selected_caps` are unset: the bars fill their line), marks,
+        // tree arrows, and the gauge fill.
+        (
+            "tab_caps",
+            rec(record! { "open" => str(""), "close" => str("") }),
+        ),
+        (
+            "check",
+            rec(record! { "on" => str("[x]"), "off" => str("[ ]") }),
+        ),
+        (
+            "radio",
+            rec(record! { "on" => str("(•)"), "off" => str("( )") }),
+        ),
+        ("tree_open", str("▾")),
+        ("tree_closed", str("▸")),
+        ("progress_fill", str("█")),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))

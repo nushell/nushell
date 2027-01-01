@@ -32,6 +32,56 @@ fn simple_get_list() -> Result {
         .expect_value_eq(["bar"])
 }
 
+#[rstest]
+#[case::list("let index = '1'; [1234 2345] | get $index", true)]
+#[case::nested(r#"{pids: [1234 2345]} | get pids."1""#, true)]
+#[case::optional("[1234 2345] | get -o '1'", true)]
+#[case::leading_null("[null 2345] | get ' 1 '", true)]
+#[case::name("[a b c] | get name", false)]
+#[case::negative_index("[1234 2345] | get '-1'", false)]
+fn string_index_on_scalar_list_requires_an_integer(
+    #[case] code: &str,
+    #[case] suggests_conversion: bool,
+) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    let expected_help =
+        suggests_conversion.then_some("Use `into int` to convert a numeric string.");
+    assert_matches!(err, ShellError::Generic(err)
+        if err.error == "List indexes must be integers"
+        && err.code == "nu::shell::type_mismatch"
+        && err.help.as_deref() == expected_help);
+    Ok(())
+}
+
+#[test]
+fn integer_index_on_scalar_list() -> Result {
+    test().run("[1234 2345] | get 1").expect_value_eq(2345)
+}
+
+#[test]
+fn numeric_string_column_on_table() -> Result {
+    test()
+        .run(r#"let column = '1'; [{"1": 2345}] | get $column"#)
+        .expect_value_eq([2345])
+}
+
+#[rstest]
+#[case::table("[[id]; [2345]] | get missing", "missing")]
+#[case::mixed_list("[1234 {id: 2345}] | get id", "id")]
+#[case::null_list("[null null] | get foo", "foo")]
+fn missing_column_keeps_its_diagnostic(#[case] code: &str, #[case] column: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert_matches!(err, ShellError::CantFindColumn { col_name, .. } if col_name == column);
+    Ok(())
+}
+
+#[test]
+fn optional_column_on_null_list() -> Result {
+    test()
+        .run("[null null] | get foo?")
+        .expect_value_eq(test_value!([(), ()]))
+}
+
 #[test]
 fn fetches_a_row() -> Result {
     test()
@@ -340,4 +390,25 @@ fn test_path_columns_metadata(#[case] code: &str, #[case] metadata: Metadata) ->
 
     assert_eq!(target_metadata, out_metadata);
     Ok(())
+}
+
+#[rstest]
+#[case::no_end("1.. | get 5", 6)]
+#[case::no_end_with_step("1..3.. | get 5", 11)]
+#[case::far_into_range("1..9223372036854775807 | get 9223372036854775806", i64::MAX)]
+fn gets_range_item_without_counting_to_it(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn gets_several_items_of_range_without_end() -> Result {
+    test().run("1.. | get 0 5").expect_value_eq([1, 6])
+}
+
+#[test]
+fn index_past_end_of_range() -> Result {
+    let err = test().run("1..3 | get 5").expect_shell_error()?;
+    assert_matches!(err, ShellError::AccessBeyondEndOfStream { .. });
+
+    test().run("1..3 | get 5?").expect_value_eq(())
 }

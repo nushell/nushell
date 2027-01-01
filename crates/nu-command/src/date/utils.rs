@@ -70,7 +70,8 @@ pub(crate) fn generate_date_formats_list(head: Span) -> Value {
 /// * `head` - use the call's head
 /// * `show_parse_only_formats` - whether parse-only format specifiers (that can't be outputted) should be shown. Should only be used for `into datetime`, not `format date`
 pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) -> Value {
-    let now = nu_protocol::DateTime::now();
+    // `date now`'s date, so the examples of `%Z` and `%:Q` show what it prints.
+    let now = nu_protocol::DateTime::from_zoned_keep_zone(&jiff::ZonedDateTime::now());
 
     struct FormatSpecification<'a> {
         spec: &'a str,
@@ -260,7 +261,11 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
         },
         FormatSpecification {
             spec: "%Z",
-            description: "The offset, such as +05:30, since dates keep an offset rather than a zone name. When parsing, reads UTC or GMT in any case as offset zero, or an offset such as +05:30. Other names are an error, unless %z reads the offset: then %Z skips the name, so %z %Z reads +0900 JST.",
+            description: "The time zone's abbreviation, such as EDT, for a date with a time zone, and the offset, such as +05:30, for a date without one. When parsing, reads UTC or GMT in any case as offset zero, an offset such as +05:30, or an abbreviation the system time zone uses at that date and time, such as CST or CDT in America/Chicago. Other names are an error, unless %z reads the offset: then %Z skips the name, so %z %Z reads +0900 JST.",
+        },
+        FormatSpecification {
+            spec: "%:Q",
+            description: "The time zone's IANA name, such as America/New_York, for a date with a time zone, and the offset, such as +05:30, for a date without one.",
         },
         FormatSpecification {
             spec: "%z",
@@ -314,8 +319,9 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
 
     let mut records = specifications
         .iter()
-        // jiff doesn't read the quarter, so `into datetime` doesn't list it.
-        .filter(|s| !(show_parse_only_formats && s.spec == "%q"))
+        // jiff doesn't read the quarter, and `into datetime` doesn't read a zone's name, so it
+        // doesn't list them.
+        .filter(|s| !(show_parse_only_formats && matches!(s.spec, "%q" | "%:Q")))
         .map(|s| {
             let example = now.format(s.spec).unwrap_or_default();
 

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    DeclId, ShellError, Span, Spanned, Value,
-    engine::{Argument, Stack},
+    DeclId, FromValue, ShellError, Span, Spanned, Value,
+    engine::{Argument, Stack, StateWorkingSet, named_flags::call_has_flag},
 };
 
 use super::{DataSlice, ParserInfo};
@@ -169,6 +169,12 @@ impl Call {
             if spread {
                 match rest_val {
                     Value::List { vals, .. } => acc.extend(vals.iter().cloned()),
+                    Value::Range { .. } => acc.extend(
+                        rest_val
+                            .clone()
+                            .expand_bounded_range(self.head)?
+                            .into_list()?,
+                    ),
                     Value::Nothing { .. } => (),
                     Value::Error { error, .. } => return Err(ShellError::clone(error)),
                     _ => {
@@ -196,6 +202,107 @@ impl Call {
                 } if &data[*name_slice] == name.as_bytes() => Some(info.as_ref()),
                 _ => None,
             })
+    }
+
+    /// Get a parser info argument by name and read it with `get`, such as
+    /// [`ParserInfo::block_id`]. It's an error if the call has no parser info named `name`, or if
+    /// `get` finds a different kind of value there.
+    pub fn req_parser_info<'a, T>(
+        &self,
+        stack: &'a Stack,
+        name: &str,
+        get: impl FnOnce(&'a ParserInfo) -> Option<T>,
+    ) -> Result<T, ShellError> {
+        let info = self
+            .get_parser_info(stack, name)
+            .ok_or_else(|| ShellError::CantFindColumn {
+                col_name: name.into(),
+                span: self.head,
+                src_span: self.head,
+            })?;
+        get(info).ok_or_else(|| ShellError::NushellFailedSpanned {
+            msg: format!("Parser info `{name}` holds the wrong kind of value"),
+            label: format!("found {info:?}"),
+            span: self.head,
+        })
+    }
+
+    /// Check if a boolean flag is set at const-eval time. A switch given a value that isn't a
+    /// bool is an error.
+    pub fn has_flag_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &Stack,
+        flag_name: &str,
+    ) -> Result<bool, ShellError> {
+        call_has_flag(self, stack, working_set.get_decl(self.decl_id), flag_name)
+    }
+
+    /// Get a typed named argument. `CallExt::get_flag` uses this at runtime too.
+    pub fn get_flag_const<T: FromValue>(
+        &self,
+        stack: &Stack,
+        name: &str,
+    ) -> Result<Option<T>, ShellError> {
+        // Null flags that are not type-accepted are dropped in normalize_call_arguments.
+        // Remaining null values are intentional (flag type accepts nothing).
+        self.get_named_arg(stack, name)
+            .cloned()
+            .map(T::from_value)
+            .transpose()
+    }
+
+    /// Get a required positional argument. `CallExt::req` uses this at runtime too.
+    pub fn req_const<T: FromValue>(&self, stack: &Stack, pos: usize) -> Result<T, ShellError> {
+        let val = self.positional_nth(stack, pos).cloned().ok_or_else(|| {
+            match self.positional_len(stack).checked_sub(1) {
+                None => ShellError::AccessEmptyContent { span: self.head },
+                Some(max_idx) => ShellError::AccessBeyondEnd {
+                    max_idx,
+                    span: self.head,
+                },
+            }
+        })?;
+        T::from_value(val)
+    }
+
+    /// Get an optional positional argument; a `null` counts as missing. `CallExt::opt` uses this
+    /// at runtime too.
+    pub fn opt_const<T: FromValue>(
+        &self,
+        stack: &Stack,
+        pos: usize,
+    ) -> Result<Option<T>, ShellError> {
+        self.positional_nth(stack, pos)
+            .filter(|v| !v.is_nothing())
+            .cloned()
+            .map(T::from_value)
+            .transpose()
+    }
+
+    /// Get the rest of the positional arguments, with spreads flattened. `CallExt::rest` uses
+    /// this at runtime too.
+    pub fn rest_const<T: FromValue>(
+        &self,
+        stack: &Stack,
+        starting_pos: usize,
+    ) -> Result<Vec<T>, ShellError> {
+        self.rest_iter_flattened(stack, starting_pos)?
+            .into_iter()
+            .map(|val| {
+                let is_list = matches!(val, Value::List { .. });
+                T::from_value(val).map_err(|mut err| {
+                    // A list given where single values are expected: point at the spread operator.
+                    if let ShellError::CantConvert { help, .. } = &mut err
+                        && is_list
+                        && help.as_deref().is_none_or(str::is_empty)
+                    {
+                        *help = Some(super::LIST_SPREAD_HINT.into());
+                    }
+                    err
+                })
+            })
+            .collect()
     }
 
     /// Returns a span encompassing the entire call.
@@ -280,6 +387,7 @@ impl CallBuilder {
                 short,
                 span,
                 val,
+                attached: false,
             },
         )
     }
@@ -323,5 +431,30 @@ mod tests {
             .leave(&mut stack);
 
         assert_eq!(outer.positional_len(&stack), 1);
+    }
+
+    #[test]
+    fn list_argument_hints_at_the_spread_operator() {
+        let mut stack = Stack::new();
+        let mut call = Call::build(DeclId::new(0), Span::test_data());
+        call.add_positional(
+            &mut stack,
+            Span::test_data(),
+            Value::test_list(vec![Value::test_string("a.txt")]),
+        );
+        let call = call.finish();
+
+        // Only the rest parameter can take a spread, so `req_const` adds no hint.
+        let rest = call.rest_const::<String>(&stack, 0);
+        assert!(
+            matches!(&rest, Err(ShellError::CantConvert { help: Some(help), .. })
+                if help.contains("spread operator")),
+            "{rest:?}"
+        );
+        let req = call.req_const::<String>(&stack, 0);
+        assert!(
+            matches!(&req, Err(ShellError::CantConvert { help: None, .. })),
+            "{req:?}"
+        );
     }
 }

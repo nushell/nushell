@@ -61,6 +61,9 @@ pub(crate) fn redirection_target_to_mode(
             RedirectMode::File { file_num }.into_spanned(*redir_span)
         }
         RedirectionTarget::Pipe { span } => RedirectMode::Pipe.into_spanned(*span),
+        RedirectionTarget::Incomplete { span } => {
+            return Err(CompileError::Garbage { span: *span });
+        }
     })
 }
 

@@ -165,7 +165,7 @@ pub fn help_modules(
                             format!("{name} ({CB}{command_name}{RESET})")
                         }
                     } else {
-                        format!("{name}")
+                        name.into_owned()
                     }
                 })
                 .collect::<Vec<String>>()
@@ -204,7 +204,7 @@ pub fn help_modules(
                             format!("{name} ({CB}{alias_name}{RESET})")
                         }
                     } else {
-                        format!("{name}")
+                        name.into_owned()
                     }
                 })
                 .collect::<Vec<String>>()
@@ -228,7 +228,7 @@ pub fn help_modules(
                     if engine_state.find_type_alias(name_bytes, &[]) == Some(**id) {
                         format!("{CB}{name}{RESET}")
                     } else {
-                        format!("{name}")
+                        name.into_owned()
                     }
                 })
                 .collect::<Vec<String>>()
@@ -242,7 +242,7 @@ pub fn help_modules(
             long_desc.push_str("\n\n");
         }
 
-        if module.env_block.is_some() {
+        if !module.env_blocks.is_empty() {
             write!(long_desc, "This module {C}exports{RESET} environment.")
                 .expect("writing to a String is infallible");
         } else {

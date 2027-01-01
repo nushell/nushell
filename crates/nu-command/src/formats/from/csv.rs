@@ -1,9 +1,10 @@
 use super::delimited::{
-    DelimitedReaderConfig, INFER_EXTRA_DESC, INFER_FLAG_DESC, NO_INFER_FLAG_DESC,
+    DelimitedReaderConfig, INFER_EXTRA_DESC, INFER_FLAG_DESC, NO_INFER_FLAG_DESC, ascii_byte_flag,
     from_delimited_data, infer_from_flags, no_infer_deprecation, trim_from_str,
 };
+use crate::formats::to::ascii_char_flag;
 use nu_engine::command_prelude::*;
-use nu_protocol::DeprecationEntry;
+use nu_protocol::{DeprecationEntry, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct FromCsv;
@@ -79,6 +80,20 @@ impl Command for FromCsv {
         no_infer_deprecation()
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -86,7 +101,7 @@ impl Command for FromCsv {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        from_csv(engine_state, stack, call, input)
+        from_csv(self, engine_state, stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -165,6 +180,7 @@ impl Command for FromCsv {
 }
 
 fn from_csv(
+    cmd: &dyn Command,
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
@@ -179,38 +195,33 @@ fn from_csv(
         });
     }
 
-    let separator = match call.get_flag::<String>(engine_state, stack, "separator")? {
-        Some(sep) => {
-            if sep.len() == 1 {
-                sep.chars().next().unwrap_or(',')
-            } else if sep.len() == 4 {
-                let unicode_sep = u32::from_str_radix(&sep, 16);
-                char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
-            } else {
-                return Err(ShellError::NonUtf8Custom {
-                    msg: "separator should be a single char or a 4-byte unicode".into(),
-                    span: call.span(),
-                });
-            }
+    let separator = match call.get_flag::<Spanned<String>>(engine_state, stack, "separator")? {
+        Some(Spanned { item: sep, span }) => {
+            let mut chars = sep.chars();
+            let item = match (chars.next(), chars.next()) {
+                (Some(ch), None) => ch,
+                _ if sep.len() == 4 => {
+                    let unicode_sep = u32::from_str_radix(&sep, 16);
+                    char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
+                }
+                _ => {
+                    return Err(ShellError::NonUtf8Custom {
+                        msg: "separator should be a single char or a 4-byte unicode".into(),
+                        span,
+                    });
+                }
+            };
+            ascii_char_flag(Spanned { item, span }, "separator", call.head)?
         }
-        None => ',',
+        None => b',',
     };
-    let comment = call
-        .get_flag(engine_state, stack, "comment")?
-        .map(|v: Value| v.as_char())
-        .transpose()?;
-    let quote = call
-        .get_flag(engine_state, stack, "quote")?
-        .map(|v: Value| v.as_char())
-        .transpose()?
-        .unwrap_or('"');
-    let escape = call
-        .get_flag(engine_state, stack, "escape")?
-        .map(|v: Value| v.as_char())
-        .transpose()?;
-    let infer = infer_from_flags(engine_state, stack, call)?;
-    let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
-    let flexible = call.has_flag(engine_state, stack, "flexible")?;
+    let comment = ascii_byte_flag(engine_state, stack, call, "comment")?;
+    let quote = ascii_byte_flag(engine_state, stack, call, "quote")?.unwrap_or(b'"');
+    let escape = ascii_byte_flag(engine_state, stack, call, "escape")?;
+
+    let infer = infer_from_flags(cmd, stack, call)?;
+    let noheaders = call_has_flag(call, stack, cmd, "noheaders")?;
+    let flexible = call_has_flag(call, stack, cmd, "flexible")?;
     let trim = trim_from_str(call.get_flag(engine_state, stack, "trim")?)?;
 
     let config = DelimitedReaderConfig {
@@ -332,6 +343,19 @@ mod test {
         nu_test_support::test()
             .run(r#""a,column2\n1,2,3" | from csv --flexible | to nuon"#)
             .expect_value_eq(r#"[[a, "column2", "column3"]; ["1", "2", "3"]]"#)
+    }
+
+    #[test]
+    fn test_non_ascii_separator_is_rejected() -> nu_test_support::Result {
+        for code in [
+            r#""aéb\ncéd" | from csv --separator "é""#,
+            r#""aéb\ncéd" | from csv --separator "00E9""#,
+        ] {
+            nu_test_support::test()
+                .run(code)
+                .expect_error_code_eq("nu::shell::incorrect_value")?;
+        }
+        Ok(())
     }
 
     #[test]

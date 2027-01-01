@@ -125,7 +125,8 @@ pub fn cal(
 
     let full_year_value = &arguments.full_year;
     let month_range = if let Some(full_year_value) = full_year_value {
-        selected_year = full_year_value.item as i32;
+        selected_year = i32::try_from(full_year_value.item)
+            .map_err(|_| get_invalid_year_shell_error(full_year_value.span))?;
 
         if selected_year != current_year {
             current_day_option = None

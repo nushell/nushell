@@ -1,5 +1,6 @@
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_eq;
+use rstest::rstest;
 
 #[test]
 fn sample_roundtrip() -> Result {
@@ -15,5 +16,34 @@ fn sample_roundtrip() -> Result {
         outcome.replace("\r\n", "\n").trim(),
         sample_nuon.replace("\r\n", "\n").trim()
     );
+    Ok(())
+}
+
+#[test]
+fn const_to_and_from_msgpackz() -> Result {
+    test()
+        .run("const bin = {a: 1, b: [2, 3]} | to msgpackz --quality 1 --window-size 16; const data = $bin | from msgpackz; $data.b.1")
+        .expect_value_eq(3)?;
+
+    test()
+        .run("const bin = {a: 1} | to msgpackz; const vals = $bin | from msgpackz --objects; $vals.0.a")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn const_to_msgpackz_serializes_closure_source() -> Result {
+    test()
+        .run("const bin = attr structured [-x] { from json } | to msgpackz --serialize; $bin | from msgpackz | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[rstest]
+#[case::invalid_brotli("const x = 0x[ff] | from msgpackz; 'unused'")]
+#[case::unserialized_closure(
+    "const x = attr structured [-x] { from json } | to msgpackz; 'unused'"
+)]
+fn const_msgpackz_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }

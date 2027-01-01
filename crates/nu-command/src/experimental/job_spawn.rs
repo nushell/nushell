@@ -1,9 +1,5 @@
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32},
-        mpsc,
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
     thread,
 };
 
@@ -13,6 +9,7 @@ use nu_protocol::{
     engine::{Closure, CurrentJob, Job, Mailbox, Redirection, ThreadJob},
     report_shell_error,
 };
+use nu_system::ForegroundState;
 
 #[derive(Clone)]
 pub struct JobSpawn;
@@ -76,13 +73,14 @@ impl Command for JobSpawn {
         job_state.is_interactive = false;
         // A background job never returns to the prompt, even when spawned by the REPL.
         job_state.is_repl = false;
+        job_state.current_history_item_id = None;
 
         // the new job should have its ctrl-c independent of foreground
         let job_signals = Signals::new(Arc::new(AtomicBool::new(false)));
         job_state.set_signals(job_signals.clone());
 
         // the new job has a separate process group state for its processes
-        job_state.pipeline_externals_state = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        job_state.pipeline_externals_state = Arc::new(ForegroundState::new());
 
         job_state.exit_warning_given = Arc::new(AtomicBool::new(false));
 
@@ -124,6 +122,7 @@ impl Command for JobSpawn {
                 // This also runs when the closure panics, so it recovers a poisoned jobs lock
                 // instead of panicking: a panic while unwinding would abort the shell.
                 scopeguard::defer! {
+                    job_state.temp_files.delete(id);
                     let mut jobs = job_state
                         .jobs
                         .lock()

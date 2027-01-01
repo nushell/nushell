@@ -1,7 +1,6 @@
 use nu_protocol::{
     FromValue, ShellError, Span, Spanned, Value,
-    engine::{Call, CallImpl, Stack},
-    ir,
+    engine::{Call, Stack},
 };
 use serde::{Deserialize, Serialize};
 
@@ -105,13 +104,6 @@ impl EvaluatedCall {
 
     /// Try to create an [`EvaluatedCall`] from a command `Call`.
     pub fn try_from_call(call: &Call, stack: &Stack) -> Result<Self, ShellError> {
-        match &call.inner {
-            CallImpl::IrRef(call) => Self::try_from_ir_call(call, stack),
-            CallImpl::IrBox(call) => Self::try_from_ir_call(call, stack),
-        }
-    }
-
-    fn try_from_ir_call(call: &ir::Call, stack: &Stack) -> Result<Self, ShellError> {
         let positional = call.rest_iter_flattened(stack, 0)?;
 
         let mut named = Vec::with_capacity(call.named_len(stack));

@@ -49,10 +49,10 @@ impl PluginCommand for SelectorLast {
             },
             Example {
                 description: "Create a new column from the last column using with-column",
-                example: r#"[[a b c]; [1 2 3] [4 5 6]]
+                example: "[[a b c]; [1 2 3] [4 5 6]]
                     | polars into-df
                     | polars with-column ((polars selector last) * 100 | polars as c_times_100)
-                    | polars collect"#,
+                    | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

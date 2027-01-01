@@ -30,8 +30,13 @@ export def "to jsonl" []: any -> string {
 }
 
 # Convert from NDNUON (newline-delimited NUON) to structured data
+#
+# Blank lines and comment-only lines are skipped, since neither holds a value.
+# A `null` line is kept, so `to ndnuon | from ndnuon` round-trips it.
 export def "from ndnuon" []: [string -> any] {
-    lines | each { from nuon }
+    lines
+    | where {|line| $line | str trim | $in != "" and not ($in starts-with "#") }
+    | each --keep-empty { from nuon }
 }
 
 # Convert structured data to newline-delimited NUON (NDNUON)

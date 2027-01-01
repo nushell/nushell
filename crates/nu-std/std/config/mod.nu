@@ -63,6 +63,7 @@ export def dark-theme [] {
         shape_range: yellow_bold
         shape_record: cyan_bold
         shape_redirection: purple_bold
+        shape_semicolon: default
         shape_signature: green_bold
         shape_string: green
         shape_string_interpolation: cyan_bold
@@ -138,6 +139,7 @@ export def light-theme [] {
         shape_range: yellow_bold
         shape_record: cyan_bold
         shape_redirection: purple_bold
+        shape_semicolon: default
         shape_signature: green_bold
         shape_string: green
         shape_string_interpolation: cyan_bold

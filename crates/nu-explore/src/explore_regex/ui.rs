@@ -680,3 +680,52 @@ fn draw_help_modal_overlay(f: &mut ratatui::Frame, _app: &App, area: Rect) {
 
     f.render_widget(paragraph, inner_area);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Send `keys` to a fresh regex field, drawing before each one as `run_app_loop` does.
+    fn edit_pattern(keys: &[event::KeyEvent]) -> String {
+        let mut app = App::new("sample".into());
+        let mut handler = EditorEventHandler::emacs_mode();
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        for &key in keys {
+            terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+            let action = determine_action(&app, &key);
+            assert!(!execute_action(&mut app, action, &mut handler));
+        }
+        app.get_regex_input()
+    }
+
+    #[test]
+    fn regex_field_stays_on_one_line() {
+        for key in [
+            event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            event::KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+        ] {
+            let pattern = edit_pattern(&[
+                event::KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+                key,
+                event::KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+            ]);
+            assert_eq!(pattern, "ab", "{key:?}");
+        }
+    }
+
+    #[test]
+    fn enter_finishes_search_in_regex_field() {
+        let key = |code| event::KeyEvent::new(code, KeyModifiers::NONE);
+        let pattern = edit_pattern(&[
+            key(KeyCode::Char('a')),
+            key(KeyCode::Char('b')),
+            event::KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            key(KeyCode::Char('a')),
+            key(KeyCode::Enter),
+            key(KeyCode::Char('c')),
+        ]);
+        assert_eq!(pattern, "cab");
+    }
+}

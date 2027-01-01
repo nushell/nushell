@@ -12,6 +12,7 @@ license.workspace = true
 nu-cli.workspace = true
 nu-glob.workspace = true
 nu-parser.workspace = true
+nu-path.workspace = true
 nu-protocol.workspace = true
 nu-utils.workspace = true
 nu-experimental.workspace = true 
@@ -37,6 +38,7 @@ nu-test-support = { path = "../nu-test-support" }
 
 assert-json-diff = "2.0"
 rstest = { workspace = true, default-features = false }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

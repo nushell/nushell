@@ -226,7 +226,13 @@ fn handle_external_child(
     consume_stderr: bool,
     show_errors: bool,
 ) -> Result<PipelineData, ShellError> {
-    child.ignore_error(!show_errors);
+    if !show_errors {
+        child.ignore_error(true);
+    }
+    // An earlier command, such as `do -i`, may have marked the child already, which
+    // `--show-errors` must not undo.
+    let ignore_error = child.ignores_error();
+    let child_span = child.span();
 
     // Preserve streaming when stdout should pass through and errors remain suppressed.
     if !consume_stdout && !show_errors {
@@ -253,19 +259,34 @@ fn handle_external_child(
     };
 
     if !consume_stderr && let Some(stderr) = output.stderr.as_deref() {
-        write_to_out_dest(stderr, stack.stderr(), span, false, engine_state.signals())?;
+        write_to_out_dest(
+            stderr,
+            stack.stderr(),
+            span,
+            false,
+            engine_state,
+            engine_state.signals(),
+        )?;
     }
 
     let stdout = output.stdout.unwrap_or_default();
     let exit_status = output.exit_status;
 
     if show_errors {
-        let exit_code = exit_status.code();
+        // An ignored failure counts as a success, as after `do -i` on its own.
+        let exit_code = if ignore_error { 0 } else { exit_status.code() };
         stack.set_last_exit_code(exit_code, span);
 
-        if let Err(err) = check_ok(exit_status, false, span) {
+        if let Err(err) = check_ok(exit_status, ignore_error, child_span) {
             if !consume_stdout && !stdout.is_empty() {
-                write_to_out_dest(&stdout, stack.stdout(), span, true, engine_state.signals())?;
+                write_to_out_dest(
+                    &stdout,
+                    stack.stdout(),
+                    span,
+                    true,
+                    engine_state,
+                    engine_state.signals(),
+                )?;
             }
             return Err(err);
         }

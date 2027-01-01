@@ -290,9 +290,10 @@ impl Evaluator {
         Self {
             state: Mutex::new(EvalState {
                 engine_state,
-                // Use capture_all() to capture external command stdout AND stderr
-                // instead of letting them go to the process's terminal (OutDest::Inherit)
-                stack: Stack::new().capture_all(),
+                // capture_all() captures the last statement's stdout and stderr for the
+                // response. Externals in earlier statements would still inherit stdout, which
+                // carries the protocol over stdio, so they write to stderr instead.
+                stack: Stack::new().capture_all().stdout_to_stderr(),
                 history,
             }),
             eval_lock: Mutex::new(()),

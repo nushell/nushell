@@ -161,6 +161,25 @@ fn errors_if_attempting_to_delete_two_dot_as_argument(playground: Playground) ->
 }
 
 #[test]
+fn suggests_spread_operator_for_a_list_of_paths(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("b.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("let files = [a.txt b.txt]; rm $files")
+        .expect_parse_error()?;
+
+    match err {
+        ParseError::TypeMismatchHelp(_, _, _, help) => {
+            assert_contains("spread operator", help);
+        }
+        other => panic!("expected a type mismatch with a help message, got: {other:?}"),
+    }
+    Ok(())
+}
+
+#[test]
 fn removes_multiple_directories(playground: Playground) -> Result {
     playground.at("src", |src| {
         src.empty_file("a.rs")?;
@@ -311,7 +330,7 @@ fn removes_files_with_case_sensitive_glob_matches_by_default(playground: Playgro
 }
 
 #[test]
-fn remove_ignores_ansi(playground: Playground) -> Result {
+fn remove_takes_names_from_find(playground: Playground) -> Result {
     playground.empty_file("test.txt")?;
 
     test()
@@ -501,6 +520,18 @@ fn force_rm_suppress_error(playground: Playground) -> Result {
     let () = test()
         .cwd(playground.path())
         .run("rm test_file.txt; rm -f test_file.txt")?;
+    Ok(())
+}
+
+#[test]
+fn force_rm_ignores_path_removed_with_parent(playground: Playground) -> Result {
+    // `rm -f` should ignore a file that is already gone when it gets to it (#12585).
+    // `rm` goes through its targets in reverse order, so `z` is gone before `a/file.txt`.
+    playground.empty_file("z/file.txt")?;
+    playground.symlink("z", "a")?;
+
+    let () = test().cwd(playground.path()).run("rm -rf z a/file.txt")?;
+    assert!(!playground.path().join("z").exists());
     Ok(())
 }
 
@@ -787,5 +818,144 @@ fn check_rm_symlink_keeps_target(playground: Playground, command: &str) -> Resul
 
     assert!(playground.path().join("link").symlink_metadata().is_err());
     assert!(playground.path().join("target/x").exists());
+    Ok(())
+}
+
+#[test]
+fn rm_recursive_verbose_lists_all_files_and_subdirectories(playground: Playground) -> Result {
+    playground.at("tree", |tree| {
+        tree.empty_file("a.txt")?;
+        tree.empty_file(".hidden_file")?;
+        tree.empty_file("sub/b.txt")?;
+        tree.empty_file("sub/deep/c.txt")?;
+        tree.dir("empty_sub")?;
+        tree.empty_file(".hidden_dir/d.txt")
+    })?;
+
+    let deleted_paths: Vec<std::path::PathBuf> = test()
+        .cwd(playground.path())
+        .run("rm -rv tree | where deleted and error == null | get path")?;
+
+    assert!(!playground.path().join("tree").exists());
+    assert_eq!(deleted_paths.len(), 10, "rows: {deleted_paths:?}");
+    // Nothing comes after a directory it's in, so children go first and no path is listed twice.
+    for (i, path) in deleted_paths.iter().enumerate() {
+        assert!(
+            !deleted_paths[..i].iter().any(|dir| path.starts_with(dir)),
+            "{path:?} comes too late in {deleted_paths:?}"
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn rm_recursive_verbose_does_not_follow_symlinks(playground: Playground) -> Result {
+    playground.empty_file("outside/keep.txt")?;
+    playground.symlink("outside", "top_link")?;
+    playground.symlink("outside", "tree/link")?;
+
+    let code = "
+        rm -rv top_link tree | where deleted and error == null | get path | path basename | sort
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!(["link", "top_link", "tree"]))?;
+
+    assert!(playground.path().join("outside/keep.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn rm_recursive_verbose_overlapping_targets_listed_once(playground: Playground) -> Result {
+    // Without `--force`, overlapping arguments (or globs like `**/*`) must remove children
+    // before their parent so each path is reported once as deleted with no spurious error.
+    let code = "
+        mkdir dir/sub
+        touch dir/file.txt dir/sub/nested.txt
+        let rows = (rm -rv dir dir/file.txt dir/sub)
+        if ($rows | length) != 4 or ($rows | any {|r| not $r.deleted or $r.error != null }) {
+            error make { msg: $'unexpected rows: ($rows | to nuon)' }
+        }
+    ";
+    let () = test().cwd(playground.path()).run(code)?;
+    assert!(!playground.path().join("dir").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn rm_recursive_verbose_reports_error_reason_and_actual_deletions(
+    playground: Playground,
+) -> Result {
+    playground.empty_file("locked/sub/ok.txt")?;
+
+    let locked = playground.path().join("locked");
+    set_dir_read_only(&locked, true);
+    let _cleanup = Cleanup {
+        dir_to_clean: &locked,
+    };
+
+    // `ok.txt` can go, but `sub` can't be removed from a read-only directory.
+    test()
+        .cwd(playground.path())
+        .run("rm -rv locked | update path { path basename }")
+        .expect_value_eq(test_value!([
+            { path: "ok.txt", deleted: true, error: () },
+            { path: "locked", deleted: false, error: "Permission denied (os error 13)" }
+        ]))
+}
+
+#[cfg(all(feature = "trash-support", target_os = "linux"))]
+#[test]
+#[deps(NU)]
+fn rm_recursive_verbose_with_trash_preserves_dir_and_lists_entries(
+    playground: Playground,
+) -> Result {
+    playground.dir("xdg")?;
+    playground.empty_file("tree/sub/b.txt")?;
+
+    let code = "
+        with-env { XDG_DATA_HOME: ($env.PWD | path join xdg) } { nu -n -c 'rm -rtv tree | to json' }
+        | from json
+        | where deleted and error == null
+        | get path
+        | path basename
+    ";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!(["b.txt", "sub", "tree"]))?;
+
+    // `tree` went to the trash as a whole.
+    assert!(!playground.path().join("tree").exists());
+    let trashed = playground.path().join("xdg/Trash/files/tree");
+    assert!(trashed.join("sub/b.txt").exists());
+    Ok(())
+}
+
+#[cfg(all(feature = "trash-support", target_os = "linux"))]
+#[test]
+#[deps(NU)]
+fn rm_recursive_verbose_with_trash_failure_reports_reason_without_listing_children(
+    playground: Playground,
+) -> Result {
+    // Point XDG_DATA_HOME at a regular file so moving to Trash fails.
+    playground.empty_file("not_a_dir")?;
+    playground.empty_file("tree/sub/b.txt")?;
+
+    let code = r#"
+        with-env { XDG_DATA_HOME: ($env.PWD | path join not_a_dir) } { nu -n -c 'rm -rtv tree | to json' }
+        | from json
+        | update path { path basename }
+        | update error { $in has "Try '--permanent' flag" }
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_value!([{ path: "tree", deleted: false, error: true }]))?;
+    assert!(playground.path().join("tree/sub/b.txt").exists());
     Ok(())
 }

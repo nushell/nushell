@@ -35,7 +35,7 @@ pub fn highlight_nushell_content(
     }
 
     let config = stack.get_config(engine_state);
-    let mut working_set = StateWorkingSet::new(engine_state);
+    let mut working_set = StateWorkingSet::for_editing(engine_state);
     let block = parse(&mut working_set, None, content.as_bytes(), false);
     let shapes = flatten_block(&working_set, &block);
     let global_span_offset = engine_state.next_span_start();

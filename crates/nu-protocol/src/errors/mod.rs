@@ -19,8 +19,8 @@ pub use labeled_error::{
 pub use parse_error::{DidYouMean, ParseError};
 pub use parse_warning::ParseWarning;
 pub use report_error::{
-    ReportMode, Reportable, format_cli_error, report_parse_error, report_parse_warning,
-    report_shell_error, report_shell_warning,
+    ReportMode, Reportable, format_cli_error, report_parse_error, report_parse_error_with_help,
+    report_parse_warning, report_shell_error, report_shell_warning,
 };
 pub use shell_error::ShellError;
 pub use shell_warning::ShellWarning;

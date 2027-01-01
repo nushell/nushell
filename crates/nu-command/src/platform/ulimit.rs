@@ -342,7 +342,7 @@ fn set_limits(
     call_span: Span,
 ) -> Result<(), ShellError> {
     let (mut soft_limit, mut hard_limit) = getrlimit(res.resource)?;
-    let new_limit = parse_limit(limit_value, res, soft, soft_limit, hard_limit, call_span)?;
+    let new_limit = parse_limit(limit_value, res, soft_limit, hard_limit, call_span)?;
 
     if hard {
         hard_limit = new_limit;
@@ -415,7 +415,6 @@ fn getrlimit(res: Resource) -> Result<(rlim_t, rlim_t), ShellError> {
 fn parse_limit(
     limit_value: &Value,
     res: &ResourceInfo,
-    soft: bool,
     soft_limit: rlim_t,
     hard_limit: rlim_t,
     call_span: Span,
@@ -459,7 +458,7 @@ fn parse_limit(
             if val == "unlimited" {
                 Ok(RLIM_INFINITY)
             } else if val == "soft" {
-                if soft { Ok(hard_limit) } else { Ok(soft_limit) }
+                Ok(soft_limit)
             } else if val == "hard" {
                 Ok(hard_limit)
             } else {
@@ -541,7 +540,7 @@ impl Command for ULimit {
             // Set `RLIMIT_FSIZE` limit if no resource flag provided.
             if set_default_limit {
                 let res = ResourceInfo::default();
-                set_limits(&limit_value, &res, hard, soft, call.head)?;
+                set_limits(&limit_value, &res, soft, hard, call.head)?;
             }
 
             Ok(PipelineData::empty())

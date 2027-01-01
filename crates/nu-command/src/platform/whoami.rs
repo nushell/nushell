@@ -38,10 +38,10 @@ impl Command for Whoami {
         let output = match uu_whoami::whoami() {
             Ok(username) => username.to_string_lossy().to_string(),
             Err(e) => {
+                let msg = e.to_string();
+                let translated = translate!(&msg);
                 return Err(ShellError::Generic(GenericError::new(
-                    format!("{e}"),
-                    translate!(&e.to_string()),
-                    call.head,
+                    msg, translated, call.head,
                 )));
             }
         };

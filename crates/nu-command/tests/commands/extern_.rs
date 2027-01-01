@@ -54,6 +54,18 @@ fn strict_extern_accepts_help() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::regular("extern cococo [--help ...rest]")]
+#[case::strict("extern --strict cococo [--help ...rest]")]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn extern_forwards_declared_help_flag(#[case] declaration: &str) -> Result {
+    let code = format!("{declaration}; cococo --help | complete");
+    let result: CompleteResult = test().run(code)?;
+    assert_contains("Usage: cococo", result.stdout);
+    Ok(())
+}
+
 #[test]
 fn strict_extern_reports_params_glued_to_name() -> Result {
     let err = test()
@@ -126,6 +138,26 @@ fn extern_forwards_a_short_flag_with_an_attached_value(
     // not the `--verbose` that a parsed `-v` is passed on as.
     let stderr: String = test().run(format!("{code} | complete | get stderr"))?;
     assert_contains(format!("'{option}'"), stderr);
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn extern_preserves_flag_value_equals_syntax() -> Result {
+    let stderr: String =
+        test().run("extern cococo [--help: string]; cococo --help=foo | complete | get stderr")?;
+    assert_contains("unexpected argument for option '--help'", stderr);
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn extern_expands_tilde_in_glob_attached_flag_value() -> Result {
+    // cococo's error shows the value only for `--help`; for other options it names just the option.
+    let stderr: String =
+        test().run("extern cococo [--help: glob]; cococo --help=~/x | complete | get stderr")?;
+    assert_contains("unexpected argument for option '--help'", &stderr);
+    assert_contains_not("~/x", stderr);
     Ok(())
 }
 

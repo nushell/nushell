@@ -57,6 +57,9 @@ tarpaulin-report.html
 # nix
 /result
 /scripts/nix/result
+/scripts/nix/nightly-bin/flake.lock
+/scripts/nix/nightly-bin/nightly.json
+/scripts/nix/nightly-bin/result
 
 # pre-commit-hooks
 .pre-commit-config.yaml

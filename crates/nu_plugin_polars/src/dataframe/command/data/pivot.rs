@@ -62,7 +62,7 @@ impl PluginCommand for PivotDF {
             .named(
                 "aggregate",
                 SyntaxShape::Any,
-                "Aggregation to apply when pivoting. The following are supported: first, sum, min, max, mean, median, count, last, or a custom expression.",
+                "Aggregation to apply when pivoting. The following are supported: first, sum, min, max, mean, median, count, last, item, or a custom expression.",
                 Some('a'),
             )
             .named(
@@ -325,7 +325,9 @@ fn command_lazy(
 
 fn pivot_agg_for_value(plugin: &PolarsPlugin, agg: Value) -> Result<Expr, ShellError> {
     match agg {
-        Value::String { val, .. } => match val.as_str() {
+        Value::String {
+            val, internal_span, ..
+        } => match val.as_str() {
             "first" => Ok(element().first()),
             "sum" => Ok(element().sum()),
             "min" => Ok(element().min()),
@@ -338,11 +340,11 @@ fn pivot_agg_for_value(plugin: &PolarsPlugin, agg: Value) -> Result<Expr, ShellE
             s => Err(ShellError::Generic(
                 GenericError::new(
                     format!("{s} is not a valid aggregation"),
-                    "",
-                    Span::unknown(),
+                    "unknown aggregation",
+                    internal_span,
                 )
                 .with_help(
-                    "Use one of the following: first, sum, min, max, mean, median, count, last",
+                    "Use one of the following: first, sum, min, max, mean, median, count, last, item",
                 ),
             )),
         },
@@ -367,5 +369,18 @@ mod test {
     #[test]
     fn test_examples() -> Result<(), ShellError> {
         test_polars_plugin_command(&PivotDF)
+    }
+
+    #[test]
+    fn an_unknown_aggregation_points_at_the_flag_value() -> Result<(), ShellError> {
+        let plugin = crate::PolarsPlugin::new_test_mode()?;
+        let span = Span::new(40, 46);
+        let Err(ShellError::Generic(error)) =
+            pivot_agg_for_value(&plugin, Value::string("median2", span))
+        else {
+            panic!("an unknown aggregation is a generic error");
+        };
+        assert_eq!(error.site, nu_protocol::shell_error::ErrorSite::Span(span));
+        Ok(())
     }
 }

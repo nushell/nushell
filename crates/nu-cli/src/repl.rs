@@ -7,7 +7,7 @@ use crate::prompt_update::{
 };
 use crate::{
     NuHighlighter, NuValidator, NushellPrompt,
-    completions::{NarrowingCache, NuCompleter, flush_completion_warnings},
+    completions::{NarrowingCache, NuCompleter, TerminalTaken, flush_completion_warnings},
     hints::ExternalHinter,
     prompt_update,
     reedline_config::{KeybindingsMode, add_menus, create_keybindings},
@@ -29,7 +29,7 @@ use nu_protocol::{BannerKind, ShellIntegrationConfig, ShellWarning, shell_error}
 use nu_protocol::{
     Config, HistoryConfig, HistoryFileFormat, PipelineData, ShellError, Span, Spanned, Value,
     config::NuCursorShape,
-    engine::{EngineState, JobOutput, Stack},
+    engine::{EngineState, Job, JobOutput, Stack},
     report_shell_error, report_shell_warning,
 };
 use nu_utils::time::Instant;
@@ -49,15 +49,17 @@ use reedline::{
 use std::ffi::OsStr;
 use std::sync::atomic::Ordering;
 use std::{
+    cell::Cell,
     collections::HashMap,
     env::temp_dir,
     io::{self, IsTerminal, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError},
     time::Duration,
 };
 use sysinfo::System;
+use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 
 fn semantic_markers_from_config(
@@ -238,7 +240,7 @@ pub fn evaluate_repl(
     }
     let mut first_prompt = Some(FirstPrompt { banner });
 
-    kitty_protocol_healthcheck(engine_state);
+    let mut kitty_supported = None;
 
     // Setup initial engine_state and stack state
     let mut previous_engine_state = engine_state.clone();
@@ -267,6 +269,7 @@ pub fn evaluate_repl(
                 hostname: hostname.as_deref(),
                 is_hostcommand: &mut is_hostcommand,
                 completion_cache: current_completion_cache,
+                kitty_supported: &mut kitty_supported,
                 first_prompt: first_prompt.take(),
             });
 
@@ -387,6 +390,7 @@ struct LoopContext<'a> {
     is_hostcommand: &'a mut bool,
     /// Completion cache carried across prompts (survives the per-prompt completer rebuild).
     completion_cache: NarrowingCache,
+    kitty_supported: &'a mut Option<bool>,
     /// Set for the iteration that draws the first prompt; `None` afterwards.
     first_prompt: Option<FirstPrompt>,
 }
@@ -472,7 +476,8 @@ fn run_command(ctx: RunContext) -> Reedline {
     };
 
     if history_supports_meta {
-        prepare_history_metadata(&command, hostname, engine_state, &mut line_editor);
+        engine_state.current_history_item_id =
+            prepare_history_metadata(&command, hostname, engine_state, &mut line_editor);
     }
 
     // For pre_exec_hook
@@ -574,12 +579,13 @@ fn run_command(ctx: RunContext) -> Reedline {
         Ok(ReplOperation::DoNothing) => {}
         Err(ref e) => error!("Error parsing operation: {e}"),
     }
+    engine_state.current_history_item_id = None;
     let cmd_duration = cmd_execution_start_time.elapsed();
 
     // No source span for REPL-generated timing values
     stack.add_env_var(
         "CMD_DURATION_MS".into(),
-        Value::string(format!("{}", cmd_duration.as_millis()), Span::unknown()),
+        Value::string(cmd_duration.as_millis().to_string(), Span::unknown()),
     );
 
     // Snapshot `$ans.exit_code` / `$ans.duration` / `$ans.command` after duration is
@@ -859,13 +865,14 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     let LoopContext {
         engine_state,
         mut stack,
-        line_editor,
+        mut line_editor,
         temp_file,
         use_color,
         entry_num,
         hostname,
         is_hostcommand,
         completion_cache,
+        kitty_supported,
         first_prompt,
     } = ctx;
 
@@ -884,8 +891,9 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     );
 
     // From here until `read_line` returns the line editor owns the terminal: the kitty protocol
-    // probe in the builder below does a round trip in raw mode, then `read_line` draws the prompt.
-    // Hold what background jobs write until the line editor can print it.
+    // probe below does a round trip in raw mode, then `read_line` draws the prompt.
+    // Let any hook-spawned foreground command finish first, then hold background job output.
+    engine_state.wait_for_foreground();
     engine_state.job_output.hold();
     let engine_reference = Arc::new(engine_state.clone());
     let config = stack.get_config(engine_state);
@@ -918,8 +926,19 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         stack_arc.clone(),
     );
     let parse_cache = highlighter.parse_cache();
-    let mut line_editor = line_editor
-        .use_kitty_keyboard_enhancement(config.use_kitty_protocol)
+    let terminal_taken = TerminalTaken::new(line_editor.terminal_taken_signal());
+    // Reedline's own guard spans the entire read and cannot pause for a completer.
+    // Own the flag stack entry here and probe only once, on the first enabled prompt.
+    let use_kitty = config.use_kitty_protocol
+        && io::stdout().is_terminal()
+        && *kitty_supported.get_or_insert_with(|| {
+            let supported = reedline::kitty_protocol_available();
+            if !supported {
+                warn!("Terminal doesn't support use_kitty_protocol config");
+            }
+            supported
+        });
+    line_editor = line_editor
         // try to enable bracketed paste
         // It doesn't work on windows system: https://github.com/crossterm-rs/crossterm/issues/737
         .use_bracketed_paste(cfg!(not(target_os = "windows")) && config.bracketed_paste)
@@ -927,12 +946,15 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .with_validator(Box::new(NuValidator {
             engine_state: engine_reference.clone(),
         }))
-        .with_completer(Box::new(NuCompleter::with_cache(
-            engine_reference.clone(),
-            // STACK-REFERENCE 2
-            stack_arc.clone(),
-            completion_cache,
-        )))
+        .with_completer(Box::new(
+            NuCompleter::with_cache(
+                engine_reference.clone(),
+                // STACK-REFERENCE 2
+                stack_arc.clone(),
+                completion_cache,
+            )
+            .with_terminal_taken(terminal_taken.clone()),
+        ))
         .with_quick_completions(config.completions.quick)
         .with_partial_completions(config.completions.partial)
         .with_persistent_menus(config.completions.persistent_menus)
@@ -1015,11 +1037,17 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
 
     start_time = Instant::now();
     trace!("adding menus");
-    line_editor =
-        add_menus(line_editor, engine_reference, &stack_arc, config).unwrap_or_else(|e| {
-            report_shell_error(None, engine_state, &e);
-            Reedline::create()
-        });
+    line_editor = add_menus(
+        line_editor,
+        engine_reference,
+        &stack_arc,
+        config,
+        &terminal_taken,
+    )
+    .unwrap_or_else(|e| {
+        report_shell_error(None, engine_state, &e);
+        Reedline::create()
+    });
 
     perf!("reedline adding menus", start_time, use_color);
 
@@ -1096,7 +1124,11 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     line_editor =
         line_editor.with_external_printer(JobOutputPrinter(Arc::clone(&engine_state.job_output)));
     let interactive_prompt = build_interactive_prompt(engine_state, &mut line_editor);
-    let input = line_editor.read_line(&interactive_prompt);
+    engine_state.wait_for_foreground();
+    let input = {
+        let _kitty = terminal_taken.kitty_scope(use_kitty);
+        line_editor.read_line(&interactive_prompt)
+    };
     write_released_job_output(engine_state);
 
     // This lists all of the stack references that we have cleaned up
@@ -1170,7 +1202,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
             // Don't use `println!`: it panics on a broken stdout (parent terminal closed).
             let _ = stdout_write_all_and_flush("\n");
 
-            cleanup_exit((), engine_state, 0);
+            line_editor = cleanup_exit(line_editor, engine_state, 0);
 
             // if cleanup_exit didn't exit, we should keep running
             return (true, stack, line_editor);
@@ -1180,7 +1212,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         Err(err) => {
             if !err.to_string().contains("duration") {
                 write_repl_error_details(&err);
-                cleanup_exit((), engine_state, 1);
+                line_editor = cleanup_exit(line_editor, engine_state, 1);
                 return (true, stack, line_editor);
             }
 
@@ -1208,18 +1240,19 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     (true, stack, line_editor)
 }
 
-///
-/// Put in history metadata not related to the result of running the command
-///
+/// Put in history metadata not related to the result of running the command,
+/// returning the stored history item ID if the command was persisted.
 fn prepare_history_metadata(
     s: &str,
     hostname: Option<&str>,
     engine_state: &EngineState,
     line_editor: &mut Reedline,
-) {
+) -> Option<i64> {
+    let item_id = Cell::new(None);
     if !s.is_empty() && line_editor.has_last_command_context() {
         let result = line_editor
             .update_last_command_context(&|mut c| {
+                item_id.set(c.id.map(|id| id.0));
                 c.start_timestamp = Some(reedline::HistoryTimestamp::now());
                 c.hostname = hostname.map(str::to_string);
                 c.cwd = engine_state
@@ -1233,6 +1266,7 @@ fn prepare_history_metadata(
             warn!("Could not prepare history metadata: {e}");
         }
     }
+    item_id.get()
 }
 
 ///
@@ -1449,6 +1483,22 @@ fn do_run_cmd(
         Ok(failed) => set_last_exit_code_after_source(stack, failed),
     }
 
+    // Make sure no external command still owns the foreground process group (for example,
+    // an upstream stage left running after a downstream error) before reedline enters raw mode.
+    engine_state.wait_for_foreground();
+    nu_system::restore_terminal_modes();
+
+    // A frozen program can still need its files once it goes on, so keep them until then.
+    let has_frozen_job = engine_state
+        .jobs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(_, job)| matches!(job, Job::Frozen(_)));
+    if !has_frozen_job {
+        engine_state.temp_files.delete(engine_state.current_job.id);
+    }
+
     // if there was a warning before, and we got to this point, it means
     // the possible call to cleanup_exit did not occur.
     if had_warning_before && engine_state.is_interactive {
@@ -1504,16 +1554,8 @@ fn run_shell_integration_osc2(
         let start_time = Instant::now();
 
         // Try to abbreviate string for windows title
-        let maybe_abbrev_path = if let Some(p) = nu_path::home_dir() {
-            let home_dir_str = p.as_path().display().to_string();
-            if path.starts_with(&home_dir_str) {
-                path.replacen(&home_dir_str, "~", 1)
-            } else {
-                path
-            }
-        } else {
-            path
-        };
+        let home = nu_path::home_dir();
+        let maybe_abbrev_path = abbreviate_home_dir(path, home.as_ref().map(|p| p.as_std_path()));
 
         let title = match command_name {
             Some(binary_name) => {
@@ -1535,6 +1577,22 @@ fn run_shell_integration_osc2(
         emit(&format!("\x1b]2;{title}\x07"));
 
         perf!("set title with command osc2", start_time, use_color);
+    }
+}
+
+/// Replaces the home directory at the start of `path` with `~`, for the window title.
+///
+/// The home directory only matches whole path components, so with home `/home/bob` the path
+/// `/home/bobby/src` is left as it is.
+fn abbreviate_home_dir(path: String, home: Option<&Path>) -> String {
+    // With home `/` every path would start with `~`; bash, zsh and fish don't abbreviate then.
+    let Some(home) = home.filter(|home| home.parent().is_some()) else {
+        return path;
+    };
+    match Path::new(&path).strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        Err(_) => path,
     }
 }
 
@@ -1654,15 +1712,23 @@ fn flush_engine_state_repl_buffer(
     mut line_editor: Reedline,
 ) -> Reedline {
     let mut repl = engine_state.repl_state.lock().expect("repl state mutex");
+    // Snap mid-cluster or out-of-bounds positions forward to the next grapheme boundary so
+    // reedline doesn't move the cursor backward to the start of a merged cluster.
+    let position = repl
+        .buffer
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .find(|&i| i >= repl.cursor_pos)
+        .unwrap_or(repl.buffer.len());
     let unchanged = repl.buffer == line_editor.current_buffer_contents()
-        && repl.cursor_pos == line_editor.current_insertion_point()
+        && position == line_editor.current_insertion_point()
         && repl.selection == line_editor.current_selection();
     if !unchanged {
         line_editor.run_edit_commands(&[
             EditCommand::Clear,
             EditCommand::InsertString(repl.buffer.to_string()),
             EditCommand::MoveToPosition {
-                position: repl.cursor_pos,
+                position,
                 select: false,
             },
         ]);
@@ -1704,7 +1770,7 @@ fn setup_history(
         None
     };
 
-    if let Some(path) = history.file_path(&engine_state.config_dirs.config_home) {
+    if let Some(path) = history.file_path(&engine_state.config_dirs.history_dir) {
         return update_line_editor_history(path, history, line_editor, history_session_id);
     };
     Ok(line_editor)
@@ -1750,22 +1816,6 @@ fn setup_keybindings(engine_state: &EngineState, line_editor: Reedline) -> Reedl
             report_shell_error(None, engine_state, &e);
             line_editor
         }
-    }
-}
-
-///
-/// Make sure that the terminal supports the kitty protocol if the config is asking for it
-///
-/// Warn (in the log) when `use_kitty_protocol` is on but the terminal lacks support.
-///
-/// The probe is a terminal round trip, and reedline runs its own cached probe before enabling
-/// the protocol, so only pay for this one when the warning could actually be seen.
-fn kitty_protocol_healthcheck(engine_state: &EngineState) {
-    if log::log_enabled!(log::Level::Warn)
-        && engine_state.get_config().use_kitty_protocol
-        && !reedline::kitty_protocol_available()
-    {
-        warn!("Terminal doesn't support use_kitty_protocol config");
     }
 }
 
@@ -2283,10 +2333,10 @@ fn command_after_interrupted_prompt_runs_hooks_and_command() -> nu_test_support:
 #[test]
 fn are_session_ids_in_sync() {
     let engine_state = &mut EngineState::new();
-    // Tests need a resolved config home; point it at a temp dir that is
+    // Tests need a resolved history dir; point it at a temp dir that is
     // removed when the test finishes.
-    let config_home = tempfile::tempdir().expect("temp config home");
-    engine_state.config_dirs.config_home = config_home.path().to_path_buf();
+    let history_dir = tempfile::tempdir().expect("temp history dir");
+    engine_state.config_dirs.history_dir = history_dir.path().to_path_buf();
 
     let mut config = (**engine_state.get_config()).clone();
     config.history.isolation = true;
@@ -2310,10 +2360,10 @@ fn setup_history_reuses_startup_session_id() {
     // REPL starts, before the startup config is evaluated, so `history
     // session` must report the same id during initialization and afterwards.
     let engine_state = &mut EngineState::new();
-    // Tests need a resolved config home; point it at a temp dir that is
+    // Tests need a resolved history dir; point it at a temp dir that is
     // removed when the test finishes.
-    let config_home = tempfile::tempdir().expect("temp config home");
-    engine_state.config_dirs.config_home = config_home.path().to_path_buf();
+    let history_dir = tempfile::tempdir().expect("temp history dir");
+    engine_state.config_dirs.history_dir = history_dir.path().to_path_buf();
     // Simulate what run_repl does before evaluating the startup config.
     let startup_id = reedline::Reedline::create_history_session_id().expect("session id");
     engine_state.history_session_id = startup_id.into();
@@ -2337,10 +2387,10 @@ fn setup_history_reuses_startup_session_id() {
 #[test]
 fn setup_history_keeps_startup_session_id_without_isolation() {
     let engine_state = &mut EngineState::new();
-    // Tests need a resolved config home; point it at a temp dir that is
+    // Tests need a resolved history dir; point it at a temp dir that is
     // removed when the test finishes.
-    let config_home = tempfile::tempdir().expect("temp config home");
-    engine_state.config_dirs.config_home = config_home.path().to_path_buf();
+    let history_dir = tempfile::tempdir().expect("temp history dir");
+    engine_state.config_dirs.history_dir = history_dir.path().to_path_buf();
     // Simulate what run_repl does before evaluating the startup config.
     let startup_id = reedline::Reedline::create_history_session_id().expect("session id");
     engine_state.history_session_id = startup_id.into();
@@ -2367,7 +2417,7 @@ fn dangling_history_symlink_does_not_fail_setup() {
     std::os::unix::fs::symlink("/nonexistent/history.txt", &history_path).unwrap();
 
     let engine_state = &mut EngineState::new();
-    engine_state.config_dirs.config_home = dir.clone();
+    engine_state.config_dirs.history_dir = dir.clone();
     let history = engine_state.history_config().unwrap();
     let line_editor = reedline::Reedline::create();
     let history_session_id = reedline::Reedline::create_history_session_id();
@@ -2604,6 +2654,69 @@ mod test_auto_cd {
 }
 
 #[cfg(test)]
+mod test_abbreviate_home_dir {
+    use super::abbreviate_home_dir;
+    use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+
+    fn home() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"C:\Users\bob")
+        } else {
+            PathBuf::from("/home/bob")
+        }
+    }
+
+    fn under(base: &Path, rest: &str) -> String {
+        base.join(rest).display().to_string()
+    }
+
+    #[test]
+    fn replaces_home_and_its_subdirectories() {
+        let home = home();
+        assert_eq!(
+            abbreviate_home_dir(home.display().to_string(), Some(&home)),
+            "~"
+        );
+        assert_eq!(
+            abbreviate_home_dir(under(&home, "src"), Some(&home)),
+            format!("~{MAIN_SEPARATOR}src")
+        );
+    }
+
+    #[test]
+    fn keeps_paths_that_only_share_a_prefix_with_home() {
+        let home = home();
+        let sibling = format!("{}by{MAIN_SEPARATOR}src", home.display());
+        assert_eq!(abbreviate_home_dir(sibling.clone(), Some(&home)), sibling);
+    }
+
+    #[test]
+    fn keeps_paths_outside_home_or_without_home() {
+        let home = home();
+        let outside = home.parent().unwrap().parent().unwrap().join("tmp");
+        let outside = outside.display().to_string();
+        assert_eq!(abbreviate_home_dir(outside.clone(), Some(&home)), outside);
+        assert_eq!(abbreviate_home_dir(outside.clone(), None), outside);
+    }
+
+    #[test]
+    fn keeps_paths_when_home_is_the_root() {
+        let root = if cfg!(windows) {
+            PathBuf::from(r"C:\")
+        } else {
+            PathBuf::from("/")
+        };
+        let path = under(&root, "usr");
+        assert_eq!(abbreviate_home_dir(path.clone(), Some(&root)), path);
+        let root_path = root.display().to_string();
+        assert_eq!(
+            abbreviate_home_dir(root_path.clone(), Some(&root)),
+            root_path
+        );
+    }
+}
+
+#[cfg(test)]
 mod test_recover_cwd {
     use super::*;
     use miette::Diagnostic;
@@ -2611,6 +2724,12 @@ mod test_recover_cwd {
     use nu_protocol::engine::{EngineState, Stack};
     use nu_protocol::{ShellWarning, Span, Value};
     use tempfile::tempdir;
+
+    /// The window title (OSC 2) for `cwd`, which uses `~` for the home directory.
+    fn expected_title(cwd: &str) -> String {
+        let home = nu_path::home_dir();
+        abbreviate_home_dir(cwd.to_string(), home.as_ref().map(|p| p.as_std_path()))
+    }
 
     #[test]
     fn recovers_to_parent_when_cwd_deleted_and_preserves_oldpwd() {
@@ -2854,7 +2973,6 @@ mod test_recover_cwd {
     }
 
     #[test]
-    #[cfg(any(not(windows), ci))]
     fn prepare_repl_iteration_normalizes_trailing_slash_silently_and_updates_osc()
     -> nu_test_support::Result {
         let tempdir = tempdir().unwrap();
@@ -2910,11 +3028,11 @@ mod test_recover_cwd {
         assert_eq!(log[log.len() - 1].as_str()?, valid_str.as_ref());
 
         let expected_osc7 = osc7_sequence(Some("host"), valid.as_std_path()).unwrap();
+        // The title shortens the home directory to `~`, and the temp dir can be inside it.
+        let expected_osc2 = format!("\x1b]2;{}\x07", expected_title(&valid_str));
         assert!(
-            emitted_osc
-                .iter()
-                .any(|seq| seq.starts_with("\x1b]2;") && seq.contains(valid_str.as_ref())),
-            "missing OSC 2 sequence for normalized cwd in {emitted_osc:?}"
+            emitted_osc.contains(&expected_osc2),
+            "missing OSC 2 sequence {expected_osc2:?} for normalized cwd in {emitted_osc:?}"
         );
         assert!(emitted_osc.contains(&expected_osc7));
         assert!(emitted_osc.contains(&format!("\x1b]9;9;{valid_str}\x1b\\")));
@@ -2922,7 +3040,6 @@ mod test_recover_cwd {
     }
 
     #[test]
-    #[cfg(any(not(windows), ci))]
     fn prepare_repl_iteration_recovers_warns_hooks_and_updates_terminal_cwd()
     -> nu_test_support::Result {
         let tempdir = tempdir().unwrap();
@@ -3007,11 +3124,10 @@ mod test_recover_cwd {
         assert_eq!(log[log.len() - 1].as_str()?, parent_str.as_ref());
 
         let expected_osc7 = osc7_sequence(Some("host"), parent.as_std_path()).unwrap();
+        let expected_osc2 = format!("\x1b]2;{}\x07", expected_title(&parent_str));
         assert!(
-            emitted_osc
-                .iter()
-                .any(|seq| seq.starts_with("\x1b]2;") && seq.contains(parent_str.as_ref())),
-            "missing OSC 2 sequence for recovered cwd in {emitted_osc:?}"
+            emitted_osc.contains(&expected_osc2),
+            "missing OSC 2 sequence {expected_osc2:?} for recovered cwd in {emitted_osc:?}"
         );
         assert!(
             emitted_osc.contains(&expected_osc7),
@@ -3143,5 +3259,24 @@ mod test_recover_cwd {
             parent.as_std_path().to_string_lossy()
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test_flush_repl_buffer {
+    use super::*;
+
+    #[test]
+    fn flush_snaps_mid_grapheme_cursor_to_cluster_end() {
+        let mut engine_state = EngineState::new();
+        {
+            let mut repl = engine_state.repl_state.lock().expect("repl lock");
+            repl.buffer = "\r\n".to_string();
+            repl.cursor_pos = 1;
+        }
+
+        let line_editor = flush_engine_state_repl_buffer(&mut engine_state, Reedline::create());
+        assert_eq!(line_editor.current_buffer_contents(), "\r\n");
+        assert_eq!(line_editor.current_insertion_point(), 2);
     }
 }

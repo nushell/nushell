@@ -422,6 +422,7 @@ pub(crate) fn build_history_snapshot(
 ) -> PauseSnapshot {
     let mut snap = PauseSnapshot::new();
     snap.frames = entry.frames.clone();
+    snap.ir = Some(entry.ir.clone());
     // Cached by the eval thread, since `engine_state` is off-limits here.
     snap.config = config;
     snap.cache = cache;

@@ -53,9 +53,9 @@ impl PluginCommand for IsNull {
         vec![
             Example {
                 description: "Create mask where values are null",
-                example: r#"let s = ([5 6 0 8] | polars into-df);
+                example: "let s = ([5 6 0 8] | polars into-df);
     let res = ($s / $s);
-    $res | polars is-null"#,
+    $res | polars is-null",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![Column::new(

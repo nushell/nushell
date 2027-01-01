@@ -104,22 +104,24 @@ impl PersistentPlugin {
             let result = self.clone().spawn(&envs, &mut mutable);
 
             // Check if we were using an alternate communication mode and may need to fall back to
-            // stdio.
-            if result.is_err()
-                && !matches!(
+            // stdio. Otherwise, propagate the original spawn error.
+            result.or_else(|err| {
+                if !matches!(
                     mutable.preferred_mode,
                     Some(PreferredCommunicationMode::Stdio)
-                )
-            {
-                log::warn!(
-                    "{}: Trying again with stdio communication because mode {:?} failed with {result:?}",
-                    self.identity.name(),
-                    mutable.preferred_mode
-                );
-                // Reset to stdio and try again, but this time don't catch any error
-                mutable.preferred_mode = Some(PreferredCommunicationMode::Stdio);
-                self.clone().spawn(&envs, &mut mutable)?;
-            }
+                ) {
+                    log::warn!(
+                        "{}: Trying again with stdio communication because mode {:?} failed with {err:?}",
+                        self.identity.name(),
+                        mutable.preferred_mode
+                    );
+                    // Reset to stdio and try again, but this time don't catch any error
+                    mutable.preferred_mode = Some(PreferredCommunicationMode::Stdio);
+                    self.clone().spawn(&envs, &mut mutable)
+                } else {
+                    Err(err)
+                }
+            })?;
 
             Ok(mutable
                 .running
@@ -168,7 +170,9 @@ impl PersistentPlugin {
         // Before running the command, prepare communication
         let comm = mode.serve()?;
 
-        // Run the plugin command
+        // Run the plugin command. A script plugin's interpreter is looked up in the plugin's own
+        // `PATH`, so std forks to start it.
+        nu_system::settle_before_fork();
         let child = plugin_cmd.spawn().map_err(|err| {
             let error_msg = match err.kind() {
                 std::io::ErrorKind::NotFound => match program_name {
@@ -200,6 +204,11 @@ impl PersistentPlugin {
             Some(pid),
             Some(gc.clone()),
         )?;
+
+        // Wait for the plugin's `Hello` on every start, not only the first, so the features it
+        // supports, such as dates with time zones, are known before the first call. The plugin
+        // writes `Hello` before it reads anything, and this returns an error if it exits first.
+        interface.protocol_info()?;
 
         // If our current preferred mode is None, check to see if the plugin might support another
         // mode. If so, retry spawn() with that mode
@@ -365,5 +374,27 @@ impl GetPlugin for PersistentPlugin {
 
             Ok(envs.unwrap_or_default())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_spawn_failure_reports_spawn_error() {
+        let plugin = Arc::new(PersistentPlugin::new(
+            PluginIdentity::new_fake("missing"),
+            PluginGcConfig::default(),
+        ));
+        // The first call falls back to stdio and keeps that mode, so the second call has no
+        // fallback to try.
+        for _ in 0..2 {
+            let err = plugin.clone().get(|| Ok(HashMap::new())).unwrap_err();
+            assert!(
+                matches!(err, ShellError::PluginFailedToLoad { .. }),
+                "expected the real spawn error, got: {err:?}"
+            );
+        }
     }
 }

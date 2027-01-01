@@ -16,13 +16,17 @@ pub enum LiteRedirectionTarget {
     Pipe {
         connector: Span,
     },
+    Incomplete {
+        connector: Span,
+    },
 }
 
 impl LiteRedirectionTarget {
     pub fn connector(&self) -> Span {
         match self {
             LiteRedirectionTarget::File { connector, .. }
-            | LiteRedirectionTarget::Pipe { connector } => *connector,
+            | LiteRedirectionTarget::Pipe { connector }
+            | LiteRedirectionTarget::Incomplete { connector } => *connector,
         }
     }
 
@@ -31,7 +35,10 @@ impl LiteRedirectionTarget {
             LiteRedirectionTarget::File {
                 connector, file, ..
             } => Either::Left([connector, file].into_iter()),
-            LiteRedirectionTarget::Pipe { connector } => Either::Right(std::iter::once(connector)),
+            LiteRedirectionTarget::Pipe { connector }
+            | LiteRedirectionTarget::Incomplete { connector } => {
+                Either::Right(std::iter::once(connector))
+            }
         }
     }
 }
@@ -85,7 +92,7 @@ impl LiteCommand {
         source: RedirectionSource,
         target: LiteRedirectionTarget,
     ) -> Result<(), ParseError> {
-        let redirection = match (self.redirection.take(), source) {
+        let redirection = match (self.redirection.clone(), source) {
             (None, _) if self.parts.is_empty() => Err(ParseError::UnexpectedRedirection {
                 span: target.connector(),
             }),
@@ -137,6 +144,24 @@ impl LiteCommand {
         Ok(())
     }
 
+    /// Records a redirection operator that has no target, so it stays a
+    /// redirection instead of becoming a command argument. If the command
+    /// can't take the redirection, the operator is kept as a plain part.
+    fn add_incomplete_redirection(
+        &mut self,
+        source: RedirectionSource,
+        connector: Span,
+    ) -> ParseError {
+        let target = LiteRedirectionTarget::Incomplete { connector };
+        if self.try_add_redirection(source, target).is_err() {
+            self.push(connector);
+        }
+        // Always report it: some accepted redirections are dropped before parsing
+        // (const, export-env, list patterns), so parse_redirection_target may never
+        // see them. It dedupes when it does.
+        ParseError::Expected("redirection target", connector)
+    }
+
     pub fn parts_including_redirection(&self) -> impl Iterator<Item = Span> + '_ {
         self.parts
             .iter()
@@ -185,6 +210,8 @@ impl LitePipeline {
 #[derive(Debug, Clone, Default)]
 pub struct LiteBlock {
     pub block: Vec<LitePipeline>,
+    /// Spans of `;` tokens seen at block level, in source order.
+    pub semicolons: Vec<Span>,
 }
 
 impl LiteBlock {
@@ -216,6 +243,155 @@ enum Mode {
     Normal,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypeAnnotationKind {
+    /// `[export] type <name> = <type>` (type follows `=`, in `Mode::Assignment`).
+    TypeAlias,
+    /// `let`, `mut`, or `[export] const` `<var>: <type> [= <expr>]` (type precedes `=`).
+    Binding,
+    /// `for <var>: <type> in <iter> { ... }` (type precedes `in`).
+    ForVar,
+    /// `[export] def` or `[export] extern` `[flags] <name> <params>: <io_types> [{ ... }]`.
+    CommandSignature,
+}
+
+/// Update the nesting depth of `<...>` in a type annotation token.
+///
+/// Ignores `<` and `>` inside quoted strings (`"..."`, `'...'`, `` `...` ``),
+/// `#` comments, and bracketed groups (`(...)`, `[...]`, `{...}`),
+/// which are already kept together as single tokens by the lexer.
+pub(crate) fn update_type_angle_depth(bytes: &[u8], depth: &mut usize) {
+    let mut i = 0;
+    let mut bracket_depth: usize = 0;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' if i == 0 || bytes[i - 1].is_ascii_whitespace() => {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'\'' | b'`' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'<' if bracket_depth == 0 => {
+                *depth += 1;
+                i += 1;
+            }
+            b'>' if bracket_depth == 0 => {
+                *depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Whether the next token of `command` is in a type annotation position where `<...>` can span
+/// multiple lines.
+fn type_annotation_kind(
+    working_set: &StateWorkingSet,
+    command: &LiteCommand,
+    mode: &Mode,
+) -> Option<TypeAnnotationKind> {
+    let parts = command.command_parts();
+    let (head, rest) = match parts.first().map(|&s| working_set.get_span_contents(s)) {
+        Some(b"export") => match parts.get(1).map(|&s| working_set.get_span_contents(s)) {
+            Some(kw @ (b"type" | b"const" | b"def" | b"extern")) => (kw, &parts[2..]),
+            _ => return None,
+        },
+        Some(kw @ (b"type" | b"let" | b"mut" | b"const" | b"for" | b"def" | b"extern")) => {
+            (kw, &parts[1..])
+        }
+        _ => return None,
+    };
+
+    match head {
+        b"type" => (*mode == Mode::Assignment).then_some(TypeAnnotationKind::TypeAlias),
+        b"let" | b"mut" | b"const" => (*mode == Mode::Normal
+            && rest
+                .first()
+                .is_some_and(|&s| working_set.get_span_contents(s).ends_with(b":")))
+        .then_some(TypeAnnotationKind::Binding),
+        b"for" => (*mode == Mode::Normal
+            && rest
+                .first()
+                .is_some_and(|&s| working_set.get_span_contents(s).ends_with(b":"))
+            && !rest[1..]
+                .iter()
+                .any(|&s| working_set.get_span_contents(s) == b"in"))
+        .then_some(TypeAnnotationKind::ForVar),
+        b"def" | b"extern" => {
+            if *mode != Mode::Normal {
+                return None;
+            }
+            // Skip switches and command name (`def [--env] <name> [--wrapped] <params>[:] ...`).
+            let mut idx = 0;
+            while idx < rest.len() && working_set.get_span_contents(rest[idx]).starts_with(b"-") {
+                idx += 1;
+            }
+            // Command name.
+            if idx >= rest.len() {
+                return None;
+            }
+            idx += 1;
+            while idx < rest.len() && working_set.get_span_contents(rest[idx]).starts_with(b"-") {
+                idx += 1;
+            }
+            let sig_bytes = working_set.get_span_contents(*rest.get(idx)?);
+            if !sig_bytes.starts_with(b"[") && !sig_bytes.starts_with(b"(") {
+                return None;
+            }
+            let after_colon = if sig_bytes.ends_with(b":") {
+                &rest[idx + 1..]
+            } else if rest
+                .get(idx + 1)
+                .is_some_and(|&s| working_set.get_span_contents(s) == b":")
+            {
+                &rest[idx + 2..]
+            } else {
+                return None;
+            };
+            let body_started = after_colon
+                .iter()
+                .any(|&s| working_set.get_span_contents(s).starts_with(b"{"));
+            (!body_started).then_some(TypeAnnotationKind::CommandSignature)
+        }
+        _ => None,
+    }
+}
+
 pub fn lite_parse(
     tokens: &[Token],
     working_set: &StateWorkingSet,
@@ -232,7 +408,9 @@ pub fn lite_parse(
     let mut file_redirection = None;
     let mut curr_comment: Option<Vec<Span>> = None;
     let mut mode = Mode::Normal;
+    let mut type_angle_depth: usize = 0;
     let mut error = None;
+    let mut empty_pipe_error = None;
 
     for (idx, token) in tokens.iter().enumerate() {
         match mode {
@@ -242,6 +420,9 @@ pub fn lite_parse(
                     TokenContents::Eol | TokenContents::Semicolon => {
                         command.attribute_idx.push(command.parts.len());
                         mode = Mode::Normal;
+                        if matches!(token.contents, TokenContents::Semicolon) {
+                            block.semicolons.push(token.span);
+                        }
                         if let TokenContents::Eol | TokenContents::Semicolon = last_token {
                             // Clear out the comment as we're entering a new comment
                             curr_comment = None;
@@ -261,102 +442,111 @@ pub fn lite_parse(
                     // Consume until semicolon or terminating EOL. Assignments absorb pipelines and
                     // redirections.
                     TokenContents::Eol => {
-                        // Handle `[Command] [Pipe] ([Comment] | [Eol])+ [Command]`
-                        //
-                        // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
-                        // and so `[Comment] | [Eol]` should be ignore to make it work
-                        let actual_token = last_non_comment_token(tokens, idx);
-                        if actual_token != Some(TokenContents::Pipe) {
-                            mode = Mode::Normal;
-                            pipeline.push(&mut command);
-                            block.push(&mut pipeline);
-                        }
+                        if type_angle_depth == 0 {
+                            // Handle `[Command] [Pipe] ([Comment] | [Eol])+ [Command]`
+                            //
+                            // `[Eol]` branch checks if previous token is a pipe (or pipe
+                            // redirection) to construct pipeline and so `[Comment] | [Eol]`
+                            // should be ignored to make it work
+                            let actual_token = last_non_comment_token(tokens, idx);
+                            if !actual_token.is_some_and(TokenContents::is_pipe) {
+                                mode = Mode::Normal;
+                                pipeline.push(&mut command);
+                                block.push(&mut pipeline);
+                            }
 
-                        if last_token == TokenContents::Eol {
-                            // Clear out the comment as we're entering a new comment
-                            curr_comment = None;
+                            if last_token == TokenContents::Eol {
+                                // Clear out the comment as we're entering a new comment
+                                curr_comment = None;
+                            }
                         }
                     }
                     TokenContents::Semicolon => {
                         mode = Mode::Normal;
+                        type_angle_depth = 0;
                         pipeline.push(&mut command);
                         block.push(&mut pipeline);
+                        block.semicolons.push(token.span);
                     }
                     TokenContents::Comment => {
-                        command.comments.push(token.span);
-                        curr_comment = None;
-                    }
-                    _ => command.push(token.span),
-                }
-            }
-            Mode::Normal => {
-                if let Some((source, append, span)) = file_redirection.take() {
-                    match &token.contents {
-                        TokenContents::PipePipe => {
-                            error = error.or(Some(ParseError::ShellOrOr(token.span)));
-                            command.push(span);
-                            command.push(token.span);
-                        }
-                        TokenContents::Item => {
-                            let target = LiteRedirectionTarget::File {
-                                connector: span,
-                                file: token.span,
-                                append,
-                            };
-                            if let Err(err) = command.try_add_redirection(source, target) {
-                                error = error.or(Some(err));
-                                command.push(span);
-                                command.push(token.span)
-                            }
-                        }
-                        TokenContents::AssignmentOperator => {
-                            error = error
-                                .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
-                            command.push(token.span);
-                        }
-                        TokenContents::OutGreaterThan
-                        | TokenContents::OutGreaterGreaterThan
-                        | TokenContents::ErrGreaterThan
-                        | TokenContents::ErrGreaterGreaterThan
-                        | TokenContents::OutErrGreaterThan
-                        | TokenContents::OutErrGreaterGreaterThan => {
-                            error = error
-                                .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
-                            command.push(token.span);
-                        }
-                        TokenContents::Pipe
-                        | TokenContents::ErrGreaterPipe
-                        | TokenContents::OutErrGreaterPipe => {
-                            error = error
-                                .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
-                            command.pipe = Some(token.span);
-                            pipeline.push(&mut command);
-                        }
-                        TokenContents::Eol => {
-                            error = error
-                                .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
-                            pipeline.push(&mut command);
-                        }
-                        TokenContents::Semicolon => {
-                            error = error
-                                .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
-                            pipeline.push(&mut command);
-                            block.push(&mut pipeline);
-                        }
-                        TokenContents::Comment => {
-                            error =
-                                error.or(Some(ParseError::Expected("redirection target", span)));
-                            command.push(span);
+                        // Comments inside a multiline type annotation stay in the source range for
+                        // `lex_signature` to skip without polluting command comments.
+                        if type_angle_depth == 0 {
                             command.comments.push(token.span);
                             curr_comment = None;
                         }
                     }
+                    _ => {
+                        if type_angle_depth > 0
+                            || type_annotation_kind(working_set, &command, &mode).is_some()
+                        {
+                            update_type_angle_depth(
+                                working_set.get_span_contents(token.span),
+                                &mut type_angle_depth,
+                            );
+                        }
+                        command.push(token.span);
+                    }
+                }
+            }
+            Mode::Normal => {
+                // An unclosed `<` ends at `;`, a pipe, the `=` of `let`/`mut`/`const`, `in` of
+                // `for`, or the body of a `def`. The normal handling below takes that token, so
+                // the rest of the file isn't swallowed.
+                if type_angle_depth > 0
+                    && match token.contents {
+                        TokenContents::Semicolon
+                        | TokenContents::Pipe
+                        | TokenContents::PipePipe
+                        | TokenContents::ErrGreaterPipe
+                        | TokenContents::OutErrGreaterPipe => true,
+                        TokenContents::AssignmentOperator => {
+                            type_annotation_kind(working_set, &command, &mode)
+                                == Some(TypeAnnotationKind::Binding)
+                        }
+                        TokenContents::Item => {
+                            let bytes = working_set.get_span_contents(token.span);
+                            let kind = type_annotation_kind(working_set, &command, &mode);
+                            (bytes.starts_with(b"{")
+                                && kind == Some(TypeAnnotationKind::CommandSignature))
+                                || (bytes == b"in" && kind == Some(TypeAnnotationKind::ForVar))
+                        }
+                        _ => false,
+                    }
+                {
+                    type_angle_depth = 0;
+                }
+                if type_angle_depth > 0 {
+                    if !matches!(token.contents, TokenContents::Eol | TokenContents::Comment) {
+                        update_type_angle_depth(
+                            working_set.get_span_contents(token.span),
+                            &mut type_angle_depth,
+                        );
+                        command.push(token.span);
+                    }
+                } else if let Some((source, append, span)) = file_redirection
+                    && token.contents == TokenContents::Item
+                {
+                    file_redirection = None;
+                    let target = LiteRedirectionTarget::File {
+                        connector: span,
+                        file: token.span,
+                        append,
+                    };
+                    if let Err(err) = command.try_add_redirection(source, target) {
+                        error = error.or(Some(err));
+                        command.push(span);
+                        command.push(token.span)
+                    }
                 } else {
+                    // Any other token leaves the redirection without a target,
+                    // then is read as usual below.
+                    if let Some((source, _, span)) = file_redirection.take() {
+                        if token.contents == TokenContents::PipePipe {
+                            error = error.or(Some(ParseError::ShellOrOr(token.span)));
+                        }
+                        error = error.or(Some(command.add_incomplete_redirection(source, span)));
+                    }
                     match &token.contents {
                         TokenContents::PipePipe => {
                             error = error.or(Some(ParseError::ShellOrOr(token.span)));
@@ -376,7 +566,8 @@ pub fn lite_parse(
                             //
                             // For example, this is currently allowed: ^echo thing o> out.txt extra_arg
 
-                            if working_set.get_span_contents(token.span).starts_with(b"@") {
+                            let bytes = working_set.get_span_contents(token.span);
+                            if bytes.starts_with(b"@") {
                                 if let TokenContents::Eol | TokenContents::Semicolon = last_token {
                                     mode = Mode::Attribute;
                                 }
@@ -385,6 +576,11 @@ pub fn lite_parse(
                                 // If we have a comment, go ahead and attach it
                                 if let Some(curr_comment) = curr_comment.take() {
                                     command.comments = curr_comment;
+                                }
+                                if !bytes.starts_with(b"{")
+                                    && type_annotation_kind(working_set, &command, &mode).is_some()
+                                {
+                                    update_type_angle_depth(bytes, &mut type_angle_depth);
                                 }
                                 command.push(token.span);
                             }
@@ -449,16 +645,21 @@ pub fn lite_parse(
                             pipeline.push(&mut command);
                         }
                         TokenContents::Pipe => {
+                            if command.parts.is_empty() && command.redirection.is_none() {
+                                empty_pipe_error = empty_pipe_error
+                                    .or(Some(ParseError::Expected("command", token.span)));
+                            }
                             command.pipe = Some(token.span);
                             pipeline.push(&mut command);
                         }
                         TokenContents::Eol => {
                             // Handle `[Command] [Pipe] ([Comment] | [Eol])+ [Command]`
                             //
-                            // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
-                            // and so `[Comment] | [Eol]` should be ignore to make it work
+                            // `[Eol]` branch checks if previous token is a pipe (or pipe
+                            // redirection) to construct pipeline and so `[Comment] | [Eol]`
+                            // should be ignored to make it work
                             let actual_token = last_non_comment_token(tokens, idx);
-                            if actual_token != Some(TokenContents::Pipe) {
+                            if !actual_token.is_some_and(TokenContents::is_pipe) {
                                 pipeline.push(&mut command);
                                 block.push(&mut pipeline);
                             }
@@ -471,6 +672,7 @@ pub fn lite_parse(
                         TokenContents::Semicolon => {
                             pipeline.push(&mut command);
                             block.push(&mut pipeline);
+                            block.semicolons.push(token.span);
                         }
                         TokenContents::Comment => {
                             // Comment is beside something
@@ -494,9 +696,8 @@ pub fn lite_parse(
         last_token = token.contents;
     }
 
-    if let Some((_, _, span)) = file_redirection {
-        command.push(span);
-        error = error.or(Some(ParseError::Expected("redirection target", span)));
+    if let Some((source, _, span)) = file_redirection {
+        error = error.or(Some(command.add_incomplete_redirection(source, span)));
     }
 
     if let Mode::Attribute = mode {
@@ -506,15 +707,20 @@ pub fn lite_parse(
     pipeline.push(&mut command);
     block.push(&mut pipeline);
 
-    if last_non_comment_token(tokens, tokens.len()) == Some(TokenContents::Pipe) {
-        (
-            block,
-            Some(ParseError::UnexpectedEof(
-                "pipeline missing end".into(),
-                tokens[tokens.len() - 1].span,
-            )),
-        )
-    } else {
-        (block, error)
-    }
+    // Newlines after the last `|` (or pipe redirection) don't end the pipeline either.
+    let end = tokens
+        .iter()
+        .rposition(|token| token.contents != TokenContents::Eol)
+        .map_or(0, |idx| idx + 1);
+    let error = error.or(empty_pipe_error).or_else(|| {
+        last_non_comment_token(tokens, end)
+            .is_some_and(TokenContents::is_pipe)
+            .then(|| {
+                ParseError::UnexpectedEof(
+                    "pipeline missing end".into(),
+                    tokens[tokens.len() - 1].span,
+                )
+            })
+    });
+    (block, error)
 }

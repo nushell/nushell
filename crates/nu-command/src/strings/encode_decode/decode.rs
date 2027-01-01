@@ -1,34 +1,41 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::shell_error::generic::GenericError;
 use oem_cp::decode_string_complete_table;
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
-// create a lazycell of all the code_table "Complete" code pages
-// the commented out code pages are "Incomplete", which means they
-// are stored as Option<char> and not &[char; 128]
-static OEM_DECODE: LazyLock<HashMap<usize, &[char; 128]>> = LazyLock::new(|| {
-    let mut m = HashMap::new();
-    m.insert(437, &oem_cp::code_table::DECODING_TABLE_CP437);
-    // m.insert(720, &oem_cp::code_table::DECODING_TABLE_CP720);
-    m.insert(737, &oem_cp::code_table::DECODING_TABLE_CP737);
-    m.insert(775, &oem_cp::code_table::DECODING_TABLE_CP775);
+// All supported "Complete" OEM code pages (commented-out code pages are "Incomplete",
+// stored as Option<char> rather than &[char; 128]). Kept sorted by code page number.
+const OEM_CODE_PAGES: &[(usize, &str, &[char; 128])] = &[
+    (437, "437", &oem_cp::code_table::DECODING_TABLE_CP437),
+    // (720, "720", &oem_cp::code_table::DECODING_TABLE_CP720),
+    (737, "737", &oem_cp::code_table::DECODING_TABLE_CP737),
+    (775, "775", &oem_cp::code_table::DECODING_TABLE_CP775),
+    (850, "850", &oem_cp::code_table::DECODING_TABLE_CP850),
+    (852, "852", &oem_cp::code_table::DECODING_TABLE_CP852),
+    (855, "855", &oem_cp::code_table::DECODING_TABLE_CP855),
+    // (857, "857", &oem_cp::code_table::DECODING_TABLE_CP857),
+    (858, "858", &oem_cp::code_table::DECODING_TABLE_CP858),
+    (860, "860", &oem_cp::code_table::DECODING_TABLE_CP860),
+    (861, "861", &oem_cp::code_table::DECODING_TABLE_CP861),
+    (862, "862", &oem_cp::code_table::DECODING_TABLE_CP862),
+    (863, "863", &oem_cp::code_table::DECODING_TABLE_CP863),
+    // (864, "864", &oem_cp::code_table::DECODING_TABLE_CP864),
+    (865, "865", &oem_cp::code_table::DECODING_TABLE_CP865),
+    (866, "866", &oem_cp::code_table::DECODING_TABLE_CP866),
+    // (869, "869", &oem_cp::code_table::DECODING_TABLE_CP869),
+    // (874, "874", &oem_cp::code_table::DECODING_TABLE_CP874),
+];
 
-    m.insert(850, &oem_cp::code_table::DECODING_TABLE_CP850);
-    m.insert(852, &oem_cp::code_table::DECODING_TABLE_CP852);
-    m.insert(855, &oem_cp::code_table::DECODING_TABLE_CP855);
-    // m.insert(857, &oem_cp::code_table::DECODING_TABLE_CP857);
-    m.insert(858, &oem_cp::code_table::DECODING_TABLE_CP858);
-    m.insert(860, &oem_cp::code_table::DECODING_TABLE_CP860);
-    m.insert(861, &oem_cp::code_table::DECODING_TABLE_CP861);
-    m.insert(862, &oem_cp::code_table::DECODING_TABLE_CP862);
-    m.insert(863, &oem_cp::code_table::DECODING_TABLE_CP863);
-    // m.insert(864, &oem_cp::code_table::DECODING_TABLE_CP864);
-    m.insert(865, &oem_cp::code_table::DECODING_TABLE_CP865);
-    m.insert(866, &oem_cp::code_table::DECODING_TABLE_CP866);
-    // m.insert(869, &oem_cp::code_table::DECODING_TABLE_CP869);
-    // m.insert(874, &oem_cp::code_table::DECODING_TABLE_CP874);
-
-    m
+/// Encoding names completed for `decode`: canonical `encoding_rs` names, bare `utf-16`
+/// (decoded as UTF-16LE unless a BOM says otherwise), and supported numeric OEM code pages.
+static DECODE_ENCODINGS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut encodings =
+        Vec::with_capacity(super::encoding::ENCODE_ENCODINGS.len() + 1 + OEM_CODE_PAGES.len());
+    encodings.extend_from_slice(super::encoding::ENCODE_ENCODINGS);
+    encodings.push("utf-16");
+    encodings.extend(OEM_CODE_PAGES.iter().map(|&(_, name, _)| name));
+    encodings.sort_unstable();
+    encodings
 });
 
 #[derive(Clone)]
@@ -50,7 +57,12 @@ impl Command for Decode {
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("decode")
             .input_output_types(vec![(Type::Binary, Type::String)])
-            .optional("encoding", SyntaxShape::String, "The text encoding to use.")
+            .param(
+                PositionalArg::new("encoding", SyntaxShape::String)
+                    .desc("The text encoding to use.")
+                    .completion(Completion::new_list(&DECODE_ENCODINGS))
+                    .optional(),
+            )
             .category(Category::Strings)
     }
 
@@ -94,12 +106,12 @@ documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
 
     fn run_const(
         &self,
-        working_set: &StateWorkingSet,
+        _working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let encoding: Option<Spanned<String>> = call.opt_const(working_set, stack, 0)?;
+        let encoding: Option<Spanned<String>> = call.opt_const(stack, 0)?;
         run(call, input, encoding)
     }
 }
@@ -165,15 +177,27 @@ fn detect_and_decode(
     head: Span,
     bytes: Vec<u8>,
 ) -> Result<Value, ShellError> {
-    let dec_table_id = encoding_name.item.parse::<usize>().unwrap_or(0usize);
-    if dec_table_id == 0 {
-        super::encoding::decode(head, encoding_name, &bytes)
-    } else {
-        Ok(Value::string(
-            decode_string_complete_table(&bytes, OEM_DECODE[&dec_table_id]),
-            head,
-        ))
-    }
+    let Ok(page) = encoding_name.item.parse::<usize>() else {
+        return super::encoding::decode(head, encoding_name, &bytes);
+    };
+    let Some(&(_, _, table)) = OEM_CODE_PAGES.iter().find(|&&(cp, _, _)| cp == page) else {
+        let pages: Vec<_> = OEM_CODE_PAGES.iter().map(|&(_, name, _)| name).collect();
+        return Err(ShellError::Generic(
+            GenericError::new(
+                format!("{page} is not a supported OEM code page"),
+                "unsupported code page",
+                encoding_name.span,
+            )
+            .with_help(format!(
+                "supported OEM code pages: {}; other encodings go by name, like cp1252",
+                pages.join(", ")
+            )),
+        ));
+    };
+    Ok(Value::string(
+        decode_string_complete_table(&bytes, table),
+        head,
+    ))
 }
 
 #[cfg(test)]
@@ -183,5 +207,46 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Decode)
+    }
+
+    #[test]
+    fn unsupported_numeric_code_page_does_not_panic() {
+        let name = Spanned {
+            item: "1252".into(),
+            span: Span::test_data(),
+        };
+        assert!(detect_and_decode(name, Span::test_data(), vec![0x61]).is_err());
+    }
+
+    #[test]
+    fn supported_numeric_code_page_still_decodes() {
+        let name = Spanned {
+            item: "850".into(),
+            span: Span::test_data(),
+        };
+        assert_eq!(
+            detect_and_decode(name, Span::test_data(), vec![0x61]).unwrap(),
+            Value::test_string("a")
+        );
+    }
+
+    #[test]
+    fn all_decode_completion_encodings_are_accepted() {
+        let span = Span::test_data();
+        let mut seen = std::collections::HashSet::new();
+
+        for &(cp, name, _) in OEM_CODE_PAGES {
+            assert_eq!(name, cp.to_string());
+        }
+
+        for &name in DECODE_ENCODINGS.iter() {
+            assert!(seen.insert(name), "duplicate encoding completion: {name}");
+            let encoding = Spanned {
+                item: name.to_owned(),
+                span,
+            };
+            detect_and_decode(encoding, span, vec![0x61, 0x00])
+                .unwrap_or_else(|err| panic!("decode failed for {name}: {err}"));
+        }
     }
 }

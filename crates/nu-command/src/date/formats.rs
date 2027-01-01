@@ -226,11 +226,9 @@ pub(crate) fn parse_date_text(input: &str, zone: Option<&TimeZone>) -> Option<Da
     if let Some(date) = read_layouts(&text, weekday, zone) {
         return Some(date);
     }
-    // RFC 9557: 2025-04-18T04:04:32-05:00[America/Chicago]
+    // RFC 9557, which keeps the zone: 2025-04-18T04:04:32-05:00[America/Chicago]
     if input.ends_with(']') {
-        return Some(DateTime::from_zoned(
-            &input.parse::<jiff::ZonedDateTime>().ok()?,
-        ));
+        return DateTime::parse_rfc9557(input).ok();
     }
     parse_relative(input, zone)
 }
@@ -627,7 +625,10 @@ fn build(
             civil::Date::new(year, month, day).ok()?
         }
     };
-    if let (Some(weekday), None) = (weekday, date.and_then(|d| d.day())) {
+    // A week date or an ordinal date fixes the day too, without setting `day`.
+    let has_day = date
+        .is_some_and(|d| d.day().is_some() || d.iso_week().is_some() || d.day_of_year().is_some());
+    if let (Some(weekday), false) = (weekday, has_day) {
         let ahead =
             (7 + weekday.to_monday_zero_offset() - day_date.weekday().to_monday_zero_offset()) % 7;
         day_date = day_date
@@ -647,7 +648,7 @@ fn build(
     // In a time zone, a time the clock repeats at a DST change reads as the earlier one, and a
     // time it skips moves forward by the jump (02:30 on the spring-forward day reads as 03:30).
     if let Some(name) = zone.and_then(|z| z.iana_time_zone()) {
-        let zone = super::time_zone_named(name)?;
+        let zone = nu_protocol::time_zone_named(name)?;
         return DateTime::from_civil_in(civil, &zone);
     }
     match zone.and_then(|z| z.offset()) {
@@ -1004,6 +1005,18 @@ mod tests {
             let got = wall(input);
             assert_eq!(got.as_deref().map(|s| &s[..10]), Some(expected), "{input}");
         }
+    }
+
+    #[test]
+    fn weekday_before_week_date_or_day_of_year_is_dropped() {
+        assert_eq!(
+            wall("Monday, 2025-W16-5").as_deref(),
+            Some("2025-04-18 00:00:00")
+        );
+        assert_eq!(
+            wall("Monday, 2025-108").as_deref(),
+            Some("2025-04-18 00:00:00")
+        );
     }
 
     #[test]

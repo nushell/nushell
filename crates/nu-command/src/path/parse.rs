@@ -76,7 +76,7 @@ On Windows, an extra 'prefix' column is added."
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let args = Arguments {
-            extension: call.get_flag_const(working_set, stack, "extension")?,
+            extension: call.get_flag_const(stack, "extension")?,
         };
 
         // This doesn't match explicit nulls
@@ -230,14 +230,14 @@ fn parse(path: &Path, span: Span, args: &Arguments) -> Value {
             }
         }
         None => {
-            let stem = path
-                .file_stem()
-                .unwrap_or_else(|| "".as_ref())
-                .to_string_lossy();
-            let extension = path
-                .extension()
-                .unwrap_or_else(|| "".as_ref())
-                .to_string_lossy();
+            let extension = path.extension().unwrap_or_default().to_string_lossy();
+            // `path join` only adds a dot for a non-empty extension. Keep any
+            // trailing dot in the stem so joining the record preserves the name.
+            let stem = if extension.is_empty() {
+                basename
+            } else {
+                path.file_stem().unwrap_or_default().to_string_lossy()
+            };
 
             record.push("stem", Value::string(stem, span));
             record.push("extension", Value::string(extension, span));

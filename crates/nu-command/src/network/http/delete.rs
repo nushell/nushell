@@ -6,6 +6,7 @@ use crate::network::http::client::{
     request_set_timeout, send_request, send_request_no_body, transport_error_response,
 };
 use nu_engine::command_prelude::*;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct HttpDelete;
@@ -26,13 +27,13 @@ impl Command for HttpDelete {
             )
             .named(
                 "user",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The username when authenticating.",
                 Some('u'),
             )
             .named(
                 "password",
-                SyntaxShape::Any,
+                SyntaxShape::String,
                 "The password when authenticating.",
                 Some('p'),
             )
@@ -40,7 +41,7 @@ impl Command for HttpDelete {
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of the request body.")
                     .completion(Completion::new_list(&[
                         "application/json",
@@ -183,16 +184,8 @@ fn run_delete(
     call: &Call,
     input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
-    let (data, maybe_metadata) = call
-        .get_flag::<Value>(engine_state, stack, "data")?
-        .map(|v| (Some(HttpBody::Value(v)), None))
-        .unwrap_or_else(|| match input {
-            PipelineData::Value(v, metadata) => (Some(HttpBody::Value(v)), metadata),
-            PipelineData::ByteStream(byte_stream, metadata) => {
-                (Some(HttpBody::ByteStream(byte_stream)), metadata)
-            }
-            _ => (None, None),
-        });
+    let (data, maybe_metadata) =
+        HttpBody::from_input(call.get_flag(engine_state, stack, "data")?, input)?;
     let content_type = call
         .get_flag(engine_state, stack, "content-type")?
         .or_else(|| maybe_metadata.and_then(|m| m.content_type));
@@ -235,39 +228,50 @@ fn helper(
     let cwd = engine_state.cwd(None)?;
     let unix_socket_path = expand_unix_socket_path(args.unix_socket, &cwd);
 
-    let mut request = if args.pool {
-        http_client_pool(engine_state, stack)?.delete(&requested_url)
+    let client = if args.pool {
+        http_client_pool(engine_state, stack)?
     } else {
-        let client = http_client(
+        Arc::new(http_client(
             args.insecure,
             redirect_mode,
             unix_socket_path,
             engine_state,
             stack,
-        )?;
-        client.delete(&requested_url)
+        )?)
     };
-    request = request_set_timeout(args.timeout, request)?;
-    request = request_add_authorization_header(args.user, args.password, request);
-    request = request_add_custom_headers(args.headers, request)?;
-    request = request_set_host_header(&requested_url, request);
+    let build_request = || -> Result<_, ShellError> {
+        let mut request = client.delete(&requested_url);
+        request = request_set_timeout(args.timeout.clone(), request)?;
+        request =
+            request_add_authorization_header(args.user.clone(), args.password.clone(), request);
+        request = request_add_custom_headers(args.headers.clone(), request)?;
+        Ok(request_set_host_header(&requested_url, request))
+    };
     let (response, request_headers) = match args.data {
-        None => send_request_no_body(request, request_span, call.head, engine_state.signals()),
-
-        Some(body) => send_request(
-            engine_state,
-            // Nushell allows sending body via delete method, but not via get.
-            // We should probably unify the behaviour here.
-            //
-            // Sending body with DELETE goes against the spec, but might be useful in some cases,
-            // see [force_send_body] documentation.
-            request.force_send_body(),
+        None => send_request_no_body(
+            build_request,
             request_span,
-            body,
-            args.content_type,
-            span,
+            call.head,
             engine_state.signals(),
         ),
+
+        Some(body) => {
+            let request = build_request()?;
+            send_request(
+                engine_state,
+                // Nushell allows sending body via delete method, but not via get.
+                // We should probably unify the behaviour here.
+                //
+                // Sending body with DELETE goes against the spec, but might be useful in some cases,
+                // see [force_send_body] documentation.
+                request.force_send_body(),
+                request_span,
+                body,
+                args.content_type,
+                span,
+                engine_state.signals(),
+            )
+        }
     };
 
     let request_flags = RequestFlags {

@@ -40,6 +40,23 @@ fn structured_extern(#[case] call: &str, #[case] expected: Value) -> Result {
         .expect_value_eq(expected)
 }
 
+#[rstest]
+#[case::long("--help")]
+#[case::short("-h")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn structured_extern_help_is_not_decoded(#[case] flag: &str) -> Result {
+    let code = format!(
+        "
+        @structured [] {{ from json }}
+        extern nu [--help(-h)]
+        nu {flag} | str contains 'Usage:'
+    "
+    );
+
+    test().run(code).expect_value_eq(true)
+}
+
 #[test]
 #[deps(TESTBIN_COCOCO)]
 fn structured_extern_from_module() -> Result {

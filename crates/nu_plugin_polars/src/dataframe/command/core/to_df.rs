@@ -35,12 +35,12 @@ impl PluginCommand for ToDataFrame {
             .named(
                 "schema",
                 SyntaxShape::Any,
-                r#"Polars Schema in format [{name: str}]."#,
+                "Polars Schema in format [{name: str}].",
                 Some('s'),
             )
             .switch(
                 "as-columns",
-                r#"When input shape is record of lists, treat each list as column values."#,
+                "When input shape is record of lists, treat each list as column values.",
                 Some('c'),
             )
             .input_output_type(Type::Any, PolarsPluginType::NuDataFrame.into())

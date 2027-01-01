@@ -1,4 +1,4 @@
-use nu_protocol::ast::CellPath;
+use nu_protocol::{Value, ast::CellPath};
 use nu_test_support::{prelude::*, test_cell_path};
 use rstest::rstest;
 
@@ -86,15 +86,18 @@ fn rejects_invalid_cell_paths(#[case] input: &str) {
 }
 
 #[rstest]
-// `PathMember`'s `Display` escapes a NUL as `\0`. The reader used to have no arm for that
-// escape, and `alt` fell through to the bare-character parser, which read the backslash and
-// the `0` as two ordinary characters — so the path parsed fine and came back as the four
-// characters `a\0b`.
+// `PathMember`'s `Display` escapes NUL and other control characters (`\0`, `\a`, `\b`, `\e`,
+// `\u{..}`). Without matching arms in the reader, `alt` falls through to the bare-character
+// parser and reads the backslash and escape text literally instead of round-tripping.
 #[case(r#"$."a\0b""#)]
 #[case(r#"$."a\0b"."c\0d""#)]
 #[case(r#"$."""#)]
 #[case(r#"$."\0""#)]
-fn a_nul_in_a_member_round_trips(#[case] input: &str) {
+#[case(r#"$."a\ab""#)]
+#[case(r#"$."a\bb""#)]
+#[case(r#"$."a\eb""#)]
+#[case(r#"$."a\u{1}b""#)]
+fn an_escaped_control_in_a_member_round_trips(#[case] input: &str) {
     let parsed: CellPath = input.parse().expect("cell path parses");
     assert_eq!(
         parsed.to_string(),
@@ -125,4 +128,24 @@ fn cell_path_in_cell_path(
             [lhs, rhs],
         )
         .expect_value_eq([expected, !expected])
+}
+
+#[rstest]
+#[case::present_string(Value::test_string("a"), test_cell_path!(a.b), true)]
+#[case::missing_string(Value::test_string("z"), test_cell_path!(a.b), false)]
+#[case::present_int(Value::test_int(0), test_cell_path!(items.0.name), true)]
+#[case::missing_int(Value::test_int(1), test_cell_path!(items.0.name), false)]
+#[case::negative_int(Value::test_int(-1), test_cell_path!(items.0), false)]
+#[case::empty_rhs(Value::test_string("a"), CellPath::empty(), false)]
+fn member_in_cell_path(
+    #[case] lhs: Value,
+    #[case] rhs: CellPath,
+    #[case] expected: bool,
+) -> Result {
+    test()
+        .run_with_data(
+            "let args = $in; [($args.0 in $args.1) ($args.0 not-in $args.1) ($args.1 has $args.0) ($args.1 not-has $args.0)]",
+            [lhs, Value::test_cell_path(rhs)],
+        )
+        .expect_value_eq([expected, !expected, expected, !expected])
 }

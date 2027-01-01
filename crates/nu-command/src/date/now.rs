@@ -18,6 +18,13 @@ impl Command for DateNow {
         "Get the current date."
     }
 
+    fn extra_description(&self) -> &str {
+        "The date is in the system time zone. When the system names its zone, through the TZ \
+         environment variable or /etc/localtime, the date keeps it, so `format date '%Z'` prints \
+         its abbreviation and arithmetic follows its daylight saving time changes. Otherwise the \
+         date has only the zone's current offset."
+    }
+
     fn search_terms(&self) -> Vec<&str> {
         vec!["present", "current-time"]
     }
@@ -30,7 +37,8 @@ impl Command for DateNow {
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        Ok(Value::date(nu_protocol::DateTime::now(), head).into_pipeline_data())
+        let now = nu_protocol::DateTime::from_zoned_keep_zone(&jiff::ZonedDateTime::now());
+        Ok(Value::date(now, head).into_pipeline_data())
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -56,8 +64,13 @@ impl Command for DateNow {
                 result: None,
             },
             Example {
-                description: "Get current time and format it in the debug format (RFC 2822 with timezone).",
+                description: "Get current time and format it in the debug format (RFC 2822, with the time zone's name when the system names it).",
                 example: "date now | debug",
+                result: None,
+            },
+            Example {
+                description: "Get the name of the system time zone.",
+                example: "date now | format date '%:Q'",
                 result: None,
             },
         ]

@@ -1,6 +1,49 @@
-use nu_protocol::record;
+use nu_protocol::{ByteStream, ByteStreamType, PipelineData, Signals, Span, record};
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
+
+#[test]
+fn split_column_across_stream_chunks() -> Result {
+    let span = Span::test_data();
+    let input = ByteStream::from_iter(
+        ["first:", ":::sec", "ond\r\n", "\n"],
+        span,
+        Signals::empty(),
+        ByteStreamType::String,
+    );
+    let row = test()
+        .run_raw_with_data(
+            "split column -c '::' a b | first",
+            PipelineData::byte_stream(input, None),
+        )?
+        .body
+        .into_value(span)?;
+    assert_eq!(
+        row,
+        Value::test_record(record! {
+            "a" => Value::test_string("first"),
+            "b" => Value::test_string("second"),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn split_column_stream_non_utf8_after_named_column() -> Result {
+    let span = Span::test_data();
+    let input = ByteStream::from_iter(
+        [b"a,".as_slice(), b"\xff,", b"c"],
+        span,
+        Signals::empty(),
+        ByteStreamType::String,
+    );
+    let err = test()
+        .run_raw_with_data("split column , x", PipelineData::byte_stream(input, None))
+        .and_then(|data| Ok(data.body.into_value(span)?))
+        .expect_shell_error()?;
+    assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
+    Ok(())
+}
 
 #[test]
 fn split_column(playground: Playground) -> Result {
@@ -150,5 +193,16 @@ fn split_column_duplicate_column_const_error() -> Result {
         }
         err => panic!("expected ParseTimeEval, got {err:?}"),
     }
+    Ok(())
+}
+
+#[test]
+fn split_column_collapse_empty_number_right() -> Result {
+    let code = "'a,,,b' | split column --collapse-empty --number 3 --right ','";
+    let expected = vec![Value::test_record(record! {
+        "column0" => Value::test_string("a,"),
+        "column1" => Value::test_string("b"),
+    })];
+    test().run(code).expect_value_eq(expected)?;
     Ok(())
 }

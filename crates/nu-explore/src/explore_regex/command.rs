@@ -71,10 +71,11 @@ Supports AltGr key combinations for international keyboard layouts."
     fn run(
         &self,
         _engine_state: &EngineState,
-        _stack: &mut Stack,
+        stack: &mut Stack,
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        stack.require_stdin(call.head)?;
         let input_span = input.span().unwrap_or(call.head);
         let (string_input, _span, _metadata) = input.collect_string_strict(input_span)?;
         let regex = execute_regex_app(call.head, string_input)?;

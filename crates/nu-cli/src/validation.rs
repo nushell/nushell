@@ -12,7 +12,7 @@ pub struct NuValidator {
 
 impl Validator for NuValidator {
     fn validate(&self, line: &str) -> ValidationResult {
-        let mut working_set = StateWorkingSet::new(&self.engine_state);
+        let mut working_set = StateWorkingSet::for_editing(&self.engine_state);
         let line_start = working_set.next_span_start();
         parse(&mut working_set, None, line.as_bytes(), false);
 

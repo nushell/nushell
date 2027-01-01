@@ -141,7 +141,7 @@ impl Dependency<'static> {
 
     /// Path to the directory that contains the binary.
     ///
-    /// If you need the binary path, use [`path`].
+    /// If you need the binary path, use [`path`](Self::path).
     #[track_caller]
     pub fn bin_dir(&self) -> PathBuf {
         let target_dir = TARGET_DIR.get().expect("TARGET_DIR is not set");
@@ -153,7 +153,7 @@ impl Dependency<'static> {
 
     /// Path to the binary.
     ///
-    /// If you need the dir this binary is in, use [`bin_dir`].
+    /// If you need the dir this binary is in, use [`bin_dir`](Self::bin_dir).
     #[track_caller]
     pub fn path(&self) -> PathBuf {
         #[cfg(not(windows))]

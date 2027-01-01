@@ -1,14 +1,16 @@
 use crate::{
-    lex_once::lex_file, parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
-    parse_pipelines::parse_block,
+    lex_once::lex_file,
+    parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
+    parse_pipelines::{parse_block, withdraw_input_warning},
 };
 use log::trace;
 use nu_protocol::{
-    BlockId, IN_VARIABLE_ID, LAST_VARIABLE_ID, ParseError, Span, Type, VarId, ast::*,
+    BlockId, IN_VARIABLE_ID, LAST_VARIABLE_ID, ModuleId, ParseError, Span, Type, VarId, ast::*,
     engine::StateWorkingSet,
 };
 use rustc_hash::FxBuildHasher;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     ops::ControlFlow,
     sync::Arc,
@@ -87,12 +89,28 @@ impl SeenVars {
     }
 }
 
+/// Ordered list of unique captured variables for a block, keeping the first span for each.
+#[derive(Default)]
+pub(crate) struct CaptureList {
+    captures: Vec<(VarId, Span)>,
+    seen: SeenVars,
+}
+
+impl CaptureList {
+    fn push(&mut self, capture: (VarId, Span)) {
+        if !self.seen.contains(&capture.0) {
+            self.seen.push(capture.0);
+            self.captures.push(capture);
+        }
+    }
+}
+
 pub fn discover_captures_in_closure(
     working_set: &StateWorkingSet,
     block: &Block,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     for flag in &block.signature.named {
         if let Some(var_id) = flag.var_id {
@@ -135,10 +153,10 @@ pub(crate) fn discover_closure_captures(
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
 ) -> Result<Vec<(VarId, Span)>, ParseError> {
     let mut seen = SeenVars::default();
-    let mut results = vec![];
+    let mut results = CaptureList::default();
     discover_captures_in_closure(working_set, block, &mut seen, seen_blocks, &mut results)?;
 
-    for (var_id, span) in results.iter() {
+    for (var_id, span) in &results.captures {
         if !seen.contains(var_id)
             && let Some(variable) = working_set.get_variable_if_possible(*var_id)
             && variable.mutable
@@ -147,7 +165,7 @@ pub(crate) fn discover_closure_captures(
         }
     }
 
-    Ok(results)
+    Ok(results.captures)
 }
 
 fn parser_info_block_id(call: &Call) -> Option<BlockId> {
@@ -200,7 +218,7 @@ fn bubble_captures_from_block_id(
     block_id: BlockId,
     seen: &SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     match seen_blocks.get(&block_id) {
         Some(capture_list) => {
@@ -225,7 +243,7 @@ fn bubble_captures_from_block_id(
                     let mut inner_seen = SeenVars::default();
                     seen_blocks.insert(block_id, vec![]);
 
-                    let mut result = vec![];
+                    let mut result = CaptureList::default();
                     discover_captures_in_closure(
                         working_set,
                         block,
@@ -234,7 +252,7 @@ fn bubble_captures_from_block_id(
                         &mut result,
                     )?;
 
-                    result
+                    result.captures
                 };
                 for capture in &result {
                     if !seen.contains(&capture.0) {
@@ -253,7 +271,7 @@ fn discover_captures_in_pipeline(
     pipeline: &Pipeline,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     for element in &pipeline.elements {
         discover_captures_in_pipeline_element(working_set, element, seen, seen_blocks, output)?;
@@ -267,7 +285,7 @@ pub fn discover_captures_in_pipeline_element(
     element: &PipelineElement,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     discover_captures_in_expr(working_set, &element.expr, seen, seen_blocks, output)?;
 
@@ -313,7 +331,7 @@ pub fn discover_captures_in_pattern(pattern: &MatchPattern, seen: &mut SeenVars)
         Pattern::Rest(var_id) => seen.push(*var_id),
         Pattern::Optional { pattern, .. } => discover_captures_in_pattern(pattern, seen),
         Pattern::Value(_)
-        | Pattern::Interval { .. }
+        | Pattern::Range(_)
         | Pattern::IgnoreValue
         | Pattern::IgnoreRest
         | Pattern::Garbage => {}
@@ -327,24 +345,37 @@ fn assigned_mutable_capture(
     block: &Block,
     captures: &[(VarId, Span)],
 ) -> Option<Span> {
+    // Most `where` conditions capture only immutable variables, so skip walking the AST.
+    if !captures
+        .iter()
+        .any(|(var_id, _)| working_set.get_variable(*var_id).mutable)
+    {
+        return None;
+    }
+
+    let is_mutable_capture = |var_id: VarId| {
+        captures.iter().any(|(captured, _)| *captured == var_id)
+            && working_set.get_variable(var_id).mutable
+    };
+
     block.find_map(working_set, &|expr: &Expression| {
         let Expr::BinaryOp(lhs, op, _) = &expr.expr else {
             return ControlFlow::Continue(());
         };
-        let targets = match &lhs.expr {
-            Expr::Var(var_id) => vec![*var_id],
+        if !matches!(op.expr, Expr::Operator(Operator::Assignment(_))) {
+            return ControlFlow::Continue(());
+        }
+        let assigns_capture = match &lhs.expr {
+            Expr::Var(var_id) => is_mutable_capture(*var_id),
             Expr::FullCellPath(path) => match path.head.expr {
-                Expr::Var(var_id) => vec![var_id],
-                _ => vec![],
+                Expr::Var(var_id) => is_mutable_capture(var_id),
+                _ => false,
             },
-            Expr::AssignmentPattern(pattern) => pattern.variables(),
-            _ => vec![],
+            Expr::AssignmentPattern(pattern) => {
+                pattern.variables().into_iter().any(is_mutable_capture)
+            }
+            _ => false,
         };
-        let assigns_capture = matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
-            && targets.iter().any(|var_id| {
-                captures.iter().any(|(captured, _)| captured == var_id)
-                    && working_set.get_variable(*var_id).mutable
-            });
         if assigns_capture {
             ControlFlow::Break(Some(lhs.span))
         } else {
@@ -358,7 +389,22 @@ pub fn discover_captures_in_expr(
     expr: &Expression,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
+) -> Result<(), ParseError> {
+    // Capture discovery walks the parsed AST recursively with large debug frames
+    // (~35 KiB each), so deep lists/expressions that parsed within the stack red
+    // zone can still overflow here on smaller stacks without growing.
+    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+        discover_captures_in_expr_inner(working_set, expr, seen, seen_blocks, output)
+    })
+}
+
+fn discover_captures_in_expr_inner(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+    seen: &mut SeenVars,
+    seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     match &expr.expr {
         Expr::AttributeBlock(ab) => {
@@ -386,7 +432,7 @@ pub fn discover_captures_in_expr(
             // FIXME: is this correct?
             let results = {
                 let mut seen = SeenVars::default();
-                let mut results = vec![];
+                let mut results = CaptureList::default();
                 discover_captures_in_closure(
                     working_set,
                     block,
@@ -394,7 +440,7 @@ pub fn discover_captures_in_expr(
                     seen_blocks,
                     &mut results,
                 )?;
-                results
+                results.captures
             };
 
             for &(var_id, span) in &results {
@@ -563,7 +609,7 @@ pub fn discover_captures_in_expr(
             let block = working_set.get_block(*block_id);
 
             let results = {
-                let mut results = vec![];
+                let mut results = CaptureList::default();
                 let mut seen = SeenVars::default();
                 discover_captures_in_closure(
                     working_set,
@@ -572,7 +618,7 @@ pub fn discover_captures_in_expr(
                     seen_blocks,
                     &mut results,
                 )?;
-                results
+                results.captures
             };
 
             // A row condition (`where {|v| ...}` included) runs as a closure over copies of what
@@ -640,6 +686,7 @@ pub(crate) fn wrap_redirection_with_collect(
             append,
         },
         RedirectionTarget::Pipe { span } => RedirectionTarget::Pipe { span },
+        RedirectionTarget::Incomplete { span } => RedirectionTarget::Incomplete { span },
     }
 }
 
@@ -664,6 +711,186 @@ pub(crate) fn wrap_element_with_collect(
     }
 }
 
+/// Let `$in` in the blocks of `if`, `match`, `try` and loops inside `expr` be the `$in` of the
+/// block that `expr` is in.
+///
+/// Each of these blocks has bound its `$in` to its own input when it was parsed. That input is only
+/// the one of the surrounding block if nothing comes before the statement, and never in a loop or
+/// in an argument. So the binding is removed here, and the surrounding block binds `$in` instead.
+///
+/// With `gets_input`, `expr` receives the input of the surrounding block. Blocks that it passes the
+/// input on to are left alone then, so that the input can still be streamed.
+pub(crate) fn unbind_in_variable_of_nested_blocks(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+    gets_input: bool,
+) {
+    let mut blocks = Vec::new();
+    BlocksWithoutInput {
+        working_set,
+        found: &mut blocks,
+    }
+    .visit(expr, gets_input);
+
+    // The blocks of an alias keep their own `$in`.
+    blocks.retain(|block| !working_set.is_shared_block(block.block_id));
+
+    for block in blocks {
+        let mut contents = Block::clone(working_set.get_block(block.contents));
+        withdraw_input_warning(working_set, &contents);
+        contents.replace_variable(working_set, block.var_id, IN_VARIABLE_ID);
+        let target = working_set.get_block_mut(block.block_id);
+        target.pipelines = contents.pipelines;
+        target.semicolons = contents.semicolons;
+    }
+}
+
+/// Call [`withdraw_input_warning`] for the blocks in `expr` that get no input, without unbinding
+/// their `$in`.
+pub(crate) fn withdraw_input_warnings_of_nested_blocks(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+) {
+    let mut blocks = Vec::new();
+    BlocksWithoutInput {
+        working_set,
+        found: &mut blocks,
+    }
+    .visit(expr, false);
+    for block in blocks {
+        let contents = Arc::clone(working_set.get_block(block.contents));
+        withdraw_input_warning(working_set, &contents);
+    }
+}
+
+/// A block whose whole contents are in an [`Expr::Collect`] that binds `$in` as `var_id`
+struct BindsInVariable {
+    block_id: BlockId,
+    var_id: VarId,
+    contents: BlockId,
+}
+
+/// Finds the blocks of control flow keywords that bind `$in`, but don't get the input of the
+/// surrounding block.
+struct BlocksWithoutInput<'a> {
+    working_set: &'a StateWorkingSet<'a>,
+    found: &'a mut Vec<BindsInVariable>,
+}
+
+impl BlocksWithoutInput<'_> {
+    fn visit(&mut self, expr: &Expression, gets_input: bool) {
+        match &expr.expr {
+            // These have their own `$in`. A block that isn't visited by `visit_call` is the body of
+            // a definition or a module.
+            Expr::Closure(_) | Expr::RowCondition(_) | Expr::Collect(..) | Expr::Block(_) => {}
+            Expr::Subexpression(block_id) => self.visit_first_element(*block_id, gets_input),
+            Expr::FullCellPath(path) => self.visit(&path.head, gets_input),
+            Expr::Call(call) => self.visit_call(call, gets_input),
+            Expr::MatchBlock(arms) => {
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.visit(guard, false);
+                    }
+                    self.visit_body(&arm.body, gets_input);
+                }
+            }
+            // Nothing else passes its input on.
+            _ => {
+                let working_set = self.working_set;
+                let this = RefCell::new(self);
+                expr.find_map(working_set, &|nested| match &nested.expr {
+                    Expr::Closure(_)
+                    | Expr::RowCondition(_)
+                    | Expr::Collect(..)
+                    | Expr::Block(_)
+                    | Expr::Subexpression(_)
+                    | Expr::FullCellPath(_)
+                    | Expr::Call(_)
+                    | Expr::MatchBlock(_) => {
+                        this.borrow_mut().visit(nested, false);
+                        ControlFlow::<Option<()>>::Break(None)
+                    }
+                    _ => ControlFlow::Continue(()),
+                });
+            }
+        }
+    }
+
+    fn visit_call(&mut self, call: &Call, gets_input: bool) {
+        let args = call.arguments.iter().filter_map(|arg| arg.expr());
+        let args = args.map(|arg| arg.as_keyword().unwrap_or(arg));
+        // A dynamic percent dispatch (`%$cmd`) has only a placeholder declaration here.
+        let is_dynamic = call
+            .parser_info
+            .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO);
+        let name = if is_dynamic {
+            ""
+        } else {
+            self.working_set.get_decl(call.decl_id).name()
+        };
+        match name {
+            "if" | "match" => {
+                for (i, arg) in args.enumerate() {
+                    // The first one is the condition or the value to match.
+                    self.visit_body(arg, gets_input && i > 0);
+                }
+            }
+            "try" => args.for_each(|arg| self.visit_body(arg, gets_input)),
+            "for" | "while" | "loop" => args.for_each(|arg| self.visit_body(arg, false)),
+            "let" | "mut" | "const" => {
+                for arg in args {
+                    match arg.expr {
+                        Expr::Block(block_id) => self.visit_first_element(block_id, gets_input),
+                        _ => self.visit(arg, gets_input),
+                    }
+                }
+            }
+            _ => args.for_each(|arg| self.visit(arg, false)),
+        }
+    }
+
+    /// Visit an argument of a control flow keyword, which may be one of its blocks.
+    fn visit_body(&mut self, expr: &Expression, gets_input: bool) {
+        let Expr::Block(block_id) = expr.expr else {
+            return self.visit(expr, gets_input);
+        };
+        match self.in_variable_of(block_id) {
+            Some(_) if gets_input => {}
+            Some(block) => self.found.push(block),
+            None => self.visit_first_element(block_id, gets_input),
+        }
+    }
+
+    /// The other pipelines were already handled when the block was parsed, and the other elements
+    /// of a pipeline have their own input.
+    fn visit_first_element(&mut self, block_id: BlockId, gets_input: bool) {
+        let block = self.working_set.get_block(block_id);
+        if let Some(element) = block.pipelines.first().and_then(|p| p.elements.first()) {
+            self.visit(&element.expr, gets_input);
+        }
+    }
+
+    fn in_variable_of(&self, block_id: BlockId) -> Option<BindsInVariable> {
+        let [pipeline] = self.working_set.get_block(block_id).pipelines.as_slice() else {
+            return None;
+        };
+        let [element] = pipeline.elements.as_slice() else {
+            return None;
+        };
+        let Expr::Collect(var_id, contents) = &element.expr.expr else {
+            return None;
+        };
+        let Expr::Subexpression(contents) = contents.expr else {
+            return None;
+        };
+        Some(BindsInVariable {
+            block_id,
+            var_id: *var_id,
+            contents,
+        })
+    }
+}
+
 pub(crate) fn wrap_expr_with_collect(
     working_set: &mut StateWorkingSet,
     mut expr: Expression,
@@ -679,7 +906,7 @@ pub(crate) fn wrap_expr_with_collect(
         input_type.cloned().unwrap_or(Type::Any),
         false,
     );
-    expr.replace_in_variable(working_set, var_id);
+    expr.replace_variable(working_set, IN_VARIABLE_ID, var_id);
 
     // Bind the custom `$in` variable for that particular expression
     let ty = expr.ty.clone();
@@ -724,6 +951,7 @@ pub fn parse_fresh(
 /// reused.
 fn cached_block_reusable(working_set: &StateWorkingSet, block: &Block, scoped: bool) -> bool {
     block.parsed_scoped == scoped
+        && block.module_file == working_set.module_file()
         && (scoped || block.bound_names.is_some())
         && cached_block_captures_still_valid(working_set, block)
 }
@@ -737,17 +965,76 @@ fn cached_block_captures_still_valid(working_set: &StateWorkingSet, block: &Bloc
     {
         return false;
     }
-    nested_source_blocks_still_valid(working_set, block, &mut HashSet::new())
+    nested_source_blocks_still_valid(working_set, block, &mut HashSet::new(), &mut HashSet::new())
+}
+
+/// Whether a nested block's source file still has the contents it was parsed from.
+///
+/// A cached block for an unchanged wrapper file can contain calls to blocks parsed from
+/// files it sourced. If one of those files changed on disk, reusing the wrapper would keep
+/// running the old definition, so treat the wrapper as stale and parse it again.
+fn block_source_matches_disk(working_set: &StateWorkingSet, block: &Block) -> bool {
+    let Some(span) = block.span else {
+        return true;
+    };
+    // Match the file's span exactly. Empty files have zero-width spans, and empty files added
+    // back to back share one, so check every file with this span.
+    working_set
+        .files()
+        .filter(|file| file.covered_span == span)
+        .filter(|file| !working_set.skips_file(file.name.as_ref().as_ref()))
+        .all(|file| match std::fs::read(file.name.as_ref()) {
+            Ok(contents) => contents == *file.content,
+            // Virtual files and already-removed files aren't on disk to compare; leave those to
+            // their normal handling.
+            Err(_) => true,
+        })
+}
+
+fn parser_info_import_module_id(call: &Call) -> Option<ModuleId> {
+    match &call.get_parser_info("import_pattern")?.expr {
+        Expr::ImportPattern(import_pattern) => import_pattern.head.id,
+        _ => None,
+    }
+}
+
+fn module_source_matches_disk(
+    working_set: &StateWorkingSet,
+    module_id: ModuleId,
+    visited: &mut HashSet<ModuleId>,
+) -> bool {
+    if !visited.insert(module_id) {
+        return true;
+    }
+    let module = working_set.get_module(module_id);
+    if let Some((path, file_id)) = &module.file
+        && let Some(cached) = working_set.get_contents_of_file(*file_id)
+        && let Some(contents) = path.read(working_set)
+        && contents != cached
+    {
+        return false;
+    }
+    module
+        .submodules
+        .values()
+        .chain(module.imported_modules.iter())
+        .all(|id| module_source_matches_disk(working_set, *id, visited))
 }
 
 fn nested_source_blocks_still_valid(
     working_set: &StateWorkingSet,
     block: &Block,
     visited: &mut HashSet<BlockId>,
+    visited_modules: &mut HashSet<ModuleId>,
 ) -> bool {
     for pipeline in &block.pipelines {
         for element in &pipeline.elements {
-            if !expr_nested_source_blocks_still_valid(working_set, &element.expr, visited) {
+            if !expr_nested_source_blocks_still_valid(
+                working_set,
+                &element.expr,
+                visited,
+                visited_modules,
+            ) {
                 return false;
             }
         }
@@ -759,13 +1046,22 @@ fn expr_nested_source_blocks_still_valid(
     working_set: &StateWorkingSet,
     expr: &Expression,
     visited: &mut HashSet<BlockId>,
+    visited_modules: &mut HashSet<ModuleId>,
 ) -> bool {
     match &expr.expr {
         Expr::Call(call) => {
+            if let Some(module_id) = parser_info_import_module_id(call)
+                && !module_source_matches_disk(working_set, module_id, visited_modules)
+            {
+                return false;
+            }
             if let Some(block_id) = parser_info_block_id(call)
                 && visited.insert(block_id)
             {
                 let nested = working_set.get_block(block_id);
+                if !block_source_matches_disk(working_set, nested) {
+                    return false;
+                }
                 if !nested
                     .captures
                     .iter()
@@ -773,7 +1069,8 @@ fn expr_nested_source_blocks_still_valid(
                 {
                     return false;
                 }
-                if !nested_source_blocks_still_valid(working_set, nested, visited) {
+                if !nested_source_blocks_still_valid(working_set, nested, visited, visited_modules)
+                {
                     return false;
                 }
             }
@@ -785,7 +1082,12 @@ fn expr_nested_source_blocks_still_valid(
                     | Argument::Spread(expr) => Some(expr),
                 };
                 if let Some(inner) = inner
-                    && !expr_nested_source_blocks_still_valid(working_set, inner, visited)
+                    && !expr_nested_source_blocks_still_valid(
+                        working_set,
+                        inner,
+                        visited,
+                        visited_modules,
+                    )
                 {
                     return false;
                 }
@@ -801,16 +1103,17 @@ fn expr_nested_source_blocks_still_valid(
                     working_set,
                     working_set.get_block(*block_id),
                     visited,
+                    visited_modules,
                 )
             } else {
                 true
             }
         }
         Expr::AttributeBlock(ab) => {
-            expr_nested_source_blocks_still_valid(working_set, &ab.item, visited)
+            expr_nested_source_blocks_still_valid(working_set, &ab.item, visited, visited_modules)
         }
         Expr::Collect(_, inner) => {
-            expr_nested_source_blocks_still_valid(working_set, inner, visited)
+            expr_nested_source_blocks_still_valid(working_set, inner, visited, visited_modules)
         }
         _ => true,
     }
@@ -836,6 +1139,18 @@ fn capture_binding_is_current(working_set: &StateWorkingSet, var_id: VarId, span
 }
 
 fn parse_with_block_cache(
+    working_set: &mut StateWorkingSet,
+    fname: Option<&str>,
+    contents: &[u8],
+    scoped: bool,
+    use_block_cache: bool,
+) -> Arc<Block> {
+    crate::parse_helpers::with_parse_stack(|| {
+        parse_with_block_cache_inner(working_set, fname, contents, scoped, use_block_cache)
+    })
+}
+
+fn parse_with_block_cache_inner(
     working_set: &mut StateWorkingSet,
     fname: Option<&str>,
     contents: &[u8],
@@ -882,6 +1197,7 @@ fn parse_with_block_cache(
         }
 
         let mut block = parse_block(working_set, &output, new_span, scoped, false, None);
+        block.module_file = working_set.module_file();
         if let Some(frame_before) = &frame_before {
             block.bound_names = working_set.names_bound_since(frame_before).map(Arc::new);
         }
@@ -905,7 +1221,7 @@ fn parse_with_block_cache(
             .saturating_sub(first_new_delta_block),
     );
 
-    let mut captures = vec![];
+    let mut captures = CaptureList::default();
     match discover_captures_in_closure(
         working_set,
         &output,
@@ -914,7 +1230,7 @@ fn parse_with_block_cache(
         &mut captures,
     ) {
         Ok(_) => {
-            Arc::make_mut(&mut output).captures = captures;
+            Arc::make_mut(&mut output).captures = captures.captures;
         }
         Err(err) => working_set.error(err),
     }
@@ -926,7 +1242,7 @@ fn parse_with_block_cache(
         let block_id = BlockId::new(permanent_blocks + block_idx);
 
         if !seen_blocks.contains_key(&block_id) {
-            let mut captures = vec![];
+            let mut captures = CaptureList::default();
             let block = &working_set.delta.blocks[block_idx];
 
             match discover_captures_in_closure(
@@ -937,7 +1253,7 @@ fn parse_with_block_cache(
                 &mut captures,
             ) {
                 Ok(_) => {
-                    seen_blocks.insert(block_id, captures);
+                    seen_blocks.insert(block_id, captures.captures);
                 }
                 Err(err) => {
                     errors.push(err);

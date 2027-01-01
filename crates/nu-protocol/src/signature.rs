@@ -4,15 +4,9 @@ use crate::{
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
-use nu_derive_value::FromValue as DeriveFromValue;
 use nu_utils::NuCow;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
-
-// Make nu_protocol available in this namespace, consumers of this crate will
-// have this without such an export.
-// The `FromValue` derive macro fully qualifies paths to "nu_protocol".
-use crate as nu_protocol;
 
 pub enum Parameter {
     Required(PositionalArg),
@@ -477,6 +471,8 @@ impl Signature {
     /// - Custom values are assignable to list/table/record. Those fallback pairs are ignored
     ///   when a lattice match exists (so `semver | into string` is `string`).
     /// - [Union](TypeSet::union) of remaining outputs is returned.
+    /// - When no pair takes a `range` input, the pairs that take it as a list of numbers are
+    ///   used (see [`Type::takes_range_as_list`]).
     /// - If there are no valid IO pairs for the given `input`, [`None`] is returned.
     // XXX: remove?
     pub fn get_output_type(&self, input_type: Option<&Type>) -> Option<Type> {
@@ -484,6 +480,35 @@ impl Signature {
             return Some(Type::Any);
         }
         let input = input_type.unwrap_or(&Type::Any);
+        self.declared_output_type(input).or_else(|| {
+            // A range goes as a list of numbers to a command that takes one but no range.
+            let has_range = match input {
+                Type::Range => true,
+                Type::OneOf(types) => types.iter().any(|ty| *ty == Type::Range),
+                _ => false,
+            };
+            if !has_range {
+                return None;
+            }
+            self.input_output_types
+                .iter()
+                .filter(|(in_ty, _)| in_ty.takes_range_as_list())
+                .map(|(_, out)| out.clone())
+                .reduce(Type::union)
+        })
+    }
+
+    /// Whether a range sent to this command arrives as the stream of numbers it counts through:
+    /// the command takes a list of numbers (see [`Type::takes_range_as_list`]) and no input type
+    /// it has fits a range as it is.
+    pub fn takes_range_as_list(&self) -> bool {
+        let inputs = || self.input_output_types.iter().map(|(input, _)| input);
+        inputs().any(Type::takes_range_as_list) && !inputs().any(Type::holds_range)
+    }
+
+    /// The output type of the entries whose input type accepts `input`, as
+    /// [`Signature::get_output_type`] gives it before it counts a range as a list.
+    fn declared_output_type(&self, input: &Type) -> Option<Type> {
         // Entries whose input type accepts `input` are the candidates; among those, the ones
         // that are not merely a structured-type fallback for a custom value are preferred. Two
         // passes without temporary collections: this runs for every call the parser
@@ -795,6 +820,24 @@ impl Signature {
         self
     }
 
+    /// Show each optional keyword with its own argument in help and LSP output.
+    /// The parser needs all the alternatives because, for example, `finally`
+    /// can appear with or without `catch` in `try`.
+    pub fn for_help(mut self, command_type: CommandType) -> Self {
+        if command_type == CommandType::Keyword {
+            for positional in &mut self.optional_positional {
+                if let SyntaxShape::OneOf(choices) = &positional.shape
+                    && let Some(choice) = choices.iter().find(|choice| {
+                        matches!(choice, SyntaxShape::Keyword(kw, _) if kw == positional.name.as_bytes())
+                    })
+                {
+                    positional.shape = choice.clone();
+                }
+            }
+        }
+        self
+    }
+
     /// A string rendering of the command signature
     ///
     /// If the command has flags, all of them will be shown together as
@@ -939,15 +982,21 @@ impl Signature {
     /// signature so other definitions can see it. This placeholder is later replaced with the
     /// full definition in a second pass of the parser.
     pub fn predeclare(self) -> Box<dyn Command> {
-        self.predeclare_with_command_type(CommandType::Builtin)
+        self.predeclare_with_command_type(CommandType::Builtin, false)
     }
 
     /// Create a placeholder implementation of Command as a way to predeclare a definition's
-    /// signature with an explicit command type.
-    pub fn predeclare_with_command_type(self, command_type: CommandType) -> Box<dyn Command> {
+    /// signature with an explicit command type. `redirect_env` records a `--env` flag seen on
+    /// the definition, which cannot be read from a block until the body is parsed.
+    pub fn predeclare_with_command_type(
+        self,
+        command_type: CommandType,
+        redirect_env: bool,
+    ) -> Box<dyn Command> {
         Box::new(Predeclaration {
             signature: self,
             command_type,
+            redirect_env,
         })
     }
 
@@ -971,6 +1020,7 @@ impl Signature {
 struct Predeclaration {
     signature: Signature,
     command_type: CommandType,
+    redirect_env: bool,
 }
 
 impl Command for Predeclaration {
@@ -1009,6 +1059,10 @@ impl Command for Predeclaration {
     fn command_type(&self) -> CommandType {
         self.command_type
     }
+
+    fn redirects_env(&self) -> bool {
+        self.redirect_env
+    }
 }
 
 fn get_positional_short_name(arg: &PositionalArg, is_required: bool) -> String {
@@ -1030,11 +1084,39 @@ fn get_positional_short_name(arg: &PositionalArg, is_required: bool) -> String {
     }
 }
 
-#[derive(Clone, DeriveFromValue)]
+/// An `@example` of a custom command or extern, as the `attr example` record holds it.
+#[derive(Clone)]
 pub struct CustomExample {
     pub example: String,
     pub description: String,
+    /// The `--result`. `--result null` is `Some(Value::Nothing)`; only a missing `--result`
+    /// is `None`.
     pub result: Option<Value>,
+}
+
+impl FromValue for CustomExample {
+    fn from_value(v: Value) -> Result<Self, ShellError> {
+        let span = v.span();
+        let mut record = v.into_record()?;
+        let mut required = |name: &str| {
+            record
+                .remove(name)
+                .ok_or_else(|| ShellError::CantFindColumn {
+                    col_name: name.to_string(),
+                    span,
+                    src_span: span,
+                })
+                .and_then(String::from_value)
+        };
+        let example = required("example")?;
+        let description = required("description")?;
+        Ok(CustomExample {
+            example,
+            description,
+            // A derived `Option` field would turn `--result null` into `None`.
+            result: record.remove("result"),
+        })
+    }
 }
 
 impl CustomExample {

@@ -5,7 +5,11 @@ use rstest::rstest;
 mod background_jobs;
 mod environment;
 mod pipeline;
+#[cfg(target_os = "linux")]
+mod ps;
 mod repl;
+mod script_args;
+mod watch_time;
 
 //FIXME: jt: we need to focus some fixes on wix as the plugins will differ
 #[ignore]
@@ -62,7 +66,7 @@ fn exit_failure_if_output_full(
     #[case] stderr: impl Into<std::process::Stdio>,
 ) -> Result {
     let output = std::process::Command::new(NU.path())
-        .arg("-n")
+        .args(["-n", "-i"])
         .stdout(stdout)
         .stderr(stderr)
         .output()?;
@@ -990,6 +994,49 @@ fn source_cached_file_in_another_scope_does_not_multiply_decls(playground: Playg
 
     assert_eq!(after_first, after_more);
     tester.run("shared_a").expect_value_eq(0)
+}
+
+#[test]
+fn source_reloads_changed_nested_file(playground: Playground) -> Result {
+    playground.file("a.nu", "source b.nu")?;
+    playground.file("b.nu", "let foo = 10")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("source a.nu")?;
+    tester.run("$foo").expect_value_eq(10)?;
+
+    playground.file("b.nu", "let foo = 20")?;
+    let () = tester.run("source a.nu")?;
+    tester.run("$foo").expect_value_eq(20)
+}
+
+#[test]
+fn source_reloads_nested_file_that_started_empty(playground: Playground) -> Result {
+    playground.file("a.nu", "source b.nu; source c.nu")?;
+    playground.file("b.nu", "")?;
+    playground.file("c.nu", "")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("source a.nu")?;
+
+    playground.file("b.nu", "let foo = 20")?;
+    let () = tester.run("source a.nu")?;
+    tester.run("$foo").expect_value_eq(20)
+}
+
+#[test]
+fn source_reloads_changed_used_module(playground: Playground) -> Result {
+    playground.file("a.nu", "use m.nu")?;
+    playground.file("m.nu", "export def foo [] { 10 }")?;
+
+    let mut tester = test().cwd(playground.path());
+    let out: i64 = tester.run("source a.nu; m foo")?;
+    assert_eq!(out, 10);
+
+    playground.file("m.nu", "export def foo [] { 20 }")?;
+    let out: i64 = tester.run("source a.nu; m foo")?;
+    assert_eq!(out, 20);
+    Ok(())
 }
 
 #[test]

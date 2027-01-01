@@ -79,6 +79,20 @@ fn def_fails_with_invalid_name(#[case] alias: &str) -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::direct("def --env comp [] { [] }; def target [arg: string@comp] {}")]
+#[case::through_alias("def --env comp [] { [] }; alias c = comp; def target [arg: string@c] {}")]
+#[case::defined_after("def target [arg: string@comp] {}; def --env comp [] { [] }")]
+#[case::complete_attribute("def --env comp [] { [] }\n@complete comp\ndef target [...args] {}")]
+fn def_rejects_env_completer(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(
+        matches!(err, ParseError::IncorrectValue(_, _, ref help) if help.contains("def --env")),
+        "unexpected parse error: {err:?}"
+    );
+    Ok(())
+}
+
 #[track_caller]
 fn assert_name_is_keyword_command(err: &ParseError, name: &str) {
     assert!(
@@ -436,6 +450,35 @@ fn recursive_func_should_compile(#[case] first_code: &str, #[case] recursive_cod
     let (): () = test().run(first_code)?;
     let (): () = test().run(recursive_code)?;
 
+    Ok(())
+}
+
+#[rstest]
+#[case::if_with_else(r#"def f []: nothing -> int { if true { "abc" } else { "def" } }"#)]
+#[case::if_without_else(r#"def f []: nothing -> int { if true { "abc" } }"#)]
+#[case::if_parenthesized(r#"def f []: nothing -> int { (if true { "abc" } else { "def" }) }"#)]
+fn def_body_if_output_type_is_checked(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::OutputMismatch(..)), "{err:?}");
+    Ok(())
+}
+
+#[test]
+fn def_body_if_output_matches_return_type() -> Result {
+    test()
+        .run("def f []: nothing -> int { if true { 1 } else { 2 } }; f")
+        .expect_value_eq(1)
+}
+
+#[rstest]
+#[case::if_with_else(
+    "def pick [k]: nothing -> nothing { if $k == a { error make {msg: a} } else { error make {msg: b} } }"
+)]
+#[case::match_keyword(
+    "def pick [k]: nothing -> nothing { match $k { a => { error make {msg: a} }, _ => { error make {msg: b} } } }"
+)]
+fn def_body_error_make_branches_parse(#[case] code: &str) -> Result {
+    let (): () = test().run(code)?;
     Ok(())
 }
 

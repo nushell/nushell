@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::repl::tests::{TestResult, fail_test, run_test, run_test_contains};
 use miette::Diagnostic;
 use nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS;
+use nu_protocol::Type;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -558,4 +559,175 @@ fn closure_body_input_type_not_inherited_from_surrounding_command() -> Result {
 
     let () = tester.run(code)?;
     tester.run("cmd foo").expect_value_eq("foobar")
+}
+
+#[rstest]
+#[case::left_out("f {a: 1}", "nothing")]
+#[case::null("f {a: 1, b: null}", "nothing")]
+#[case::given("f {a: 1, b: x}", "string")]
+#[case::left_out_with_an_extra_field("f {a: 1, c: 2}", "nothing")]
+#[case::left_out_at_runtime("let r: any = {a: 1}; f $r", "nothing")]
+#[case::left_out_at_runtime_with_extra_fields("let r: any = {a: 1, c: 2, d: 3}; f $r", "nothing")]
+fn optional_record_field(#[case] call: &str, #[case] expected: &str) -> Result {
+    let def = "def f [r: record<a: int, b?: string>] { $r.b? | describe }";
+    test()
+        .run(format!("{def}; {call}"))
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::wrong_type("f {a: 1, b: 2}")]
+#[case::required_field_missing("f {b: x}")]
+fn optional_record_field_mismatch(#[case] call: &str) -> Result {
+    let code = format!("def f [r: record<a: int, b?: string>] {{}}; {call}");
+    let err = test().run(code).expect_parse_error()?;
+    assert!(
+        matches!(&err, ParseError::TypeMismatch(ty, ..) if ty.to_string() == "record<a: int, b?: string>"),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_record_field_mismatch_at_runtime() -> Result {
+    let code = "def f [r: record<a: int, b?: string>] {}; let r: any = {b: 2}; f $r";
+    match test().run(code).expect_shell_error()? {
+        ShellError::CantConvert { help, .. } => assert_eq!(
+            help.as_deref(),
+            Some("missing field `a: int`\nfield `b`: expected string, got int")
+        ),
+        err => return Err(err.into()),
+    }
+    Ok(())
+}
+
+#[rstest]
+#[case::without_a_type("record<b?>", "{}")]
+#[case::any("record<a: int, b?: any>", "{a: 1}")]
+#[case::quoted_name(r#"record<"b c"?: int>"#, "{a: 1}")]
+#[case::nested("record<a: record<b?: int>>", "{a: {}}")]
+#[case::in_a_list("list<record<a: int, b?: int>>", "[{a: 1} {a: 2, b: 3}]")]
+#[case::table("table<a: int, b?: int>", "[{a: 1} {a: 2, b: 3}]")]
+fn optional_field_in_other_types(#[case] ty: &str, #[case] value: &str) -> Result {
+    let code = format!("let v: any = {value}; def f [x: {ty}] {{ 'ok' }}; f $v");
+    test().run(code).expect_value_eq("ok")
+}
+
+#[test]
+fn question_mark_in_a_quoted_field_name() -> Result {
+    let def = r#"def f [r: record<"b?": int>] { 'ok' }"#;
+    test()
+        .run(format!(r#"{def}; f {{"b?": 1}}"#))
+        .expect_value_eq("ok")?;
+
+    let err = test()
+        .run(format!("{def}; f {{a: 1}}"))
+        .expect_parse_error()?;
+    assert!(
+        matches!(&err, ParseError::TypeMismatch(ty, ..) if ty.to_string() == r#"record<"b?": int>"#),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn spread_record_with_an_optional_field() -> Result {
+    let code = "
+        let opts: record<a: int, b?: int> = {a: 1}
+        let copy = {...$opts}
+        let full = {...$opts, b: '2'}
+        def f [r: record<a: int, b?: int>] { $r.b? | describe }
+        def g [r: record<b: string>] { $r.b }
+        [(f $copy) (g $full)]
+    ";
+    test().run(code).expect_value_eq(["nothing", "2"])?;
+
+    // Only one of the spreads has the field, and it can be either of them.
+    let code = "
+        let a: record<c?: int> = {}
+        let b: record<c?: string> = {c: x}
+        let r = {...$a, ...$b}
+        $r.c
+    ";
+    test().run(code).expect_value_eq("x")
+}
+
+// `list` and `table` don't say what the path gives, so the other type alone isn't the answer.
+#[rstest]
+#[case::list("list")]
+#[case::table("table")]
+fn cell_path_in_oneof_with_an_unknown_type(#[case] ty: &str) -> Result {
+    let code = format!(
+        "def f [x: oneof<{ty}, record<name: string>>] {{ let names: list<string> = $x.name; $names }}
+        f [{{name: a}}]"
+    );
+    test().run(code).expect_value_eq(["a"])
+}
+
+#[test]
+fn cell_path_below_an_optional_field() -> Result {
+    let code = "def f [u: record<address?: record<city: string>>] { let c: int = $u.address.city }";
+    let err = test().run(code).expect_parse_error()?;
+    assert!(
+        matches!(err, ParseError::TypeMismatch(Type::Int, Type::String, _)),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+/// With several output types for the same input, the body can give any of them.
+#[rstest]
+#[case::each_type_used("[nothing -> string, nothing -> int]", "if $x { 'a' } else { 1 }")]
+#[case::one_type_unused(
+    "[nothing -> string, nothing -> int, nothing -> record]",
+    "if $x { 'a' } else { 1 }"
+)]
+#[case::other_input_between(
+    "[nothing -> string, string -> bool, nothing -> int, nothing -> list<int>]",
+    "if ($in | is-not-empty) { true } else if $x { 'a' } else { 1 }"
+)]
+#[nu_test_support::test]
+fn body_can_give_one_of_several_outputs(#[case] types: &str, #[case] body: &str) -> Result {
+    test()
+        .run(format!("def f [x: bool]: {types} {{ {body} }}; f true"))
+        .expect_value_eq("a")
+}
+
+#[rstest]
+#[case::no_output_fits("[nothing -> string, nothing -> int]", "if true { [a] } else { [b] }")]
+#[case::fits_another_input("[nothing -> string, string -> bool]", "true")]
+#[case::no_record_fits(
+    "[nothing -> record<a: int>, nothing -> record<b: string>]",
+    "{c: true}"
+)]
+#[nu_test_support::test]
+fn body_has_to_give_one_of_the_outputs(#[case] types: &str, #[case] body: &str) -> Result {
+    test()
+        .run(format!("def f []: {types} {{ {body} }}"))
+        .expect_error_code_eq("nu::parser::output_type_mismatch")
+}
+
+/// A `null` in the first value of a `mut` says nothing about the values it takes later.
+#[rstest]
+#[case::whole_value("mut x = null; $x = 5; $x", 5)]
+#[case::field("mut x = {a: null}; $x.a = 5; $x.a", 5)]
+#[case::nested_field("mut x = {a: {b: null}}; $x.a.b = 5; $x.a.b", 5)]
+#[case::whole_record("mut x = {a: null, b: 1}; $x = {a: 5, b: 2}; $x.a", 5)]
+#[case::list_item("mut x = [null]; $x = [5]; $x.0", 5)]
+#[case::table_column("mut x = [[a]; [null]]; $x = [[a]; [5]]; $x.0.a", 5)]
+#[case::destructured("mut {a: $a} = {a: null}; $a = 5; $a", 5)]
+#[nu_test_support::test]
+fn null_in_mut_takes_other_values(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+/// The type still comes from the parts that aren't `null`, and from an annotation.
+#[rstest]
+#[case::other_field("mut x = {a: null, b: 1}; $x.b = 'c'")]
+#[case::annotated("mut x: record<a: nothing> = {a: null}; $x.a = 5")]
+#[nu_test_support::test]
+fn null_in_mut_keeps_the_rest_of_the_type(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::parser::operator_incompatible_types")
 }

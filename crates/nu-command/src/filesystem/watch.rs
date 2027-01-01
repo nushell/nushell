@@ -30,6 +30,26 @@ enum WatchGlob {
 }
 
 impl WatchGlob {
+    fn build(path: &Path, span: Span, use_dc_glob: bool) -> Result<Self, ShellError> {
+        let path_str = path.to_string_lossy();
+        let pattern = super::util::collapse_repeated_separators(path_str.as_ref());
+        if use_dc_glob {
+            nu_glob::dc_glob::DcPattern::new(pattern.as_ref())
+                .map(WatchGlob::DcGlob)
+                .map_err(|_| ShellError::TypeMismatch {
+                    err_message: "Glob pattern is invalid".to_string(),
+                    span,
+                })
+        } else {
+            nu_glob::Pattern::new(pattern.as_ref())
+                .map(WatchGlob::Legacy)
+                .map_err(|_| ShellError::TypeMismatch {
+                    err_message: "Glob pattern is invalid".to_string(),
+                    span,
+                })
+        }
+    }
+
     fn matches_path(&self, path: &Path) -> bool {
         match self {
             WatchGlob::Legacy(p) => p.matches_path(path),
@@ -162,24 +182,15 @@ impl Command for Watch {
             .map(|glob| {
                 let absolute_path = path.join(glob.item);
                 if verbose {
-                    eprintln!("Absolute glob path: {absolute_path:?}");
+                    let _ = nu_protocol::write_all_and_flush(
+                        format!("Absolute glob path: {absolute_path:?}\n"),
+                        &mut engine_state.job_output_writer(std::io::stderr()),
+                        "stderr",
+                        Some(glob.span),
+                        engine_state.signals(),
+                    );
                 }
-                let path_str = absolute_path.to_string_lossy();
-                if nu_experimental::DC_GLOB.get() {
-                    nu_glob::dc_glob::DcPattern::new(path_str.as_ref())
-                        .map(WatchGlob::DcGlob)
-                        .map_err(|_| ShellError::TypeMismatch {
-                            err_message: "Glob pattern is invalid".to_string(),
-                            span: glob.span,
-                        })
-                } else {
-                    nu_glob::Pattern::new(path_str.as_ref())
-                        .map(WatchGlob::Legacy)
-                        .map_err(|_| ShellError::TypeMismatch {
-                            err_message: "Glob pattern is invalid".to_string(),
-                            span: glob.span,
-                        })
-                }
+                WatchGlob::build(&absolute_path, glob.span, nu_experimental::DC_GLOB.get())
             })
             .transpose()?;
 
@@ -291,8 +302,8 @@ impl Command for Watch {
                 result: None,
             },
             Example {
-                description: "Note: if you are looking to run a command every N units of time, this can be accomplished with a loop and sleep.",
-                example: "loop { command; sleep duration }",
+                description: "Note: to run a command every N units of time instead, use `watch time`.",
+                example: "watch time --interval 5sec { command }",
                 result: None,
             },
             Example {
@@ -306,11 +317,10 @@ impl Command for Watch {
 
 fn glob_filter(glob: Option<&WatchGlob>, ev: &WatchEvent) -> bool {
     let Some(glob) = glob else { return true };
-    let Some(path) = ev.path.as_deref().or(ev.new_path.as_deref()) else {
-        return false;
-    };
-
-    glob.matches_path(path)
+    let matches = |path: &Path| glob.matches_path(path);
+    // A rename carries both the old and the new path; either one matching the
+    // glob should report the event.
+    ev.path.as_deref().is_some_and(matches) || ev.new_path.as_deref().is_some_and(matches)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -482,5 +492,38 @@ impl Iterator for WatchIterator {
         }
         self.rx = None;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_filter_reports_rename_whose_new_path_matches() {
+        let glob = WatchGlob::Legacy(nu_glob::Pattern::new("/tmp/watch/**/*.rs").unwrap());
+        let ev = WatchEvent {
+            operation: WatchEventKind::Rename,
+            path: Some(PathBuf::from("/tmp/watch/foo.txt")),
+            new_path: Some(PathBuf::from("/tmp/watch/foo.rs")),
+        };
+        assert!(
+            glob_filter(Some(&glob), &ev),
+            "--glob should report a rename whose new path matches"
+        );
+    }
+
+    #[test]
+    fn watch_glob_collapses_repeated_separators() {
+        let joined = Path::new("/tmp/watch").join("**//*.rs");
+        let target = Path::new("/tmp/watch/sub/foo.rs");
+        for use_dc_glob in [false, true] {
+            let glob = WatchGlob::build(&joined, Span::test_data(), use_dc_glob)
+                .expect("repeated separators in watch --glob should compile");
+            assert!(
+                glob.matches_path(target),
+                "expected watch --glob to match with dc_glob={use_dc_glob}"
+            );
+        }
     }
 }

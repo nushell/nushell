@@ -55,9 +55,9 @@ impl PluginCommand for GetDay {
         vec![
             Example {
                 description: "Returns day from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars get-day"#,
+    $df | polars get-day",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[4i8, 4]),
@@ -69,9 +69,9 @@ impl PluginCommand for GetDay {
             },
             Example {
                 description: "Returns day from a date in an expression",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars select (polars col 0 | polars get-day)"#,
+    $df | polars select (polars col 0 | polars get-day)",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[4i8, 4]),

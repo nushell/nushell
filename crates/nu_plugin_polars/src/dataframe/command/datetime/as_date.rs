@@ -27,7 +27,7 @@ impl PluginCommand for AsDate {
     }
 
     fn description(&self) -> &str {
-        r#"Converts string to date."#
+        "Converts string to date."
     }
 
     fn extra_description(&self) -> &str {

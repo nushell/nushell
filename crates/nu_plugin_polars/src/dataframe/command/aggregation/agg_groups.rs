@@ -39,12 +39,12 @@ impl PluginCommand for ExprAggGroups {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Get the group index of the group by operations.",
-            example: r#"[[group value]; [one 94] [one 95] [one 96] [two 97] [two 98] [two 99]] 
+            example: "[[group value]; [one 94] [one 95] [one 96] [two 97] [two 98] [two 99]] 
                 | polars into-df 
                 | polars group-by group
                 | polars agg (polars col value | polars agg-groups)
                 | polars collect
-                | polars sort-by group"#,
+                | polars sort-by group",
             result: Some(
                 NuDataFrame::from(
                     df!(

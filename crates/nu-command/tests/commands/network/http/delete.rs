@@ -101,6 +101,30 @@ fn http_delete_redirect_mode_error() -> Result {
 }
 
 #[test]
+fn http_delete_does_not_retry_redirect_failed() -> Result {
+    let mut server = Server::new();
+
+    let mock = server
+        .mock("DELETE", "/foo")
+        .with_status(307)
+        .with_header("Location", "/bar")
+        .with_body("moved")
+        .expect(1)
+        .create();
+
+    let code = format!("http delete --full {url}/foo", url = server.url());
+    let err = test().run(code).expect_shell_error()?;
+    match err {
+        ShellError::NetworkFailure { msg, .. } => {
+            assert_contains("redirect failed", msg);
+            mock.assert();
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
+}
+
+#[test]
 fn http_delete_timeout() -> Result {
     let mut server = unpooled_server();
 
@@ -121,5 +145,19 @@ fn http_delete_timeout() -> Result {
         shell_error::io::ErrorKind::Std(std::io::ErrorKind::TimedOut, ..)
     ));
 
+    Ok(())
+}
+
+#[test]
+fn http_delete_rejects_list_stream_without_content_type() -> Result {
+    let mut server = Server::new();
+    let mock = server.mock("DELETE", "/").create();
+    let code = format!("1..3 | each {{|x| $x}} | http delete {}", server.url());
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::TypeMismatch { err_message, .. } = err else {
+        return Err(err.into());
+    };
+    assert_contains("Accepted types: [binary, string]", err_message);
+    assert!(!mock.matched(), "no DELETE request should be sent");
     Ok(())
 }

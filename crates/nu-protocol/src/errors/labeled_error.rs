@@ -1,11 +1,11 @@
 use super::{ShellError, shell_error::io::IoError};
 use crate::{
-    FromValue, IntoValue, Span, Type, Value, engine::StateWorkingSet, record,
+    FromValue, IntoValue, ResolvedSpan, Span, Type, Value, engine::StateWorkingSet, record,
     shell_error::generic::GenericError,
 };
 use miette::{Diagnostic, LabeledSpan, NamedSource, SourceSpan};
 use serde::{Deserialize, Serialize};
-use std::{fmt, fs};
+use std::{borrow::Cow, fmt, fs};
 
 // # use nu_protocol::{FromValue, Value, ShellError, record, Span};
 
@@ -34,6 +34,9 @@ pub struct LabeledError {
     /// Errors that are related to or caused this error
     #[serde(default)]
     pub inner: Box<Vec<ShellError>>,
+    /// Metadata of an external source attached to the error, if any
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Box<ErrorSource>>,
 }
 
 impl LabeledError {
@@ -181,6 +184,30 @@ impl LabeledError {
                 .map(|i| Self::from_diagnostic(i).into())
                 .collect::<Vec<_>>()
                 .into(),
+            src: None,
+        }
+    }
+
+    /// Create a [`LabeledError`] from a [`ShellError`], keeping the source metadata of
+    /// external-source errors created by `error make`.
+    pub fn from_shell_error(err: &ShellError) -> Self {
+        match err {
+            ShellError::LabeledError(err) => (**err).clone(),
+            ShellError::OutsideSource {
+                orig_src, inner, ..
+            }
+            | ShellError::OutsideSourceNoUrl {
+                orig_src, inner, ..
+            } => Self {
+                src: orig_src
+                    .as_deref()
+                    .filter(|src| src.has_metadata())
+                    .cloned()
+                    .map(Box::new),
+                inner: Box::new(inner.clone()),
+                ..Self::from_diagnostic(err)
+            },
+            _ => Self::from_diagnostic(err),
         }
     }
 }
@@ -276,12 +303,23 @@ impl IntoValue for ErrorLabel {
 }
 
 impl ErrorLabel {
-    fn into_value_with_resolved_span(self, span: Span, working_set: &StateWorkingSet) -> Value {
+    fn into_value_with_resolved_span(
+        self,
+        span: Span,
+        working_set: &StateWorkingSet,
+        source_file: Option<&str>,
+    ) -> Value {
         let ErrorLabel {
             text,
             span: label_span,
         } = self;
-        let resolved_span = working_set.resolve_span(label_span);
+        let resolved_span = match source_file {
+            Some(file) => Some(ResolvedSpan {
+                file: Cow::Borrowed(file),
+                span: label_span,
+            }),
+            None => working_set.resolve_span(label_span),
+        };
         record! {
             "text" => Value::string(text, span),
             "span" => label_span.into_value(span),
@@ -294,8 +332,11 @@ impl ErrorLabel {
 /// Optionally named error source
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<String>,
 }
 
@@ -307,16 +348,31 @@ impl ErrorSource {
             path: None,
         }
     }
+
+    /// Return a copy of this source with only its identifying metadata (name and path).
+    pub fn metadata(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            text: None,
+            path: self.path.clone(),
+        }
+    }
+
+    pub(crate) fn has_metadata(&self) -> bool {
+        self.name.is_some() || self.path.is_some()
+    }
+
+    fn display_name(&self) -> Option<&str> {
+        self.name.as_deref().or(self.path.as_deref())
+    }
 }
 
 impl From<ErrorSource> for NamedSource<String> {
     fn from(value: ErrorSource) -> Self {
-        let name = value.name.unwrap_or_default();
+        let name = value.display_name().unwrap_or_default().to_owned();
         match value {
             ErrorSource {
-                text: Some(text),
-                path: None,
-                ..
+                text: Some(text), ..
             } => NamedSource::new(name, text),
             ErrorSource {
                 text: None,
@@ -324,7 +380,7 @@ impl From<ErrorSource> for NamedSource<String> {
                 ..
             } => {
                 let text = fs::read_to_string(&path).unwrap_or_default();
-                NamedSource::new(path, text)
+                NamedSource::new(name, text)
             }
             _ => NamedSource::new(name, "".into()),
         }
@@ -350,25 +406,17 @@ impl FromValue for ErrorSource {
             None
         };
 
-        match (text, path) {
-            // Prioritize not reading from a file and using the text raw
-            (text @ Some(_), _) => Ok(ErrorSource {
-                name,
-                text,
-                path: None,
-            }),
-            (_, path @ Some(_)) => Ok(ErrorSource {
-                name: path.clone(),
-                text: None,
-                path,
-            }),
-            _ => Err(ShellError::CantConvert {
+        // Keep both the inline text and the path when both are supplied; the text is used for
+        // rendering and the path is preserved as metadata.
+        if name.is_none() && text.is_none() && path.is_none() {
+            return Err(ShellError::CantConvert {
                 to_type: Self::expected_type().to_string(),
                 from_type: v.get_type().to_string(),
                 span: v.span(),
                 help: None,
-            }),
+            });
         }
+        Ok(ErrorSource { name, text, path })
     }
     fn expected_type() -> crate::Type {
         Type::Record(
@@ -410,6 +458,11 @@ impl IntoValue for ErrorSource {
                 path: Some(path), ..
             } => record! {
                 "path" => Value::string(path, span),
+            },
+            Self {
+                name: Some(name), ..
+            } => record! {
+                "name" => Value::string(name, span),
             },
             _ => record! {},
         }
@@ -455,7 +508,7 @@ impl Diagnostic for LabeledError {
 
 impl From<ShellError> for LabeledError {
     fn from(err: ShellError) -> Self {
-        Self::from_diagnostic(&err)
+        Self::from_shell_error(&err)
     }
 }
 
@@ -474,18 +527,21 @@ impl LabeledError {
             url,
             help,
             inner,
+            src,
         } = self;
         let inner = inner
             .into_iter()
             .map(|err| Self::from(err).into_value(span, working_set))
             .collect::<Vec<_>>()
             .into_value(span);
+        let src = src.filter(|src| src.has_metadata());
+        let source_file = src.as_deref().and_then(ErrorSource::display_name);
         let labels = labels
             .into_iter()
-            .map(|e| e.into_value_with_resolved_span(span, working_set))
+            .map(|e| e.into_value_with_resolved_span(span, working_set, source_file))
             .collect::<Vec<_>>()
             .into_value(span);
-        let record = record! {
+        let mut record = record! {
             "msg" => msg.into_value(span),
             "labels" => labels,
             "code" => code.into_value(span),
@@ -493,6 +549,9 @@ impl LabeledError {
             "help" => help.into_value(span),
             "inner" => inner,
         };
+        if let Some(src) = src {
+            record.push("src", (*src).into_value(span));
+        }
         Value::record(record, span)
     }
 }
@@ -568,11 +627,14 @@ pub fn truncated_source_window(input: &str, byte_span: Span, context: usize) -> 
         };
     }
 
+    // If the span doesn't fit, show where it starts instead of highlighting the whole window.
+    if byte_span.start < window_start || byte_span.end > window_end {
+        let start = byte_span.start.min(input.len());
+        return truncated_source_window(input, Span::new(start, start), context);
+    }
+
     let truncated = input[window_start..window_end].to_string();
-    let adjusted_span = Span::new(
-        byte_span.start.saturating_sub(window_start),
-        byte_span.end.saturating_sub(window_start),
-    );
+    let adjusted_span = Span::new(byte_span.start - window_start, byte_span.end - window_start);
     (truncated, adjusted_span)
 }
 
@@ -758,5 +820,42 @@ mod tests {
         );
         assert!(src.contains("ERROR"), "should contain the error region");
         assert_eq!(&src[span.start..span.end], "ERROR");
+    }
+
+    #[test]
+    fn outside_source_serializes_src_metadata() {
+        let src = ErrorSource {
+            name: Some("a.md".into()),
+            text: Some("abc".into()),
+            path: Some("/p/a.md".into()),
+        };
+        let err = ShellError::OutsideSourceNoUrl {
+            orig_src: Some(Box::new(src.metadata())),
+            src: src.into(),
+            msg: "m".into(),
+            help: None,
+            labels: vec![],
+            inner: vec![],
+        };
+        let json = serde_json::to_value(&err).expect("serialize");
+        assert_eq!(
+            json["src"],
+            serde_json::json!({"name": "a.md", "path": "/p/a.md"})
+        );
+    }
+
+    #[test]
+    fn truncated_source_window_wide_span_points_to_start() {
+        let input = format!("[{}", "x".repeat(20_000));
+        let (src, span) =
+            truncated_source_window(&input, Span::new(0, 10_000), DEFAULT_ERROR_CONTEXT);
+        assert_eq!(span, Span::new(0, 0));
+        assert!(src.starts_with('['));
+
+        let input = format!("prefix\n[{}", "x\n".repeat(10_000));
+        let (src, span) =
+            truncated_source_window(&input, Span::new(7, input.len()), DEFAULT_ERROR_CONTEXT);
+        assert_eq!(span, Span::new(7, 7));
+        assert!(src[span.start..].starts_with('['));
     }
 }
