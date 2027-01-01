@@ -51,7 +51,7 @@ fn test_output_with_column_name(#[case] code: &str, #[case] expected: &str) -> R
 }
 
 #[test]
-fn grid_icons_theme_dark_light_and_default(playground: Playground) -> Result {
+fn grid_icons_and_light_icons(playground: Playground) -> Result {
     playground.empty_file("README.md")?;
     playground.empty_file("main.rs")?;
 
@@ -74,14 +74,12 @@ fn grid_icons_theme_dark_light_and_default(playground: Playground) -> Result {
     let dark_rs = "\x1b[38;2;222;165;132m\u{e68b}\x1b[0m";
     let light_rs = "\x1b[38;2;111;82;66m\u{e68b}\x1b[0m";
 
-    // `ls` produces a ListStream. Default theme matches explicit `dark`.
-    let default_out = run_grid("ls | grid --color --icons --width 100")?;
-    let dark_out = run_grid("ls | grid --color --icons --icon-theme dark --width 100")?;
-    let light_out = run_grid("ls | grid --color --icons --icon-theme light --width 100")?;
-    let upper_light_out = run_grid("ls | grid --color --icons --icon-theme LIGHT --width 100")?;
+    // `ls` produces a ListStream. `--light-icons` implies `--icons`.
+    let dark_out = run_grid("ls | grid --color --icons --width 100")?;
+    let light_out = run_grid("ls | grid --color --light-icons --width 100")?;
+    let both_out = run_grid("ls | grid --color --icons --light-icons --width 100")?;
 
-    assert_eq!(default_out, dark_out);
-    assert_eq!(light_out, upper_light_out);
+    assert_eq!(light_out, both_out);
 
     assert!(
         dark_out.contains(dark_md) && dark_out.contains(dark_rs),
@@ -91,22 +89,6 @@ fn grid_icons_theme_dark_light_and_default(playground: Playground) -> Result {
         light_out.contains(light_md) && light_out.contains(light_rs),
         "expected light devicon ANSI colors, got: {light_out:?}"
     );
-
-    Ok(())
-}
-
-#[test]
-fn grid_icons_theme_invalid_value_errors() -> Result {
-    let err = test()
-        .run("['README.md'] | grid --icons --color --icon-theme solarized")
-        .expect_shell_error()?;
-    match err {
-        ShellError::InvalidValue { valid, actual, .. } => {
-            assert_eq!(valid, "'dark' or 'light'");
-            assert_eq!(actual, "'solarized'");
-        }
-        other => panic!("expected InvalidValue, got {other:?}"),
-    }
 
     Ok(())
 }
