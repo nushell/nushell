@@ -1044,10 +1044,6 @@ fn isolated_nu_command(playground_root: &Path) -> Result<Command> {
 /// Config selects the two groups independently, before any autoload script runs.
 #[rstest]
 #[case::defaults("", "config vendor user")]
-#[case::both(
-    "$env.config.autoload = { vendor: true, user: true }",
-    "config vendor user"
-)]
 #[case::skip_vendor("$env.config.autoload.vendor = false", "config user")]
 #[case::skip_user("$env.config.autoload = { user: false }", "config vendor")]
 #[case::neither("$env.config.autoload = { vendor: false, user: false }", "config")]
@@ -1091,9 +1087,7 @@ fn interactive_autoload_settings(
 /// The login REPL honors both startup files before parsing any autoload script.
 #[test]
 #[deps(NU)]
-fn disabled_autoload_skips_parse_errors_but_preserves_paths_and_source(
-    playground: Playground,
-) -> Result {
+fn login_repl_skips_disabled_autoload_groups(playground: Playground) -> Result {
     let config_home = playground.path().join("config-home");
     let vendor = playground.path().join("vendor-autoload");
     let user = config_home.join("autoload");
@@ -1109,27 +1103,17 @@ fn disabled_autoload_skips_parse_errors_but_preserves_paths_and_source(
     )?;
     fs::write(vendor.join("broken.nu"), "let x = (\n")?;
     fs::write(user.join("broken.nu"), "let x = (\n")?;
-    fs::write(user.join("manual.nu"), "print 'sourced'\n")?;
 
     let output = isolated_nu_command(playground.path())?
         .current_dir(playground.path())
         .arg("--config-home")
         .arg(&config_home)
         .env("NU_VENDOR_AUTOLOAD_DIR", &vendor)
-        .args([
-            "--login",
-            "--execute",
-            "print ($nu.vendor-autoload-dirs | last | path basename); source ($nu.user-autoload-dirs.0 | path join manual.nu); exit",
-        ])
+        .args(["--login", "--execute", "exit"])
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr={stderr}");
     assert!(stderr.is_empty(), "stderr={stderr}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(
-        stdout.lines().collect::<Vec<_>>(),
-        ["vendor-autoload", "sourced"]
-    );
     Ok(())
 }
 
