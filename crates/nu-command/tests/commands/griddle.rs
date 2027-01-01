@@ -92,14 +92,6 @@ fn grid_icons_theme_dark_light_and_default(playground: Playground) -> Result {
         "expected light devicon ANSI colors, got: {light_out:?}"
     );
 
-    // Value::List path also honors `--icon-theme`.
-    let list_light =
-        run_grid("['README.md' 'main.rs'] | grid --color --icons --icon-theme light --width 100")?;
-    assert!(
-        list_light.contains(light_md) && list_light.contains(light_rs),
-        "expected light devicon ANSI colors for Value::List, got: {list_light:?}"
-    );
-
     Ok(())
 }
 

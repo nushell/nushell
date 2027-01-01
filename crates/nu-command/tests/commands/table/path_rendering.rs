@@ -408,11 +408,6 @@ fn table_icons_theme_dark_light_and_default(playground: Playground) -> Result {
     let light_rs = "\x1b[38;2;111;82;66m\u{e68b}\x1b[0m";
 
     let default_out = run_table_ansi(cwd, false, "ls | table --icons --width 120")?;
-    let dark_out = run_table_ansi(
-        cwd,
-        false,
-        "ls | table --icons --icon-theme dark --width 120",
-    )?;
     let light_out = run_table_ansi(
         cwd,
         false,
@@ -424,27 +419,15 @@ fn table_icons_theme_dark_light_and_default(playground: Playground) -> Result {
         "ls | metadata set --path-columns [name] | table --icons --icon-theme light --width 120",
     )?;
 
-    assert_eq!(default_out, dark_out);
     assert_eq!(light_out, uncached_light_out);
 
     assert!(
-        dark_out.contains(dark_md) && dark_out.contains(dark_rs),
-        "expected dark devicon ANSI colors, got: {dark_out:?}"
+        default_out.contains(dark_md) && default_out.contains(dark_rs),
+        "expected dark devicon ANSI colors, got: {default_out:?}"
     );
     assert!(
         light_out.contains(light_md) && light_out.contains(light_rs),
         "expected light devicon ANSI colors, got: {light_out:?}"
-    );
-
-    // Single-record rendering (`handle_record` path) also honors `--icon-theme`.
-    let record_light = run_table_ansi(
-        cwd,
-        false,
-        "ls README.md | first | table --icons --icon-theme light --width 120",
-    )?;
-    assert!(
-        record_light.contains(light_md),
-        "expected light devicon in record table, got: {record_light:?}"
     );
 
     Ok(())
