@@ -113,6 +113,9 @@ pub fn glob_from(
 }
 
 /// Expand `pattern` relative to `relative_to` using dc-glob with traversal options.
+///
+/// Matches come sorted the way nu-glob sorts them: by name within a directory, and a directory
+/// before what is below it. They stream, so the first ones arrive before the walk is done.
 pub fn glob_with(
     relative_to: impl AsRef<Path>,
     pattern: impl AsRef<str>,
@@ -2388,7 +2391,8 @@ mod tests {
 
     /// dc-glob with [`GlobWalkOptions::nu_glob`] returns the same paths as nu-glob, for every
     /// option set a command passes: none (`open`, external arguments), a literal leading dot
-    /// (`rm`, `cp`, `mv`, `du`) and no hidden names in recursion (`ls`). Order is not compared.
+    /// (`rm`, `cp`, `mv`, `du`) and no hidden names in recursion (`ls`). dc-glob's paths have to
+    /// come out sorted, as nu-glob's do.
     ///
     /// The one difference kept on purpose: for a component that starts with `.*`, nu-glob also
     /// returns `.` and `..`, and dc-glob doesn't, like zsh, fish and bash 5.2. Those two entries
@@ -2484,6 +2488,18 @@ mod tests {
             "a{b}",
             "a,b",
             "a/b/../*",
+            "*/../*",
+            "*/../top.txt",
+            "a/*/../*",
+            "a/*/../*.rs",
+            "*/b/../*",
+            "**/b/../*",
+            "**/b/../**/*.rs",
+            "*/../**",
+            "*/../**/*.rs",
+            "*/../**/b/../*",
+            "*/../*/../*",
+            "a/*/../../*",
             ".*",
             "a/.*",
             "*/.*",
@@ -2505,7 +2521,7 @@ mod tests {
                             !path.ends_with("/.") && !path.ends_with("/..")
                         })
                         .collect();
-                let mut dc: Vec<PathBuf> =
+                let dc: Vec<PathBuf> =
                     glob_with(&root, &absolute, &GlobWalkOptions::nu_glob(options))
                         .expect("dc-glob pattern should compile")
                         .map(|path| path.expect("dc-glob entry"))
@@ -2513,9 +2529,293 @@ mod tests {
                 // nu-glob returns some paths twice, such as `a/b/c` for `**/*/**`.
                 legacy.sort();
                 legacy.dedup();
-                dc.sort();
                 assert_eq!(dc, legacy, "`{pattern}` with {name} options");
             }
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A `..` after a wildcard is a level like any other: it can be followed by more components,
+    /// it counts toward `--depth`, and excludes and links apply below it.
+    #[test]
+    fn glob_with_continues_below_a_dynamic_parent() {
+        let root = unique_test_dir("dynamic_parent");
+        write_file(&root.join("top.txt"));
+        write_file(&root.join("a/one.txt"));
+        write_file(&root.join("a/sub/two.txt"));
+        write_file(&root.join("b/three.txt"));
+        symlink_dir("b", root.join("link")).expect("dir symlink");
+
+        let walk = |pattern: &str, options: GlobWalkOptions| {
+            glob_with(&root, pattern, &options)
+                .expect("dc-glob should compile")
+                .map(|path| path.expect("dc-glob entry").to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let depth = |max_depth| GlobWalkOptions {
+            max_depth: Some(max_depth),
+            ..GlobWalkOptions::default()
+        };
+        let exclude = |pattern: &str| GlobWalkOptions {
+            excludes: vec![pattern.to_string()],
+            ..GlobWalkOptions::default()
+        };
+        let one = expected_path(&["a", "sub", "..", "one.txt"]);
+
+        assert_eq!(walk("*/sub/../*.txt", depth(4)), [one.as_str()]);
+        assert!(walk("*/sub/../*.txt", depth(3)).is_empty());
+        assert!(walk("*/sub/../*.txt", exclude("**/one.txt")).is_empty());
+        assert_eq!(
+            walk("a*/../..", GlobWalkOptions::default()),
+            [expected_path(&["a", "..", ".."])]
+        );
+        assert_eq!(
+            walk("**/sub/../*.txt", GlobWalkOptions::default()),
+            [one.as_str()]
+        );
+        // The link is below a `..`, which leads back to the directory the walk started in.
+        assert_eq!(
+            walk(
+                "a/su*/../../link/**/*.txt",
+                GlobWalkOptions {
+                    follow_symlinks: true,
+                    ..GlobWalkOptions::default()
+                }
+            ),
+            [expected_path(&[
+                "a",
+                "sub",
+                "..",
+                "..",
+                "link",
+                "three.txt"
+            ])]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A `**` after a `..` stops at a link that leads back up, at the same place as in nu-glob.
+    #[cfg(unix)]
+    #[test]
+    fn recursion_below_a_dynamic_parent_stops_at_a_loop() {
+        let root = unique_test_dir("dynamic_parent_loop");
+        fs::create_dir_all(root.join("a")).expect("create a");
+        fs::create_dir_all(root.join("b/c")).expect("create b/c");
+        symlink_dir(&root, root.join("b/loop")).expect("dir symlink");
+
+        for pattern in ["?/../**", "?/../**/?", "b/?/../**", "**/c/../**"] {
+            let absolute = format!("{}/{pattern}", root.display());
+            let mut legacy: Vec<PathBuf> =
+                crate::glob_with(&absolute, Default::default(), crate::Uninterruptible)
+                    .expect("nu-glob pattern should parse")
+                    .map(|path| path.expect("nu-glob entry"))
+                    .collect();
+            // nu-glob returns some paths twice.
+            legacy.dedup();
+            let options = GlobWalkOptions::nu_glob(Default::default());
+            let dc: Vec<PathBuf> = glob_with(&root, &absolute, &options)
+                .expect("dc-glob pattern should compile")
+                .map(|path| path.expect("dc-glob entry"))
+                .collect();
+            assert!(!dc.is_empty(), "`{pattern}`");
+            assert_eq!(dc, legacy, "`{pattern}`");
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A `**` can stand for no directory, so a `..` after it also leads up from where the walk
+    /// starts, as in zsh. The legacy backend finds nothing for these patterns.
+    #[test]
+    fn recursion_before_a_parent_includes_the_start_directory() {
+        let root = unique_test_dir("recursive_parent_at_start");
+        write_file(&root.join("top.txt"));
+        write_file(&root.join("work/a/one.txt"));
+        write_file(&root.join("work/w.txt"));
+
+        for (pattern, expected) in [
+            ("**/../*.txt", &["../top.txt", "a/../w.txt"][..]),
+            ("a/**/../*.txt", &["a/../w.txt"]),
+            ("**/..", &["..", "a/.."]),
+        ] {
+            let paths: Vec<PathBuf> = glob_from(root.join("work"), pattern)
+                .expect("dc-glob should compile")
+                .collect::<anyhow::Result<_>>()
+                .expect("dc-glob should walk");
+            let expected: Vec<_> = expected.iter().map(PathBuf::from).collect();
+            assert_eq!(paths, expected, "`{pattern}`");
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A name that the pattern spells out after a wildcard is looked up, as nu-glob does, so the
+    /// filesystem decides whether it is there. What that gives for a name in another case depends
+    /// on the filesystem, so nu-glob has to agree here.
+    #[test]
+    fn spelled_out_names_are_looked_up() {
+        let root = unique_test_dir("spelled_out_names");
+        write_file(&root.join("one/README.md"));
+        write_file(&root.join("one/Src/Lib.rs"));
+        write_file(&root.join("one/Src/.rs"));
+        write_file(&root.join("two/deep/src/lib.rs"));
+        write_file(&root.join("two/deep/src/Lib.rs.bak"));
+        // Stored with a combining accent, looked up with a precomposed one.
+        write_file(&root.join("two/e\u{301}.txt"));
+
+        for pattern in [
+            "*/readme.md",
+            "*/README.md",
+            "*/src/lib.rs",
+            "*/src/*.rs",
+            // `.RS` is only part of a name here.
+            "*/src/*.RS",
+            "*/src/**/*.rs",
+            "**/src/lib.rs",
+            "**/one/src/lib.rs",
+            "**/src/../src/lib.rs",
+            "**/readme.md",
+            "*/\u{e9}.txt",
+            "*/nope/lib.rs",
+            "*/src/",
+        ] {
+            let options = crate::MatchOptions::default();
+            let legacy: Vec<PathBuf> =
+                crate::glob_with_parent(pattern, options, &root, crate::Uninterruptible)
+                    .expect("nu-glob pattern should parse")
+                    .map(|path| path.expect("nu-glob should walk"))
+                    .map(|path| path.strip_prefix(&root).expect("below root").to_owned())
+                    .collect();
+            let dc: Vec<PathBuf> = glob_from(&root, pattern)
+                .expect("dc-glob pattern should compile")
+                .collect::<anyhow::Result<_>>()
+                .expect("dc-glob should walk");
+            assert_eq!(dc, legacy, "`{pattern}`");
+        }
+
+        // A choice after one with a `**` is looked up like any other.
+        let paths: Vec<PathBuf> = glob_from(&root, "*/{nope/**/x,deep/src/lib}.rs")
+            .expect("dc-glob should compile")
+            .collect::<anyhow::Result<_>>()
+            .expect("dc-glob should walk");
+        assert_eq!(paths, [Path::new("two").join("deep/src/lib.rs")]);
+
+        // Each choice is a name of its own, found once however often it is spelled out.
+        let paths: Vec<PathBuf> = glob_from(&root, "{two,one,one}/{README,nope,READ{ME,YOU}}.md")
+            .expect("dc-glob should compile")
+            .collect::<anyhow::Result<_>>()
+            .expect("dc-glob should walk");
+        assert_eq!(paths, [Path::new("one").join("README.md")]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Directories that can be entered but not listed, or listed but not entered, don't fail a
+    /// pattern that has no need to read or enter them.
+    #[cfg(unix)]
+    #[test]
+    fn walk_needs_no_more_access_than_the_pattern() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_test_dir("directory_access");
+        write_file(&root.join("top.txt"));
+        write_file(&root.join("open/pub/x.txt"));
+        write_file(&root.join("enter/pub/x.txt"));
+        fs::create_dir_all(root.join("list")).expect("create list");
+        let set_mode = |dir: &str, mode| {
+            fs::set_permissions(root.join(dir), fs::Permissions::from_mode(mode))
+                .expect("set permissions")
+        };
+        set_mode("enter", 0o111);
+        set_mode("list", 0o444);
+
+        let walk = |base: &Path, pattern: &str| {
+            glob_from(base, pattern)
+                .expect("dc-glob should compile")
+                .map(|path| path.map_err(|err| err.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let found = walk(&root, "*/pub/x.txt");
+        let parents = walk(&root, "*/../top.txt");
+        set_mode("enter", 0o755);
+        let in_prefix = walk(&root.join("open"), "../*/*.txt");
+        set_mode("list", 0o755);
+
+        let paths = |paths: &[&str]| paths.iter().map(|path| Ok(path.into())).collect::<Vec<_>>();
+        assert_eq!(found, paths(&["enter/pub/x.txt", "open/pub/x.txt"]));
+        // Root can enter every directory.
+        let parents: Vec<_> = parents
+            .into_iter()
+            .filter(|path| *path != Ok("list/../top.txt".into()))
+            .collect();
+        assert_eq!(parents, paths(&["enter/../top.txt", "open/../top.txt"]));
+        assert_eq!(in_prefix, paths(&[]));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The consumer may remove a match, or the directory it is in, before it asks for the next
+    /// one, as in `glob **/target | each {|dir| rm -r $dir }`. What was below is gone then, even if
+    /// it was read ahead.
+    #[test]
+    fn walk_goes_on_after_a_match_is_removed() {
+        for round in 0..10 {
+            let root = unique_test_dir("removed_matches");
+            for project in 0..40 {
+                write_file(&root.join(format!("p{project:02}/mods/a.txt")));
+                for module in 0..4 {
+                    write_file(&root.join(format!("p{project:02}/mods/m{module}/mods/a.txt")));
+                }
+            }
+
+            let removes_parent = round % 2 == 1;
+            let pattern = if removes_parent {
+                "**/a.txt"
+            } else {
+                "**/mods"
+            };
+            let mut count = 0;
+            for path in glob_from(&root, pattern).expect("dc-glob should compile") {
+                let path = root.join(path.expect("a removed directory is no error"));
+                assert!(path.exists(), "{} is gone already", path.display());
+                let directory = if removes_parent {
+                    path.parent().expect("the match is in a directory")
+                } else {
+                    &path
+                };
+                fs::remove_dir_all(directory).expect("remove a directory");
+                count += 1;
+            }
+            assert_eq!(count, 40, "`{pattern}`");
+
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Directories are read in parallel, and every walk still returns each directory's entries
+    /// by name, followed by what is below them. Run often enough for readers and the iterator to
+    /// meet in different places.
+    #[test]
+    fn walk_is_sorted_and_complete_every_time() {
+        let root = unique_test_dir("sorted_walk");
+        for dir in 0..12 {
+            for sub in 0..4 {
+                for file in 0..3 {
+                    write_file(&root.join(format!("d{dir}/s{sub}/f{file}.txt")));
+                }
+            }
+            write_file(&root.join(format!("d{dir}.txt")));
+        }
+
+        for _ in 0..50 {
+            let paths: Vec<PathBuf> = glob_from(&root, "**/*.txt")
+                .expect("dc-glob should compile")
+                .collect::<anyhow::Result<_>>()
+                .expect("dc-glob should walk");
+            assert_eq!(paths.len(), 12 * 4 * 3 + 12);
+            assert!(paths.is_sorted(), "not sorted: {paths:?}");
         }
 
         let _ = fs::remove_dir_all(&root);

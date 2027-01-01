@@ -1,7 +1,11 @@
 //! Compiles a glob pattern into a simple set of instructions
 
 use super::parser::{AstNode, CharacterClass, Pattern};
-use std::path::{Component, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+
+/// A component that spells out more names than this is matched against a listing instead.
+const MAX_SPELLED_OUT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramOffset(pub usize);
@@ -126,6 +130,76 @@ pub struct Program {
 impl Program {
     fn here(&self) -> ProgramOffset {
         ProgramOffset(self.instructions.len())
+    }
+
+    /// The names that the path component at instruction `start` can have, when the pattern spells
+    /// them out, as `..`, `src` and `{a,b}.rs` do. `None` when only a listing can tell.
+    ///
+    /// With case-insensitive matching, only `..` is known without a listing.
+    pub fn spelled_out(&self, start: usize) -> Option<Vec<OsString>> {
+        if self.instructions.get(start) == Some(&Instruction::ParentDir) {
+            return Some(vec!["..".into()]);
+        }
+        let mut names = Vec::new();
+        let mut alternatives = vec![(start, String::new())];
+        while let Some((mut at, mut name)) = alternatives.pop() {
+            loop {
+                match self.instructions.get(at)? {
+                    Instruction::LiteralString(bytes) if !self.case_insensitive => {
+                        name.push_str(std::str::from_utf8(bytes).ok()?);
+                        at += 1;
+                    }
+                    Instruction::Jump(target) => at = target.0,
+                    Instruction::Alternative(target) => {
+                        alternatives.push((target.0, name.clone()));
+                        at += 1;
+                    }
+                    Instruction::Separator | Instruction::ComponentEnd | Instruction::Complete => {
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            // A choice can also be empty, `.` or, on Windows, `c:`, which is no name to look up.
+            let mut components = Path::new(&name).components();
+            let is_name = matches!(components.next(), Some(Component::Normal(_)));
+            if !is_name || components.next().is_some() || names.len() == MAX_SPELLED_OUT {
+                return None;
+            }
+            names.push(name.into());
+        }
+        Some(names)
+    }
+
+    /// Whether to look for the component at instruction `start` by name, even in a directory that
+    /// is listed as well. That goes for `..`, which no listing has, and for every other name the
+    /// pattern spells out, unless it comes right after a wildcard. After a `*` it is only part of a
+    /// name, and after a `**` nu-glob, too, takes only what the listing has.
+    pub fn looks_up(&self, start: usize) -> bool {
+        self.instructions.get(start) == Some(&Instruction::ParentDir)
+            || self.spelled_out(start).is_some() && !self.follows_wildcard(start)
+    }
+
+    /// Whether the instruction at `start` can come right after a `*` or a `**`.
+    fn follows_wildcard(&self, start: usize) -> bool {
+        // Only those two loop, and the pattern goes on after the jump back.
+        let after_loop = |(index, instruction): (usize, &Instruction)| match instruction {
+            Instruction::Jump(target) if target.0 < index => Some(index + 1),
+            _ => None,
+        };
+        let instructions = self.instructions.iter().enumerate();
+        let mut next: Vec<_> = instructions.filter_map(after_loop).collect();
+        while let Some(index) = next.pop() {
+            if index == start {
+                return true;
+            }
+            match self.instructions.get(index) {
+                Some(Instruction::Alternative(target)) => next.extend([index + 1, target.0]),
+                Some(Instruction::Jump(target)) => next.push(target.0),
+                _ => {}
+            }
+        }
+        false
     }
 }
 

@@ -97,8 +97,7 @@ fn glob_keeps_leading_dot_slash(playground: Playground) -> Result {
 }
 
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,
-/// `?` or `[` isn't a glob, so it reaches the program unchanged. Glob matches come in
-/// filesystem order, so the arguments are sorted before comparing.
+/// `?` or `[` isn't a glob, so it reaches the program unchanged.
 #[apply(direct_external_prefixes)]
 #[nu_test_support::test]
 #[exp(nu_experimental::DC_GLOB)]
@@ -111,9 +110,9 @@ fn dc_glob_braces_in_external_arguments(prefix: &str, #[ignore] playground: Play
     test()
         .cwd(playground.path())
         .run(format!(
-            "{prefix}cococo *.{{rs,toml}} HEAD@{{1}} x{{a,b}} | split row ' ' | sort"
+            "{prefix}cococo *.{{rs,toml}} HEAD@{{1}} x{{a,b}} | split row ' '"
         ))
-        .expect_value_eq(["HEAD@{1}", "a.rs", "b.toml", "x{a,b}"])
+        .expect_value_eq(["a.rs", "b.toml", "HEAD@{1}", "x{a,b}"])
 }
 
 #[apply(run_external_prefixes)]

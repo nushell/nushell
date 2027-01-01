@@ -60,6 +60,16 @@ impl Continuations {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The instructions that can consume the next component, in program order.
+    pub(super) fn instructions(&self) -> impl Iterator<Item = usize> {
+        self.0.iter().map(|(position, _)| position.instruction)
+    }
+
+    /// Keep only the continuations at the instructions `keep` accepts.
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
+        self.0.retain(|(position, _)| keep(position.instruction));
+    }
 }
 
 #[derive(Debug)]
