@@ -1324,18 +1324,18 @@ fn interactive_script_loads_config_and_autoload_and_survives_cd(playground: Play
     Ok(())
 }
 
-/// Prints whether the `dc-glob` experimental option is on.
+/// Prints whether the `dc-glob` experimental option is on, as it is by default.
 const DC_GLOB_ENABLED: &str =
     "debug experimental-options | where identifier == dc-glob | get 0.enabled";
 
 /// Interactive commands and scripts load user config, so they must respect
 /// `NU_EXPERIMENTAL_OPTIONS` unless `--no-config-file` is passed (#7442).
 #[rstest]
-#[case::interactive_command(&["-i", "-c", DC_GLOB_ENABLED], "true")]
-#[case::interactive_script(&["-i", "check_exp.nu"], "true")]
-#[case::interactive_no_config(&["-i", "-n", "-c", DC_GLOB_ENABLED], "false")]
-#[case::command(&["-c", DC_GLOB_ENABLED], "false")]
-#[case::script(&["check_exp.nu"], "false")]
+#[case::interactive_command(&["-i", "-c", DC_GLOB_ENABLED], "false")]
+#[case::interactive_script(&["-i", "check_exp.nu"], "false")]
+#[case::interactive_no_config(&["-i", "-n", "-c", DC_GLOB_ENABLED], "true")]
+#[case::command(&["-c", DC_GLOB_ENABLED], "true")]
+#[case::script(&["check_exp.nu"], "true")]
 #[nu_test_support::test]
 #[deps(NU)]
 fn interactive_commands_and_scripts_respect_experimental_options(
@@ -1355,7 +1355,7 @@ fn interactive_commands_and_scripts_respect_experimental_options(
         .arg("--config-home")
         .arg(&config_home)
         .args(args)
-        .env("NU_EXPERIMENTAL_OPTIONS", "dc-glob")
+        .env("NU_EXPERIMENTAL_OPTIONS", "dc-glob=false")
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr={stderr}");

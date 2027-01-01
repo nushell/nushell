@@ -14,6 +14,21 @@ fn lists_regular_files(playground: Playground) -> Result {
         .expect_value_eq(["andres.txt", "jt.txt", "yehuda.txt"])
 }
 
+/// A `..` after a wildcard can be followed by more of the pattern.
+#[test]
+fn lists_below_a_parent_after_a_wildcard(playground: Playground) -> Result {
+    playground.empty_file("one/src/lib.rs")?;
+    playground.empty_file("one/Cargo.toml")?;
+    playground.empty_file("two/src/lib.rs")?;
+    playground.empty_file("two/Cargo.toml")?;
+    playground.empty_file("three/Cargo.toml")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls */src/../Cargo.toml | get name | path split | each { str join '/' }")
+        .expect_value_eq(["one/src/../Cargo.toml", "two/src/../Cargo.toml"])
+}
+
 #[test]
 fn lists_multiple_directory_arguments(playground: Playground) -> Result {
     playground.empty_file("one/a.txt")?;
