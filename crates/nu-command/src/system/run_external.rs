@@ -397,7 +397,7 @@ pub(crate) fn prepare_external_command(
         };
 
     // Create the command.
-    let mut command = std::process::Command::new(&executable);
+    let mut command = std::process::Command::new(command_program(&expanded_name, &executable));
 
     // Configure PWD.
     command.current_dir(&cwd);
@@ -946,6 +946,25 @@ pub fn which(name: impl AsRef<OsStr>, paths: &str, cwd: &Path) -> Option<PathBuf
     which::which_in(name, Some(paths), cwd).ok()
 }
 
+/// Returns the program path to pass to [`std::process::Command::new`].
+///
+/// On Unix, relative paths that include a path separator (such as `./test.sh`, `sub/test.sh`, or
+/// `../test.sh`) are kept relative instead of using the `cwd`-joined path from [`which`].
+/// Because [`std::process::Command::current_dir`] runs before `exec`, keeping the path
+/// relative preserves `$0` / `argv[0]` as written for both binaries and shebang scripts
+/// (where the kernel forwards `execve`'s pathname as `$0`). Bare command names without a
+/// separator, and all invocations on non-Unix platforms, use `executable` resolved via [`which`].
+pub(super) fn command_program<'a>(expanded_name: &'a Path, executable: &'a Path) -> &'a Path {
+    if cfg!(unix)
+        && expanded_name.is_relative()
+        && expanded_name.as_os_str().as_encoded_bytes().contains(&b'/')
+    {
+        expanded_name
+    } else {
+        executable
+    }
+}
+
 /// Returns true if `name` is a (somewhat useful) CMD internal command. The full
 /// list can be found at <https://ss64.com/nt/syntax-internal.html>
 fn is_cmd_internal_command(name: &str) -> bool {
@@ -1174,6 +1193,21 @@ mod test {
         );
         assert_eq!(unusual_whitespace_hint("select"), None);
         assert_eq!(unusual_whitespace_hint("my command"), None);
+    }
+
+    #[cfg(unix)]
+    #[rstest]
+    #[case::dot_slash("./test.sh", "/tmp/test.sh", "./test.sh")]
+    #[case::bare_command("echo", "/usr/bin/echo", "/usr/bin/echo")]
+    fn command_program_preserves_relative_paths(
+        #[case] expanded_name: &str,
+        #[case] executable: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(
+            command_program(Path::new(expanded_name), Path::new(executable)),
+            Path::new(expected)
+        );
     }
 }
 

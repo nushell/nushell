@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::path::Path;
 
 use nu_engine::{command_prelude::*, env_to_strings};
 
@@ -73,7 +74,10 @@ On Windows based systems, Nushell will wait for the command to finish and then e
         };
 
         // Create the command.
-        let mut command = std::process::Command::new(executable);
+        let mut command = std::process::Command::new(super::run_external::command_program(
+            Path::new(name_str.as_ref()),
+            &executable,
+        ));
 
         // Configure PWD.
         command.current_dir(cwd);

@@ -57,3 +57,15 @@ fn exec_restarts_startup_time() -> Result {
     "#;
     test().run(code).expect_value_eq(true)
 }
+
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn exec_preserves_relative_program_name(playground: Playground) -> Result {
+    super::generate_completions::write_script(&playground, "test.sh", "#!/bin/sh\necho \"$0\"\n");
+    playground.dir("sub")?;
+    test()
+        .cwd(playground.path())
+        .run("nu -n --no-std-lib -c 'cd sub; exec ../test.sh'")
+        .expect_value_eq("../test.sh")
+}
