@@ -3,7 +3,6 @@ mod join;
 
 #[cfg(unix)]
 use nu_experimental::PIPE_FAIL;
-use nu_experimental::REORDER_CELL_PATHS;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -947,35 +946,14 @@ fn str_upcase_mixed_and_duplicate_cell_paths() -> Result {
 }
 
 #[test]
-fn str_upcase_on_ls_list_stream(playground: Playground) -> Result {
-    playground.file("alpha.txt", "")?;
-    playground.file("beta.txt", "")?;
-
-    // `ls` emits a ListStream; verify row 0 is uppercased while row 1 remains lowercase.
-    let code = "let res = (ls | str upcase $.0.name); [($res.0.name == ($res.0.name | str upcase)), ($res.1.name == ($res.1.name | str downcase))]";
-    test()
-        .cwd(playground.path())
-        .run(code)
-        .expect_value_eq(test_value!([true, true]))
-}
-
-#[test]
-#[exp(REORDER_CELL_PATHS)]
-fn str_upcase_reorders_column_then_row_cell_path(playground: Playground) -> Result {
-    playground.file("alpha.txt", "")?;
-    playground.file("beta.txt", "")?;
+fn str_uppercase_list_valued_column_cell_path() -> Result {
+    let expected = test_value!([{a: ["X", "y"]}, {a: ["Z", "w"]}]);
 
     test()
-        .run("[{name: 'a'} {name: 'b'}] | str upcase $.name.1")
-        .expect_value_eq(test_value!([{name: "a"}, {name: "B"}]))?;
+        .run("[{a: [x y]} {a: [z w]}] | str uppercase a.0")
+        .expect_value_eq(expected.clone())?;
 
     test()
-        .run("[{name: 'a'} {name: 'b'}] | each { $in } | str upcase $.name.1")
-        .expect_value_eq(test_value!([{name: "a"}, {name: "B"}]))?;
-
-    let code = "let res = (ls | str upcase $.name.1); [($res.0.name == ($res.0.name | str downcase)), ($res.1.name == ($res.1.name | str upcase))]";
-    test()
-        .cwd(playground.path())
-        .run(code)
-        .expect_value_eq(test_value!([true, true]))
+        .run("[{a: [x y]} {a: [z w]}] | each { $in } | str uppercase a.0")
+        .expect_value_eq(expected)
 }

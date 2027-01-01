@@ -1,4 +1,3 @@
-use nu_experimental::REORDER_CELL_PATHS;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -175,51 +174,4 @@ fn into_int_mixed_paths_respect_argument_order() -> Result {
     ));
 
     Ok(())
-}
-
-#[test]
-fn into_string_lazy_streams_and_ranges_with_row_cell_path() -> Result {
-    test()
-        .run("0.. | each { $in } | into string $.1 | first 4")
-        .expect_value_eq(test_value!([0, "1", 2, 3]))?;
-
-    test()
-        .run("do {|| 0.. | into string $.1 } | first 4")
-        .expect_value_eq(test_value!([0, "1", 2, 3]))?;
-
-    test()
-        .run("0.. | each { $in } | into string $.1000000? | first 3")
-        .expect_value_eq(test_value!([0, 1, 2]))
-}
-
-#[test]
-#[exp(REORDER_CELL_PATHS = false)]
-fn into_string_list_valued_column_without_reorder() -> Result {
-    test()
-        .run("[{a: [1 2]} {a: [3 4]}] | into string a.0")
-        .expect_value_eq(test_value!([{a: ["1", 2]}, {a: ["3", 4]}]))
-}
-
-#[test]
-#[exp(REORDER_CELL_PATHS)]
-fn into_string_record_list_field_not_reordered() -> Result {
-    test()
-        .run("{a: [1 2]} | into string a.0")
-        .expect_value_eq(test_value!({a: ["1", 2]}))
-}
-
-#[test]
-fn into_string_propagates_value_error_with_row_cell_path() -> Result {
-    for path in ["$.0", "$.1", "$.5"] {
-        let code = format!(
-            "[1 2] | each {{|x| if $x == 1 {{ error make {{msg: 'boom'}} }} else {{ $x }} }} | into string {path}"
-        );
-        let err = test().run(code).expect_shell_error()?;
-        assert_contains("boom", format!("{err:?}"));
-    }
-
-    let code = "[1 2] | each {|x| if $x == 1 { error make {msg: 'boom'} } else { $x } } | into string $.1 | each {|c| try { $c | ignore; $c } catch { 'caught' } }";
-    test()
-        .run(code)
-        .expect_value_eq(test_value!(["caught", "2"]))
 }

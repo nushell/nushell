@@ -1,5 +1,7 @@
+use nu_experimental::REORDER_CELL_PATHS;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
+use rstest::rstest;
 
 #[test]
 fn from_range() -> Result {
@@ -558,4 +560,55 @@ fn help_says_binary_needs_decode() -> Result {
     ";
 
     test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn into_string_lazy_streams_and_ranges_with_row_cell_path() -> Result {
+    test()
+        .run("0.. | each { $in } | into string $.1 | first 4")
+        .expect_value_eq(test_value!([0, "1", 2, 3]))?;
+
+    test()
+        .run("do {|| 0.. | into string $.1 } | first 4")
+        .expect_value_eq(test_value!([0, "1", 2, 3]))?;
+
+    test()
+        .run("0.. | each { $in } | into string $.1000000? | first 3")
+        .expect_value_eq(test_value!([0, 1, 2]))
+}
+
+#[test]
+fn into_string_list_valued_column_cell_path() -> Result {
+    test()
+        .run("[{a: [1 2]} {a: [3 4]}] | into string a.0")
+        .expect_value_eq(test_value!([{a: ["1", 2]}, {a: ["3", 4]}]))
+}
+
+#[test]
+#[exp(REORDER_CELL_PATHS)]
+fn into_string_record_list_field_not_reordered() -> Result {
+    test()
+        .run("{a: [1 2]} | into string a.0")
+        .expect_value_eq(test_value!({a: ["1", 2]}))
+}
+
+#[rstest]
+#[case::error_row("$.0")]
+#[case::other_row("$.1")]
+#[case::past_end("$.5")]
+fn into_string_propagates_value_error_with_row_cell_path(#[case] path: &str) -> Result {
+    let code = format!(
+        "[1 2] | each {{|x| if $x == 1 {{ error make {{msg: 'boom'}} }} else {{ $x }} }} | into string {path}"
+    );
+    let err = test().run(code).expect_shell_error()?;
+    assert_contains("boom", format!("{err:?}"));
+    Ok(())
+}
+
+#[test]
+fn into_string_keeps_value_error_on_other_rows() -> Result {
+    let code = "[1 2] | each {|x| if $x == 1 { error make {msg: 'boom'} } else { $x } } | into string $.1 | each {|c| try { $c | ignore; $c } catch { 'caught' } }";
+    test()
+        .run(code)
+        .expect_value_eq(test_value!(["caught", "2"]))
 }
