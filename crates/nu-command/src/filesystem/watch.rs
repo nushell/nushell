@@ -30,7 +30,15 @@ enum WatchGlob {
 }
 
 impl WatchGlob {
-    fn build(path: &Path, span: Span, use_dc_glob: bool) -> Result<Self, ShellError> {
+    /// Compile `glob`, relative to the watched `folder`, whose name is taken literally.
+    fn build(folder: &Path, glob: &str, span: Span, use_dc_glob: bool) -> Result<Self, ShellError> {
+        let folder = folder.to_string_lossy();
+        let folder = if use_dc_glob {
+            nu_glob::dc_glob::escape(&folder)
+        } else {
+            nu_glob::Pattern::escape(&folder)
+        };
+        let path = Path::new(&folder).join(glob);
         let path_str = path.to_string_lossy();
         let pattern = super::util::collapse_repeated_separators(path_str.as_ref());
         if use_dc_glob {
@@ -180,8 +188,8 @@ impl Command for Watch {
         let glob_pattern = call
             .get_flag::<Spanned<String>>(engine_state, stack, "glob")?
             .map(|glob| {
-                let absolute_path = path.join(glob.item);
                 if verbose {
+                    let absolute_path = path.join(&glob.item);
                     let _ = nu_protocol::write_all_and_flush(
                         format!("Absolute glob path: {absolute_path:?}\n"),
                         &mut engine_state.job_output_writer(std::io::stderr()),
@@ -190,7 +198,7 @@ impl Command for Watch {
                         engine_state.signals(),
                     );
                 }
-                WatchGlob::build(&absolute_path, glob.span, nu_experimental::DC_GLOB.get())
+                WatchGlob::build(&path, &glob.item, glob.span, nu_experimental::DC_GLOB.get())
             })
             .transpose()?;
 
@@ -515,15 +523,30 @@ mod tests {
 
     #[test]
     fn watch_glob_collapses_repeated_separators() {
-        let joined = Path::new("/tmp/watch").join("**//*.rs");
+        let folder = Path::new("/tmp/watch");
         let target = Path::new("/tmp/watch/sub/foo.rs");
         for use_dc_glob in [false, true] {
-            let glob = WatchGlob::build(&joined, Span::test_data(), use_dc_glob)
+            let glob = WatchGlob::build(folder, "**//*.rs", Span::test_data(), use_dc_glob)
                 .expect("repeated separators in watch --glob should compile");
             assert!(
                 glob.matches_path(target),
                 "expected watch --glob to match with dc_glob={use_dc_glob}"
             );
+        }
+    }
+
+    #[test]
+    fn watch_glob_takes_the_folder_name_literally() {
+        for folder in ["/tmp/{a,b}", "/tmp/[xy]", "/tmp/what?", "/tmp/plain"] {
+            for use_dc_glob in [false, true] {
+                let folder = Path::new(folder);
+                let glob = WatchGlob::build(folder, "**/*.rs", Span::test_data(), use_dc_glob)
+                    .expect("watch --glob should compile in any folder");
+                assert!(
+                    glob.matches_path(&folder.join("sub/foo.rs")),
+                    "no match in {folder:?} with dc_glob={use_dc_glob}"
+                );
+            }
         }
     }
 }
