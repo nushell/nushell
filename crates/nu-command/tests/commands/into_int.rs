@@ -79,3 +79,24 @@ fn into_int_float_not_representable(#[case] code: &str) -> Result {
 fn into_int_float_in_range(#[case] code: &str, #[case] expected: i64) -> Result {
     test().run(code).expect_value_eq(expected)
 }
+
+#[rstest]
+#[case::hex("'0x1f'", 31)]
+#[case::octal("'0o17'", 15)]
+#[case::binary("'0b101'", 5)]
+fn into_int_converts_prefixed_string(#[case] input: &str, #[case] expected: i64) -> Result {
+    test()
+        .run(format!("{input} | into int"))
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::hex("'0x0x1f' | into int")]
+#[case::octal("'0o0o17' | into int")]
+#[case::binary("'0b0b101' | into int")]
+#[case::hex_with_radix("'0x0x1f' | into int --radix 16")]
+fn into_int_rejects_repeated_prefix(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(err, ShellError::CantConvert { .. }));
+    Ok(())
+}
