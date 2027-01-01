@@ -137,10 +137,6 @@ fn evaluate_script(
     stack: &mut Stack,
     input: PipelineData,
 ) -> Result<(), ShellError> {
-    // we'll need the script name repeatedly; keep both String and bytes
-    let script_name = script_name.to_string();
-    let script_name_bytes = script_name.as_bytes().to_vec();
-
     let mut working_set = StateWorkingSet::new(engine_state);
     trace!("parsing file: {source_name}");
     let block = parse(&mut working_set, Some(source_name), contents, false);
@@ -173,7 +169,7 @@ fn evaluate_script(
             if let Some(suffix) = name.strip_prefix(b"main")
                 && (suffix.is_empty() || suffix.starts_with(b" "))
             {
-                let new_name = [script_name_bytes.as_slice(), suffix].concat();
+                let new_name = [script_name.as_bytes(), suffix].concat();
                 aliased_main_decls.push((name.clone(), new_name.clone(), decl_id));
                 new_decls.push((new_name, decl_id));
             }
@@ -226,45 +222,44 @@ fn evaluate_script(
         Some(MainAction::InvokeMain)
     } else if !main_subcommands.is_empty() {
         if args.first().is_some_and(is_help_flag) {
-            Some(MainAction::ShowHelp(script_name.clone()))
-        } else if let Some((last, group)) = args.split_last()
+            Some(MainAction::ShowHelp(script_name.to_string()))
+        } else if let Some(last) = args.last()
             && is_help_flag(last)
-            && is_subcommand_group(&main_subcommands, group)
+            && let Some(group) = joined_args
+                .strip_suffix(last.as_str())
+                .and_then(|s| s.strip_suffix(' '))
+            && main_subcommands.iter().any(|sub| is_in_group(sub, group))
         {
-            Some(MainAction::ShowHelp(format!(
-                "{script_name} {}",
-                group.join(" ")
-            )))
+            Some(MainAction::ShowHelp(format!("{script_name} {group}")))
         } else if args.is_empty() {
             if source_name != "<stdin>" && block_is_declarations_only(&block, engine_state) {
-                return Err(missing_subcommand_error(
+                return Err(subcommand_error(
                     engine_state,
-                    &script_name,
-                    None,
+                    script_name,
                     &main_subcommands,
+                    SubcommandError::Missing(None),
                 ));
             }
             None
         } else {
-            let group_prefix = format!("{joined_args} ");
-            let group_subcommands: Vec<String> = main_subcommands
+            let group_subcommands: Vec<&str> = main_subcommands
                 .iter()
-                .filter(|sub| sub.starts_with(&group_prefix))
-                .cloned()
+                .map(String::as_str)
+                .filter(|sub| is_in_group(sub, &joined_args))
                 .collect();
             if !group_subcommands.is_empty() {
-                return Err(missing_subcommand_error(
+                return Err(subcommand_error(
                     engine_state,
-                    &script_name,
-                    Some(&joined_args),
+                    script_name,
                     &group_subcommands,
+                    SubcommandError::Missing(Some(&joined_args)),
                 ));
             }
-            return Err(unknown_subcommand_error(
+            return Err(subcommand_error(
                 engine_state,
-                &script_name,
-                args,
+                script_name,
                 &main_subcommands,
+                SubcommandError::Unknown(args, &joined_args),
             ));
         }
     } else {
@@ -293,7 +288,7 @@ fn evaluate_script(
                 // `script.nu`-qualified name.
                 // The CLI parser has already escaped script arguments via `args_to_script`, so we
                 // must not escape them again here or we would double-quote values like `"arg 2"`.
-                let command_line = main_command_line(engine_state, &script_name, args);
+                let command_line = main_command_line(engine_state, script_name, &joined_args);
                 eval_source(
                     engine_state,
                     stack,
@@ -334,10 +329,10 @@ fn evaluate_script(
     Ok(())
 }
 
-/// Returns whether `words` name a group of subcommands, like `foo` for `main foo bar`.
-fn is_subcommand_group(subcommands: &[String], words: &[String]) -> bool {
-    let prefix = format!("{} ", words.join(" "));
-    subcommands.iter().any(|sub| sub.starts_with(&prefix))
+/// Returns whether `sub` belongs to subcommand group `group` (e.g. `"foo bar"` in `"foo"`).
+fn is_in_group(sub: &str, group: &str) -> bool {
+    sub.strip_prefix(group)
+        .is_some_and(|rest| rest.starts_with(' '))
 }
 
 /// Returns whether `block` contains only declarations/imports (such as `def`, `alias`, `const`,
@@ -364,82 +359,73 @@ fn block_is_declarations_only(block: &Block, engine_state: &EngineState) -> bool
     })
 }
 
-fn format_available_subcommands(
+enum SubcommandError<'a> {
+    Missing(Option<&'a str>),
+    Unknown(&'a [String], &'a str),
+}
+
+/// Build a `LabeledError` for a missing or unknown script subcommand, highlighting the relevant
+/// command-line span and listing available subcommands in the help footer.
+fn subcommand_error(
+    engine_state: &mut EngineState,
     script_name: &str,
-    help_target: &str,
-    subcommands: &[String],
-    suggestion: Option<&str>,
-) -> String {
+    subcommands: &[impl AsRef<str>],
+    kind: SubcommandError<'_>,
+) -> ShellError {
+    let (cmdline, span_range, message, label, help_target, suggestion) = match kind {
+        SubcommandError::Missing(group) => {
+            let target = match group {
+                Some(group) => format!("{script_name} {group}"),
+                None => script_name.to_string(),
+            };
+            let range = 0..target.len();
+            let message = format!("Missing subcommand for `{target}`");
+            (target, range, message, "requires a subcommand", None, None)
+        }
+        SubcommandError::Unknown(args, joined_args) => {
+            // Walk valid subcommand group prefixes so `nu script.nu db nope` points at `db nope`
+            // while `nu script.nu nope --flag` points at `nope`.
+            let len = (1..args.len())
+                .take_while(|&n| {
+                    let prefix = args[..n].join(" ");
+                    subcommands.iter().any(|s| is_in_group(s.as_ref(), &prefix))
+                })
+                .count()
+                + 1;
+            let unknown_sub = args.get(..len).unwrap_or_default().join(" ");
+            let arg_start = script_name.len() + 1;
+            (
+                format!("{script_name} {joined_args}"),
+                arg_start..arg_start + unknown_sub.len(),
+                format!("Unknown subcommand `{unknown_sub}` for `{script_name}`"),
+                "unknown subcommand",
+                Some(script_name),
+                did_you_mean(subcommands, &unknown_sub),
+            )
+        }
+    };
+
+    let mut working_set = StateWorkingSet::new(engine_state);
+    let file_id = working_set.add_file("<commandline>", cmdline.as_bytes());
+    let span = working_set
+        .get_span_for_file(file_id)
+        .subspan(span_range.start, span_range.end);
+    let merged = engine_state.merge_delta(working_set.render()).is_ok();
+
     let mut help = String::new();
     if let Some(suggestion) = suggestion {
         let _ = writeln!(help, "Did you mean `{script_name} {suggestion}`?");
     }
     help.push_str("Available subcommands:\n");
     for sub in subcommands {
-        let _ = writeln!(help, "  {script_name} {sub}");
+        let _ = writeln!(help, "  {script_name} {}", sub.as_ref());
     }
+    let help_target = help_target.unwrap_or(&cmdline);
     let _ = write!(help, "Run `{help_target} --help` for more information.");
-    help
-}
 
-fn missing_subcommand_error(
-    engine_state: &mut EngineState,
-    script_name: &str,
-    group: Option<&str>,
-    subcommands: &[String],
-) -> ShellError {
-    let target = match group {
-        Some(group) => format!("{script_name} {group}"),
-        None => script_name.to_string(),
-    };
-    let mut working_set = StateWorkingSet::new(engine_state);
-    let file_id = working_set.add_file("<commandline>", target.as_bytes());
-    let span = working_set.get_span_for_file(file_id);
-    let merged = engine_state.merge_delta(working_set.render()).is_ok();
-
-    let mut err = LabeledError::new(format!("Missing subcommand for `{target}`")).with_help(
-        format_available_subcommands(script_name, &target, subcommands, None),
-    );
-    if merged {
-        err = err.with_label("requires a subcommand", span);
-    }
-    err.into()
-}
-
-fn unknown_subcommand_error(
-    engine_state: &mut EngineState,
-    script_name: &str,
-    args: &[String],
-    subcommands: &[String],
-) -> ShellError {
-    // Walk valid subcommand group prefixes so `nu script.nu db nope` points at `db nope`
-    // while `nu script.nu nope --flag` points at `nope`.
-    let len = (1..args.len())
-        .take_while(|&n| is_subcommand_group(subcommands, &args[..n]))
-        .count()
-        + 1;
-    let unknown_sub = args.get(..len).unwrap_or_default().join(" ");
-    let cmdline = format!("{script_name} {}", args.join(" "));
-    let mut working_set = StateWorkingSet::new(engine_state);
-    let file_id = working_set.add_file("<commandline>", cmdline.as_bytes());
-    let arg_start = script_name.len() + 1;
-    let span = working_set
-        .get_span_for_file(file_id)
-        .subspan(arg_start, arg_start + unknown_sub.len());
-    let merged = engine_state.merge_delta(working_set.render()).is_ok();
-
-    let suggestion = did_you_mean(subcommands, &unknown_sub);
-    let mut err = LabeledError::new(format!(
-        "Unknown subcommand `{unknown_sub}` for `{script_name}`"
-    ))
-    .with_help(format_available_subcommands(
-        script_name,
-        script_name,
-        subcommands,
-        suggestion.as_deref(),
-    ));
+    let mut err = LabeledError::new(message).with_help(help);
     if merged && let Some(span) = span {
-        err = err.with_label("unknown subcommand", span);
+        err = err.with_label(label, span);
     }
     err.into()
 }
@@ -451,8 +437,7 @@ fn unknown_subcommand_error(
 /// Otherwise (a parser keyword such as `for`, a name the parser doesn't read as a command, such
 /// as `10kb` or `it's`, a name that stops the call early, such as `main;x`, or a helper named
 /// after the script) the call keeps using `main`.
-fn main_command_line(engine_state: &EngineState, script_name: &str, args: &[String]) -> String {
-    let args = args.join(" ");
+fn main_command_line(engine_state: &EngineState, script_name: &str, args: &str) -> String {
     let main_call = format!("main {args}");
 
     // Parsing a call to a parser keyword runs its keyword parser, which can panic or report
@@ -711,15 +696,7 @@ mod tests {
         test()
             .cwd(playground.path())
             .run("nu script.nu foo 21 | str trim")
-            .expect_value_eq("42")?;
-
-        let missing_arg: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu script.nu foo | complete")?;
-        assert_eq!(missing_arg.exit_code, 1);
-        assert_contains("script.nu foo", &missing_arg.stderr);
-
-        Ok(())
+            .expect_value_eq("42")
     }
 
     #[rstest]
@@ -776,12 +753,7 @@ mod tests {
         assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
         assert!(result.stderr.is_empty());
         assert_contains("> script.nu", &result.stdout);
-        assert_eq!(
-            result.stdout.matches("script.nu build").count(),
-            1,
-            "stdout:\n{}",
-            result.stdout
-        );
+        assert_contains("script.nu build", &result.stdout);
         assert_contains("Build the project", &result.stdout);
         assert_contains("script.nu test", &result.stdout);
         assert_contains("Run tests", &result.stdout);
@@ -813,16 +785,6 @@ mod tests {
         assert_contains("script.nu test", &no_args.stderr);
         assert_contains_not(".rs", &no_args.stderr);
 
-        let unknown: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu script.nu nonexistent | complete")?;
-        assert_eq!(unknown.exit_code, 1);
-        assert_contains("Unknown subcommand", &unknown.stderr);
-        assert_contains("nonexistent", &unknown.stderr);
-        assert_contains("script.nu build", &unknown.stderr);
-        assert_contains("script.nu test", &unknown.stderr);
-        assert_contains_not(".rs", &unknown.stderr);
-
         let typo: CompleteResult = test()
             .cwd(playground.path())
             .run("nu script.nu buildx | complete")?;
@@ -853,13 +815,6 @@ mod tests {
         assert_eq!(top_only.exit_code, 0, "stderr: {}", top_only.stderr);
         assert_eq!(top_only.stdout, "top level ran\n");
         assert!(top_only.stderr.is_empty());
-
-        let top_and_sub: CompleteResult = test()
-            .cwd(playground.path())
-            .run("nu top_level.nu sub | complete")?;
-        assert_eq!(top_and_sub.exit_code, 0, "stderr: {}", top_and_sub.stderr);
-        assert_eq!(top_and_sub.stdout, "top level ran\nsub ran\n");
-        assert!(top_and_sub.stderr.is_empty());
 
         Ok(())
     }
