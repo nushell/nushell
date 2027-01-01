@@ -397,17 +397,9 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
     let locale = get_system_locale();
 
     // Now that we know the locale, get the thousands separator and remove it
-    // so strings like 1,123,456 can be parsed as 1123456. Where it is a `.`, as in
-    // de_DE, the one in 5.9 doesn't form a group and is a decimal point.
+    // so strings like 0xF,F can be parsed as 0xFF
     let a_string = a_string.trim();
-    let no_comma_string = if ["0b", "0o", "0x"].iter().any(|p| a_string.starts_with(p)) {
-        a_string.replace(locale.separator(), "")
-    } else {
-        remove_grouping_separators(a_string, &locale).unwrap_or_else(|| a_string.to_owned())
-    };
-
-    let trimmed = no_comma_string.as_str();
-    match trimmed {
+    match a_string.replace(locale.separator(), "").as_str() {
         b if b.starts_with("0b") => {
             let num = match i64::from_str_radix(b.trim_start_matches("0b"), 2) {
                 Ok(n) => n,
@@ -452,10 +444,11 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
             };
             Ok(num)
         }
-        _ => match trimmed.parse::<i64>() {
-            Ok(n) => Ok(n),
+        // A separator outside a group, like the `.` of 5.9 in de_DE, is a decimal point.
+        _ => match remove_grouping_separators(a_string, &locale).and_then(|s| s.parse().ok()) {
+            Some(n) => Ok(n),
             // Parse a plain decimal's integer digits exactly: f64 rounds values just past i64 onto ±2^63.
-            Err(_) => match a_string
+            None => match a_string
                 .split_once('.')
                 .filter(|(_, frac)| frac.bytes().all(|b| b.is_ascii_digit()))
                 .map_or(a_string, |(int, _)| int)
@@ -469,7 +462,7 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
                     from_type: "string".to_string(),
                     span,
                     help: Some(format!(
-                        r#"string "{trimmed}" does not represent a valid integer"#
+                        r#"string "{a_string}" does not represent a valid integer"#
                     )),
                 }),
             },
