@@ -56,9 +56,10 @@ impl Command for CommandlineSetCursor {
             repl.selection = None;
             Ok(Value::nothing(call.head).into_pipeline_data())
         } else {
-            Err(ShellError::Generic(GenericError::new_internal(
+            Err(ShellError::Generic(GenericError::new(
                 "Required a positional argument or a flag",
                 "",
+                call.head,
             )))
         }
     }
