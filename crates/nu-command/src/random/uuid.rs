@@ -1,7 +1,7 @@
 use md5::Digest;
 use nu_engine::command_prelude::*;
 use nu_protocol::FromValue;
-use rand::Rng;
+use rand::RngExt;
 use uuid::{Timestamp, Uuid};
 
 #[derive(Clone)]
@@ -169,9 +169,7 @@ fn uuid(
         4 => {
             let uuid = match seed {
                 Some(seed) => {
-                    let mut bytes = [0u8; 16];
-                    super::seeded_rng(seed).fill_bytes(&mut bytes);
-                    uuid::Builder::from_random_bytes(bytes).into_uuid()
+                    uuid::Builder::from_random_bytes(super::seeded_rng(seed).random()).into_uuid()
                 }
                 None => Uuid::new_v4(),
             };

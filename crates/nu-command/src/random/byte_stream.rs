@@ -1,10 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::Signals;
-use rand::{
-    RngExt,
-    distr::{Alphanumeric, StandardUniform},
-    rng,
-};
+use rand::{RngExt, distr::Alphanumeric, rng};
 
 #[derive(Clone, Copy)]
 pub(super) enum RandomDistribution {
@@ -50,6 +46,7 @@ pub(super) fn random_byte_stream(
     .with_span(span)
 }
 
+/// Append `count` random bytes from `rng` to `out` using `distribution`.
 fn extend_bytes(
     out: &mut Vec<u8>,
     distribution: RandomDistribution,
@@ -58,7 +55,9 @@ fn extend_bytes(
 ) {
     match distribution {
         RandomDistribution::Binary => {
-            out.extend(rng.sample_iter::<u8, _>(StandardUniform).take(count))
+            let start = out.len();
+            out.resize(start + count, 0);
+            rng.fill_bytes(&mut out[start..]);
         }
         RandomDistribution::Alphanumeric => out.extend(rng.sample_iter(Alphanumeric).take(count)),
     }
