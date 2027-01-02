@@ -133,6 +133,15 @@ fn md_multiline_list_items(#[case] code: &str, #[case] expected: &str) -> Result
     test().run(code).expect_value_eq(expected)
 }
 
+#[rstest::rstest]
+#[case::crlf(r#"{h2: "a\r\nb\rc"} | to md"#, "## a<br>b<br>c")]
+#[case::trailing_break(r#"{h1: "Title\n"} | to md"#, "# Title")]
+#[case::trailing_crlf(r#"{h2: "a\r\nb\r\n\r\n"} | to md"#, "## a<br>b")]
+#[case::escaped(r#"{h3: "a & b\n*c"} | to md --escape-all"#, "### a &amp; b<br>\\*c")]
+fn md_multiline_heading(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn md_combined() -> Result {
     let code = r#"
