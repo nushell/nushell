@@ -105,9 +105,10 @@ impl Command for StorDelete {
 
             // dbg!(&sql_stmt);
             conn.execute(&sql_stmt, []).map_err(|err| {
-                ShellError::Generic(GenericError::new_internal(
-                    "Failed to delete using the SQLite connection to the in-memory database from delete.rs.",
+                ShellError::Generic(GenericError::new(
+                    "Failed to delete from SQLite table",
                     err.to_string(),
+                    span,
                 ))
             })?;
         }

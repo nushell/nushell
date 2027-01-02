@@ -34,6 +34,42 @@ fn stor_create_reports_sqlite_error_at_command() -> Result {
 }
 
 #[test]
+fn stor_update_reports_sqlite_error_at_command() -> Result {
+    let mut tester = test();
+    let err = tester
+        .run("stor update -t missing_update_table -u {id: 1}")
+        .expect_shell_error()?;
+    let ShellError::Generic(err) = err else {
+        panic!("expected a SQLite error, got {err:?}");
+    };
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected the command span, got {err:?}");
+    };
+    assert_eq!(tester.engine_state.get_span_contents(span), b"stor update");
+    assert_contains("Failed to update SQLite table", &err.error);
+    assert_contains("no such table", &err.msg);
+    Ok(())
+}
+
+#[test]
+fn stor_delete_reports_sqlite_error_at_command() -> Result {
+    let mut tester = test();
+    let err = tester
+        .run("stor delete -t missing_delete_table")
+        .expect_shell_error()?;
+    let ShellError::Generic(err) = err else {
+        panic!("expected a SQLite error, got {err:?}");
+    };
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected the command span, got {err:?}");
+    };
+    assert_eq!(tester.engine_state.get_span_contents(span), b"stor delete");
+    assert_contains("Failed to delete from SQLite table", &err.error);
+    assert_contains("no such table", &err.msg);
+    Ok(())
+}
+
+#[test]
 fn stor_update_with_quote() -> Result {
     let code = r#"
         stor create --table-name stor_update_table --columns { id: int, value: str };
@@ -99,6 +135,54 @@ fn stor_update_update_record_in_block() -> Result {
 // `stor import` hands the path to sqlite, which resolves a relative one against the process
 // working directory. The test harness does not keep that in sync with `$env.PWD`, so these
 // tests use an absolute path inside the playground rather than setting `cwd`.
+#[test]
+fn stor_import_reports_sqlite_error_at_file_name(playground: Playground) -> Result {
+    let corrupt = playground.path().join("corrupt.sqlite");
+    std::fs::write(&corrupt, b"not a sqlite db!".repeat(40)).unwrap();
+
+    let mut tester = test().env("CORRUPT_DB", corrupt.to_string_lossy().into_owned());
+    let err = tester
+        .run("stor import --file-name $env.CORRUPT_DB")
+        .expect_shell_error()?;
+    let ShellError::Generic(err) = err else {
+        panic!("expected a SQLite error, got {err:?}");
+    };
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected the file name span, got {err:?}");
+    };
+    assert_eq!(
+        tester.engine_state.get_span_contents(span),
+        b"--file-name $env.CORRUPT_DB"
+    );
+    assert_contains("Failed to import SQLite database", &err.error);
+    assert_contains("not a database", &err.msg);
+    Ok(())
+}
+
+#[test]
+fn stor_export_reports_sqlite_error_at_file_name(playground: Playground) -> Result {
+    let existing = playground.path().join("existing.sqlite");
+    std::fs::write(&existing, b"not a sqlite database").unwrap();
+
+    let mut tester = test().env("EXISTING_DB", existing.to_string_lossy().into_owned());
+    let err = tester
+        .run("stor export --file-name $env.EXISTING_DB")
+        .expect_shell_error()?;
+    let ShellError::Generic(err) = err else {
+        panic!("expected a SQLite error, got {err:?}");
+    };
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected the file name span, got {err:?}");
+    };
+    assert_eq!(
+        tester.engine_state.get_span_contents(span),
+        b"--file-name $env.EXISTING_DB"
+    );
+    assert_contains("Failed to export SQLite database", &err.error);
+    assert_contains("not a database", &err.msg);
+    Ok(())
+}
+
 #[test]
 fn stor_import_missing_file_errors(playground: Playground) -> Result {
     let missing = playground.path().join("missing.sqlite");

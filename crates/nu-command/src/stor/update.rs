@@ -179,9 +179,10 @@ fn process(
 
     conn.execute(&update_stmt, params_from_iter(params))
         .map_err(|err| {
-            ShellError::Generic(GenericError::new_internal(
-                "Failed to open SQLite connection to the in-memory database from update",
+            ShellError::Generic(GenericError::new(
+                "Failed to update SQLite table",
                 err.to_string(),
+                span,
             ))
         })?;
     Ok(())
