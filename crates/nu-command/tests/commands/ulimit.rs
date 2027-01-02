@@ -246,3 +246,21 @@ fn limit_set_soft_keyword_keeps_current_soft_limit() -> Result {
     assert!(actual.stdout.contains("true"), "{}", actual.stdout);
     Ok(())
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[deps(NU)]
+fn limit_set_error_points_at_command() -> Result {
+    let actual = run_ulimit("ulimit -s -H 0")?;
+
+    assert_ne!(actual.exit_code, 0);
+    assert!(
+        actual.stderr.contains("Failed to set resource limit"),
+        "{}",
+        actual.stderr
+    );
+    assert!(actual.stderr.contains("EINVAL"), "{}", actual.stderr);
+    assert!(actual.stderr.contains("[source:1:1]"), "{}", actual.stderr);
+    assert!(!actual.stderr.contains("ulimit.rs:"), "{}", actual.stderr);
+    Ok(())
+}
