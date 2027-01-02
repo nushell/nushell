@@ -92,7 +92,10 @@ fn to_xml_attribute_whitespace_round_trip(#[case] flag: &str) -> Result {
 #[case::text(r#"{tag: a, content: ["a\u{1}b"]} | to xml"#)]
 #[case::attribute(r#"{tag: a, attributes: {x: "\u{0}"}} | to xml --partial-escape"#)]
 #[case::noncharacter(r#"{tag: a, content: ["\u{ffff}"]} | to xml"#)]
-fn to_xml_rejects_forbidden_characters(#[case] code: &str) -> Result {
+#[case::empty_pi_target("{tag: root content: [{tag: '?'}]} | to xml")]
+#[case::mixed_case_pi_target("{tag: root content: [{tag: '?XmL'}]} | to xml")]
+#[case::pi_target_with_space("{tag: root content: [{tag: '?two words'}]} | to xml")]
+fn to_xml_rejects_invalid_input(#[case] code: &str) -> Result {
     let err = test().run(code).expect_shell_error()?;
     assert!(matches!(err, ShellError::CantConvert { to_type, .. } if to_type == "XML"));
     Ok(())
@@ -112,6 +115,13 @@ fn to_xml_partial_escape() -> Result {
         .cwd("tests/fixtures/formats")
         .run(code)
         .expect_value_eq(r#"<a a="'a'\">"'"qwe\</a>"#)
+}
+
+#[test]
+fn to_xml_accepts_xml_stylesheet_pi() -> Result {
+    test()
+        .run("{tag: root content: [{tag: '?xml-stylesheet'}]} | to xml")
+        .expect_value_eq("<root><?xml-stylesheet?></root>")
 }
 
 #[test]
