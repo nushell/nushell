@@ -1,3 +1,4 @@
+use super::utils::regrouped_metadata;
 use nu_engine::{column::get_columns, command_prelude::*};
 use nu_protocol::shell_error::generic::GenericError;
 use std::collections::HashMap;
@@ -174,7 +175,7 @@ pub fn transpose(
         });
     }
 
-    let metadata = input.take_metadata();
+    let metadata = regrouped_metadata(input.take_metadata(), false);
     let input = input.into_iter().collect_values()?;
 
     // Ensure non-record values are rejected
@@ -327,11 +328,7 @@ pub fn transpose(
             metadata,
         ))
     } else {
-        Ok(result_data.into_pipeline_data_with_metadata(
-            name,
-            engine_state.signals().clone(),
-            metadata,
-        ))
+        Ok(Value::list(result_data, name).into_pipeline_data_with_metadata(metadata))
     }
 }
 

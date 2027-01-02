@@ -33,7 +33,15 @@ impl Command for Wrap {
     ) -> Result<PipelineData, ShellError> {
         let span = call.head;
         let name: String = call.req(engine_state, stack, 0)?;
-        let metadata = input.take_metadata();
+        let collected = !matches!(input, PipelineData::ListStream(..));
+        // Each row holds an input value unchanged, and `get`, `each` or `flatten` take it back out,
+        // so only the content type and, for input already in memory, the file source go.
+        let metadata = input.take_metadata().map(|m| m.with_content_type(None));
+        let metadata = if collected {
+            metadata.and_then(|m| m.for_collect())
+        } else {
+            metadata
+        };
 
         match input {
             PipelineData::Empty => Ok(PipelineData::empty()),
