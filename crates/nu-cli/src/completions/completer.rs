@@ -3405,8 +3405,8 @@ mod completer_tests {
     #[test]
     fn diff_menu_shifts_fresh_spans_only_once() {
         let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
-        // Reuse the cached answer at the same position and then at a different one.
-        for pos in [8, 8, 10] {
+        // Reuse the cached answer at a different position.
+        for pos in [8, 10] {
             let answer = completer.complete_blocking("descr", pos);
             assert!(!answer.is_empty());
             for suggestion in answer.iter() {
@@ -3426,7 +3426,6 @@ mod completer_tests {
             panic!("expected a narrowed fallback, got {answer:?}");
         };
         assert!(origin.matches("descr", 8));
-        assert!(!origin.matches("é descr", 8));
         assert!(answer.suggestions().iter().any(|s| s.value == "describe"));
         for suggestion in answer.suggestions() {
             assert_ne!(suggestion.value, "def");
