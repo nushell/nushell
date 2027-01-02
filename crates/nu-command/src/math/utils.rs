@@ -8,8 +8,8 @@ use nu_protocol::{
 };
 use std::{borrow::Cow, collections::HashSet, iter, sync::Arc};
 
-/// Convert a float already rounded by `op` (floor, ceiling) to an int. NaN, infinity and values
-/// outside the `i64` range are errors instead of saturating.
+/// Convert a float already rounded by `op` (floor, ceiling, round) to an int. NaN, infinity and
+/// values outside the `i64` range are errors instead of saturating.
 pub fn rounded_float_to_int(rounded: f64, op: &str, head: Span, span: Span) -> Value {
     // `i64::MAX as f64` rounds up to 2^63, which is not representable as an i64.
     // NaN and the infinities fall outside the range too.

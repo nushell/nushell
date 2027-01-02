@@ -46,6 +46,26 @@ fn const_round() -> Result {
         .expect_value_eq(18)
 }
 
+#[rstest]
+#[case::above_max("1e19")]
+#[case::below_min("-1e19")]
+#[case::two_pow_63("9223372036854775808.0")]
+fn round_rejects_out_of_range_floats(#[case] input: &str) -> Result {
+    let err = test()
+        .run(format!("{input} | math round"))
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::UnsupportedInput { .. }));
+    Ok(())
+}
+
+#[test]
+fn round_keeps_i64_min() -> Result {
+    // -2^63 is the smallest int, so it still rounds.
+    test()
+        .run("-9223372036854775808.0 | math round")
+        .expect_value_eq(i64::MIN)
+}
+
 #[test]
 fn can_round_range_into_list() -> Result {
     let expected: Value = test().run("[1 1 1 2 2 2]")?;

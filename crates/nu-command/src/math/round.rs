@@ -1,4 +1,4 @@
-use crate::math::utils::run_with_elementwise;
+use crate::math::utils::{rounded_float_to_int, run_with_elementwise};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -235,7 +235,7 @@ fn operate(value: Value, head: Span, precision: Option<i64>) -> Value {
 
     match precision {
         Some(precision) => Value::float(round_to_precision(float_val, precision), span),
-        None => Value::int(float_val.round() as i64, span),
+        None => rounded_float_to_int(float_val.round(), "round", head, span),
     }
 }
 
