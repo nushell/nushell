@@ -221,6 +221,7 @@ fn const_md_errors_fail_at_parse_time() -> Result {
 
 #[rstest]
 #[case::paragraphs(r#"[{blockquote: "one\n\ntwo"}] | to md"#, "> one\n>\n> two")]
+#[case::lone_cr(r#"[{blockquote: "one\r\rtwo"}] | to md"#, "> one\n>\n> two")]
 #[case::crlf(
     r#"[{BLOCKQUOTE: "one\r\n# two"}] | to md --escape-md"#,
     "> one\n> \\# two"
