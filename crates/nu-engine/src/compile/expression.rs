@@ -176,7 +176,7 @@ fn compile_expression_inner(
             if let Some(in_reg) = in_reg
                 && *var_id == IN_VARIABLE_ID
             {
-                // Store a clone in `$in`, then pass `in_reg` on so pipeline metadata is preserved.
+                // Clone input to a temporary register so it can be stored and loaded
                 let cloned_reg = builder.clone_reg(in_reg, expr.span)?;
                 builder.push(
                     Instruction::StoreVariable {
@@ -185,9 +185,15 @@ fn compile_expression_inner(
                     }
                     .into_spanned(expr.span),
                 )?;
-                builder.drop_reg(cloned_reg)?;
-                move_in_reg_to_out_reg(builder)?;
-                builder.push(Instruction::Span { src_dst: out_reg }.into_spanned(expr.span))?;
+                // Now load it into output register
+                builder.push(
+                    Instruction::LoadVariable {
+                        dst: out_reg,
+                        var_id: IN_VARIABLE_ID,
+                        preserve_origin: false,
+                    }
+                    .into_spanned(expr.span),
+                )?;
             } else {
                 drop_input(builder)?;
                 builder.push(
