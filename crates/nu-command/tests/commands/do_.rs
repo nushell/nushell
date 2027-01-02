@@ -50,17 +50,20 @@ fn capture_errors_returns_external_stderr_on_failure() -> Result {
 #[test]
 #[deps(TESTBIN_ECHO_ENV_STDERR_FAIL)]
 fn capture_errors_returns_external_stderr_on_err_pipe() -> Result {
-    let err = test()
-        .run("$env.FOO = 'diagnostic-on-stderr'; do -c { echo_env_stderr_fail FOO } e>| str length")
-        .expect_shell_error()?;
-    assert_matches!(
-        err,
-        ShellError::NonZeroExitCode {
-            exit_code,
-            help: Some(help),
-            ..
-        } if exit_code.get() == 1 && help.contains("diagnostic-on-stderr")
-    );
+    for pipeline in [
+        "$env.FOO = 'diagnostic-on-stderr'; do -c { echo_env_stderr_fail FOO } e>| str length",
+        "$env.FOO = 'diagnostic-on-stderr'; do -c { echo_env_stderr_fail FOO } e>| complete",
+    ] {
+        let err = test().run(pipeline).expect_shell_error()?;
+        assert_matches!(
+            err,
+            ShellError::NonZeroExitCode {
+                exit_code,
+                help: Some(help),
+                ..
+            } if exit_code.get() == 1 && help.contains("diagnostic-on-stderr")
+        );
+    }
     Ok(())
 }
 

@@ -284,20 +284,18 @@ impl Command for Do {
 
                         child.ignore_error(false);
                         if let Err(err) = child.wait() {
-                            // With `e>|`, `ChildProcess::new` swaps the pipes, so `stdout` holds the stderr.
-                            let stderr_msg = match stdout {
-                                Some(stdout)
-                                    if stderr_msg.is_empty()
-                                        && matches!(
-                                            caller_stack.pipe_stderr(),
-                                            Some(OutDest::Pipe)
-                                        )
-                                        && !is_piped_dest(caller_stack.pipe_stdout()) =>
+                            // `run-external` swaps the pipes when only stderr is `OutDest::Pipe` (`e>|`),
+                            // so `stdout` holds the stderr, also when `stderr_msg` holds the stdout.
+                            let stderr_msg =
+                                if matches!(caller_stack.pipe_stderr(), Some(OutDest::Pipe))
+                                    && !matches!(caller_stack.pipe_stdout(), Some(OutDest::Pipe))
                                 {
-                                    String::from_utf8_lossy(&stdout).into_owned()
-                                }
-                                _ => stderr_msg,
-                            };
+                                    stdout
+                                        .map(|stdout| String::from_utf8_lossy(&stdout).into_owned())
+                                        .unwrap_or_default()
+                                } else {
+                                    stderr_msg
+                                };
                             // Return the intercepted stderr with the failure instead of dropping it.
                             return Err(match err {
                                 ShellError::NonZeroExitCode {
