@@ -425,6 +425,17 @@ fn from_csv_text_with_missing_columns_to_table(playground: Playground) -> Result
 }
 
 #[test]
+fn from_csv_rejects_a_sign_in_a_hex_separator() -> Result {
+    let err = test()
+        .run(r#""a,b\n1,2" | from csv --separator '+02c'"#)
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::IncorrectValue { .. }));
+    test()
+        .run(r#""a+b\n1+2" | from csv --separator '+' | get 0.b"#)
+        .expect_value_eq("2")
+}
+
+#[test]
 fn from_csv_text_with_multiple_char_separator(playground: Playground) -> Result {
     playground.file(
         "los_tres_caballeros.txt",

@@ -200,7 +200,9 @@ fn from_csv(
             let mut chars = sep.chars();
             let item = match (chars.next(), chars.next()) {
                 (Some(ch), None) => Some(ch),
-                _ if sep.len() == 4 => u32::from_str_radix(&sep, 16).ok().and_then(char::from_u32),
+                _ if sep.len() == 4 && sep.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                    u32::from_str_radix(&sep, 16).ok().and_then(char::from_u32)
+                }
                 _ => None,
             }
             .ok_or(ShellError::IncorrectValue {
