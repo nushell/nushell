@@ -1,3 +1,4 @@
+use super::utils::regrouped_metadata;
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -51,7 +52,8 @@ impl Command for Enumerate {
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let metadata = input.take_metadata();
+        let collected = matches!(input, PipelineData::Value(..));
+        let metadata = regrouped_metadata(input.take_metadata(), collected);
 
         Ok(input
             .into_iter()

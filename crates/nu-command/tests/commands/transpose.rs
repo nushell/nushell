@@ -130,3 +130,18 @@ fn as_record_on_multiple_rows_stays_table() -> Result {
         .run("[{a: 1, b: 2}] | transpose --as-record | to nuon")
         .expect_value_eq(r#"[["column0", "column1"]; [a, 1], [b, 2]]"#)
 }
+
+#[test]
+fn transpose_clears_stale_metadata_after_collecting(playground: Playground) -> Result {
+    playground.file("tbl.json", r#"[{"a": 1}, {"a": 2}]"#)?;
+    playground.file("stream.json", "a\nb\n")?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("open tbl.json | transpose | save -f tbl.json")?;
+    let () = test().cwd(playground.path()).run(
+        "open --raw stream.json | lines | each {|l| {a: $l}} | transpose | save -f stream.json",
+    )?;
+    let _: String = test().run(r#""a 1\nb 2\n" | from kdl | transpose | to kdl"#)?;
+    Ok(())
+}

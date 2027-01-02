@@ -1,3 +1,4 @@
+use super::utils::regrouped_metadata;
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -33,7 +34,8 @@ impl Command for Wrap {
     ) -> Result<PipelineData, ShellError> {
         let span = call.head;
         let name: String = call.req(engine_state, stack, 0)?;
-        let metadata = input.take_metadata();
+        let collected = !matches!(input, PipelineData::ListStream(..));
+        let metadata = regrouped_metadata(input.take_metadata(), collected);
 
         match input {
             PipelineData::Empty => Ok(PipelineData::empty()),

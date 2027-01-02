@@ -34,3 +34,33 @@ fn wrap_rows_into_a_table() -> Result {
 
     test().run_with_data(code, SAMPLE).expect_value_eq("Katz")
 }
+
+#[test]
+fn wrap_clears_stale_metadata_and_keeps_stream_source(playground: Playground) -> Result {
+    playground.file("data.json", "[1, 2]")?;
+    playground.file("stream.txt", "a\nb\n")?;
+    playground.file("raw.json", "[1,2]")?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("open data.json | wrap x | save -f data.json")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("open --raw stream.txt | lines | wrap x | get x | to text | save -f stream.txt")
+        .expect_error()?;
+    assert_contains(
+        "pipeline input and output are the same file",
+        err.to_string(),
+    );
+
+    let meta: Value = test()
+        .cwd(playground.path())
+        .run("open --raw raw.json | wrap x | metadata")?;
+    let record = meta.as_record()?;
+    assert!(record.get("source").is_none());
+    assert!(record.get("content_type").is_none());
+
+    let _: String = test().run(r#""a 1\nb 2\n" | from kdl | wrap x | to kdl"#)?;
+    Ok(())
+}

@@ -35,6 +35,7 @@ mod du;
 mod each;
 mod echo;
 mod empty;
+mod enumerate;
 mod error_make;
 // Windows has no such file names.
 #[cfg(unix)]
