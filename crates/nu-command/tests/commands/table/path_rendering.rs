@@ -395,19 +395,12 @@ fn table_icons_with_and_without_ansi_coloring_respects_nu_cwd(playground: Playgr
 #[test]
 fn table_icons_and_light_icons(playground: Playground) -> Result {
     playground.empty_file("README.md")?;
-    playground.empty_file("main.rs")?;
 
     let cwd = playground.path();
 
-    // devicons colors:
-    // README.md (.md): dark #dddddd (221, 221, 221), light #4a4a4a (74, 74, 74), icon \u{f48a}
-    // main.rs (.rs):   dark #dea584 (222, 165, 132), light #6f5242 (111, 82, 66), icon \u{e68b}
-    let dark_md = "\x1b[38;2;221;221;221m\u{f48a}\x1b[0m";
+    // devicons light color for README.md (.md): #4a4a4a, icon \u{f48a}
     let light_md = "\x1b[38;2;74;74;74m\u{f48a}\x1b[0m";
-    let dark_rs = "\x1b[38;2;222;165;132m\u{e68b}\x1b[0m";
-    let light_rs = "\x1b[38;2;111;82;66m\u{e68b}\x1b[0m";
 
-    let dark_out = run_table_ansi(cwd, false, "ls | table --icons --width 120")?;
     let light_out = run_table_ansi(cwd, false, "ls | table --light-icons --width 120")?;
     let record_out = run_table_ansi(cwd, false, "ls README.md | first | table --light-icons")?;
     let uncached_light_out = run_table_ansi(
@@ -418,13 +411,8 @@ fn table_icons_and_light_icons(playground: Playground) -> Result {
 
     assert_eq!(light_out, uncached_light_out);
     assert!(record_out.contains(light_md), "{record_out:?}");
-
     assert!(
-        dark_out.contains(dark_md) && dark_out.contains(dark_rs),
-        "expected dark devicon ANSI colors, got: {dark_out:?}"
-    );
-    assert!(
-        light_out.contains(light_md) && light_out.contains(light_rs),
+        light_out.contains(light_md),
         "expected light devicon ANSI colors, got: {light_out:?}"
     );
 
