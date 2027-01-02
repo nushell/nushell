@@ -816,6 +816,9 @@ pub enum ShellError {
         exit_code: NonZeroI32,
         #[label("exited with code {exit_code}")]
         span: Span,
+        /// What the command wrote to stderr, when `do --capture-errors` intercepted it.
+        #[help]
+        help: Option<String>,
     },
 
     #[cfg(unix)]
@@ -1574,7 +1577,9 @@ impl ShellError {
 
     pub fn external_exit_code(&self) -> Option<Spanned<i32>> {
         let (item, span) = match *self {
-            Self::NonZeroExitCode { exit_code, span } => (exit_code.into(), span),
+            Self::NonZeroExitCode {
+                exit_code, span, ..
+            } => (exit_code.into(), span),
             #[cfg(unix)]
             Self::TerminatedBySignal { signal, span, .. }
             | Self::CoreDumped { signal, span, .. } => (-signal, span),

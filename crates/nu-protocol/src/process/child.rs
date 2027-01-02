@@ -57,7 +57,11 @@ pub fn check_ok(status: ExitStatus, ignore_error: bool, span: Span) -> Result<()
             if ignore_error {
                 Ok(())
             } else if let Ok(exit_code) = exit_code.try_into() {
-                Err(ShellError::NonZeroExitCode { exit_code, span })
+                Err(ShellError::NonZeroExitCode {
+                    exit_code,
+                    span,
+                    help: None,
+                })
             } else {
                 Ok(())
             }

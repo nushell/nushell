@@ -283,7 +283,31 @@ impl Command for Do {
                         };
 
                         child.ignore_error(false);
-                        child.wait()?;
+                        if let Err(err) = child.wait() {
+                            // `run-external` swaps the pipes when only stderr is `OutDest::Pipe` (`e>|`),
+                            // so `stdout` holds the stderr, also when `stderr_msg` holds the stdout.
+                            let stderr_msg =
+                                if matches!(caller_stack.pipe_stderr(), Some(OutDest::Pipe))
+                                    && !matches!(caller_stack.pipe_stdout(), Some(OutDest::Pipe))
+                                {
+                                    stdout
+                                        .map(|stdout| String::from_utf8_lossy(&stdout).into_owned())
+                                        .unwrap_or_default()
+                                } else {
+                                    stderr_msg
+                                };
+                            // Return the intercepted stderr with the failure instead of dropping it.
+                            return Err(match err {
+                                ShellError::NonZeroExitCode {
+                                    exit_code, span, ..
+                                } if !stderr_msg.is_empty() => ShellError::NonZeroExitCode {
+                                    exit_code,
+                                    span,
+                                    help: Some(stderr_msg),
+                                },
+                                err => err,
+                            });
+                        }
 
                         let mut child = ChildProcess::from_raw(None, None, None, span);
                         if let Some(stdout) = stdout {
