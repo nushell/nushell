@@ -720,18 +720,10 @@ impl Stack {
 
     /// Return the pipeline metadata stored alongside `var_id`, if any.
     pub fn get_var_metadata(&self, var_id: VarId) -> Option<PipelineMetadata> {
-        if let Some((_, metadata)) = self.var_metadata.iter().find(|(id, _)| *id == var_id) {
-            return Some(metadata.clone());
-        }
-        if self.vars.iter().any(|(id, _)| *id == var_id) {
-            return None;
-        }
-        if let Some(parent) = &self.parent_stack
-            && !self.parent_deletions.contains(&var_id)
-        {
-            return parent.get_var_metadata(var_id);
-        }
-        None
+        self.var_metadata
+            .iter()
+            .find(|(id, _)| *id == var_id)
+            .map(|(_, metadata)| metadata.clone())
     }
 
     fn remove_var_metadata(&mut self, var_id: VarId) {

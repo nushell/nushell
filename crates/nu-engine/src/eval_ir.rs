@@ -316,19 +316,6 @@ impl<'a> EvalContext<'a> {
     ///
     /// It doesn't check exit status when collecting.
     fn collect_reg(&mut self, reg_id: RegId, fallback_span: Span) -> Result<Value, ShellError> {
-        Ok(self
-            .collect_reg_with_metadata(reg_id, fallback_span, false)?
-            .0)
-    }
-
-    /// Take and implicitly collect a register to a value, optionally keeping its `for_collect()`
-    /// pipeline metadata.
-    fn collect_reg_with_metadata(
-        &mut self,
-        reg_id: RegId,
-        fallback_span: Span,
-        preserve_metadata: bool,
-    ) -> Result<(Value, Option<nu_protocol::PipelineMetadata>), ShellError> {
         // NOTE: collect_reg is used to collect the reg to a variable.
         // So it's good to pick the inner PipelineData directly, and drop the ExitStatus queue.
         // The register is emptied in place rather than replaced, since this runs for most
@@ -338,13 +325,8 @@ impl<'a> EvalContext<'a> {
         reg.exit.clear();
         reg.early_return = false;
         let body = std::mem::replace(&mut reg.body, PipelineData::empty());
-        let metadata = if preserve_metadata {
-            body.metadata_ref().cloned().and_then(|m| m.for_collect())
-        } else {
-            None
-        };
         let span = body.span().unwrap_or(fallback_span);
-        Ok((body.into_value(span)?, metadata))
+        body.into_value(span)
     }
 
     /// Get a string from data or produce evaluation error if it's invalid UTF-8
@@ -864,11 +846,13 @@ fn eval_instruction<D: DebugContext>(
                 ctx.put_value(*dst, value);
             } else {
                 let value = get_var(ctx, *var_id, *span)?;
-                let metadata = ctx.stack.get_var_metadata(*var_id);
-                ctx.put_reg(
-                    *dst,
-                    PipelineExecutionData::from(PipelineData::value(value, metadata)),
-                );
+                match ctx.stack.get_var_metadata(*var_id) {
+                    Some(metadata) => ctx.put_reg(
+                        *dst,
+                        PipelineExecutionData::from(PipelineData::value(value, Some(metadata))),
+                    ),
+                    None => ctx.put_value(*dst, value),
+                }
             }
             Ok(Continue)
         }
@@ -893,8 +877,15 @@ fn eval_instruction<D: DebugContext>(
             src,
             preserve_metadata,
         } => {
-            let (value, metadata) =
-                ctx.collect_reg_with_metadata(*src, *span, *preserve_metadata)?;
+            let metadata = if *preserve_metadata {
+                ctx.borrow_reg(*src)
+                    .metadata_ref()
+                    .cloned()
+                    .and_then(|m| m.for_collect())
+            } else {
+                None
+            };
+            let value = ctx.collect_reg(*src, *span)?;
             // Perform runtime type checking and conversion for variable assignment
             let value = if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
                 let variable = ctx.engine_state.get_var(*var_id);
