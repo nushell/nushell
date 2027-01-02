@@ -924,11 +924,15 @@ pub(crate) fn run(
             }
             Op::Drain { src } => {
                 let reg = &registers[src.get() as usize];
+                #[cfg(feature = "os")]
+                let has_exit = !reg.exit.is_empty();
+                #[cfg(not(feature = "os"))]
+                let has_exit = false;
                 if !lane.is_live(*src)
                     && !(matches!(
                         reg.body,
                         PipelineData::Empty | PipelineData::Value(Value::Nothing { .. }, _)
-                    ) && reg.exit.is_empty())
+                    ) && !has_exit)
                 {
                     break stop;
                 }
