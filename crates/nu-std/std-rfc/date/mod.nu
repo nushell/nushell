@@ -42,10 +42,19 @@ export def "date floor" [
 
     # Round the clock time, since the boundary can have a different UTC offset than the input.
     let clock_nanos = $input | replace-timezone "+00:00" | into int
+    let period_nanos = $period | into int
 
-    $clock_nanos - ($clock_nanos mod ($period | into int))
-    | into datetime
-    | in-timezone-of $input $period
+    # A boundary in a skipped hour moves forward by the gap and can land after the input,
+    # so step back enough periods until it doesn't.
+    mut boundary = $clock_nanos - ($clock_nanos mod $period_nanos)
+    mut floored = $boundary | into datetime | in-timezone-of $input $period
+    while $floored > $input {
+        let overshoot = ($floored | into int) - ($input | into int)
+        let steps = (($overshoot - 1) // $period_nanos) + 1
+        $boundary -= $steps * $period_nanos
+        $floored = $boundary | into datetime | in-timezone-of $input $period
+    }
+    $floored
 }
 
 # Round to the nearest specified datetime boundary at or after the input date.
@@ -64,10 +73,10 @@ export def "date ceil" [
     }
 
     let next = $floored + $period
-    if ($next | date floor $period) == $next {
+    if $next > $input and ($next | date floor $period) == $next {
         $next
     } else {
-        # A clock change in between moved `next` off the boundary.
+        # A clock change in between moved `next` off the boundary or before the input.
         ($input | replace-timezone "+00:00" | date floor $period) + $period
         | in-timezone-of $input $period
     }

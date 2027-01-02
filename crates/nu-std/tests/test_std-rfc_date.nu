@@ -85,6 +85,20 @@ def date_floor_repeated_hour [] {
 }
 
 @test
+def date_floor_boundary_in_skipped_hour [] {
+    (
+        assert equal
+        (2025-03-09T03:10:00-04:00[America/New_York] | date floor 40min)
+        (2025-03-09T03:00:00-04:00[America/New_York])
+    )
+    (
+        assert equal
+        (2025-03-09T03:00:01-04:00[America/New_York] | date floor 7sec)
+        (2025-03-09T01:59:59-05:00[America/New_York])
+    )
+}
+
+@test
 def date_ceil [] {
     (
         assert equal
@@ -173,5 +187,14 @@ def date_ceil_repeated_hour [] {
         assert equal
         (2025-11-02T01:30:00-04:00[America/New_York] | date ceil 1hr)
         (2025-11-02T01:00:00-05:00[America/New_York])
+    )
+}
+
+@test
+def date_ceil_repeated_hour_uneven_period [] {
+    (
+        assert equal
+        (2025-11-02T01:00:00-05:00[America/New_York] | date ceil 45min)
+        (2025-11-02T01:30:00-05:00[America/New_York])
     )
 }
