@@ -575,6 +575,14 @@ fn url_join_with_params_invalid_table() -> Result {
     "{scheme: https, host: example.org, path: '/café au lait/a+b'} | url join",
     "https://example.org/caf%C3%A9%20au%20lait/a+b"
 )]
+#[case::fragment_delimiters(
+    "{scheme: https, host: example.org, fragment: '##a b?c/d%20é'} | url join",
+    "https://example.org##a%20b?c/d%20%C3%A9"
+)]
+#[case::fragment_controls(
+    r#"{scheme: https, host: example.org, fragment: "a\tb\nc"} | url join"#,
+    "https://example.org#a%09b%0Ac"
+)]
 fn url_join_percent_encodes(#[case] code: &str, #[case] expected: &str) -> Result {
     test().run(code).expect_value_eq(expected)
 }
