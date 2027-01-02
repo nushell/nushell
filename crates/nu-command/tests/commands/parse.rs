@@ -32,6 +32,18 @@ mod simple {
     }
 
     #[test]
+    fn passes_upstream_error_through() -> Result {
+        let code = "
+            [a b]
+            | each { if $in == b { error make {msg: boom} } else { $in } }
+            | parse '{v}'
+        ";
+        let err = test().run(code).expect_shell_error()?;
+        assert_contains("boom", err.to_string());
+        Ok(())
+    }
+
+    #[test]
     fn extracts_fields_from_the_given_the_pattern() -> Result {
         let input = indoc! {"
             VAR1=Cheese

@@ -208,6 +208,7 @@ fn operate(
     };
     let into_string = move |value| match value {
         Value::String { val, .. } => Ok(val),
+        Value::Error { error, .. } => Err(*error),
         other => Err(type_error(&other)),
     };
 
