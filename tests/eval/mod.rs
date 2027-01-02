@@ -308,6 +308,15 @@ fn in_preserves_ls_metadata(#[case] code: &str) -> Result {
         .expect_value_eq(["name"])
 }
 
+#[test]
+fn in_preserves_content_type_metadata_when_collected() -> Result {
+    test()
+        .run(
+            "'abc' | metadata set --content-type text/x-foo | do { let n = ($in | str length); $in } | metadata | get content_type",
+        )
+        .expect_value_eq("text/x-foo")
+}
+
 #[rstest]
 #[case::ignores_in("ls | do { [[name]; [House.MD]] } | metadata | get path_columns?")]
 #[case::reads_in_then_replaces(

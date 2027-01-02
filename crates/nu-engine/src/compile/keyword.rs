@@ -425,6 +425,7 @@ pub(crate) fn compile_let(
         Instruction::StoreVariable {
             var_id,
             src: io_reg,
+            preserve_metadata: false,
         }
         .into_spanned(call.head),
     )?;
@@ -704,6 +705,7 @@ pub(crate) fn compile_try(
                         Instruction::StoreVariable {
                             var_id,
                             src: err_reg,
+                            preserve_metadata: false,
                         }
                         .into_spanned(catch_span),
                     )?;
@@ -768,6 +770,7 @@ pub(crate) fn compile_try(
                 Instruction::StoreVariable {
                     var_id,
                     src: value_reg,
+                    preserve_metadata: false,
                 }
                 .into_spanned(call.head),
             )?;
@@ -1023,6 +1026,7 @@ pub(crate) fn compile_for(
         _ => Instruction::StoreVariable {
             var_id: var_decl_arg.as_var().ok_or_else(invalid)?,
             src: io_reg,
+            preserve_metadata: false,
         },
     };
     let in_expr = in_arg.as_keyword().ok_or_else(invalid)?;

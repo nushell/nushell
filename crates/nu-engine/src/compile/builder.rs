@@ -40,10 +40,6 @@ pub(crate) struct BlockBuilder {
     /// The `$in` variables of the `Collect` expressions being compiled that pass their input
     /// through instead of collecting it. Reading one of them moves the input along as it is.
     pub(crate) stream_input_vars: Vec<VarId>,
-    /// Registers holding the collected input (value + `for_collect()` metadata) for `Collect`
-    /// expressions that cannot skip collection. Reading `$in` clones from this register instead of
-    /// reloading the bare value from the variable stack.
-    pub(crate) collected_input_vars: Vec<(VarId, RegId)>,
 }
 
 impl BlockBuilder {
@@ -62,7 +58,6 @@ impl BlockBuilder {
             context_stack: ContextStack::new(),
             scope_regions: vec![],
             stream_input_vars: vec![],
-            collected_input_vars: vec![],
         }
     }
 
@@ -239,7 +234,7 @@ impl BlockBuilder {
                 preserve_origin: _,
             } => allocate(&[], &[*dst]),
             Instruction::TakeVariable { dst, var_id: _ } => allocate(&[], &[*dst]),
-            Instruction::StoreVariable { var_id: _, src } => allocate(&[*src], &[*src]),
+            Instruction::StoreVariable { var_id: _, src, .. } => allocate(&[*src], &[*src]),
             Instruction::DropVariable { var_id: _ } => Ok(()),
             Instruction::LoadEnv { dst, key: _ } => allocate(&[], &[*dst]),
             Instruction::LoadEnvOpt { dst, key: _ } => allocate(&[], &[*dst]),

@@ -321,6 +321,7 @@ pub(crate) fn compile_assignment(
                 Instruction::StoreVariable {
                     var_id,
                     src: rhs_reg,
+                    preserve_metadata: false,
                 }
                 .into_spanned(assignment_span),
             )?;
