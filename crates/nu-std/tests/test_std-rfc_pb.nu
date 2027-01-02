@@ -21,3 +21,10 @@ def set_idx_rejects_invalid_total_and_index [] {
     let high_index = try { pb set-idx 11 10 } catch {|e| $e.msg }
     assert str contains $high_index "Invalid index"
 }
+
+@test
+def set_idx_keeps_exact_percentages [] {
+    let output = ^$nu.current-exe -n -c 'use std-rfc/pb; for index in 0..100 { pb set-idx $index 100 }'
+    let expected = 0..100 | each {|index| $"(ansi osc)9;4;1;($index)(ansi st)" } | str join
+    assert equal $output $expected
+}
