@@ -23,17 +23,18 @@ export def xaccess [
     # this way it is possible to apply first step to root element
     # of nu xml without unrolling one step of loop
     mut values: any = ()
-    $values = {content: [ { content: $input } ] }
+    $values = [ { content: { content: $input } } ]
     for $step in ($path) {
         match ($step | describe) {
             'string' => {
                 # Text, comments and processing instructions have no children, their content is a string.
                 let children = (
-                    $values.content?
-                    | where {|content| ($content | describe --detailed).type in [list, record] }
+                    $values
+                    | where {|x| match $x { {content: [..]} | {content: {}} => true, _ => false } }
+                    | get content
                     | flatten
                 )
-                $values = if $step == '*' { $children } else { $children | where tag == $step }
+                $values = if $step == '*' { $children } else { $children | where {|x| match $x { {tag: $tag} => ($tag == $step), _ => false } } }
             },
             'int' => {
                 $values = [ ($values | get $step) ]
@@ -64,14 +65,13 @@ def xupdate-string-step [ step: string rest: list updater: closure ] {
     let input = $in
 
     # Text, comments and processing instructions have no children, their content is a string.
-    if ($input.content? | describe --detailed).type != 'list' {
+    if (match $input { {content: [..]} => false, _ => true }) {
         return $input
     }
 
     # Get a list of elements to be updated and their indices
     let to_update = ($input.content | enumerate | where {|it|
-        let item = $it.item
-        $step == '*' or $item.tag == $step
+        $step == '*' or (match $it.item { {tag: $tag} => ($tag == $step), _ => false })
     })
 
     if ($to_update | is-empty) {
@@ -98,7 +98,7 @@ def xupdate-string-step [ step: string rest: list updater: closure ] {
         $new_content = ($new_content | append $next)
     }
 
-    {tag: $input.tag attributes: $input.attributes content: $new_content}
+    $input | update content $new_content
 }
 
 def xupdate-int-step [ step: int rest: list updater: closure ] {
