@@ -21,6 +21,12 @@ impl Command for RandomChars {
                 "Number of chars (default 25)",
                 Some('l'),
             )
+            .named(
+                "seed",
+                SyntaxShape::Int,
+                "Seeds the RNG to get reproducible results.",
+                None,
+            )
             .category(Category::Random)
     }
 
@@ -57,6 +63,11 @@ impl Command for RandomChars {
             Example {
                 description: "Generate one kilobyte of random chars.",
                 example: "random chars --length 1kb",
+                result: None,
+            },
+            Example {
+                description: "Generate reproducible random chars with a seed.",
+                example: "random chars --seed 42 --length 10",
                 result: None,
             },
         ]
@@ -96,10 +107,12 @@ fn chars(
     } else {
         DEFAULT_CHARS_LENGTH
     };
+    let seed: Option<i64> = call.get_flag(engine_state, stack, "seed")?;
 
     Ok(random_byte_stream(
         RandomDistribution::Alphanumeric,
         length,
+        seed,
         call.head,
         engine_state.signals().clone(),
     ))

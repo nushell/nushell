@@ -1,6 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::Range;
-use rand::random_range;
+use rand::RngExt;
 
 #[derive(Clone)]
 pub struct RandomInt;
@@ -18,6 +18,12 @@ impl Command for RandomInt {
                 "range",
                 SyntaxShape::Range,
                 "Range of potential values, inclusive of both start and end values.",
+            )
+            .named(
+                "seed",
+                SyntaxShape::Int,
+                "Seeds the RNG to get reproducible results.",
+                None,
             )
             .category(Category::Random)
     }
@@ -67,6 +73,11 @@ impl Command for RandomInt {
                 example: "random int 0..2..10",
                 result: None,
             },
+            Example {
+                description: "Generate a reproducible random integer with a seed.",
+                example: "random int --seed 42 1..100",
+                result: None,
+            },
         ]
     }
 }
@@ -78,6 +89,7 @@ fn integer(
 ) -> Result<PipelineData, ShellError> {
     let span = call.head;
     let range: Option<Spanned<Range>> = call.opt(engine_state, stack, 0)?;
+    let mut rng = super::rng(engine_state, stack, call)?;
 
     match range {
         Some(range) => {
@@ -88,7 +100,7 @@ fn integer(
                     // as the others: `0..2..10` picks an even number.
                     let count = range.item_count();
                     let value = (count > 0)
-                        .then(|| random_range(0..count))
+                        .then(|| rng.random_range(0..count))
                         .and_then(|index| range.item(index))
                         .ok_or_else(|| super::empty_range_error(range_span))?;
 
@@ -103,7 +115,7 @@ fn integer(
             }
         }
         None => Ok(PipelineData::value(
-            Value::int(random_range(0..=i64::MAX), span),
+            Value::int(rng.random_range(0..=i64::MAX), span),
             None,
         )),
     }

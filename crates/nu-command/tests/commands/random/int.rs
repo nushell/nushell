@@ -54,3 +54,15 @@ fn rejects_empty_range() -> Result {
         .run("random int 5..<5")
         .expect_error_code_eq("nu::shell::empty_range")
 }
+
+#[test]
+fn seeded_int_is_deterministic() -> Result {
+    for range in ["", " 0..1000000"] {
+        let a: i64 = test().run(format!("random int --seed 42{range}"))?;
+        let b: i64 = test().run(format!("random int --seed 42{range}"))?;
+        let c: i64 = test().run(format!("random int --seed (-42){range}"))?;
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+    Ok(())
+}

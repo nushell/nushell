@@ -18,6 +18,12 @@ impl Command for RandomBinary {
                 SyntaxShape::OneOf(vec![SyntaxShape::Int, SyntaxShape::Filesize]),
                 "Length of the output binary.",
             )
+            .named(
+                "seed",
+                SyntaxShape::Int,
+                "Seeds the RNG to get reproducible results.",
+                None,
+            )
             .category(Category::Random)
     }
 
@@ -60,10 +66,12 @@ impl Command for RandomBinary {
                 span: val.span(),
             }),
         }?;
+        let seed: Option<i64> = call.get_flag(engine_state, stack, "seed")?;
 
         Ok(random_byte_stream(
             RandomDistribution::Binary,
             length,
+            seed,
             call.head,
             engine_state.signals().clone(),
         ))
@@ -79,6 +87,11 @@ impl Command for RandomBinary {
             Example {
                 description: "Generate 1 random kilobyte.",
                 example: "random binary 1kb",
+                result: None,
+            },
+            Example {
+                description: "Generate 4 reproducible random bytes with a seed.",
+                example: "random binary --seed 42 4",
                 result: None,
             },
         ]

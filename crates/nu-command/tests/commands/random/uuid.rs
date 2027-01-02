@@ -56,3 +56,32 @@ fn generates_valid_uuid7() -> Result {
     assert_eq!(uuid.get_version_num(), 7);
     Ok(())
 }
+
+#[test]
+fn seeded_uuid4_is_deterministic() -> Result {
+    let a: String = test().run("random uuid --seed 42")?;
+    let b: String = test().run("random uuid -v 4 --seed 42")?;
+    let c: String = test().run("random uuid --seed 43")?;
+    let uuid = Uuid::parse_str(&a).unwrap();
+    assert_eq!(uuid.get_version_num(), 4);
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    Ok(())
+}
+
+#[test]
+fn rejects_seed_for_non_v4_uuid() -> Result {
+    for cmd in [
+        "random uuid -v 1 -m 00:11:22:33:44:55 --seed 42",
+        "random uuid -v 3 -n dns -s example.com --seed 42",
+        "random uuid -v 5 -n dns -s example.com --seed 42",
+        "random uuid -v 7 --seed 42",
+    ] {
+        let err = test().run(cmd).expect_shell_error()?;
+        assert!(matches!(
+            err,
+            ShellError::IncompatibleParametersSingle { .. }
+        ));
+    }
+    Ok(())
+}

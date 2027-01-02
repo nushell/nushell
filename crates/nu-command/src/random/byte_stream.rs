@@ -6,6 +6,7 @@ use rand::{
     rng,
 };
 
+#[derive(Clone, Copy)]
 pub(super) enum RandomDistribution {
     Binary,
     Alphanumeric,
@@ -14,6 +15,7 @@ pub(super) enum RandomDistribution {
 pub(super) fn random_byte_stream(
     distribution: RandomDistribution,
     length: usize,
+    seed: Option<i64>,
     span: Span,
     signals: Signals,
 ) -> PipelineData {
@@ -24,6 +26,7 @@ pub(super) fn random_byte_stream(
 
     const OUTPUT_CHUNK_SIZE: usize = 8192;
     let mut remaining_bytes = length;
+    let mut seeded_rng = seed.map(super::seeded_rng);
     PipelineData::byte_stream(
         ByteStream::from_fn(span, signals.clone(), stream_type, move |out| {
             if remaining_bytes == 0 || signals.interrupted() {
@@ -32,12 +35,10 @@ pub(super) fn random_byte_stream(
 
             let bytes_to_write = std::cmp::min(remaining_bytes, OUTPUT_CHUNK_SIZE);
 
-            let rng = rng();
-            let byte_iter: Box<dyn Iterator<Item = u8>> = match distribution {
-                RandomDistribution::Binary => Box::new(rng.sample_iter(StandardUniform)),
-                RandomDistribution::Alphanumeric => Box::new(rng.sample_iter(Alphanumeric)),
-            };
-            out.extend(byte_iter.take(bytes_to_write));
+            match &mut seeded_rng {
+                Some(rng) => extend_bytes(out, distribution, bytes_to_write, rng),
+                None => extend_bytes(out, distribution, bytes_to_write, &mut rng()),
+            }
 
             remaining_bytes -= bytes_to_write;
 
@@ -47,4 +48,18 @@ pub(super) fn random_byte_stream(
         None,
     )
     .with_span(span)
+}
+
+fn extend_bytes(
+    out: &mut Vec<u8>,
+    distribution: RandomDistribution,
+    count: usize,
+    rng: &mut impl rand::Rng,
+) {
+    match distribution {
+        RandomDistribution::Binary => {
+            out.extend(rng.sample_iter::<u8, _>(StandardUniform).take(count))
+        }
+        RandomDistribution::Alphanumeric => out.extend(rng.sample_iter(Alphanumeric).take(count)),
+    }
 }
