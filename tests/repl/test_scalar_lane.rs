@@ -11,6 +11,10 @@ use rstest::rstest;
     while true { $i += 1; if $i > 9 { break }; if $i mod 2 == 0 { continue }; $s += $i }; $s",
     25
 )]
+#[case::loop_after_break(
+    "for i in [a b c] { if $i == b { break } }; mut n = 0; for j in 7 { $n += $j }; $n",
+    7
+)]
 #[case::string_halfway(
     "mut n = 0; for i in [1 'two' 3] { $n += if ($i | describe) == 'int' { $i } else { 10 } }; $n",
     14

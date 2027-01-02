@@ -1368,27 +1368,24 @@ mod tests {
     use super::*;
     use crate::Signals;
 
-    #[test]
-    fn next_item_takes_what_the_iterator_gives() {
-        let ends = [
+    #[rstest::rstest]
+    fn next_item_takes_what_the_iterator_gives(
+        #[values(i64::MIN, -3, 0, 7, 8, i64::MAX - 1, i64::MAX)] start: i64,
+        #[values(-1, 1, 2, i64::MAX)] step: i64,
+        #[values(
             Bound::Unbounded,
             Bound::Included(7),
             Bound::Excluded(7),
             Bound::Included(i64::MAX),
             Bound::Excluded(i64::MAX),
-            Bound::Excluded(i64::MIN),
-        ];
-        for start in [i64::MIN, -3, 0, 7, 8, i64::MAX - 1, i64::MAX] {
-            for step in [-1, 1, 2, i64::MAX] {
-                for end in ends {
-                    let mut range = IntRange { start, step, end };
-                    let expected: Vec<_> =
-                        range.into_range_iter(Signals::empty()).take(5).collect();
-                    let items: Vec<_> = std::iter::from_fn(|| range.next_item()).take(5).collect();
-                    assert_eq!(items, expected, "{start} {step} {end:?}");
-                }
-            }
-        }
+            Bound::Excluded(i64::MIN)
+        )]
+        end: Bound<i64>,
+    ) {
+        let mut range = IntRange { start, step, end };
+        let expected: Vec<_> = range.into_range_iter(Signals::empty()).take(5).collect();
+        let items: Vec<_> = std::iter::from_fn(|| range.next_item()).take(5).collect();
+        assert_eq!(items, expected);
     }
 
     fn collect_float_range(start: f64, step: f64, end: f64, inclusive: bool) -> Vec<f64> {

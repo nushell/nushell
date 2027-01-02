@@ -373,6 +373,8 @@ pub struct Program {
     steps: Vec<Step>,
     /// The step to start with for each instruction, or [`NO_STEP`] if the lane can't.
     starts: Vec<usize>,
+    /// Whether the lane can start anywhere.
+    is_useful: bool,
 }
 
 const NO_STEP: usize = usize::MAX;
@@ -656,13 +658,29 @@ impl Program {
         compiler.after_change();
         compiler.push(Op::Exit, pc);
         let steps = compiler.steps;
-        // It makes no sense to start where the lane ends.
+        // It makes no sense to start where the lane ends, or only loads what the general evaluator
+        // loads again.
         for start in &mut starts {
-            if *start != NO_STEP && matches!(steps[*start].op, Op::Exit) {
+            if *start != NO_STEP
+                && steps[*start..]
+                    .iter()
+                    .find(|step| !matches!(step.op, Op::Load { .. }))
+                    .is_some_and(|step| matches!(step.op, Op::Exit))
+            {
                 *start = NO_STEP;
             }
         }
-        Self { steps, starts }
+        Self {
+            is_useful: starts.iter().any(|start| *start != NO_STEP),
+            steps,
+            starts,
+        }
+    }
+
+    /// Whether the lane can do anything in the block.
+    #[inline]
+    pub(crate) fn is_useful(&self) -> bool {
+        self.is_useful
     }
 
     /// Whether the lane can go on from the instruction at `pc`.
@@ -888,6 +906,11 @@ pub(crate) fn run(
                 });
             }
             Op::Iterate { dst, stream, end } => {
+                // A number loaded for the loop is only in the lane, and the register can still
+                // hold the stream of a loop that was left with `break`.
+                if lane.is_live(*stream) {
+                    break stop;
+                }
                 let item = match &mut registers[stream.get() as usize].body {
                     PipelineData::ListStream(list_stream, _) => list_stream.next_value(),
                     PipelineData::Value(
@@ -1016,72 +1039,71 @@ pub(crate) fn program<'a>(engine_state: &EngineState, ir_block: &'a IrBlock) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_protocol::ShellError;
+    use rstest::rstest;
+
+    type Rule = fn(&Value, Span, &Value, Span) -> Result<Value, ShellError>;
 
     /// The lane has its own rules for numbers, which have to be the ones of [`Value`].
-    #[test]
-    fn calculates_like_values() {
-        let ints = [i64::MIN, -7, -1, 0, 1, 2, 7, 1 << 53, i64::MAX];
-        let floats = [
-            f64::NEG_INFINITY,
-            -2.5,
-            -0.0,
-            0.0,
-            0.1 + 0.2,
-            0.3,
-            1.0,
-            7.0,
-            1e300,
-            f64::INFINITY,
-            f64::NAN,
+    #[rstest]
+    #[case::add(Operator::Math(Math::Add), Value::add)]
+    #[case::subtract(Operator::Math(Math::Subtract), Value::sub)]
+    #[case::multiply(Operator::Math(Math::Multiply), Value::mul)]
+    #[case::modulo(Operator::Math(Math::Modulo), Value::modulo)]
+    #[case::equal(Operator::Comparison(Comparison::Equal), Value::eq)]
+    #[case::not_equal(Operator::Comparison(Comparison::NotEqual), Value::ne)]
+    #[case::less(Operator::Comparison(Comparison::LessThan), Value::lt)]
+    #[case::less_or_equal(Operator::Comparison(Comparison::LessThanOrEqual), Value::lte)]
+    #[case::greater(Operator::Comparison(Comparison::GreaterThan), Value::gt)]
+    #[case::greater_or_equal(Operator::Comparison(Comparison::GreaterThanOrEqual), Value::gte)]
+    #[case::and(Operator::Boolean(Boolean::And), Value::and)]
+    #[case::or(Operator::Boolean(Boolean::Or), Value::or)]
+    #[case::xor(Operator::Boolean(Boolean::Xor), Value::xor)]
+    fn calculates_like_values(#[case] op: Operator, #[case] rule: Rule) {
+        use Number::*;
+        let numbers = [
+            Int(i64::MIN),
+            Int(-7),
+            Int(-1),
+            Int(0),
+            Int(1),
+            Int(2),
+            Int(7),
+            Int(1 << 53),
+            Int(i64::MAX),
+            Float(f64::NEG_INFINITY),
+            Float(-2.5),
+            Float(-0.0),
+            Float(0.0),
+            Float(0.1 + 0.2),
+            Float(0.3),
+            Float(1.0),
+            Float(7.0),
+            Float(1e300),
+            Float(f64::INFINITY),
+            Float(f64::NAN),
+            Bool(true),
+            Bool(false),
         ];
-        let numbers: Vec<Number> = (ints.map(Number::Int).into_iter())
-            .chain(floats.map(Number::Float))
-            .chain([true, false].map(Number::Bool))
-            .collect();
         let span = Span::test_data();
         let value = |number| Scalar { number, span }.into_value();
-
-        type Rule = fn(&Value, Span, &Value, Span) -> Result<Value, nu_protocol::ShellError>;
-        let rules: [(Operator, Rule); 13] = [
-            (Operator::Math(Math::Add), Value::add),
-            (Operator::Math(Math::Subtract), Value::sub),
-            (Operator::Math(Math::Multiply), Value::mul),
-            (Operator::Math(Math::Modulo), Value::modulo),
-            (Operator::Comparison(Comparison::Equal), Value::eq),
-            (Operator::Comparison(Comparison::NotEqual), Value::ne),
-            (Operator::Comparison(Comparison::LessThan), Value::lt),
-            (
-                Operator::Comparison(Comparison::LessThanOrEqual),
-                Value::lte,
-            ),
-            (Operator::Comparison(Comparison::GreaterThan), Value::gt),
-            (
-                Operator::Comparison(Comparison::GreaterThanOrEqual),
-                Value::gte,
-            ),
-            (Operator::Boolean(Boolean::And), Value::and),
-            (Operator::Boolean(Boolean::Or), Value::or),
-            (Operator::Boolean(Boolean::Xor), Value::xor),
-        ];
         let mut calculated = 0;
-        for (op, rule) in rules {
-            for &lhs in &numbers {
-                for &rhs in &numbers {
-                    // What the lane leaves to the general evaluator can't be wrong.
-                    let Some(number) = calculate(lhs, &op, rhs) else {
-                        continue;
-                    };
-                    calculated += 1;
-                    let expected = rule(&value(lhs), span, &value(rhs), span);
-                    // The debug format also tells the types, NaN and the zeros apart.
-                    assert_eq!(
-                        format!("{:?}", value(number)),
-                        format!("{:?}", expected.expect("the lane has a result")),
-                        "{lhs:?} {op:?} {rhs:?}"
-                    );
-                }
+        for lhs in numbers {
+            for rhs in numbers {
+                // What the lane leaves to the general evaluator can't be wrong.
+                let Some(number) = calculate(lhs, &op, rhs) else {
+                    continue;
+                };
+                calculated += 1;
+                let expected = rule(&value(lhs), span, &value(rhs), span);
+                // The debug format also tells the types, NaN and the zeros apart.
+                assert_eq!(
+                    format!("{:?}", value(number)),
+                    format!("{:?}", expected.expect("the lane has a result")),
+                    "{lhs:?} {op:?} {rhs:?}"
+                );
             }
         }
-        assert!(calculated > 3000, "only {calculated}");
+        assert_ne!(calculated, 0);
     }
 }

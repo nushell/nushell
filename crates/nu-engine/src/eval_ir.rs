@@ -353,19 +353,20 @@ fn eval_ir_block_impl<D: DebugContext>(
     let mut pc = 0;
 
     // A debugger has to see every instruction and the registers it leaves.
-    let program = (scalar_lane::can_run(ctx.registers) && !ctx.engine_state.is_debugging())
-        .then(|| scalar_lane::program(ctx.engine_state, ir_block));
-    let mut lane = scalar_lane::Lane::new();
+    let mut lane = (scalar_lane::can_run(ctx.registers) && !ctx.engine_state.is_debugging())
+        .then(|| scalar_lane::program(ctx.engine_state, ir_block))
+        .filter(|program| program.is_useful())
+        .map(|program| (program, scalar_lane::Lane::new()));
     // The instructions that the lane couldn't do.
     let mut not_for_lane = 0..0;
 
     while pc < ir_block.instructions.len() {
-        if let Some(program) = program
+        if let Some((program, lane)) = &mut lane
             && program.can_start(pc)
             && !not_for_lane.contains(&pc)
         {
             let (resume, last) = scalar_lane::run(
-                &mut lane,
+                lane,
                 program,
                 ctx.engine_state,
                 ctx.stack,
