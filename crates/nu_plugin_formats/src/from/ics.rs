@@ -1,3 +1,4 @@
+use super::unfold_lines;
 use crate::FormatCmdsPlugin;
 
 use ical::{parser::ical::component::*, property::Property};
@@ -42,19 +43,7 @@ impl SimplePluginCommand for FromIcs {
         let input_string = input.coerce_str()?;
         let head = call.head;
 
-        let input_string = input_string
-            .lines()
-            .enumerate()
-            .map(|(i, x)| {
-                if i == 0 {
-                    x.trim().to_string()
-                } else if x.len() > 1 && (x.starts_with(' ') || x.starts_with('\t')) {
-                    x[1..].trim_end().to_string()
-                } else {
-                    format!("\n{}", x.trim())
-                }
-            })
-            .collect::<String>();
+        let input_string = unfold_lines(&input_string);
 
         let input_bytes = input_string.as_bytes();
         let buf_reader = BufReader::new(input_bytes);
@@ -275,4 +264,26 @@ fn test_examples() -> Result<(), nu_protocol::ShellError> {
     use nu_plugin_test_support::PluginTest;
 
     PluginTest::new("formats", crate::FormatCmdsPlugin.into())?.test_command_examples(&FromIcs)
+}
+
+#[test]
+fn test_folded_lines_keep_spaces() -> Result<(), nu_protocol::ShellError> {
+    use nu_plugin_test_support::PluginTest;
+    use nu_protocol::IntoPipelineData;
+
+    let input = "BEGIN:VCALENDAR\r\nPRODID:A long \r\n product\r\n  name\r\nEND:VCALENDAR";
+
+    let output = PluginTest::new("formats", crate::FormatCmdsPlugin.into())?
+        .eval_with("from ics", Value::test_string(input).into_pipeline_data())?
+        .into_value(Span::test_data())?;
+
+    let property = output
+        .as_list()?
+        .first()
+        .and_then(|calendar| calendar.as_record().ok()?.get("properties"))
+        .and_then(|properties| properties.as_list().ok()?.first())
+        .and_then(|property| property.as_record().ok()?.get("value"));
+
+    assert_eq!(property, Some(&Value::test_string("A long product name")));
+    Ok(())
 }
