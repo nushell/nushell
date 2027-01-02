@@ -200,73 +200,50 @@ fn operate(
         })
         .collect::<Vec<_>>();
 
+    let into_string = move |value| match value {
+        Value::String { val, .. } => Ok(val),
+        Value::Error { error, .. } => Err(*error),
+        other => Err(ShellError::OnlySupportsThisInputType {
+            exp_input_type: "string".into(),
+            wrong_type: other.get_type().to_string(),
+            dst_span: head,
+            src_span: other.span(),
+        }),
+    };
+
+    // Remember whether the source was already collected before sharing the
+    // stream parser. Only a lazy stream needs its source path for safe saves.
+    let collected = !matches!(&input, PipelineData::ListStream(..));
+    let input = match input {
+        PipelineData::Value(Value::List { vals, .. }, metadata) => PipelineData::list_stream(
+            ListStream::new(vals.into_iter(), head, Signals::empty()),
+            metadata,
+        ),
+        input => input,
+    };
+
     match input {
         PipelineData::Empty => Ok(PipelineData::empty()),
-        PipelineData::Value(value, metadata) => match value {
-            Value::String { val, .. } => {
-                let captures = regex
-                    .captures_iter(val.as_str())
-                    .map(|captures| captures_to_value(captures, &columns, head))
-                    .collect::<Result<_, _>>()?;
+        PipelineData::Value(value, metadata) => {
+            let val = into_string(value)?;
+            let captures = regex
+                .captures_iter(val.as_str())
+                .map(|captures| captures_to_value(captures, &columns, head))
+                .collect::<Result<_, _>>()?;
 
-                Ok(Value::list(captures, head)
-                    .into_pipeline_data_with_metadata(parsed_metadata(metadata, true)))
-            }
-            Value::List { vals, .. } => {
-                let iter = vals.into_iter().map(move |val| {
-                    let span = val.span();
-                    let type_ = val.get_type();
-                    val.into_string()
-                        .map_err(|_| ShellError::OnlySupportsThisInputType {
-                            exp_input_type: "string".into(),
-                            wrong_type: type_.to_string(),
-                            dst_span: head,
-                            src_span: span,
-                        })
-                });
-
-                let iter = ParseIter {
-                    captures: VecDeque::new(),
-                    regex,
-                    columns,
-                    iter,
-                    span: head,
-                    signals: engine_state.signals().clone(),
-                };
-
-                Ok(PipelineData::list_stream(
-                    ListStream::new(iter, head, Signals::empty()),
-                    parsed_metadata(metadata, true),
-                ))
-            }
-            value => Err(ShellError::OnlySupportsThisInputType {
-                exp_input_type: "string".into(),
-                wrong_type: value.get_type().to_string(),
-                dst_span: head,
-                src_span: value.span(),
-            }),
-        },
+            Ok(Value::list(captures, head)
+                .into_pipeline_data_with_metadata(parsed_metadata(metadata, true)))
+        }
         PipelineData::ListStream(stream, metadata) => Ok(PipelineData::list_stream(
-            stream.modify(|stream| {
-                let iter = stream.map(move |val| {
-                    let span = val.span();
-                    val.into_string().map_err(|_| ShellError::PipelineMismatch {
-                        exp_input_type: "string".into(),
-                        dst_span: head,
-                        src_span: span,
-                    })
-                });
-
-                ParseIter {
-                    captures: VecDeque::new(),
-                    regex,
-                    columns,
-                    iter,
-                    span: head,
-                    signals: engine_state.signals().clone(),
-                }
+            stream.modify(|stream| ParseIter {
+                captures: VecDeque::new(),
+                regex,
+                columns,
+                iter: stream.map(into_string),
+                span: head,
+                signals: engine_state.signals().clone(),
             }),
-            parsed_metadata(metadata, false),
+            parsed_metadata(metadata, collected),
         )),
         PipelineData::ByteStream(stream, metadata) => {
             let val = stream.into_string()?;

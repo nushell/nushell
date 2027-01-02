@@ -7,6 +7,39 @@ use rstest::rstest;
 mod simple {
     use super::*;
 
+    #[rstest]
+    #[case::stream("[42] | where { true } | parse '{value}'")]
+    fn non_string_item_reports_type_and_spans(#[case] code: &str) -> Result {
+        let mut tester = test();
+        let err = tester.run(code).expect_shell_error()?;
+        let ShellError::OnlySupportsThisInputType {
+            exp_input_type,
+            wrong_type,
+            dst_span,
+            src_span,
+        } = err
+        else {
+            panic!("expected OnlySupportsThisInputType, got {err:?}");
+        };
+        assert_eq!(exp_input_type, "string");
+        assert_eq!(wrong_type, "int");
+        assert_eq!(tester.engine_state.get_span_contents(src_span), b"42");
+        assert_eq!(tester.engine_state.get_span_contents(dst_span), b"parse");
+        Ok(())
+    }
+
+    #[test]
+    fn passes_upstream_error_through() -> Result {
+        let code = "
+            [a b]
+            | each { if $in == b { error make {msg: boom} } else { $in } }
+            | parse '{v}'
+        ";
+        let err = test().run(code).expect_shell_error()?;
+        assert_contains("boom", err.to_string());
+        Ok(())
+    }
+
     #[test]
     fn extracts_fields_from_the_given_the_pattern() -> Result {
         let input = indoc! {"
