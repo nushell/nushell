@@ -144,3 +144,10 @@ fn const_toml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
     assert!(matches!(err, ParseError::ParseTimeEval { .. }));
     Ok(())
 }
+
+#[test]
+fn to_toml_preserves_range() -> Result {
+    test()
+        .run("{r: 2..4..<10} | to toml | from toml | get r")
+        .expect_value_eq("2..4..<10")
+}
