@@ -38,7 +38,7 @@ impl From<Vec<CellPath>> for CellPathOnlyArgs {
 fn update_value_cell_path<C, A>(
     v: &mut Value,
     members: &[PathMember],
-    cmd: C,
+    cmd: &C,
     arg: &A,
     span: Span,
 ) -> Result<(), ShellError>
@@ -69,7 +69,7 @@ fn operate_sequence<C, A>(
 ) -> Result<PipelineData, ShellError>
 where
     A: CmdArgument + Send + Sync + 'static,
-    C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static + Clone + Copy,
+    C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static,
 {
     let stream_span = input.span().unwrap_or(span);
     let metadata = input.metadata_ref().cloned();
@@ -89,8 +89,6 @@ where
 
     let mut pre_elems: Vec<Value> = Vec::new();
     if let Some((max_req, max_span)) = max_required_row {
-        // Cap pre-allocation so a huge out-of-bounds index on a short stream cannot OOM.
-        pre_elems.reserve(max_req.saturating_add(1).min(1024));
         for _ in 0..=max_req {
             signals.check(&span)?;
             let Some(v) = iter.next() else {
@@ -124,7 +122,7 @@ where
                     Some((PathMember::Int { .. }, _)) => continue,
                     _ => &path.members[..],
                 };
-                if let Err(error) = update_value_cell_path(&mut v, members, cmd, &arg, span) {
+                if let Err(error) = update_value_cell_path(&mut v, members, &cmd, &arg, span) {
                     return Value::error(error, span);
                 }
             }
@@ -151,7 +149,7 @@ pub fn operate<C, A>(
 ) -> Result<PipelineData, ShellError>
 where
     A: CmdArgument + Send + Sync + 'static,
-    C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static + Clone + Copy,
+    C: Fn(&Value, &A, Span) -> Value + Send + Sync + 'static,
 {
     match arg.take_cell_paths() {
         None => input.map(
@@ -182,7 +180,7 @@ where
                 move |mut v| {
                     for path in &column_paths {
                         if let Err(error) =
-                            update_value_cell_path(&mut v, &path.members, cmd, &arg, span)
+                            update_value_cell_path(&mut v, &path.members, &cmd, &arg, span)
                         {
                             return Value::error(error, span);
                         }

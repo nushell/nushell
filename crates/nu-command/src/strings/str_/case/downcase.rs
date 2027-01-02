@@ -50,7 +50,7 @@ impl Command for StrDowncase {
     ) -> Result<PipelineData, ShellError> {
         let cell_paths = call.rest(engine_state, stack, 0)?;
         let signals = engine_state.signals();
-        super::operate(call, input, cell_paths, signals, &str::to_lowercase)
+        super::operate(call, input, cell_paths, signals, str::to_lowercase)
     }
 
     fn run_const(
@@ -62,7 +62,7 @@ impl Command for StrDowncase {
     ) -> Result<PipelineData, ShellError> {
         let cell_paths = call.rest_const(stack, 0)?;
         let signals = working_set.permanent().signals();
-        super::operate(call, input, cell_paths, signals, &str::to_lowercase)
+        super::operate(call, input, cell_paths, signals, str::to_lowercase)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -156,7 +156,7 @@ impl Command for StrLowercase {
     ) -> Result<PipelineData, ShellError> {
         let cell_paths = call.rest(engine_state, stack, 0)?;
         let signals = engine_state.signals();
-        super::operate(call, input, cell_paths, signals, &str::to_lowercase)
+        super::operate(call, input, cell_paths, signals, str::to_lowercase)
     }
 
     fn run_const(
@@ -168,7 +168,7 @@ impl Command for StrLowercase {
     ) -> Result<PipelineData, ShellError> {
         let cell_paths = call.rest_const(stack, 0)?;
         let signals = working_set.permanent().signals();
-        super::operate(call, input, cell_paths, signals, &str::to_lowercase)
+        super::operate(call, input, cell_paths, signals, str::to_lowercase)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

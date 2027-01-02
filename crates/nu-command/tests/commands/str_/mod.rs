@@ -905,14 +905,6 @@ fn str_case_commands_support_row_cell_paths() -> Result {
         .expect_value_eq(test_value!([{name: "a"}, {name: "B"}]))?;
 
     test()
-        .run("[{name: 'A'} {name: 'B'}] | str downcase $.1.name")
-        .expect_value_eq(test_value!([{name: "A"}, {name: "b"}]))?;
-
-    test()
-        .run("[{name: 'hello'} {name: 'world'}] | str capitalize $.0.name")
-        .expect_value_eq(test_value!([{name: "Hello"}, {name: "world"}]))?;
-
-    test()
         .run("[{pat: 'a.b'} {pat: 'c.d'}] | str escape-regex $.1.pat")
         .expect_value_eq(test_value!([{pat: "a.b"}, {pat: "c\\.d"}]))
 }

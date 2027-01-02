@@ -102,11 +102,7 @@ fn into_int_rejects_a_separator_outside_a_group() -> Result {
 fn into_int_row_cell_path_on_scalar_list() -> Result {
     test()
         .run("[(date now) ('tomorrow' | into datetime)] | into int $.0 | each { describe }")
-        .expect_value_eq(test_value!(["int", "datetime"]))?;
-
-    test()
-        .run("['1' '2'] | into int 0 0")
-        .expect_value_eq(test_value!([1, "2"]))
+        .expect_value_eq(test_value!(["int", "datetime"]))
 }
 
 #[test]

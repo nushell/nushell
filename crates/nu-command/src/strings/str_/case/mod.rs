@@ -10,44 +10,27 @@ pub use str_::Str;
 pub use upcase::StrUpcase;
 pub use upcase::StrUppercase;
 
-use nu_cmd_base::input_handler::{CmdArgument, operate as general_operate};
+use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate as general_operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::Signals;
 
-struct Arguments<F: Fn(&str) -> String + Send + Sync + 'static> {
-    case_operation: &'static F,
-    cell_paths: Option<Vec<CellPath>>,
-}
-
-impl<F: Fn(&str) -> String + Send + Sync + 'static> CmdArgument for Arguments<F> {
-    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
-        self.cell_paths.take()
-    }
-}
-
-pub fn operate<F>(
+pub fn operate(
     call: &Call,
     input: PipelineData,
     cell_paths: Vec<CellPath>,
     signals: &Signals,
-    case_operation: &'static F,
-) -> Result<PipelineData, ShellError>
-where
-    F: Fn(&str) -> String + Send + Sync + 'static,
-{
-    let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-    let args = Arguments {
-        case_operation,
-        cell_paths,
-    };
-    general_operate(action, args, input, call.head, signals)
+    case_operation: fn(&str) -> String,
+) -> Result<PipelineData, ShellError> {
+    general_operate(
+        move |v, _, head| action(v, case_operation, head),
+        CellPathOnlyArgs::from(cell_paths),
+        input,
+        call.head,
+        signals,
+    )
 }
 
-fn action<F>(input: &Value, args: &Arguments<F>, head: Span) -> Value
-where
-    F: Fn(&str) -> String + Send + Sync + 'static,
-{
-    let case_operation = args.case_operation;
+fn action(input: &Value, case_operation: fn(&str) -> String, head: Span) -> Value {
     match input {
         Value::String { val, .. } => Value::string(case_operation(val), head),
         Value::Error { .. } => input.clone(),

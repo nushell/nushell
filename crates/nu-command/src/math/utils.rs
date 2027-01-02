@@ -1,6 +1,6 @@
 use core::slice;
 use indexmap::IndexMap;
-use nu_cmd_base::input_handler::{CmdArgument, operate};
+use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::CallExt;
 use nu_protocol::{
     IntoPipelineData, PipelineData, Range, Record, ShellError, Signals, Span, Value,
@@ -298,17 +298,6 @@ pub fn run_with_function_with_cell_paths_const(
     )
 }
 
-struct ElementwiseArgs<F> {
-    op: F,
-    cell_paths: Option<Vec<CellPath>>,
-}
-
-impl<F> CmdArgument for ElementwiseArgs<F> {
-    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
-        self.cell_paths.take()
-    }
-}
-
 /// Apply an element-wise operation (`op`) across pipeline input.
 ///
 /// - With cell paths: update values at the given cell paths (row-by-row for
@@ -332,13 +321,8 @@ pub fn run_with_elementwise(
 ) -> Result<PipelineData, ShellError> {
     if !cell_paths.is_empty() {
         return operate(
-            |old: &Value, args: &ElementwiseArgs<_>, head| {
-                map_elementwise(old, &args.op).unwrap_or_else(|e| Value::error(e, head))
-            },
-            ElementwiseArgs {
-                op,
-                cell_paths: Some(cell_paths),
-            },
+            move |old, _, head| map_elementwise(old, &op).unwrap_or_else(|e| Value::error(e, head)),
+            CellPathOnlyArgs::from(cell_paths),
             input,
             head,
             signals,

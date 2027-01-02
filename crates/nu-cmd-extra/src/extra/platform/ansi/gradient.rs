@@ -1,5 +1,5 @@
 use nu_ansi_term::{Color, Rgb, Style};
-use nu_cmd_base::input_handler::{CmdArgument, operate as input_operate};
+use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate as input_operate};
 use nu_engine::command_prelude::*;
 use std::fmt::Write;
 
@@ -483,28 +483,13 @@ fn operate(
         });
     }
 
-    let args = Arguments {
-        options,
-        cell_paths: (!column_paths.is_empty()).then_some(column_paths),
-    };
     input_operate(
-        |input, args: &Arguments, span| action(input, &args.options, span),
-        args,
+        move |v, _, head| action(v, &options, head),
+        CellPathOnlyArgs::from(column_paths),
         input,
         head,
         engine_state.signals(),
     )
-}
-
-struct Arguments {
-    options: GradientOptions<'static>,
-    cell_paths: Option<Vec<CellPath>>,
-}
-
-impl CmdArgument for Arguments {
-    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
-        self.cell_paths.take()
-    }
 }
 
 fn action(input: &Value, options: &GradientOptions<'_>, command_span: Span) -> Value {
