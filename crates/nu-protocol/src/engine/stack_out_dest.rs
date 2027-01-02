@@ -57,15 +57,15 @@ pub(crate) struct StackOutDest {
     ///
     /// This should only ever be `File` or `Inherit`.
     pub parent_stderr: Option<OutDest>,
-    /// Stack of stdout destinations for active custom-command invocations.
+    /// The stdout destination of the custom command that is running on this stack.
     ///
-    /// Each frame is the destination of that call's *return value*, pushed when
-    /// entering a custom command and popped when leaving. Intermediate
+    /// It is the destination of that call's *return value*, set when
+    /// entering a custom command, which has a stack of its own. Intermediate
     /// evaluation may temporarily set `pipe_stdout` to [`OutDest::Value`]
-    /// (e.g. `if (…)`), but this stack stays stable so commands like
+    /// (e.g. `if (…)`), but this one stays stable so commands like
     /// `is-redirected` can answer "where does *this command* go?" from anywhere
     /// in the body.
-    pub invocation_stdout: Vec<OutDest>,
+    pub invocation_stdout: Option<OutDest>,
 }
 
 impl StackOutDest {
@@ -77,7 +77,7 @@ impl StackOutDest {
             stderr: OutDest::Inherit,
             parent_stdout: None,
             parent_stderr: None,
-            invocation_stdout: Vec::new(),
+            invocation_stdout: None,
         }
     }
 
@@ -256,7 +256,7 @@ impl StackWithInvocation {
     ///
     /// Prefer [`Stack::with_invocation_stdout`] at call sites.
     pub(crate) fn new(mut stack: Stack, dest: OutDest) -> Self {
-        stack.out_dest.invocation_stdout.push(dest);
+        stack.out_dest.invocation_stdout = Some(dest);
         Self { stack }
     }
 }
@@ -272,12 +272,5 @@ impl Deref for StackWithInvocation {
 impl DerefMut for StackWithInvocation {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.stack
-    }
-}
-
-impl Drop for StackWithInvocation {
-    fn drop(&mut self) {
-        // Paired with the push in `new`. Nested wrappers pop only their own frame.
-        self.stack.out_dest.invocation_stdout.pop();
     }
 }

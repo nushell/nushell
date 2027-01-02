@@ -163,7 +163,7 @@ pub struct Stack {
     /// state values, while `env_hide_history` preserves command semantics for repeated hides.
     pub env_hide_history: Arc<HashMap<String, HashSet<EnvName>>>,
     /// List of active overlays
-    pub active_overlays: Vec<String>,
+    pub active_overlays: Arc<Vec<String>>,
     /// Argument stack for IR evaluation
     pub arguments: ArgumentStack,
     /// Error handler stack for IR evaluation
@@ -230,7 +230,7 @@ impl Stack {
             env_vars: Vec::new(),
             env_hidden: Arc::new(HashMap::new()),
             env_hide_history: Arc::new(HashMap::new()),
-            active_overlays: vec![DEFAULT_OVERLAY_NAME.to_string()],
+            active_overlays: Arc::new(vec![DEFAULT_OVERLAY_NAME.to_string()]),
             arguments: ArgumentStack::new(),
             error_handlers: ErrorHandlerStack::new(),
             recursion_count: 0,
@@ -907,6 +907,11 @@ impl Stack {
 
     /// This stack's environment scopes plus a new, empty one for a callee to write into.
     fn env_vars_for_callee(&self) -> Vec<Arc<EnvVars>> {
+        // An empty scope is as good as a new one, since writing to it makes a copy first. Without
+        // this, the scopes would grow with every nested call, and each call copies all of them.
+        if self.env_vars.last().is_some_and(|scope| scope.is_empty()) {
+            return self.env_vars.clone();
+        }
         // Sized up front: cloning and then pushing would allocate twice on every call.
         let mut env_vars = Vec::with_capacity(self.env_vars.len() + 1);
         env_vars.extend_from_slice(&self.env_vars);
@@ -932,7 +937,7 @@ impl Stack {
             env_vars: Vec::new(),
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
-            active_overlays: Vec::new(),
+            active_overlays: self.active_overlays.clone(),
             arguments: ArgumentStack::new(),
             error_handlers: ErrorHandlerStack::new(),
             recursion_count: self.recursion_count,
@@ -1455,12 +1460,13 @@ impl Stack {
     }
 
     pub fn add_overlay(&mut self, name: String) {
-        self.active_overlays.retain(|o| o != &name);
-        self.active_overlays.push(name);
+        let active_overlays = Arc::make_mut(&mut self.active_overlays);
+        active_overlays.retain(|o| o != &name);
+        active_overlays.push(name);
     }
 
     pub fn remove_overlay(&mut self, name: &str) {
-        self.active_overlays.retain(|o| o != name);
+        Arc::make_mut(&mut self.active_overlays).retain(|o| o != name);
     }
 
     /// Returns the [`OutDest`] to use for the current command's stdout.
@@ -1499,7 +1505,7 @@ impl Stack {
     ///
     /// See also [`Self::is_stdout_redirected`] and [`StackWithInvocation`].
     pub fn invocation_stdout(&self) -> Option<&OutDest> {
-        self.out_dest.invocation_stdout.last()
+        self.out_dest.invocation_stdout.as_ref()
     }
 
     /// Whether the current custom command's return value is redirected away from display.
@@ -1528,6 +1534,11 @@ impl Stack {
     /// Intermediate evaluation sets [`OutDest::Value`] via [`Self::start_collect_value`]. Without
     /// an invocation frame, queries like `is-redirected` inside `if (…)` would always see
     /// `Value` and report redirected—even when the enclosing custom command's result is printed.
+    pub fn set_invocation_stdout(&mut self, dest: OutDest) {
+        self.out_dest.invocation_stdout = Some(dest);
+    }
+
+    /// Like [`Self::set_invocation_stdout`], for a stack that isn't borrowed.
     pub fn with_invocation_stdout(self, dest: OutDest) -> StackWithInvocation {
         StackWithInvocation::new(self, dest)
     }
@@ -1808,10 +1819,10 @@ impl LentVars<'_> {
 
 impl Drop for LentVars<'_> {
     fn drop(&mut self) {
-        if let Some(parent) = self.callee.parent_stack.take() {
-            self.caller.vars = match Arc::try_unwrap(parent) {
-                Ok(parent) => parent.vars,
-                Err(parent) => parent.vars.clone(),
+        if let Some(mut parent) = self.callee.parent_stack.take() {
+            self.caller.vars = match Arc::get_mut(&mut parent) {
+                Some(parent) => std::mem::take(&mut parent.vars),
+                None => parent.vars.clone(),
             };
         }
     }
