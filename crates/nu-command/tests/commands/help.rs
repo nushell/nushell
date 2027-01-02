@@ -1418,8 +1418,12 @@ fn help_directory_module_main_uses_directory_name(playground: Playground) -> Res
     Ok(())
 }
 
-#[test]
-fn help_reexported_module_local_alias_to_main_uses_in_scope_name() -> Result {
+#[rstest]
+#[case::help("help outer m start")]
+#[case::help_aliases("help aliases outer m start")]
+#[case::help_commands("help commands outer m start")]
+#[case::help_flag("outer m start --help")]
+fn help_reexported_module_local_alias_to_main_uses_in_scope_name(#[case] help: &str) -> Result {
     let mut tester = test();
     let () = tester.run(
         r#"
@@ -1433,18 +1437,11 @@ fn help_reexported_module_local_alias_to_main_uses_in_scope_name() -> Result {
         "#,
     )?;
 
-    for cmd in [
-        "help outer m start | ansi strip",
-        "help aliases outer m start | ansi strip",
-        "help commands outer m start | ansi strip",
-        "outer m start --help | ansi strip",
-    ] {
-        let out: String = tester.run(cmd)?;
-        assert_contains("Usage:\n  > outer m", &out);
-        assert_contains("outer m sub (custom)", &out);
-        assert_contains("outer m start (alias)", &out);
-        assert_contains_not("Usage:\n  > m\n", &out);
-        assert_contains_not("Usage:\n  > main", &out);
-    }
+    let out: String = tester.run(format!("{help} | ansi strip"))?;
+    assert_contains("Usage:\n  > outer m", &out);
+    assert_contains("outer m sub (custom)", &out);
+    assert_contains("outer m start (alias)", &out);
+    assert_contains_not("Usage:\n  > m\n", &out);
+    assert_contains_not("Usage:\n  > main", &out);
     Ok(())
 }
