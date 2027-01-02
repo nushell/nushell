@@ -125,7 +125,8 @@ fn is_redirected_respects_invocation_frame(
     #[case] expected: bool,
 ) {
     // (invocation destination, simulate if-subexpression collect?, expected)
-    let mut owned = Stack::new().with_invocation_stdout(dest);
+    let mut owned = Stack::new();
+    owned.set_invocation_stdout(dest);
     if collect {
         // Simulate `if (is-redirected)`: pipe_stdout becomes Value, but the
         // invocation frame must still control the answer.

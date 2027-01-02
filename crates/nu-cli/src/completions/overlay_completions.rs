@@ -36,7 +36,7 @@ impl Completer for OverlayCompletion {
 
         // Use permanent parser state: the completion parse can already hide its target.
         let engine_state = ctx.working_set.permanent_state;
-        for name in &ctx.stack.active_overlays {
+        for name in ctx.stack.active_overlays.iter() {
             if name == DEFAULT_OVERLAY_NAME
                 || !engine_state
                     .active_overlay_names(&[])

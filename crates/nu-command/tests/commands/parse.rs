@@ -7,6 +7,39 @@ use rstest::rstest;
 mod simple {
     use super::*;
 
+    #[rstest]
+    #[case::stream("[42] | where { true } | parse '{value}'")]
+    fn non_string_item_reports_type_and_spans(#[case] code: &str) -> Result {
+        let mut tester = test();
+        let err = tester.run(code).expect_shell_error()?;
+        let ShellError::OnlySupportsThisInputType {
+            exp_input_type,
+            wrong_type,
+            dst_span,
+            src_span,
+        } = err
+        else {
+            panic!("expected OnlySupportsThisInputType, got {err:?}");
+        };
+        assert_eq!(exp_input_type, "string");
+        assert_eq!(wrong_type, "int");
+        assert_eq!(tester.engine_state.get_span_contents(src_span), b"42");
+        assert_eq!(tester.engine_state.get_span_contents(dst_span), b"parse");
+        Ok(())
+    }
+
+    #[test]
+    fn passes_upstream_error_through() -> Result {
+        let code = "
+            [a b]
+            | each { if $in == b { error make {msg: boom} } else { $in } }
+            | parse '{v}'
+        ";
+        let err = test().run(code).expect_shell_error()?;
+        assert_contains("boom", err.to_string());
+        Ok(())
+    }
+
     #[test]
     fn extracts_fields_from_the_given_the_pattern() -> Result {
         let input = indoc! {"
@@ -266,5 +299,89 @@ mod regex {
               ["3", "three"],
               ["4", "four and\n   some more"]
             ])
+    }
+
+    #[test]
+    fn parse_stream_preserves_file_source_for_save(playground: Playground) -> Result {
+        let source = playground.file("data.txt", "k=one\nk=two\n")?;
+
+        let err = test()
+            .cwd(playground.path())
+            .run(r#"open --raw data.txt | lines | parse "k={v}" | get v | to text | save --force data.txt"#)
+            .expect_error()?;
+        assert_contains(
+            "pipeline input and output are the same file",
+            err.to_string(),
+        );
+        assert_eq!(std::fs::read_to_string(&source)?, "k=one\nk=two\n");
+        Ok(())
+    }
+
+    #[test]
+    fn parse_stream_clears_stale_metadata(playground: Playground) -> Result {
+        playground.file("data.txt", "k=one\nk=two\n")?;
+
+        let meta: Value = test().cwd(playground.path()).run(
+            r#"open --raw data.txt | lines | find "k=" | metadata set {|m| $m | merge {custom_tag: "ok", content_type: "text/plain", path_columns: [v]} } | parse "k={v}" | metadata"#,
+        )?;
+        let record = meta.as_record()?;
+        assert_eq!(
+            record.get("custom_tag").and_then(|v| v.as_str().ok()),
+            Some("ok"),
+        );
+        assert!(record.get("content_type").is_none());
+        assert!(record.get("path_columns").is_none());
+        assert!(record.get("search_highlight").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_collected_inputs_keep_custom_metadata_and_drop_file_source(
+        playground: Playground,
+    ) -> Result {
+        playground.file("data.txt", "k=one\n")?;
+
+        // ByteStream is read to completion by `parse`, so FilePath is dropped via `for_collect`
+        // while keeping custom metadata.
+        let meta: Value = test().cwd(playground.path()).run(
+            r#"open --raw data.txt | metadata set {|m| $m | merge {custom_tag: "ok"} } | parse "k={v}\n" | metadata"#,
+        )?;
+        let record = meta.as_record()?;
+        assert_eq!(
+            record.get("custom_tag").and_then(|v| v.as_str().ok()),
+            Some("ok"),
+        );
+        assert!(record.get("source").is_none());
+
+        // Value::List (already in memory) also keeps custom metadata and drops any FilePath.
+        let list_meta: Value = test().cwd(playground.path()).run(
+            r#"["k=one"] | metadata set {|m| $m | merge {source: "data.txt", custom_tag: "ok"} } | parse "k={v}" | metadata"#,
+        )?;
+        let list_record = list_meta.as_record()?;
+        assert_eq!(
+            list_record.get("custom_tag").and_then(|v| v.as_str().ok()),
+            Some("ok"),
+        );
+        assert!(list_record.get("source").is_none());
+
+        // Value::String (already in memory) also keeps custom metadata and drops any FilePath.
+        let str_meta: Value = test().cwd(playground.path()).run(
+            r#""k=one" | metadata set {|m| $m | merge {source: "data.txt", custom_tag: "ok"} } | parse "k={v}" | metadata"#,
+        )?;
+        let str_record = str_meta.as_record()?;
+        assert_eq!(
+            str_record.get("custom_tag").and_then(|v| v.as_str().ok()),
+            Some("ok"),
+        );
+        assert!(str_record.get("source").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_clears_kdl_metadata_so_to_kdl_accepts_parsed_rows() -> Result {
+        let out: String =
+            test().run(r#""node \"a_b\"" | from kdl | get 0.args.0 | parse "{x}_{y}" | to kdl"#)?;
+        assert_contains("x=a y=b", out);
+        Ok(())
     }
 }

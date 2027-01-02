@@ -284,3 +284,11 @@ fn sum_wide_table_repeated_columns_are_summed_once() -> Result {
     ";
     test().run(code).expect_value_eq(40)
 }
+
+#[test]
+fn sum_of_a_stream_stops_at_the_first_error() -> Result {
+    let code = "1..3000 | each {|n| if $n == 2000 { 'text' } else { $n } } | math sum";
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(err, ShellError::OnlySupportsThisInputType { .. }));
+    Ok(())
+}

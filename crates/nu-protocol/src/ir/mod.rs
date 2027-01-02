@@ -184,8 +184,17 @@ pub enum Instruction {
     /// after an error. A `scope variables` call that runs in the meantime still sees `nothing` for
     /// the variable.
     TakeVariable { dst: RegId, var_id: VarId },
-    /// Store the value of a variable from the `src` register
-    StoreVariable { var_id: VarId, src: RegId },
+    /// Store the value of a variable from the `src` register.
+    ///
+    /// When `preserve_metadata` is true (used for collected `$in`), `for_collect()` pipeline
+    /// metadata is stored alongside the variable on the stack so loads restore it without
+    /// duplicating the value.
+    StoreVariable {
+        var_id: VarId,
+        src: RegId,
+        #[serde(default)]
+        preserve_metadata: bool,
+    },
     /// Remove a variable from the stack, freeing up whatever resources were associated with it
     DropVariable { var_id: VarId },
     /// Load the value of an environment variable into the `dst` register

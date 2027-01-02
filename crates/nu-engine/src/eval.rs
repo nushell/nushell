@@ -382,15 +382,13 @@ pub fn redirect_env(engine_state: &EngineState, caller_stack: &mut Stack, callee
         }
     }
 
-    // Add env vars written by the callee to the caller.
-    // When the callee ran on a child frame created via `env_vars_for_callee`, only sync the
-    // callee's newly pushed frame(s) so inherited outer-overlay entries are not flattened into
-    // the caller's topmost overlay (which would undo per-overlay hides above).
-    let callee_scopes = if callee_stack.env_vars.len() > caller_stack.env_vars.len() {
-        &callee_stack.env_vars[caller_stack.env_vars.len()..]
-    } else {
-        &callee_stack.env_vars[..]
-    };
+    // Add env vars written by the callee to the caller. The scopes that the callee only copied are
+    // left out, so inherited outer-overlay entries are not flattened into the caller's topmost
+    // overlay (which would undo per-overlay hides above).
+    let callee_scopes = callee_stack
+        .env_vars
+        .get(callee_stack.caller_env_scopes..)
+        .unwrap_or_default();
     for (var, value) in callee_stack.get_env_vars_from_scopes(callee_scopes) {
         caller_stack.add_env_var(var.into_string(), value);
     }

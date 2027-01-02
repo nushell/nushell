@@ -269,6 +269,49 @@ pub fn run_with_function_and_cell_paths(
     )
 }
 
+/// How many values of a stream [`run_with_fold_with_cell_paths`] reduces at once.
+const FOLD_SIZE: usize = 1024;
+
+/// [`run_with_function_with_cell_paths`] for an `mf` that goes through its values from the first to
+/// the last and keeps one of them as the result so far. That result then stands for all values up to
+/// it, so a stream or range is reduced in parts without collecting it. A table still has to be
+/// collected, because it is reduced per column.
+pub fn run_with_fold_with_cell_paths(
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    call: &Call,
+    input: PipelineData,
+    mf: impl Fn(&[Value], Span, Span) -> Result<Value, ShellError> + Send + Sync + 'static,
+) -> Result<PipelineData, ShellError> {
+    let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
+    let (name, span) = (call.head, input.span().unwrap_or(call.head));
+    match &input {
+        PipelineData::ListStream(..) if cell_paths.is_empty() => {}
+        PipelineData::Value(Value::Range { val, .. }, ..) if cell_paths.is_empty() => {
+            ensure_bounded(val, span, name)?
+        }
+        _ => {
+            let signals = engine_state.signals();
+            return run_with_function_and_cell_paths(call, input, cell_paths, signals, mf);
+        }
+    }
+    let mut stream = input.into_iter();
+    let mut vals: Vec<Value> = stream.by_ref().take(FOLD_SIZE).collect();
+    if matches!(vals.first(), Some(Value::Record { .. })) {
+        vals.extend(stream);
+        return Ok(reduce_collected_values(&vals, span, name, mf)?.into_pipeline_data());
+    }
+    loop {
+        let result = mf(&vals, span, name)?;
+        vals.clear();
+        vals.push(result);
+        vals.extend(stream.by_ref().take(FOLD_SIZE));
+        if let [_] = vals[..] {
+            return Ok(vals.remove(0).into_pipeline_data());
+        }
+    }
+}
+
 pub fn run_with_function_with_cell_paths(
     engine_state: &EngineState,
     stack: &mut Stack,

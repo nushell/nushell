@@ -1,6 +1,6 @@
 use crate::math::{
     reducers::{Reduce, reducer_for},
-    utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
+    utils::{run_with_fold_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
 
@@ -51,7 +51,7 @@ impl Command for MathMin {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        run_with_function_with_cell_paths(engine_state, stack, call, input, minimum)
+        run_with_fold_with_cell_paths(engine_state, stack, call, input, minimum)
     }
 
     fn run_const(
@@ -109,7 +109,7 @@ impl Command for MathMin {
 
 pub fn minimum(values: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let min_func = reducer_for(Reduce::Minimum);
-    min_func(Value::nothing(head), values.to_vec(), span, head)
+    min_func(Value::nothing(head), values, span, head)
 }
 
 #[cfg(test)]

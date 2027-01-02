@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use nu_protocol::{Config, HistoryConfig, HistoryFileFormat};
+use nu_protocol::{Config, HistoryConfig, HistoryFileFormat, shell_error::ErrorSite};
 use nu_test_support::prelude::*;
 use nu_test_support::tester::NuTester;
 use reedline::{
@@ -276,5 +276,33 @@ fn to_existing(#[ignore] playground: Playground, #[case] dst_format: HistoryFile
 
     assert_eq!(commands_only(&got), commands_only(&want_history));
     assert_eq!(got, want_history);
+    Ok(())
+}
+
+#[test]
+fn reedline_error_points_at_the_command(playground: Playground) -> Result {
+    let history_dir = playground.path().join("nushell");
+    std::fs::create_dir_all(&history_dir)?;
+    std::fs::write(
+        history_dir.join(HistoryFileFormat::Sqlite.default_file_name()),
+        b"not a sqlite database",
+    )?;
+
+    let mut tester = test().with_history(&history_dir, HistoryFileFormat::Sqlite);
+    let err = match tester
+        .run("echo bar | history import")
+        .expect_shell_error()?
+    {
+        ShellError::Generic(err) => err,
+        other => panic!("expected a generic error, got: {other:?}"),
+    };
+
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected a span in the command, got: {:?}", err.site);
+    };
+    assert_eq!(
+        tester.engine_state.get_span_contents(span),
+        b"history import"
+    );
     Ok(())
 }

@@ -115,7 +115,7 @@ impl Command for MathAvg {
 
 pub fn average(values: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let sum = reducer_for(Reduce::Summation);
-    let total = sum(Value::int(0, head), values.to_vec(), span, head);
+    let total = sum(Value::int(0, head), values, span, head);
     let overflowed = match &total {
         Err(ShellError::OperatorOverflow { .. }) => true,
         Ok(Value::Float { val, .. }) => val.is_infinite(),

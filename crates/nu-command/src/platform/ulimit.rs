@@ -318,7 +318,7 @@ fn fill_record(
 
     record.push("description", Value::string(desc, span));
 
-    let (soft_limit, hard_limit) = getrlimit(res.resource)?;
+    let (soft_limit, hard_limit) = getrlimit(res.resource, span)?;
 
     if soft {
         let soft_limit = limit_to_value(soft_limit, res.multiplier, span)?;
@@ -341,7 +341,7 @@ fn set_limits(
     hard: bool,
     call_span: Span,
 ) -> Result<(), ShellError> {
-    let (mut soft_limit, mut hard_limit) = getrlimit(res.resource)?;
+    let (mut soft_limit, mut hard_limit) = getrlimit(res.resource, call_span)?;
     let new_limit = parse_limit(limit_value, res, soft_limit, hard_limit, call_span)?;
 
     if hard {
@@ -357,7 +357,7 @@ fn set_limits(
         }
     }
 
-    setrlimit(res.resource, soft_limit, hard_limit)
+    setrlimit(res.resource, soft_limit, hard_limit, call_span)
 }
 
 /// Print limits
@@ -399,16 +399,31 @@ fn print_limits(
     Ok(Value::list(output, call.head).into_pipeline_data())
 }
 
-/// Wrap `nix::sys::resource::getrlimit`
-fn setrlimit(res: Resource, soft_limit: rlim_t, hard_limit: rlim_t) -> Result<(), ShellError> {
-    nix::sys::resource::setrlimit(res, soft_limit, hard_limit)
-        .map_err(|e| ShellError::Generic(GenericError::new_internal(e.to_string(), "")))
+/// Wrap `nix::sys::resource::setrlimit`
+fn setrlimit(
+    res: Resource,
+    soft_limit: rlim_t,
+    hard_limit: rlim_t,
+    span: Span,
+) -> Result<(), ShellError> {
+    nix::sys::resource::setrlimit(res, soft_limit, hard_limit).map_err(|e| {
+        ShellError::Generic(GenericError::new(
+            "Failed to set resource limit",
+            e.to_string(),
+            span,
+        ))
+    })
 }
 
-/// Wrap `nix::sys::resource::setrlimit`
-fn getrlimit(res: Resource) -> Result<(rlim_t, rlim_t), ShellError> {
-    nix::sys::resource::getrlimit(res)
-        .map_err(|e| ShellError::Generic(GenericError::new_internal(e.to_string(), "")))
+/// Wrap `nix::sys::resource::getrlimit`
+fn getrlimit(res: Resource, span: Span) -> Result<(rlim_t, rlim_t), ShellError> {
+    nix::sys::resource::getrlimit(res).map_err(|e| {
+        ShellError::Generic(GenericError::new(
+            "Failed to get resource limit",
+            e.to_string(),
+            span,
+        ))
+    })
 }
 
 /// Parse user input

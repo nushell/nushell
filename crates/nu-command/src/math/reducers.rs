@@ -11,7 +11,7 @@ pub enum Reduce {
 }
 
 pub type ReducerFunction =
-    Box<dyn Fn(Value, Vec<Value>, Span, Span) -> Result<Value, ShellError> + Send + Sync + 'static>;
+    Box<dyn Fn(Value, &[Value], Span, Span) -> Result<Value, ShellError> + Send + Sync + 'static>;
 
 pub fn reducer_for(command: Reduce) -> ReducerFunction {
     match command {
@@ -22,7 +22,7 @@ pub fn reducer_for(command: Reduce) -> ReducerFunction {
     }
 }
 
-pub fn max(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError> {
+pub fn max(data: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let mut biggest = data
         .first()
         .ok_or_else(|| ShellError::UnsupportedInput {
@@ -33,7 +33,7 @@ pub fn max(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError
         })?
         .clone();
 
-    for value in &data {
+    for value in data {
         if value.partial_cmp(&biggest) == Some(Ordering::Greater) {
             biggest = value.clone();
         }
@@ -41,7 +41,7 @@ pub fn max(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError
     Ok(biggest)
 }
 
-pub fn min(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError> {
+pub fn min(data: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let mut smallest = data
         .first()
         .ok_or_else(|| ShellError::UnsupportedInput {
@@ -52,7 +52,7 @@ pub fn min(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError
         })?
         .clone();
 
-    for value in &data {
+    for value in data {
         if value.partial_cmp(&smallest) == Some(Ordering::Less) {
             smallest = value.clone();
         }
@@ -60,7 +60,7 @@ pub fn min(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError
     Ok(smallest)
 }
 
-pub fn sum(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError> {
+pub fn sum(data: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let initial_value = data.first();
 
     let mut acc = match initial_value {
@@ -82,7 +82,7 @@ pub fn sum(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError
         }),
     }?;
 
-    for value in &data {
+    for value in data {
         match value {
             Value::Int { .. }
             | Value::Float { .. }
@@ -104,7 +104,7 @@ pub fn sum(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError
     Ok(acc)
 }
 
-pub fn product(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellError> {
+pub fn product(data: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let initial_value = data.first();
 
     let mut acc = match initial_value {
@@ -123,7 +123,7 @@ pub fn product(data: Vec<Value>, span: Span, head: Span) -> Result<Value, ShellE
         }),
     }?;
 
-    for value in &data {
+    for value in data {
         match value {
             Value::Int { .. } | Value::Float { .. } => {
                 acc = acc.mul(head, value, head)?;

@@ -1,7 +1,8 @@
 use itertools::Itertools;
 use nu_engine::{CallExt, ClosureEval};
 use nu_protocol::{
-    FloatRange, IntRange, IntoPipelineData, PipelineData, Range, ShellError, Signals, Span, Value,
+    DataSource, FloatRange, IntRange, IntoPipelineData, PipelineData, PipelineMetadata, Range,
+    ShellError, Signals, Span, Value,
     ast::CellPath,
     engine::{Call, Closure, EngineState, Stack},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
@@ -394,5 +395,28 @@ pub(crate) fn push_unique_cell_path(
     key.make_insensitive();
     if seen.insert(CellPathKey(key)) {
         out.push(column);
+    }
+}
+
+/// Metadata for output that regroups the input's values into new lists or rows.
+///
+/// `content_type`, `path_columns` and `from kdl`'s node marker no longer describe that output.
+/// A stream keeps its `FilePath` source, so `save` can still refuse to overwrite the file being
+/// read. Input that was already in memory drops it, as `collect` does, so that saving the output
+/// back to that file still works.
+pub fn regrouped_metadata(
+    metadata: Option<PipelineMetadata>,
+    collected: bool,
+) -> Option<PipelineMetadata> {
+    let mut metadata = metadata?
+        .with_content_type(None)
+        .with_path_columns(Vec::new());
+    crate::formats::kdl::KdlMetadata::clear(&mut metadata);
+    if collected {
+        metadata.for_collect()
+    } else if matches!(metadata.data_source, DataSource::None) && metadata.custom.is_empty() {
+        None
+    } else {
+        Some(metadata)
     }
 }

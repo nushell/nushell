@@ -648,7 +648,7 @@ impl EngineState {
             .iter()
             .map(String::as_bytes)
             .eq(self.active_overlay_names(&[]));
-        self.runtime_overlays = (!same_overlays).then(|| stack.active_overlays.clone());
+        self.runtime_overlays = (!same_overlays).then(|| stack.active_overlays.to_vec());
 
         if UPDATE_CWD.load(Ordering::Relaxed) {
             let cwd = self.cwd(Some(stack))?;

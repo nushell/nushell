@@ -443,8 +443,11 @@ fn from_csv_text_with_multiple_char_separator(playground: Playground) -> Result 
 
     let outcome = test().cwd(playground.path()).run(code).expect_error()?;
     match outcome {
-        ShellError::NonUtf8Custom { msg, .. } => {
-            assert_eq!(msg, "separator should be a single char or a 4-byte unicode");
+        ShellError::IncorrectValue { msg, .. } => {
+            assert_eq!(
+                msg,
+                "separator should be a single char or a 4-digit hex code"
+            );
             Ok(())
         }
         err => Err(err.into()),

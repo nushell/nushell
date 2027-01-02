@@ -234,7 +234,7 @@ impl BlockBuilder {
                 preserve_origin: _,
             } => allocate(&[], &[*dst]),
             Instruction::TakeVariable { dst, var_id: _ } => allocate(&[], &[*dst]),
-            Instruction::StoreVariable { var_id: _, src } => allocate(&[*src], &[*src]),
+            Instruction::StoreVariable { var_id: _, src, .. } => allocate(&[*src], &[*src]),
             Instruction::DropVariable { var_id: _ } => Ok(()),
             Instruction::LoadEnv { dst, key: _ } => allocate(&[], &[*dst]),
             Instruction::LoadEnvOpt { dst, key: _ } => allocate(&[], &[*dst]),
