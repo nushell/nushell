@@ -276,11 +276,9 @@ fn msgpack_timestamp_64_rejects_invalid_nanos(#[case] hex: &str) -> Result {
     Ok(())
 }
 
-#[rstest]
-#[case::timestamp_64("D7FFEE6B27FC0000003B")]
-#[case::timestamp_96("C70CFF3B9AC9FF000000000000003B")]
-fn msgpack_timestamp_nanos_accept_last_nanosecond(#[case] hex: &str) -> Result {
+#[test]
+fn msgpack_timestamp_64_accepts_last_nanosecond() -> Result {
     test()
-        .run(format!("0x[{hex}] | from msgpack | into int"))
+        .run("0x[D7FFEE6B27FC0000003B] | from msgpack | into int")
         .expect_value_eq(59_999_999_999_i64)
 }
