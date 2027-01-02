@@ -254,7 +254,7 @@ fn run_closure(
         .stderr_file(pipe_to_file(stderr));
     let result = ClosureEvalOnce::try_new_preserve_out_dest(engine_state, &stack, closure, head)
         .and_then(|closure| closure.run_with_input(PipelineData::empty()))
-        .and_then(|data| to_text(engine_state, &mut stack, data));
+        .and_then(|data| to_text(engine_state, &mut stack, data, head));
     // Closes our ends of the pipe, so that reading it ends.
     drop(stack);
 
@@ -297,12 +297,13 @@ fn to_text(
     engine_state: &EngineState,
     stack: &mut Stack,
     data: PipelineData,
+    head: Span,
 ) -> Result<String, ShellError> {
     let is_text = matches!(&data, PipelineData::ByteStream(stream, _)
         if stream.type_() != ByteStreamType::Binary);
     let data = match engine_state.table_decl_id {
         Some(decl_id) if !is_text => {
-            let call = ir::Call::build(decl_id, Span::unknown()).finish();
+            let call = ir::Call::build(decl_id, head).finish();
             engine_state
                 .get_decl(decl_id)
                 .run(engine_state, stack, &call, data)?
@@ -496,6 +497,36 @@ fn escape_len(text: &str) -> Option<usize> {
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    #[test]
+    fn binary_read_error_points_to_watch_time() {
+        use nu_protocol::{ByteStream, Signals};
+
+        // Fail during table's hex rendering, before the stream produces any bytes.
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        }
+
+        let engine = crate::add_shell_command_context(EngineState::new());
+        let head = Span::new(1, 11);
+        let stream = ByteStream::read(
+            FailingReader,
+            Span::new(14, 22),
+            Signals::empty(),
+            ByteStreamType::Binary,
+        );
+        let data = PipelineData::byte_stream(stream, None);
+        let mut stack = Stack::new();
+        stack.set_cwd(std::env::current_dir().unwrap()).unwrap();
+        let error = to_text(&engine, &mut stack, data, head).unwrap_err();
+        assert!(
+            matches!(error, ShellError::Io(ref err) if err.span == head),
+            "{error:?}"
+        );
+    }
 
     fn render(output: &str, columns: usize, rows: usize) -> Vec<String> {
         Frame::new(output, columns, rows).lines(None)
