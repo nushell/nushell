@@ -76,6 +76,25 @@ mod list {
     None,
     "[[a, b]; [{inner: {foo: abc, bar: def}}, {inner: {baz: ghi, qux: jkl}}]]"
 )]
+#[case::argument_table_longer(
+    "{inner: [{a: 1}]}",
+    "{inner: [{b: 2}, {c: 3}]}",
+    None,
+    "{inner: [{a: 1, b: 2}, {c: 3}]}"
+)]
+#[case::input_table_empty(
+    "{inner: []}",
+    "{inner: [{a: 1}, {b: 2}]}",
+    None,
+    "{inner: [{a: 1}, {b: 2}]}"
+)]
+#[case::argument_table_empty("{inner: [{a: 1}]}", "{inner: []}", None, "{inner: [{a: 1}]}")]
+#[case::top_level_argument_table_longer(
+    "[{a: 1}]",
+    "[{b: 2}, {c: 3}]",
+    None,
+    "[{a: 1, b: 2}, {c: 3}]"
+)]
 fn merge_deep_tests(
     #[case] left: &str,
     #[case] right: &str,
