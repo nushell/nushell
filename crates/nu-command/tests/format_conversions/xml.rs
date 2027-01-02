@@ -88,6 +88,16 @@ fn to_xml_attribute_whitespace_round_trip(#[case] flag: &str) -> Result {
     test().run(code).expect_value_eq("a\tb\r\nc & d")
 }
 
+#[rstest]
+#[case::text(r#"{tag: a, content: ["a\u{1}b"]} | to xml"#)]
+#[case::attribute(r#"{tag: a, attributes: {x: "\u{0}"}} | to xml --partial-escape"#)]
+#[case::noncharacter(r#"{tag: a, content: ["\u{ffff}"]} | to xml"#)]
+fn to_xml_rejects_forbidden_characters(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(err, ShellError::CantConvert { to_type, .. } if to_type == "XML"));
+    Ok(())
+}
+
 #[test]
 fn to_xml_partial_escape() -> Result {
     let code = r#"

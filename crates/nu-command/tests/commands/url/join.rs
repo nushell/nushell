@@ -164,7 +164,8 @@ fn url_join_with_encoded_query_and_params() -> Result {
 #[case::encoded_space("https://example.com/search?q=a%20b&lang=en")]
 #[case::quote_in_other_scheme("git+ssh://h/r?ref='v1'")]
 #[case::quote_and_encoded_space("foo://h/p?q=a%20b&r='c'")]
-fn url_parse_then_join_keeps_encoded_query(#[case] url: &str) -> Result {
+#[case::encoded_path("https://example.org/a%2Fb/c%23d?q=1#f")]
+fn url_parse_then_join_keeps_encoding(#[case] url: &str) -> Result {
     test()
         .run(format!(r#""{url}" | url parse | url join"#))
         .expect_value_eq(url)
@@ -566,6 +567,14 @@ fn url_join_with_params_invalid_table() -> Result {
     r#""https://:p%40ss@example.org/" | url parse | url join"#,
     "https://:p%40ss@example.org/"
 )]
-fn url_join_percent_encodes_userinfo(#[case] code: &str, #[case] expected: &str) -> Result {
+#[case::path_delimiters(
+    "{scheme: https, host: example.org, path: 'a?b#c', query: 'page=1', fragment: end} | url join",
+    "https://example.org/a%3Fb%23c?page=1#end"
+)]
+#[case::path_unicode(
+    "{scheme: https, host: example.org, path: '/café au lait/a+b'} | url join",
+    "https://example.org/caf%C3%A9%20au%20lait/a+b"
+)]
+fn url_join_percent_encodes(#[case] code: &str, #[case] expected: &str) -> Result {
     test().run(code).expect_value_eq(expected)
 }

@@ -1,7 +1,7 @@
 use fancy_regex::{Captures, Regex, RegexBuilder};
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
-use nu_protocol::{ListStream, Signals, engine::StateWorkingSet};
+use nu_protocol::{DataSource, ListStream, PipelineMetadata, Signals, engine::StateWorkingSet};
 use std::collections::VecDeque;
 
 #[derive(Clone)]
@@ -211,36 +211,41 @@ fn operate(
         }),
     };
 
-    // A list is parsed item by item, the same as a list stream.
+    // Remember whether the source was already collected before sharing the
+    // stream parser. Only a lazy stream needs its source path for safe saves.
+    let collected = !matches!(&input, PipelineData::ListStream(..));
     let input = match input {
-        PipelineData::Value(Value::List { vals, .. }, ..) => {
-            ListStream::new(vals.into_iter(), head, Signals::empty()).into()
-        }
+        PipelineData::Value(Value::List { vals, .. }, metadata) => PipelineData::list_stream(
+            ListStream::new(vals.into_iter(), head, Signals::empty()),
+            metadata,
+        ),
         input => input,
     };
 
     match input {
         PipelineData::Empty => Ok(PipelineData::empty()),
-        PipelineData::Value(value, ..) => {
+        PipelineData::Value(value, metadata) => {
             let val = into_string(value)?;
             let captures = regex
                 .captures_iter(val.as_str())
                 .map(|captures| captures_to_value(captures, &columns, head))
                 .collect::<Result<_, _>>()?;
 
-            Ok(Value::list(captures, head).into_pipeline_data())
+            Ok(Value::list(captures, head)
+                .into_pipeline_data_with_metadata(parsed_metadata(metadata, true)))
         }
-        PipelineData::ListStream(stream, ..) => Ok(stream
-            .modify(|stream| ParseIter {
+        PipelineData::ListStream(stream, metadata) => Ok(PipelineData::list_stream(
+            stream.modify(|stream| ParseIter {
                 captures: VecDeque::new(),
                 regex,
                 columns,
                 iter: stream.map(into_string),
                 span: head,
                 signals: engine_state.signals().clone(),
-            })
-            .into()),
-        PipelineData::ByteStream(stream, ..) => {
+            }),
+            parsed_metadata(metadata, collected),
+        )),
+        PipelineData::ByteStream(stream, metadata) => {
             let val = stream.into_string()?;
 
             let captures = regex
@@ -248,8 +253,33 @@ fn operate(
                 .map(|captures| captures_to_value(captures, &columns, head))
                 .collect::<Result<_, _>>()?;
 
-            Ok(Value::list(captures, head).into_pipeline_data())
+            Ok(Value::list(captures, head)
+                .into_pipeline_data_with_metadata(parsed_metadata(metadata, true)))
         }
+    }
+}
+
+/// Keep pipeline metadata across `parse`, dropping fields that no longer describe the parsed rows.
+///
+/// For lazy `ListStream` inputs (`collected == false`), `DataSource::FilePath` is preserved so
+/// downstream `save` can still detect writes back to the file being read. For inputs already read
+/// into memory (`collected == true`), `for_collect` clears `FilePath` so in-place saves succeed.
+fn parsed_metadata(
+    metadata: Option<PipelineMetadata>,
+    collected: bool,
+) -> Option<PipelineMetadata> {
+    let mut metadata = metadata?
+        .with_content_type(None)
+        .with_path_columns(Vec::new());
+    metadata.clear_search_highlight();
+    // Parsed rows aren't KDL node rows, so `to kdl` mustn't write them as such.
+    crate::formats::kdl::KdlMetadata::clear(&mut metadata);
+    if collected {
+        metadata.for_collect()
+    } else if matches!(metadata.data_source, DataSource::None) && metadata.custom.is_empty() {
+        None
+    } else {
+        Some(metadata)
     }
 }
 

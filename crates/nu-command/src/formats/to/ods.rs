@@ -1,3 +1,4 @@
+use crate::formats::nu_xml_format::is_valid_xml_char;
 use std::{
     borrow::Cow,
     collections::HashSet,
@@ -634,13 +635,6 @@ fn write_string_cell<W: Write>(writer: &mut Writer<W>, text: &str) -> io::Result
     }
 
     writer.write_event(Event::End(BytesEnd::new("table:table-cell")))
-}
-
-fn is_valid_xml_char(c: char) -> bool {
-    !matches!(
-        c,
-        '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}'
-    )
 }
 
 /// Strips ANSI escape sequences and any remaining characters disallowed in XML 1.0

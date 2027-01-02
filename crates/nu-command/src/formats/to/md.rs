@@ -389,11 +389,26 @@ fn format_list_item(
     let value_string = input.to_expanded_string("|", config);
     let escaped = escape_value(value_string, escape_md, escape_html, false);
 
-    match list_style {
-        ListStyle::Ordered => format!("{}. {}\n", index + 1, escaped),
-        ListStyle::Unordered => format!("* {}\n", escaped),
-        ListStyle::None => format!("{}\n", escaped),
+    let mut item = match list_style {
+        ListStyle::Ordered => format!("{}. ", index + 1),
+        ListStyle::Unordered => String::from("* "),
+        ListStyle::None => return format!("{escaped}\n"),
+    };
+    // Continuation blocks must start under the first character after the marker.
+    let indent = item.len();
+    let mut lines = escaped
+        .split("\r\n")
+        .flat_map(|line| line.split(['\r', '\n']));
+    item.push_str(lines.next().unwrap_or_default());
+    for line in lines {
+        item.push('\n');
+        if !line.is_empty() {
+            item.extend(std::iter::repeat_n(' ', indent));
+            item.push_str(line);
+        }
     }
+    item.push('\n');
+    item
 }
 
 fn escape_markdown_characters(input: String, escape_md: bool, for_table: bool) -> String {
@@ -465,8 +480,22 @@ fn fragment(
                 };
 
                 let value_string = data.to_expanded_string("|", config);
+                let escaped = escape_value(value_string, escape_md, escape_html, false);
+                if markup == "> " && escaped.contains(['\n', '\r']) {
+                    // Blank lines also need a marker to keep the next paragraph in the quote.
+                    // Markdown also treats a lone CR as a line break.
+                    for line in escaped.lines().flat_map(|line| line.split('\r')) {
+                        out.push('>');
+                        if !line.is_empty() {
+                            out.push(' ');
+                            out.push_str(line);
+                        }
+                        out.push('\n');
+                    }
+                    return out;
+                }
                 out.push_str(markup);
-                out.push_str(&escape_value(value_string, escape_md, escape_html, false));
+                out.push_str(&escaped);
             }
             _ => {
                 out = table(

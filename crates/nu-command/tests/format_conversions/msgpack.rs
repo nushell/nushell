@@ -263,3 +263,22 @@ fn to_msgpack_uses_the_smallest_timestamp(#[case] date: &str, #[case] hex: &str)
         .run(format!("{date} | to msgpack | encode hex"))
         .expect_value_eq(hex)
 }
+
+// At second 59 the date constructor would otherwise treat excess nanos as a leap second.
+#[rstest]
+#[case::one_billion("D7FFEE6B28000000003B")]
+#[case::all_nanos_bits_set("D7FFFFFFFFFC0000003B")]
+fn msgpack_timestamp_64_rejects_invalid_nanos(#[case] hex: &str) -> Result {
+    let error = test()
+        .run(format!("0x[{hex}] | from msgpack"))
+        .expect_error()?;
+    assert_eq!(error.generic_error()?, "Invalid MessagePack timestamp");
+    Ok(())
+}
+
+#[test]
+fn msgpack_timestamp_64_accepts_last_nanosecond() -> Result {
+    test()
+        .run("0x[D7FFEE6B27FC0000003B] | from msgpack | into int")
+        .expect_value_eq(59_999_999_999_i64)
+}

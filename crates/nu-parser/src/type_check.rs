@@ -1,9 +1,12 @@
 use nu_protocol::{
     CompareTypes, ParseError, Span, Type, TypeSet,
-    ast::{Assignment, Block, Comparison, Expr, Expression, Math, Operator, Pipeline, Range},
+    ast::{
+        Assignment, Block, Comparison, Expr, Expression, Math, Operator, Pipeline, Range, Traverse,
+    },
     combined_type_string,
     engine::StateWorkingSet,
 };
+use std::{cell::RefCell, ops::ControlFlow};
 
 /// Whether `is_supported` accepts `ty` or, if it is a `oneof`, any of its members. An operator
 /// takes a `oneof` as soon as one member works, see [`type_combinations`].
@@ -819,6 +822,92 @@ pub fn check_pipeline_type(
     }
 }
 
+/// Returns a `ParseError::OutputMismatch` (or `InternalError` if `actual` has no displayable type)
+/// when `actual` is assignable to none of the types in `expected`.
+fn check_output_type<'a>(
+    actual: &Type,
+    expected: impl Iterator<Item = &'a Type> + Clone,
+    span: Span,
+) -> Option<ParseError> {
+    if expected
+        .clone()
+        .any(|output| actual.is_assignable_to(output))
+    {
+        return None;
+    }
+
+    let current_ty_string = match actual {
+        Type::OneOf(types) => combined_type_string(types.iter(), "or"),
+        ty => combined_type_string(std::slice::from_ref(ty).iter(), "or"),
+    };
+
+    let Some(current_ty_string) = current_ty_string else {
+        return Some(ParseError::InternalError(
+            "Block has no type at this point".to_string(),
+            span,
+        ));
+    };
+
+    Some(ParseError::OutputMismatch(
+        combined_type_string(expected, "or").unwrap_or_default(),
+        current_ty_string,
+        span,
+    ))
+}
+
+/// Visitor that pushes an error for each `return` whose value fits none of the outputs in
+/// `items`. It returns `Break(None)` for expressions whose nested `return`s exit another block,
+/// so `find_map` does not descend into them.
+fn check_return_expr(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+    items: &[(Type, Type)],
+    errors: &RefCell<&mut Vec<ParseError>>,
+) -> ControlFlow<Option<()>> {
+    match &expr.expr {
+        // `return` inside a closure or row condition exits that closure, not this block, and
+        // attributes only decorate definitions.
+        Expr::Closure(_) | Expr::RowCondition(_) | Expr::AttributeBlock(_) => {
+            ControlFlow::Break(None)
+        }
+        // Inline `catch` and `finally` clauses parse as `Expr::Closure` but compile
+        // inline into the enclosing block, so `return` inside them exits this block.
+        Expr::Keyword(kw) if matches!(kw.keyword.as_ref(), b"catch" | b"finally") => {
+            let Expr::Closure(block_id) = kw.expr.expr else {
+                return ControlFlow::Continue(());
+            };
+            working_set.get_block(block_id).find_map(working_set, &|e| {
+                check_return_expr(working_set, e, items, errors)
+            });
+            ControlFlow::Break(None)
+        }
+        Expr::Call(call) if !call.parser_info.contains_key("percent_forced_builtin") => {
+            if call.named_iter().any(|(flag, _, _)| flag.item == "help") {
+                return ControlFlow::Break(None);
+            }
+            // These names are parser keywords, which no other command can take.
+            match working_set.get_decl(call.decl_id).name() {
+                "return" => {
+                    let (ty, span) = match call.positional_iter().next() {
+                        Some(arg) => (&arg.ty, arg.span),
+                        None => (&Type::Nothing, call.head),
+                    };
+                    if *ty != Type::Error
+                        && let Some(err) =
+                            check_output_type(ty, items.iter().map(|(_, output)| output), span)
+                    {
+                        errors.borrow_mut().push(err);
+                    }
+                    ControlFlow::Continue(())
+                }
+                "module" | "export module" | "export-env" => ControlFlow::Break(None),
+                _ => ControlFlow::Continue(()),
+            }
+        }
+        _ => ControlFlow::Continue(()),
+    }
+}
+
 pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) -> Vec<ParseError> {
     // let inputs = block.input_types();
     let mut output_errors = vec![];
@@ -857,46 +946,24 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
             .iter()
             .filter(|(input, _)| input == input_type)
             .map(|(_, output)| output);
-        if outputs
-            .clone()
-            .any(|output| current_output_type.is_assignable_to(output))
-        {
+        let Some(span) = (match block.pipelines.as_slice() {
+            [] => block.span,
+            [.., last] => last.elements.last().map(|elem| elem.expr.span),
+        }) else {
             continue;
         };
 
-        // Error handling
-        let span = match block.pipelines.as_slice() {
-            [] => match block.span {
-                Some(span) => span,
-                None => continue,
-            },
-            [.., last] => {
-                last.elements
-                    .last()
-                    .expect("internal error: we should have elements")
-                    .expr
-                    .span
-            }
-        };
+        if let Some(err) = check_output_type(&current_output_type, outputs, span) {
+            output_errors.push(err);
+        }
+    }
 
-        let current_ty_string = match &current_output_type {
-            Type::OneOf(types) => combined_type_string(types.iter(), "or"),
-            ty => combined_type_string(std::slice::from_ref(ty).iter(), "or"),
-        };
-
-        let Some(current_ty_string) = current_ty_string else {
-            output_errors.push(ParseError::InternalError(
-                "Block has no type at this point".to_string(),
-                span,
-            ));
-            continue;
-        };
-
-        output_errors.push(ParseError::OutputMismatch(
-            combined_type_string(outputs, "or").unwrap_or_default(),
-            current_ty_string,
-            span,
-        ))
+    // Check the `return`s that exit this block, unless an `any` output accepts all of them.
+    if !items.iter().any(|(_, output)| *output == Type::Any) {
+        let errors = RefCell::new(&mut output_errors);
+        block.find_map(working_set, &|expr| {
+            check_return_expr(working_set, expr, items, &errors)
+        });
     }
 
     output_errors

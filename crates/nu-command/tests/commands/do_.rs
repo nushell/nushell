@@ -21,6 +21,29 @@ fn capture_errors_works_for_external() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::pipe_complete("| complete")]
+#[case::err_pipe_str_length("e>| str length")]
+#[case::err_pipe_complete("e>| complete")]
+#[nu_test_support::test]
+#[deps(TESTBIN_ECHO_ENV_STDERR_FAIL)]
+fn capture_errors_returns_external_stderr_on_failure(#[case] pipe: &str) -> Result {
+    let err = test()
+        .run(format!(
+            "$env.FOO = 'diagnostic-on-stderr'; do -c {{ echo_env_stderr_fail FOO }} {pipe}"
+        ))
+        .expect_shell_error()?;
+    assert_matches!(
+        err,
+        ShellError::NonZeroExitCode {
+            exit_code,
+            help: Some(help),
+            ..
+        } if exit_code.get() == 1 && help.contains("diagnostic-on-stderr")
+    );
+    Ok(())
+}
+
 #[test]
 #[deps(TESTBIN_FAIL)]
 fn capture_errors_works_for_external_with_pipeline() -> Result {
@@ -29,7 +52,11 @@ fn capture_errors_works_for_external_with_pipeline() -> Result {
         .expect_shell_error()?;
     assert_matches!(
         err,
-        ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 1
+        ShellError::NonZeroExitCode {
+            exit_code,
+            help: None,
+            ..
+        } if exit_code.get() == 1
     );
     Ok(())
 }
