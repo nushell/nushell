@@ -5,7 +5,7 @@
 //! discarded rather than printed.
 //!
 //! Implementation relies on [`Stack::is_stdout_redirected`], which reads the
-//! invocation-stdout frame pushed in `eval_call` via [`Stack::with_invocation_stdout`].
+//! destination that `eval_call` sets with [`Stack::set_invocation_stdout`].
 //!
 //! Note: help completion matches substrings of description / extra_description, so
 //! avoid accidental tokens like "who" inside common words ("whether", "whole").

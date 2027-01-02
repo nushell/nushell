@@ -4,8 +4,8 @@ use crate::{
     ast::PathMember,
     engine::{
         ArgumentStack, DEFAULT_OVERLAY_NAME, EngineState, EnvName, ErrorHandlerStack, Redirection,
-        ScopeBindings, StackCollectValueGuard, StackIoGuard, StackOutDest, StackWithInvocation,
-        env_var_eq, merge_env_vars,
+        ScopeBindings, StackCollectValueGuard, StackIoGuard, StackOutDest, env_var_eq,
+        merge_env_vars,
     },
     ir::ScopeRegion,
     record, report_shell_error, report_shell_warning,
@@ -158,6 +158,9 @@ pub struct Stack {
     var_metadata: Vec<(VarId, PipelineMetadata)>,
     /// Environment variables arranged as a stack to be able to recover values from parent scopes
     pub env_vars: Vec<Arc<EnvVars>>,
+    /// How many scopes at the start of [`Self::env_vars`] were only copied from the caller. What
+    /// this stack writes is in the scopes after them.
+    pub caller_env_scopes: usize,
     /// Tells which environment variables from engine state are hidden, per overlay.
     pub env_hidden: Arc<HashMap<String, HashSet<EnvName>>>,
     /// Tracks env vars hidden in this stack context to report repeated `hide-env` calls.
@@ -166,7 +169,7 @@ pub struct Stack {
     /// state values, while `env_hide_history` preserves command semantics for repeated hides.
     pub env_hide_history: Arc<HashMap<String, HashSet<EnvName>>>,
     /// List of active overlays
-    pub active_overlays: Vec<String>,
+    pub active_overlays: Arc<Vec<String>>,
     /// Argument stack for IR evaluation
     pub arguments: ArgumentStack,
     /// Error handler stack for IR evaluation
@@ -232,9 +235,10 @@ impl Stack {
             vars: Vec::new(),
             var_metadata: Vec::new(),
             env_vars: Vec::new(),
+            caller_env_scopes: 0,
             env_hidden: Arc::new(HashMap::new()),
             env_hide_history: Arc::new(HashMap::new()),
-            active_overlays: vec![DEFAULT_OVERLAY_NAME.to_string()],
+            active_overlays: Arc::new(vec![DEFAULT_OVERLAY_NAME.to_string()]),
             arguments: ArgumentStack::new(),
             error_handlers: ErrorHandlerStack::new(),
             recursion_count: 0,
@@ -261,6 +265,7 @@ impl Stack {
         Stack {
             // here we are still cloning environment variable-related information
             env_vars: parent.env_vars.clone(),
+            caller_env_scopes: 0,
             env_hidden: parent.env_hidden.clone(),
             env_hide_history: parent.env_hide_history.clone(),
             active_overlays: parent.active_overlays.clone(),
@@ -334,11 +339,13 @@ impl Stack {
         env_hidden: &Arc<HashMap<String, HashSet<EnvName>>>,
     ) {
         // Do not clone the environment if it hasn't changed
-        if self.env_vars.iter().any(|scope| !scope.is_empty()) {
+        let is_unchanged = self.env_vars.len() == env_vars.len()
+            && (self.env_vars.iter().zip(env_vars)).all(|(scope, new)| Arc::ptr_eq(scope, new));
+        if !is_unchanged && self.env_vars.iter().any(|scope| !scope.is_empty()) {
             env_vars.clone_into(&mut self.env_vars);
         }
 
-        if !self.env_hidden.is_empty() {
+        if !self.env_hidden.is_empty() && !Arc::ptr_eq(&self.env_hidden, env_hidden) {
             self.env_hidden.clone_from(env_hidden);
         }
     }
@@ -902,12 +909,13 @@ impl Stack {
     /// Every closure call builds its stack here, so this is where a closure call adds one to
     /// [`Self::recursion_count`].
     pub fn captures_to_stack_preserve_out_dest(&self, captures: Vec<(VarId, Value)>) -> Stack {
-        let env_vars = self.env_vars_for_callee();
+        let (env_vars, caller_env_scopes) = self.env_vars_for_callee();
 
         Stack {
             vars: captures,
             var_metadata: vec![],
             env_vars,
+            caller_env_scopes,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
             active_overlays: self.active_overlays.clone(),
@@ -935,13 +943,19 @@ impl Stack {
         }
     }
 
-    /// This stack's environment scopes plus a new, empty one for a callee to write into.
-    fn env_vars_for_callee(&self) -> Vec<Arc<EnvVars>> {
+    /// This stack's environment scopes with an empty one at the end for a callee to write into,
+    /// and how many come before that one.
+    fn env_vars_for_callee(&self) -> (Vec<Arc<EnvVars>>, usize) {
+        // An empty scope is as good as a new one, since writing to it makes a copy first. Without
+        // this, the scopes would grow with every nested call, and each call copies all of them.
+        if self.env_vars.last().is_some_and(|scope| scope.is_empty()) {
+            return (self.env_vars.clone(), self.env_vars.len() - 1);
+        }
         // Sized up front: cloning and then pushing would allocate twice on every call.
         let mut env_vars = Vec::with_capacity(self.env_vars.len() + 1);
         env_vars.extend_from_slice(&self.env_vars);
         env_vars.push(Arc::new(HashMap::new()));
-        env_vars
+        (env_vars, self.env_vars.len())
     }
 
     /// A copy of this stack to keep as a callee's [`Self::parent_stack`].
@@ -961,9 +975,10 @@ impl Stack {
             vars,
             var_metadata: vec![],
             env_vars: Vec::new(),
+            caller_env_scopes: 0,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
-            active_overlays: Vec::new(),
+            active_overlays: self.active_overlays.clone(),
             arguments: ArgumentStack::new(),
             error_handlers: ErrorHandlerStack::new(),
             recursion_count: self.recursion_count,
@@ -1013,12 +1028,13 @@ impl Stack {
             }
         }
 
-        let env_vars = self.env_vars_for_callee();
+        let (env_vars, caller_env_scopes) = self.env_vars_for_callee();
 
         Stack {
             vars,
             var_metadata: vec![],
             env_vars,
+            caller_env_scopes,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
             active_overlays: self.active_overlays.clone(),
@@ -1487,12 +1503,13 @@ impl Stack {
     }
 
     pub fn add_overlay(&mut self, name: String) {
-        self.active_overlays.retain(|o| o != &name);
-        self.active_overlays.push(name);
+        let active_overlays = Arc::make_mut(&mut self.active_overlays);
+        active_overlays.retain(|o| o != &name);
+        active_overlays.push(name);
     }
 
     pub fn remove_overlay(&mut self, name: &str) {
-        self.active_overlays.retain(|o| o != name);
+        Arc::make_mut(&mut self.active_overlays).retain(|o| o != name);
     }
 
     /// Returns the [`OutDest`] to use for the current command's stdout.
@@ -1529,14 +1546,14 @@ impl Stack {
     /// intermediate expressions temporarily set [`OutDest::Value`] (e.g. `if (…)`), so callers
     /// can answer "where does *this command* go?" from anywhere in the body.
     ///
-    /// See also [`Self::is_stdout_redirected`] and [`StackWithInvocation`].
+    /// See also [`Self::is_stdout_redirected`].
     pub fn invocation_stdout(&self) -> Option<&OutDest> {
-        self.out_dest.invocation_stdout.last()
+        self.out_dest.invocation_stdout.as_ref()
     }
 
     /// Whether the current custom command's return value is redirected away from display.
     ///
-    /// Uses the active [`Self::invocation_stdout`] frame when inside a custom command so the
+    /// Uses [`Self::invocation_stdout`] when inside a custom command so the
     /// answer is stable across nested `if` / `let` collection. Outside a custom command, falls
     /// back to [`Self::stdout`].
     ///
@@ -1549,19 +1566,9 @@ impl Stack {
             .is_redirected()
     }
 
-    /// Wrap this stack with an invocation-stdout frame for a custom command about to run.
-    ///
-    /// Push the destination of the call's *return value* (typically
-    /// `caller_stack.stdout().clone()` after redirections are applied). The frame is popped when
-    /// the returned [`StackWithInvocation`] is dropped.
-    ///
-    /// # Why a separate frame?
-    ///
-    /// Intermediate evaluation sets [`OutDest::Value`] via [`Self::start_collect_value`]. Without
-    /// an invocation frame, queries like `is-redirected` inside `if (…)` would always see
-    /// `Value` and report redirected—even when the enclosing custom command's result is printed.
-    pub fn with_invocation_stdout(self, dest: OutDest) -> StackWithInvocation {
-        StackWithInvocation::new(self, dest)
+    /// Set what [`Self::invocation_stdout`] returns, on the stack of a custom command about to run.
+    pub fn set_invocation_stdout(&mut self, dest: OutDest) {
+        self.out_dest.invocation_stdout = Some(dest);
     }
 
     /// Temporarily set the pipe stdout redirection to [`OutDest::Value`].
@@ -1840,10 +1847,10 @@ impl LentVars<'_> {
 
 impl Drop for LentVars<'_> {
     fn drop(&mut self) {
-        if let Some(parent) = self.callee.parent_stack.take() {
-            self.caller.vars = match Arc::try_unwrap(parent) {
-                Ok(parent) => parent.vars,
-                Err(parent) => parent.vars.clone(),
+        if let Some(mut parent) = self.callee.parent_stack.take() {
+            self.caller.vars = match Arc::get_mut(&mut parent) {
+                Some(parent) => std::mem::take(&mut parent.vars),
+                None => parent.vars.clone(),
             };
         }
     }
@@ -1862,6 +1869,28 @@ mod test {
     };
 
     use super::Stack;
+
+    #[test]
+    fn nested_calls_share_an_empty_env_scope() {
+        let engine_state = EngineState::new();
+        let mut caller = Stack::new();
+        caller.add_env_var("A".into(), Value::test_int(1));
+
+        let mut callee = caller.gather_captures(&engine_state, &[]);
+        let scopes = callee.env_vars.len();
+        for _ in 0..3 {
+            callee = callee.gather_captures(&engine_state, &[]);
+        }
+        assert_eq!(callee.env_vars.len(), scopes);
+
+        // What a callee writes stays there.
+        let mut inner = callee.gather_captures(&engine_state, &[]);
+        inner.add_env_var("A".into(), Value::test_int(2));
+        let a = |stack: &Stack| stack.get_env_var(&engine_state, "A").cloned();
+        assert_eq!(a(&inner), Some(Value::test_int(2)));
+        assert_eq!(a(&callee), Some(Value::test_int(1)));
+        assert_eq!(a(&caller), Some(Value::test_int(1)));
+    }
 
     #[test]
     fn test_children_see_inner_values() {
