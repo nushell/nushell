@@ -1045,6 +1045,82 @@ fn isolated_nu_command(playground_root: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
+/// Config selects the two groups independently, before any autoload script runs.
+#[rstest]
+#[case::defaults("", "config vendor user")]
+#[case::skip_vendor("$env.config.autoload.vendor = false", "config user")]
+#[case::skip_user("$env.config.autoload = { user: false }", "config vendor")]
+#[case::neither("$env.config.autoload = { vendor: false, user: false }", "config")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn interactive_autoload_settings(
+    #[case] setting: &str,
+    #[case] expected: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    let config_home = playground.path().join("config-home");
+    let vendor = playground.path().join("vendor-autoload");
+    let user = config_home.join("autoload");
+    fs::create_dir_all(&vendor)?;
+    fs::create_dir_all(&user)?;
+    fs::write(
+        config_home.join("config.nu"),
+        format!("$env.TRACE = 'config'\n{setting}\n"),
+    )?;
+    // A vendor script cannot re-enable a group disabled in config.nu.
+    fs::write(
+        vendor.join("vendor.nu"),
+        "$env.TRACE += ' vendor'\n$env.config.autoload.user = true\n",
+    )?;
+    fs::write(user.join("user.nu"), "$env.TRACE += ' user'\n")?;
+
+    let output = isolated_nu_command(playground.path())?
+        .current_dir(playground.path())
+        .arg("--config-home")
+        .arg(&config_home)
+        .env("NU_VENDOR_AUTOLOAD_DIR", &vendor)
+        .args(["-i", "-c", "$env.TRACE"])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr={stderr}");
+    assert!(stderr.is_empty(), "stderr={stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    Ok(())
+}
+
+/// The login REPL honors both startup files before parsing any autoload script.
+#[test]
+#[deps(NU)]
+fn login_repl_skips_disabled_autoload_groups(playground: Playground) -> Result {
+    let config_home = playground.path().join("config-home");
+    let vendor = playground.path().join("vendor-autoload");
+    let user = config_home.join("autoload");
+    fs::create_dir_all(&vendor)?;
+    fs::create_dir_all(&user)?;
+    fs::write(
+        config_home.join("config.nu"),
+        "$env.config.autoload.vendor = false\n",
+    )?;
+    fs::write(
+        config_home.join("login.nu"),
+        "$env.config.autoload.user = false\n",
+    )?;
+    fs::write(vendor.join("broken.nu"), "let x = (\n")?;
+    fs::write(user.join("broken.nu"), "let x = (\n")?;
+
+    let output = isolated_nu_command(playground.path())?
+        .current_dir(playground.path())
+        .arg("--config-home")
+        .arg(&config_home)
+        .env("NU_VENDOR_AUTOLOAD_DIR", &vendor)
+        .args(["--login", "--execute", "exit"])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr={stderr}");
+    assert!(stderr.is_empty(), "stderr={stderr}");
+    Ok(())
+}
+
 /// `nu -i -c` must load `env.nu`, `config.nu`, and autoload dirs without loading `login.nu`,
 /// while honoring `--config` and `--no-config-file` (`-n`) (#7442).
 #[test]

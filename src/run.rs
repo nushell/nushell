@@ -101,7 +101,7 @@ fn load_config(
         // just like they are in `nu --login --execute` and the interactive REPL.
         if loads_user_config {
             let start_time = Instant::now();
-            config_files::read_vendor_autoload_files(engine_state, stack);
+            config_files::read_autoload_files(engine_state, stack);
             perf!("read autoload dirs", start_time, use_color);
         }
     }

@@ -166,6 +166,17 @@ fn mutate_nu_config_nested_completion() -> TestResult {
 }
 
 #[test]
+fn reject_invalid_autoload_settings() -> TestResult {
+    fail_test("$env.config.autoload = false", "Type mismatch")?;
+    fail_test("$env.config.autoload.vendor = 'false'", "Type mismatch")?;
+    fail_test("$env.config.autoload.user = 0", "Type mismatch")?;
+    fail_test(
+        "$env.config.autoload = { other: true }",
+        "Unknown config option",
+    )
+}
+
+#[test]
 fn mutate_nu_config_nested_auto_pairs() -> TestResult {
     run_test_std(
         "$env.config.auto_pairs.enable = true; $env.config.auto_pairs.enable",

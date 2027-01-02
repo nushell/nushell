@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 pub use ansi_coloring::UseAnsiColoring;
 pub use auto_pairs::{AutoPair, AutoPairsAlso, AutoPairsConfig};
+pub use autoload::AutoloadConfig;
 pub use clip::ClipConfig;
 pub use completions::{
     CompletionAlgorithm, CompletionConfig, CompletionSort, ExternalCompleterConfig,
@@ -37,6 +38,7 @@ pub use table::{FooterMode, TableConfig, TableIndent, TableIndexMode, TableMode,
 
 mod ansi_coloring;
 mod auto_pairs;
+mod autoload;
 mod clip;
 mod completions;
 mod datetime_format;
@@ -77,6 +79,7 @@ pub struct Config {
     pub show_hints: bool,
     pub hinter: HinterConfig,
     pub status_line: StatusLineConfig,
+    pub autoload: AutoloadConfig,
     pub history: HistoryConfig,
     pub keybindings: Vec<ParsedKeybinding>,
     pub abbreviations: HashMap<String, String>,
@@ -133,6 +136,7 @@ impl Default for Config {
             explore: defaults::default_explore(),
             tui: defaults::default_tui(),
 
+            autoload: AutoloadConfig::default(),
             history: HistoryConfig::default(),
 
             completions: CompletionConfig::default(),
@@ -204,6 +208,7 @@ impl UpdateFromValue for Config {
             match col.as_str() {
                 "ls" => self.ls.update(val, current_path, errors),
                 "rm" => self.rm.update(val, current_path, errors),
+                "autoload" => self.autoload.update(val, current_path, errors),
                 "history" => self.history.update(val, current_path, errors),
                 "completions" => self.completions.update(val, current_path, errors),
                 "cursor_shape" => self.cursor_shape.update(val, current_path, errors),
