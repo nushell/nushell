@@ -86,9 +86,10 @@ impl Command for StorImport {
         ));
         db.restore_database_from_file(&mut conn, file_name.item)
             .map_err(|err| {
-                ShellError::Generic(GenericError::new_internal(
-                    "Failed to open SQLite connection to the in-memory database from import",
+                ShellError::Generic(GenericError::new(
+                    "Failed to import SQLite database",
                     err.to_string(),
+                    file_name.span,
                 ))
             })?;
 

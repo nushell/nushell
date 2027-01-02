@@ -47,7 +47,8 @@ impl Command for StorExport {
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let span = call.head;
-        let file_name_opt: Option<String> = call.get_flag(engine_state, stack, "file-name")?;
+        let file_name_opt: Option<Spanned<String>> =
+            call.get_flag(engine_state, stack, "file-name")?;
         let file_name = match file_name_opt {
             Some(file_name) => file_name,
             None => {
@@ -65,11 +66,12 @@ impl Command for StorExport {
         ));
         // This uses vacuum. I'm not really sure if this is the best way to do this.
         // I also added backup in the sqlitedatabase impl. If we have problems, we could switch to that.
-        db.export_in_memory_database_to_file(&conn, file_name)
+        db.export_in_memory_database_to_file(&conn, file_name.item)
             .map_err(|err| {
-                ShellError::Generic(GenericError::new_internal(
-                    "Failed to open SQLite connection to the in-memory database from export",
+                ShellError::Generic(GenericError::new(
+                    "Failed to export SQLite database",
                     err.to_string(),
+                    file_name.span,
                 ))
             })?;
 
