@@ -1,3 +1,4 @@
+use nu_protocol::shell_error::ErrorSite;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -1020,5 +1021,23 @@ fn mv_interactive_moves_only_confirmed_files(playground: Playground) -> Result {
     assert_eq!(std::fs::read_to_string(root.join("bar/a"))?, "old");
     assert_eq!(std::fs::read_to_string(root.join("bar/b"))?, "new");
     assert_eq!(std::fs::read_to_string(root.join("bar/c"))?, "new");
+    Ok(())
+}
+
+#[test]
+fn error_points_at_the_command(playground: Playground) -> Result {
+    playground.dir("src_dir")?;
+    playground.empty_file("dst_file")?;
+
+    let mut tester = test().cwd(playground.path());
+    let err = match tester.run("mv src_dir dst_file").expect_shell_error()? {
+        ShellError::Generic(err) => err,
+        other => panic!("expected a generic error, got: {other:?}"),
+    };
+
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected a span in the command, got: {:?}", err.site);
+    };
+    assert_eq!(tester.engine_state.get_span_contents(span), b"mv");
     Ok(())
 }
