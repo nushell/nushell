@@ -448,7 +448,10 @@ impl Parser<'_> {
             .char_indices()
             .find(|&(i, c)| c == '#' && line[..i].ends_with([' ', '\t']))
             .map_or(line_end, |(i, _)| self.pos + i);
-        let value_end = self.pos + self.text[self.pos..value_end].trim_end().len();
+        let value_end = self.pos
+            + self.text[self.pos..value_end]
+                .trim_end_matches([' ', '\t'])
+                .len();
 
         let mut parts = vec![];
         let mut text = String::new();
@@ -663,6 +666,15 @@ mod tests {
                 ("D", "x\ny"),
                 ("E", "")
             ])
+        );
+    }
+
+    #[test]
+    fn unquoted_values_keep_non_breaking_spaces() {
+        let text = "A=one\u{a0}\nB=two\u{a0} \t# note\n";
+        assert_eq!(
+            values(text),
+            pairs(&[("A", "one\u{a0}"), ("B", "two\u{a0}")])
         );
     }
 
