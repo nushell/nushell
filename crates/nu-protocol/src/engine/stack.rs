@@ -719,6 +719,7 @@ impl Stack {
     }
 
     /// Return the pipeline metadata stored alongside `var_id`, if any.
+    #[inline]
     pub fn get_var_metadata(&self, var_id: VarId) -> Option<PipelineMetadata> {
         self.var_metadata
             .iter()

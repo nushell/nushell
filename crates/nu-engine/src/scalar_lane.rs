@@ -9,8 +9,8 @@
 use std::{cmp::Ordering, sync::Arc};
 
 use nu_protocol::{
-    ENV_VARIABLE_ID, IntoPipelineData, LAST_VARIABLE_ID, NU_VARIABLE_ID, PipelineData,
-    PipelineExecutionData, Range, RegId, Span, Type, Value, VarId,
+    ENV_VARIABLE_ID, IN_VARIABLE_ID, IntoPipelineData, LAST_VARIABLE_ID, NU_VARIABLE_ID,
+    PipelineData, PipelineExecutionData, Range, RegId, Span, Type, Value, VarId,
     ast::{Boolean, Comparison, Math, Operator, PathMember, Pattern},
     casing::Casing,
     compare_floats,
@@ -317,6 +317,8 @@ enum Op {
         var_id: VarId,
         accepts: Accepts,
         src: (RegId, Operand),
+        /// Only these can have metadata.
+        is_in: bool,
     },
     Update {
         var_id: VarId,
@@ -596,7 +598,12 @@ impl Program {
                                 src_dst: c.take(*src_dst),
                             }
                         }
-                        Instruction::StoreVariable { var_id, src } => Op::Store {
+                        Instruction::StoreVariable {
+                            var_id,
+                            src,
+                            preserve_metadata,
+                        } => Op::Store {
+                            is_in: *preserve_metadata || *var_id == IN_VARIABLE_ID,
                             var_id: *var_id,
                             accepts: Accepts::new(&engine_state.get_var(*var_id).ty),
                             src: c.take(*src),
@@ -732,6 +739,12 @@ fn variable(stack: &Stack, var_id: VarId) -> Option<&Value> {
         .map(|(_, value)| value)
 }
 
+/// Whether the variable is an `$in` that remembers the metadata of its pipeline.
+#[inline]
+fn has_metadata(stack: &Stack, var_id: VarId) -> bool {
+    stack.get_var_metadata(var_id).is_some()
+}
+
 /// Assign to a variable. `false` if that needs a type check that isn't here.
 #[inline]
 fn assign(stack: &mut Stack, var_id: VarId, accepts: Accepts, scalar: Scalar) -> bool {
@@ -792,6 +805,10 @@ pub(crate) fn run(
         }
         match &step.op {
             Op::Load { dst, from } => match get!((*dst, *from)) {
+                // The value could leave the block, and has to take its metadata along.
+                Some(_) if matches!(from, Operand::Variable(id, _) if has_metadata(stack, *id)) => {
+                    break stop;
+                }
                 Some(scalar) => lane.put(*dst, scalar),
                 None => break stop,
             },
@@ -857,7 +874,16 @@ pub(crate) fn run(
                 var_id,
                 accepts,
                 src,
+                is_in,
             } => {
+                let reg = registers.get(index(src.0));
+                if *is_in
+                    && (has_metadata(stack, *var_id)
+                        || !lane.is_live(src.0)
+                            && reg.is_some_and(|reg| reg.body.metadata_ref().is_some()))
+                {
+                    break stop;
+                }
                 let Some(scalar) = get!(*src) else {
                     break stop;
                 };

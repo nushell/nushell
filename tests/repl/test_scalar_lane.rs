@@ -53,3 +53,15 @@ fn a_number_gets_the_span_of_its_use() -> Result {
     let code = "let x = 5; let y = $x; (metadata $y).span | $in.end - $in.start";
     test().run(code).expect_value_eq(2)
 }
+
+#[rstest]
+#[case::returned("let n = $in; $in", Some("text/x-foo"))]
+#[case::returned_by_a_branch("let n = $in; if $in > 3 { $in } else { 1 }", Some("text/x-foo"))]
+#[case::other_variable("let n = $in; $n", None)]
+#[case::calculated("let n = $in; $in + 1", None)]
+fn a_number_keeps_the_metadata_of_in(#[case] body: &str, #[case] expected: Option<&str>) -> Result {
+    let code = format!(
+        "5 | metadata set --content-type text/x-foo | do {{ {body} }} | metadata | get content_type?"
+    );
+    test().run(code).expect_value_eq(expected)
+}
