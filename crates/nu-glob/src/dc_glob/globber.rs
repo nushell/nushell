@@ -116,7 +116,8 @@ pub fn glob_with_options(
         looks_up_names,
         literal_prefix_depth: left_to_matcher,
         program,
-        fast_path,
+        // It compares only file names, so the walk has to start below the literal prefix.
+        fast_path: fast_path.filter(|_| left_to_matcher == 0),
         unread: Mutex::default(),
         readers: AtomicUsize::new(0),
         waiting: AtomicUsize::new(0),
@@ -366,7 +367,8 @@ fn literal_match(current_dir: &Path, walk: &Walk) -> Option<anyhow::Result<PathB
 ///
 /// With case-insensitive matching the pattern may spell a path component
 /// differently than the filesystem does, so the literal prefix is left to the
-/// matcher, which compares path components without regard to case.
+/// matcher, which compares path components without regard to case. Not so with
+/// `names_as_typed`, where the filesystem ignores case itself.
 fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize) {
     let mut out = base.to_path_buf();
     let mut i = 0;
@@ -391,7 +393,7 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
                 if component.is_empty() {
                     break;
                 }
-                if program.case_insensitive && !parent_follows(&program.instructions, i) {
+                if program.finds_names_by_listing() && !parent_follows(&program.instructions, i) {
                     // The pattern may spell this component differently than the
                     // filesystem does, so the directory to walk from is not
                     // known here. Leave the component to the matcher, which
@@ -406,7 +408,7 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
                 // from the directory entry, so push the real spelling instead:
                 // a wrongly-cased `<out>/..` does not exist on a case-sensitive
                 // filesystem and the walk would find nothing.
-                if program.case_insensitive {
+                if program.finds_names_by_listing() {
                     match case_insensitive_component(&out, &component) {
                         Some(name) => out.push(name),
                         None => out.push(component.as_ref()),
@@ -737,7 +739,7 @@ impl Walk {
                             ancestors.enter_with(target, metadata, walk_depth, |previous| {
                                 // A recursive basename fast path has the same continuation
                                 // at every depth.
-                                if self.fast_path.is_some() && !self.program.case_insensitive {
+                                if self.fast_path.is_some() {
                                     return true;
                                 }
                                 let Some(parent) = target.ancestors().nth(walk_depth - previous)
@@ -843,12 +845,19 @@ impl Walk {
         next: Continuations,
         entries: &mut Vec<Entry>,
     ) {
+        let is_in = |entries: &[Entry], name: &OsString| {
+            let name = name.as_encoded_bytes();
+            entries.iter().any(|entry| {
+                let other = entry.name.as_encoded_bytes();
+                same_bytes(other, name, self.program.case_insensitive)
+            })
+        };
         let mut names: Vec<_> = next
             .instructions()
             .filter_map(|start| self.program.spelled_out(start))
             .flatten()
             // A listing has the name already, unless it is stored in another spelling.
-            .filter(|name| !entries.iter().any(|entry| entry.name == *name))
+            .filter(|name| !is_in(entries, name))
             .collect();
         if names.is_empty() {
             return;
@@ -868,6 +877,10 @@ impl Walk {
             })),
         };
         for name in names {
+            // Two names that differ only in case can be the same file.
+            if is_in(entries, &name) {
+                continue;
+            }
             let path = target.join(&name);
             // As with nu-glob, a name that can't be looked up is no match, whatever the reason.
             if let Ok(metadata) = fs::symlink_metadata(&path) {
@@ -895,11 +908,6 @@ impl Walk {
     ) -> Option<Entry> {
         let options = self.options;
         let program = &self.program;
-        let fast_path = self
-            .fast_path
-            .as_ref()
-            .filter(|_| !program.case_insensitive);
-
         let match_path_candidate = self.match_path(path);
         let candidate_depth = depth + 1;
 
@@ -920,13 +928,8 @@ impl Walk {
             file_type.is_dir()
         };
 
-        let result = if let Some(fast_path) = fast_path {
-            recursive_fast_path_match(
-                match_path_candidate,
-                fast_path,
-                is_dir,
-                program.skip_hidden_in_recursion,
-            )
+        let result = if let Some(fast_path) = &self.fast_path {
+            recursive_fast_path_match(match_path_candidate, fast_path, is_dir, program)
         } else if let Some((suffix, start)) = branch
             .resume
             .as_deref()
@@ -1082,14 +1085,23 @@ fn basename_length_of_first_char(string: &[u8]) -> Option<usize> {
     })
 }
 
-fn basename_pattern_matches(name: &[u8], tokens: &[BasenameToken]) -> bool {
+/// Whether `a` and `b` are equal, when asked to apart from the case of ASCII letters.
+fn same_bytes(a: &[u8], b: &[u8], ignore_case: bool) -> bool {
+    a == b || ignore_case && a.eq_ignore_ascii_case(b)
+}
+
+fn basename_pattern_matches(name: &[u8], tokens: &[BasenameToken], ignore_case: bool) -> bool {
     let mut name_index = 0usize;
     let mut token_index = 0usize;
     let mut star_state = None;
 
     while name_index < name.len() {
         match tokens.get(token_index) {
-            Some(BasenameToken::Literal(literal)) if name[name_index..].starts_with(literal) => {
+            Some(BasenameToken::Literal(literal))
+                if name[name_index..]
+                    .get(..literal.len())
+                    .is_some_and(|start| same_bytes(start, literal, ignore_case)) =>
+            {
                 name_index += literal.len();
                 token_index += 1;
             }
@@ -1131,21 +1143,28 @@ fn recursive_fast_path_match(
     path: &Path,
     fast_path: &RecursiveFastPath,
     is_dir: bool,
-    skip_hidden_in_recursion: bool,
+    program: &Program,
 ) -> MatchResult {
+    let ignore_case = program.case_insensitive;
     // The `**` reaches every candidate below the literal prefix, so when it has to skip hidden
     // directories, it drops them here as the matcher's `NotHiddenDir` would: no descent, no
     // match.
-    let hidden_dir = skip_hidden_in_recursion
+    let hidden_dir = program.skip_hidden_in_recursion
         && is_dir
         && path
             .file_name()
             .is_some_and(|name| is_hidden(name.as_encoded_bytes()));
     let valid_as_complete_match = !hidden_dir
-        && path.file_name().is_some_and(|name| match fast_path {
-            RecursiveFastPath::Suffix(suffix) => name.as_encoded_bytes().ends_with(suffix),
-            RecursiveFastPath::BasenamePattern(tokens) => {
-                basename_pattern_matches(name.as_encoded_bytes(), tokens)
+        && path.file_name().is_some_and(|name| {
+            let name = name.as_encoded_bytes();
+            match fast_path {
+                RecursiveFastPath::Suffix(suffix) => name
+                    .len()
+                    .checked_sub(suffix.len())
+                    .is_some_and(|start| same_bytes(&name[start..], suffix, ignore_case)),
+                RecursiveFastPath::BasenamePattern(tokens) => {
+                    basename_pattern_matches(name, tokens, ignore_case)
+                }
             }
         });
 

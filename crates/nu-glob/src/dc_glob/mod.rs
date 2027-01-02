@@ -31,6 +31,10 @@ pub struct GlobWalkOptions {
     pub interrupt: Option<Arc<AtomicBool>>,
     /// When `true`, match path components case-insensitively (ASCII only).
     pub ignore_case: bool,
+    /// With `ignore_case`, look up the names that the pattern spells out as they are typed, for a
+    /// filesystem that ignores case itself. Their directories don't have to be listed then, and
+    /// matches keep the spelling of the pattern.
+    pub names_as_typed: bool,
     /// When `true`, `*`, `?` and `[...]` don't match a `.` at the start of a name, so a hidden
     /// name matches only where the pattern spells its dot out. Mirrors
     /// [`MatchOptions::require_literal_leading_dot`](crate::MatchOptions).
@@ -136,6 +140,7 @@ pub fn glob_with(
     // As with nu-glob, a pattern that ends with a separator, like `*/`, matches only
     // directories. Parsing drops that separator, so it is checked here.
     include_program.dirs_only |= pattern.ends_with(std::path::is_separator);
+    include_program.names_as_typed = options.names_as_typed;
     include_program.literal_leading_dot = options.require_literal_leading_dot;
     include_program.skip_hidden_in_recursion = options.skip_hidden_in_recursion;
 
@@ -864,6 +869,56 @@ mod tests {
         )
         .expect("ignore-case glob should traverse");
         assert_eq!(paths, vec!["README.md"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// With `names_as_typed`, only wildcards match regardless of case. The filesystem decides
+    /// about a name that the pattern spells out, and the match keeps the spelling of the pattern.
+    #[test]
+    fn glob_with_ignore_case_looks_up_names_as_typed() {
+        let root = unique_test_dir("ignore_case_as_typed");
+        write_file(&root.join("Docs/Note.MD"));
+        write_file(&root.join("Docs/b.txt"));
+        write_file(&root.join("other/x.md"));
+        let fs_ignores_case = root.join("docs").exists();
+
+        let walk = |pattern: &str, names_as_typed| {
+            let options = GlobWalkOptions {
+                ignore_case: true,
+                names_as_typed,
+                ..GlobWalkOptions::default()
+            };
+            collect_ok_paths(
+                glob_with(&root, pattern, &options).expect("ignore-case glob should compile"),
+            )
+            .unwrap_or_else(|err| panic!("{pattern}: {err:?}"))
+        };
+        let note = expected_path(&["Docs", "Note.MD"]);
+        let all = vec![note.clone(), expected_path(&["other", "x.md"])];
+        let note = vec![note];
+        for (pattern, expected) in [
+            ("Docs/*.md", note.clone()),
+            ("d*/[N]ote.*", note.clone()),
+            ("**/*.Md", all.clone()),
+            ("**/n?te.m*", note.clone()),
+            ("*/*.md", all),
+            // The listing already has what the spelled-out choice names.
+            ("{docs/note.md,d*/*.md}", note),
+        ] {
+            // These give the same either way.
+            assert_eq!(walk(pattern, true), expected, "`{pattern}`, as typed");
+            assert_eq!(walk(pattern, false), expected, "`{pattern}`, by listing");
+        }
+        for (pattern, expected) in [
+            ("docs/*.md", ["docs", "Note.MD"]),
+            ("*/note.md", ["Docs", "note.md"]),
+            // Both choices are the same file, so it is found once.
+            ("*/{note,NOTE}.md", ["Docs", "NOTE.md"]),
+        ] {
+            let expected = fs_ignores_case.then(|| expected_path(&expected));
+            assert_eq!(walk(pattern, true), Vec::from_iter(expected), "`{pattern}`");
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -2739,12 +2794,22 @@ mod tests {
         };
         let found = walk(&root, "*/pub/x.txt");
         let parents = walk(&root, "*/../top.txt");
+        let as_typed = GlobWalkOptions {
+            ignore_case: true,
+            names_as_typed: true,
+            ..GlobWalkOptions::default()
+        };
+        let any_case = glob_with(&root, "enter/pub/*.TXT", &as_typed)
+            .expect("dc-glob should compile")
+            .map(|path| path.map_err(|err| err.to_string()))
+            .collect::<Vec<_>>();
         set_mode("enter", 0o755);
         let in_prefix = walk(&root.join("open"), "../*/*.txt");
         set_mode("list", 0o755);
 
         let paths = |paths: &[&str]| paths.iter().map(|path| Ok(path.into())).collect::<Vec<_>>();
         assert_eq!(found, paths(&["enter/pub/x.txt", "open/pub/x.txt"]));
+        assert_eq!(any_case, paths(&["enter/pub/x.txt"]));
         // Root can enter every directory.
         let parents: Vec<_> = parents
             .into_iter()

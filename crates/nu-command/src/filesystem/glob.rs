@@ -208,7 +208,7 @@ impl Command for Glob {
             "Patterns use the same syntax as `ls` and the other file commands: `*`, `?`, `[...]`, \
             `[!...]`, `**` and `{a,b}`. A trailing `**` lists the directories below its prefix; use \
             `**/*` to list everything below it. Before the first glob syntax, `...` means `../..`, \
-            `....` means `../../..`, and so on."
+            `....` means `../../..`, and so on. On Windows, `glob` always ignores case."
         } else {
             "For more glob pattern help, please refer to https://docs.rs/crate/wax/latest."
         }
@@ -425,6 +425,18 @@ fn allows_relative_paths(path: &str) -> bool {
             ))
 }
 
+/// Resolve the `..` in a path that `glob` returns, as in `C:\a\b\..\c`. Windows reads `..` by the
+/// text of the path too, so the result names the same file. Elsewhere `..` can lead out of a
+/// symlink, so the path stays as it is.
+fn fold_parents_on_windows(path: std::path::PathBuf) -> std::path::PathBuf {
+    let is_parent = |component| component == std::path::Component::ParentDir;
+    if cfg!(windows) && path.components().any(is_parent) {
+        nu_path::dots::expand_dots(path)
+    } else {
+        path
+    }
+}
+
 /// Expand only the leading home component. The home directory is literal,
 /// even if its name contains glob syntax. The suffix stays a pattern.
 fn home_exclude(pattern: &str, escape: impl FnOnce(&str) -> String) -> Option<String> {
@@ -476,7 +488,10 @@ fn run_dc_glob(
             .map(|pattern| super::util::collapse_repeated_separators(&pattern).into_owned())
             .collect(),
         interrupt: engine_state.signals().interrupt_flag(),
-        ignore_case,
+        // Windows itself ignores case, so wildcards do there too. Names without them are left to
+        // the filesystem, unless `--ignore-case` asks to go by the stored names.
+        ignore_case: ignore_case || cfg!(windows),
+        names_as_typed: cfg!(windows) && !ignore_case,
         // `glob` lists hidden names, as it does with the legacy backend.
         require_literal_leading_dot: false,
         skip_hidden_in_recursion: false,
@@ -505,7 +520,7 @@ fn run_dc_glob(
 
     let matches = matches.map(move |item| {
         item.map(|path| {
-            if path.is_absolute() {
+            let (path, relative_path) = if path.is_absolute() {
                 (path, None)
             } else if path.as_os_str().is_empty() {
                 // The globber emits an empty relative path when the pattern
@@ -514,7 +529,8 @@ fn run_dc_glob(
                 (cwd_for_matches.clone(), relative_paths.then(|| ".".into()))
             } else {
                 (cwd_for_matches.join(&path), relative_paths.then_some(path))
-            }
+            };
+            (fold_parents_on_windows(path), relative_path)
         })
         .map_err(|err| {
             ShellError::Generic(GenericError::new(

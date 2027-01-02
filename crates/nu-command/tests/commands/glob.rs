@@ -188,6 +188,76 @@ fn glob_files_in_parent(
     Ok(())
 }
 
+/// On Windows `glob` ignores case, as the filesystem does, and returns paths without `..`, with
+/// both backends.
+#[cfg(windows)]
+fn check_windows_case_and_parents(playground: &Playground) -> Result {
+    playground.empty_file("foo/able.txt")?;
+    playground.empty_file("foo/Baker.TXT")?;
+    playground.empty_file("foo/bar/c.txt")?;
+    let root = playground.path().to_string_lossy().replace('\\', "/");
+
+    for (pattern, expected) in [
+        ("*.TXT", &["foo/bar/c.txt"][..]),
+        ("../*.txt", &["foo/Baker.TXT", "foo/able.txt"]),
+        ("../{ABLE,baker}.*", &["foo/Baker.TXT", "foo/able.txt"]),
+        ("../BAR/*.Txt", &["foo/BAR/c.txt"]),
+        ("../../**/B*.txt", &["foo/Baker.TXT"]),
+        ("..", &["foo"]),
+        ("$root/foo/../FOO/A*", &["FOO/able.txt"]),
+        ("$root/foo/bar/../../foo/able.txt", &["foo/able.txt"]),
+    ] {
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|path| format!("{root}/{path}").replace('/', "\\"))
+            .collect();
+        test()
+            .cwd(playground.path().join("foo/bar"))
+            .run(format!("glob '{}' | sort", pattern.replace("$root", &root)))
+            .expect_value_eq(expected)
+            .unwrap_or_else(|err| panic!("{pattern}: {err:?}"));
+    }
+
+    test()
+        .cwd(playground.path())
+        .run("glob '**/*.txt' --exclude ['**/ABLE*'] | path basename | sort")
+        .expect_value_eq(["Baker.TXT", "c.txt"])
+}
+
+#[cfg(windows)]
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_windows_case_and_parents_legacy(playground: Playground) -> Result {
+    check_windows_case_and_parents(&playground)
+}
+
+#[cfg(windows)]
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_windows_case_and_parents_dc_glob(playground: Playground) -> Result {
+    check_windows_case_and_parents(&playground)?;
+
+    // wax doesn't take a `..` after a wildcard or in an exclude, and compares `[...]` exactly.
+    let able = playground.path().join("foo").join("able.txt");
+    test()
+        .cwd(playground.path())
+        .run("glob '*/bar/../ABLE.*'")
+        .expect_value_eq([able.to_string_lossy().to_string()])?;
+    test()
+        .cwd(playground.path().join("foo/bar"))
+        .run("glob '../[A-B]*.*' --exclude ['../BAKER*'] | path basename")
+        .expect_value_eq(["able.txt"])?;
+    // `--relative-paths` keeps the `..`, and `--ignore-case` returns the stored names.
+    test()
+        .cwd(playground.path().join("foo/bar"))
+        .run("glob --relative-paths '../A*.TXT'")
+        .expect_value_eq([r"..\able.txt"])?;
+    test()
+        .cwd(playground.path().join("foo/bar"))
+        .run("glob --ignore-case --relative-paths 'C.TXT'")
+        .expect_value_eq(["c.txt"])
+}
+
 /// wax lets `\` escape a class member. With dc-glob, `glob` follows nu-glob, where `[]}]` does
 /// that instead (see `glob_dc_glob_class_escape_and_dot_cwd`).
 #[test]

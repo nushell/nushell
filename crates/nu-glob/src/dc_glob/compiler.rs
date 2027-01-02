@@ -113,6 +113,8 @@ pub struct Program {
     pub instructions: Vec<Instruction>,
     pub absolute_prefix: Option<PathBuf>,
     pub case_insensitive: bool,
+    /// With `case_insensitive`, look up the names that the pattern spells out as they are typed.
+    pub names_as_typed: bool,
     pub is_recursive: bool,
     /// True when only directories match, as with nu-glob: the pattern ends with a bare
     /// recursive `**`, or with a separator, as in `*/`.
@@ -132,10 +134,15 @@ impl Program {
         ProgramOffset(self.instructions.len())
     }
 
+    /// Whether only a listing can tell how a name that the pattern spells out is stored.
+    pub fn finds_names_by_listing(&self) -> bool {
+        self.case_insensitive && !self.names_as_typed
+    }
+
     /// The names that the path component at instruction `start` can have, when the pattern spells
     /// them out, as `..`, `src` and `{a,b}.rs` do. `None` when only a listing can tell.
     ///
-    /// With case-insensitive matching, only `..` is known without a listing.
+    /// With [`Program::finds_names_by_listing`], only `..` is known without a listing.
     pub fn spelled_out(&self, start: usize) -> Option<Vec<OsString>> {
         if self.instructions.get(start) == Some(&Instruction::ParentDir) {
             return Some(vec!["..".into()]);
@@ -145,7 +152,7 @@ impl Program {
         while let Some((mut at, mut name)) = alternatives.pop() {
             loop {
                 match self.instructions.get(at)? {
-                    Instruction::LiteralString(bytes) if !self.case_insensitive => {
+                    Instruction::LiteralString(bytes) if !self.finds_names_by_listing() => {
                         name.push_str(std::str::from_utf8(bytes).ok()?);
                         at += 1;
                     }
