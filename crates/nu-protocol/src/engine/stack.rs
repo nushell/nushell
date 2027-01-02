@@ -329,11 +329,13 @@ impl Stack {
         env_hidden: &Arc<HashMap<String, HashSet<EnvName>>>,
     ) {
         // Do not clone the environment if it hasn't changed
-        if self.env_vars.iter().any(|scope| !scope.is_empty()) {
+        let is_unchanged = self.env_vars.len() == env_vars.len()
+            && (self.env_vars.iter().zip(env_vars)).all(|(scope, new)| Arc::ptr_eq(scope, new));
+        if !is_unchanged && self.env_vars.iter().any(|scope| !scope.is_empty()) {
             env_vars.clone_into(&mut self.env_vars);
         }
 
-        if !self.env_hidden.is_empty() {
+        if !self.env_hidden.is_empty() && !Arc::ptr_eq(&self.env_hidden, env_hidden) {
             self.env_hidden.clone_from(env_hidden);
         }
     }
@@ -1841,6 +1843,28 @@ mod test {
     };
 
     use super::Stack;
+
+    #[test]
+    fn nested_calls_share_an_empty_env_scope() {
+        let engine_state = EngineState::new();
+        let mut caller = Stack::new();
+        caller.add_env_var("A".into(), Value::test_int(1));
+
+        let mut callee = caller.gather_captures(&engine_state, &[]);
+        let scopes = callee.env_vars.len();
+        for _ in 0..3 {
+            callee = callee.gather_captures(&engine_state, &[]);
+        }
+        assert_eq!(callee.env_vars.len(), scopes);
+
+        // What a callee writes stays there.
+        let mut inner = callee.gather_captures(&engine_state, &[]);
+        inner.add_env_var("A".into(), Value::test_int(2));
+        let a = |stack: &Stack| stack.get_env_var(&engine_state, "A").cloned();
+        assert_eq!(a(&inner), Some(Value::test_int(2)));
+        assert_eq!(a(&callee), Some(Value::test_int(1)));
+        assert_eq!(a(&caller), Some(Value::test_int(1)));
+    }
 
     #[test]
     fn test_children_see_inner_values() {
