@@ -18,6 +18,8 @@ fn enumerate_clears_stale_metadata_and_keeps_stream_source(playground: Playgroun
         err.to_string(),
     );
 
-    let _: String = test().run(r#""a 1\nb 2\n" | from kdl | enumerate | to kdl"#)?;
+    test()
+        .run(r#""a 1\nb 2" | from kdl | enumerate | each {|r| $r.item } | to kdl"#)
+        .expect_value_eq("a 1\nb 2\n")?;
     Ok(())
 }

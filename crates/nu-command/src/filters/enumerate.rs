@@ -1,4 +1,3 @@
-use super::utils::regrouped_metadata;
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -53,7 +52,14 @@ impl Command for Enumerate {
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let collected = matches!(input, PipelineData::Value(..));
-        let metadata = regrouped_metadata(input.take_metadata(), collected);
+        // Each row holds an input value unchanged, and `get`, `each` or `flatten` take it back out,
+        // so only the content type and, for input already in memory, the file source go.
+        let metadata = input.take_metadata().map(|m| m.with_content_type(None));
+        let metadata = if collected {
+            metadata.and_then(|m| m.for_collect())
+        } else {
+            metadata
+        };
 
         Ok(input
             .into_iter()

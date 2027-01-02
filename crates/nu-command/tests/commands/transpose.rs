@@ -145,3 +145,12 @@ fn transpose_clears_stale_metadata_after_collecting(playground: Playground) -> R
     let _: String = test().run(r#""a 1\nb 2\n" | from kdl | transpose | to kdl"#)?;
     Ok(())
 }
+
+#[test]
+fn round_trip_keeps_toml_comments(playground: Playground) -> Result {
+    playground.file("c.toml", "# keep me\na = 1\n")?;
+    test()
+        .cwd(playground.path())
+        .run("open c.toml | transpose k v | transpose -r -d | to toml | lines | first")
+        .expect_value_eq("# keep me")
+}

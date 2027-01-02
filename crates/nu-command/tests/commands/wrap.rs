@@ -61,6 +61,8 @@ fn wrap_clears_stale_metadata_and_keeps_stream_source(playground: Playground) ->
     assert!(record.get("source").is_none());
     assert!(record.get("content_type").is_none());
 
-    let _: String = test().run(r#""a 1\nb 2\n" | from kdl | wrap x | to kdl"#)?;
+    test()
+        .run(r#""a 1\nb 2" | from kdl | wrap x | get x | to kdl"#)
+        .expect_value_eq("a 1\nb 2\n")?;
     Ok(())
 }
