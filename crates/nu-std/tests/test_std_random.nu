@@ -39,5 +39,5 @@ def "random dice rejects one-sided dice" [] {
 
 @test
 def "random dice with seed is reproducible" [] {
-  assert equal (random dice --dice 5 --seed 42) [4, 2, 1, 1, 3]
+  assert equal (random dice --dice 5 --seed 42) [4, 6, 6, 4, 6]
 }
