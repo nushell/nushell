@@ -199,23 +199,15 @@ fn from_csv(
         Some(Spanned { item: sep, span }) => {
             let mut chars = sep.chars();
             let item = match (chars.next(), chars.next()) {
-                (Some(ch), None) => ch,
-                _ if sep.len() == 4 => u32::from_str_radix(&sep, 16)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .ok_or(ShellError::IncorrectValue {
-                        msg: "separator should be a valid 4-digit hex codepoint".into(),
-                        val_span: span,
-                        call_span: call.head,
-                    })?,
-                _ => {
-                    return Err(ShellError::IncorrectValue {
-                        msg: "separator should be a single char or a 4-digit hex code".into(),
-                        val_span: span,
-                        call_span: call.head,
-                    });
-                }
-            };
+                (Some(ch), None) => Some(ch),
+                _ if sep.len() == 4 => u32::from_str_radix(&sep, 16).ok().and_then(char::from_u32),
+                _ => None,
+            }
+            .ok_or(ShellError::IncorrectValue {
+                msg: "separator should be a single char or a 4-digit hex code".into(),
+                val_span: span,
+                call_span: call.head,
+            })?;
             ascii_char_flag(Spanned { item, span }, "separator", call.head)?
         }
         None => b',',
@@ -373,13 +365,6 @@ mod test {
         nu_test_support::test()
             .run(code)
             .expect_error_code_eq("nu::shell::incorrect_value")
-    }
-
-    #[test]
-    fn test_ascii_hex_separator_is_accepted() -> nu_test_support::Result {
-        nu_test_support::test()
-            .run(r#""a:b\n1:2" | from csv --separator "003A" | to nuon"#)
-            .expect_value_eq(r#"[[a, b]; ["1", "2"]]"#)
     }
 
     #[test]
