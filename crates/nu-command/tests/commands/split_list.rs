@@ -50,3 +50,12 @@ fn split_list_value_drops_file_source_and_keeps_custom_metadata() -> Result {
     assert!(record.get("source").is_none());
     Ok(())
 }
+
+#[test]
+fn split_list_clears_kdl_metadata_so_to_kdl_accepts_reshaped_groups() -> Result {
+    let out: String = test().run(
+        r#""a 1\nsep\nb 2\n" | from kdl | split list {|n| $n.name == sep} | each {|g| {count: ($g | length)}} | to kdl"#,
+    )?;
+    assert_contains("count=1", out);
+    Ok(())
+}

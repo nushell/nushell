@@ -1,7 +1,7 @@
-use crate::filters::utils::{closure_result, list_or_error};
+use crate::filters::utils::{closure_result, list_or_error, regrouped_metadata};
 use fancy_regex::Regex;
 use nu_engine::{ClosureEval, command_prelude::*};
-use nu_protocol::{DataSource, FromValue, PipelineMetadata, Signals};
+use nu_protocol::{FromValue, Signals};
 
 #[derive(Clone)]
 pub struct SubCommand;
@@ -287,7 +287,7 @@ fn split_list(
         input,
         PipelineData::ListStream(..) | PipelineData::ByteStream(..)
     );
-    let metadata = split_list_metadata(input.take_metadata(), collected);
+    let metadata = regrouped_metadata(input.take_metadata(), collected);
 
     // Decide up front, so that an error can stay in place and reach the group: a closure's failure
     // takes the item's place, and an item that holds an error is never a separator.
@@ -310,22 +310,6 @@ fn split_list(
     )
     .map(move |group| list_or_error(group.into_iter().map(|(value, _)| value).collect(), head))
     .into_pipeline_data_with_metadata(head, engine_state.signals().clone(), metadata))
-}
-
-fn split_list_metadata(
-    metadata: Option<PipelineMetadata>,
-    collected: bool,
-) -> Option<PipelineMetadata> {
-    let metadata = metadata?
-        .with_content_type(None)
-        .with_path_columns(Vec::new());
-    if collected {
-        metadata.for_collect()
-    } else if matches!(metadata.data_source, DataSource::None) && metadata.custom.is_empty() {
-        None
-    } else {
-        Some(metadata)
-    }
 }
 
 struct SplitList<I, T, F> {
