@@ -207,6 +207,78 @@ fn unfrozen_job_gets_its_terminal_modes_back() -> Result {
     Ok(())
 }
 
+/// The second stop must replace the first snapshot, even with the same job ID.
+#[test]
+#[deps(NU)]
+fn unfrozen_job_refreshes_terminal_modes_on_each_stop() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(
+                b"^sh -c 'stty -echo -icanon; kill -TSTP $$; stty echo -icanon; kill -TSTP $$; echo resumed; stty -a'\r",
+            )?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(
+                b"let frozen_id = (job list | first | get id); job unfreeze $frozen_id\r",
+            )?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"job unfreeze $frozen_id; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let (_, modes) = output
+        .split_once("resumed")
+        .expect("the job should resume twice");
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert!(modes.contains(&"echo"), "{output}");
+    assert!(modes.contains(&"-icanon"), "{output}");
+    Ok(())
+}
+
+/// Wait for the first stop to be published before the other member changes
+/// the terminal. Both IDs must restore the last foreground modes.
+#[test]
+#[deps(NU)]
+fn unfreeze_uses_group_modes_for_either_member() -> Result {
+    let code = r#"
+        ^sh -c 'stty echo icanon </dev/tty
+            trap "kill -STOP $$; kill -STOP $$; exit 0" USR1
+            echo $$; exec 1>&-
+            while :; do sleep 0.05; done'
+        | ^sh -c 'set -e
+            read -r leader
+            exec </dev/tty
+            kill -USR1 "$leader"
+            read -r go
+            stty -echo -icanon
+            saved=$(stty -g)
+            kill -STOP $$
+            if [ "$(stty -g)" = "$saved" ]; then echo first-ok >&2; fi
+            kill -STOP $$
+            if [ "$(stty -g)" = "$saved" ]; then echo second-ok >&2; fi'
+        let ids = (job list | get id | sort)
+        ^sh -c 'stty echo icanon </dev/tty'
+        job unfreeze $ids.0
+        if (job list | get id | sort) == $ids { print same-ids }
+        ^sh -c 'stty echo icanon </dev/tty'
+        job unfreeze $ids.1
+        if (job list | is-empty) { print drained }
+    "#;
+    let output = with_nu(&["-n", "-i", "-c", code], |terminal, output| {
+        read_until(output, |buf| buf.contains(" is frozen\n"))?;
+        terminal.write_all(b"go\n")?;
+        io::read_to_string(output)
+    })?;
+    for marker in ["first-ok", "same-ids", "second-ok", "drained"] {
+        assert!(has_line(&output, marker), "{output}");
+    }
+    Ok(())
+}
+
 /// A job that stops in the background never had the terminal, so the modes at that time aren't its
 /// own but those of the prompt.
 #[test]
@@ -238,6 +310,52 @@ fn job_frozen_in_the_background_does_not_get_the_modes_of_the_prompt() -> Result
     let modes: Vec<&str> = modes.split_whitespace().collect();
     assert!(modes.contains(&"icanon"), "{modes:?}");
     assert!(modes.contains(&"isig"), "{modes:?}");
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn late_joiner_keeps_terminal_without_extending_resume() -> Result {
+    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
+
+    // The joiner releases the leader, but receives input only after
+    // unfreeze returns. Neither a timer nor competing reads decide order.
+    let code = r#"
+        ^sh -c 'exec 1>&-; trap "exit 0" USR1; kill -STOP $$; while :; do :; done'
+        let leader = (job list | first | get pids.0)
+        [1 2] | par-each --threads 2 { |i|
+            if $i == 1 {
+                job unfreeze
+                print returned
+            } else {
+                for _ in 1..500 {
+                    if (job list | where type == running | is-not-empty) { break }
+                    sleep 10ms
+                }
+                ^sh -c 'kill -USR1 "$1"; read -r x </dev/tty; echo "got-$x" >&2' _ $leader
+            }
+        } | ignore
+        print finished
+    "#;
+    let rest = with_nu(&["-n", "-i", "-c", code], |terminal, output| {
+        read_until(output, |s| has_line(s, "returned"))?;
+        // Darwin drains the controlling terminal on session leader exit.
+        // We read output from the socket, so no one consumes PTY echo.
+        let mut attrs = tcgetattr(&*terminal)?;
+        attrs
+            .local_flags
+            .remove(LocalFlags::ECHO | LocalFlags::ECHONL);
+        tcsetattr(&*terminal, SetArg::TCSANOW, &attrs)?;
+        terminal.write_all(b"second\n")?;
+        // Keep the terminal open until EOF. with_nu checks the exit status.
+        let mut rest = String::new();
+        output
+            .read_to_string(&mut rest)
+            .map_err(|err| io::Error::new(err.kind(), format!("{err}, read so far: {rest:?}")))?;
+        Ok(rest)
+    })?;
+    assert!(has_line(&rest, "got-second"), "{rest:?}");
+    assert!(has_line(&rest, "finished"), "{rest:?}");
     Ok(())
 }
 
@@ -494,5 +612,136 @@ fn sigterm_runs_finally_with_interactive_flag() -> Result {
         | print $"($in.stdout | str trim) ($in.exit_code)""#;
     let output = with_nu(&["-n", "-c", code], |_, output| io::read_to_string(output))?;
     assert_eq!(output.trim_end(), "cleanup 143");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::migrated(true)]
+#[case::leader_exited(false)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn refuse_migrated_member_but_resume_original_group_without_leader(
+    #[case] migrate: bool,
+) -> Result {
+    // Each case gets its own session. A misdirected CONT wakes the sentinel.
+    let code = r#"
+            ^sh -c 'exec 1>&-; trap "echo unexpected >&2; exit 0" CONT; kill -STOP $$'
+            let sentinel = (job list | first | get pids.0)
+            ^sh -c 'trap "kill -STOP $$; exit 0" USR1; echo $$; exec 1>&-; while :; do :; done'
+            | ^python3 -c 'import os,sys,signal
+leader=int(input())
+assert os.getpgrp()==leader
+if int(sys.argv[2]): os.setpgid(0,int(sys.argv[1]))
+assert os.getpgrp()==(int(sys.argv[1]) if int(sys.argv[2]) else leader)
+print("member",os.getpid(),leader,os.getpgrp(),file=sys.stderr,flush=True)
+os.kill(leader,signal.SIGUSR1)
+os.close(1)
+os.kill(os.getpid(),signal.SIGSTOP)
+with open("/dev/tty") as tty:
+    assert os.tcgetpgrp(tty.fileno()) == leader
+print("resumed",file=sys.stderr,flush=True)' $sentinel MIGRATE
+            for _ in 1..500 {
+                if (job list | length) == 3 { break }
+                sleep 10ms
+            }
+            let before = (job list)
+            let leader = ($before | where {|j|
+                let pid = $j.pids.0
+                let group = (open --raw $"/proc/($pid)/stat" | split row " " | get 4 | into int)
+                $pid != $sentinel and $pid == $group
+            } | first | get id)
+            let member = ($before | where {|j| $j.pids.0 != $sentinel and $j.id != $leader} | first | get id)
+            if MIGRATE == 0 {
+                job kill $leader
+                job wait $leader
+            }
+            let ids = (job list | get id | sort)
+            if MIGRATE == 1 {
+                try { job unfreeze $member; print unexpected } catch { |err| print $err.msg; print rejected }
+                print ((job list | get id | sort) == $ids)
+            } else {
+                job unfreeze $member
+                print ((job list | get id | sort) == ($ids | where {|id| $id != $member}))
+            }
+            for id in (job list | get id) { job kill $id; job wait $id }
+            print (job list | is-empty)
+    "#.replace("MIGRATE", if migrate { "1" } else { "0" });
+    let text = with_nu(&["-n", "-i", "-c", &code], |_, output| {
+        io::read_to_string(output)
+    })?;
+    assert!(text.contains("member "), "{text}");
+    assert!(!text.contains("unexpected"), "{text}");
+    assert_eq!(has_line(&text, "rejected"), migrate, "{text}");
+    assert_eq!(has_line(&text, "resumed"), !migrate, "{text}");
+    if migrate {
+        assert!(text.contains("process changed group or session"), "{text}");
+    }
+    assert_eq!(text.lines().filter(|s| *s == "true").count(), 2, "{text}");
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+#[cfg(target_os = "linux")]
+fn unfreeze_reports_only_the_member_that_stopped_again() -> Result {
+    // The consumer releases the producer only after joining its group.
+    // Resolve IDs from the PIDs, not the order in which the waiters ran.
+    let code = r#"
+        ^sh -c 'trap "kill -STOP $$; exit 7" USR1; echo $$; exec 1>&-; while :; do sleep 0.05; done'
+        | ^sh -c 'read -r leader; exec 1>&-; kill -USR1 "$leader"; kill -STOP $$; kill -STOP $$'
+        for _ in 1..500 {
+            if (job list | length) == 2 { break }
+            sleep 10ms
+        }
+        let before = (job list)
+        let selected = ($before | where {|j|
+            let pid = $j.pids.0
+            let group = (open --raw $"/proc/($pid)/stat" | split row " " | get 4 | into int)
+            $pid == $group
+        } | first | get id)
+        let other = ($before | where {|j| $j.id != $selected} | first | get id)
+        print $"expected=($other)"
+        try { job unfreeze $selected } catch { |err| print $"exit=($err.exit_code)" }
+        print ((job list | get id) == [$other])
+        job kill $other
+        job wait $other
+        print (job list | is-empty)
+    "#;
+    let text = with_nu(&["-n", "-i", "-c", code], |_, output| {
+        io::read_to_string(output)
+    })?;
+    let expected = text
+        .lines()
+        .find_map(|s| s.strip_prefix("expected="))
+        .unwrap();
+    let messages: Vec<_> = text.lines().filter(|s| s.contains("re-frozen")).collect();
+    assert_eq!(messages, [format!("Job {expected} is re-frozen")], "{text}");
+    assert!(has_line(&text, "exit=7"), "{text}");
+    assert_eq!(text.lines().filter(|s| *s == "true").count(), 2, "{text}");
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn resume_pipeline_returns_terminal_after_every_member_exits() -> Result {
+    // Forward readiness only after EOF, so Ctrl+Z cannot stop the producer
+    // before it closes its pipe. Keep both shells in builtins so the signal
+    // cannot race with spawning a sleep process.
+    let code = r#"
+        ^sh -c 'trap "echo producer >&2; exit 0" CONT; echo ready; exec 1>&-; while :; do :; done'
+        | ^sh -c 'trap "echo consumer >&2; exit 0" CONT; read -r line && ! read -r extra && echo "$line"; while :; do :; done'
+        job unfreeze
+        print (job list | is-empty)
+    "#;
+    let lines = run_pipeline(code, b"\x1a")?;
+    for member in ["producer", "consumer"] {
+        assert_eq!(
+            lines.iter().filter(|s| *s == member).count(),
+            1,
+            "{lines:?}"
+        );
+    }
+    assert_eq!(lines.last().map(String::as_str), Some("true"), "{lines:?}");
     Ok(())
 }

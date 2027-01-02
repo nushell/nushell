@@ -8,76 +8,334 @@ use std::time::Duration;
 #[cfg(unix)]
 mod unfreeze {
     use super::*;
-    use nu_protocol::engine::{FrozenJob, Job};
-    use nu_system::{ForegroundChild, ForegroundWaitStatus};
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use nu_protocol::{
+        JobId, Signals, Span,
+        engine::Jobs,
+        process::{ChildProcess, PostWaitCallback},
+    };
+    use nu_system::ForegroundChild;
     use nu_test_support::tester::NuTester;
     use std::{
-        process::{Command, Stdio},
-        sync::Arc,
+        process::{ChildStdin, Command, Stdio},
+        sync::{Arc, Mutex, mpsc},
     };
 
-    // Keep ownership of the child so failures also kill and reap stopped processes.
-    struct FrozenProcess(ForegroundChild);
+    // Use the real waiter, including in tests: the command must never reap.
+    struct FrozenProcess {
+        jobs: Arc<Mutex<Jobs>>,
+        id: JobId,
+        pid: u32,
+    }
 
     impl FrozenProcess {
         fn new(tester: &mut NuTester, freezes: usize) -> Result<Self> {
-            let mut command = Command::new("sh");
-            command
-                .args(["-c", &"kill -STOP $$;".repeat(freezes)])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+            let script = "kill -STOP $$;".repeat(freezes);
+            Ok(Self::group(tester, &[&script], 0)?.remove(0).0)
+        }
 
-            // A dedicated process group allows unfreeze to send SIGCONT without
-            // needing an interactive terminal or touching the test runner's group.
-            let mut process = Self(ForegroundChild::spawn(
-                command,
-                false,
-                true,
-                &Arc::default(),
-            )?);
-            let ForegroundWaitStatus::Frozen(unfreeze) = process.0.wait()? else {
-                panic!("test process exited before stopping");
-            };
-
-            tester
-                .engine_state
-                .jobs
-                .lock()
-                .expect("jobs lock is poisoned")
-                .add_job(Job::Frozen(FrozenJob {
-                    unfreeze,
-                    description: None,
-                }));
-            Ok(process)
+        fn group(
+            tester: &mut NuTester,
+            scripts: &[&str],
+            leader: usize,
+        ) -> Result<Vec<(Self, ChildStdin)>> {
+            let state = Arc::default();
+            let mut children = Vec::new();
+            // Spawn the leader first, then publish stops in job ID order.
+            let mut scripts = scripts.to_vec();
+            scripts.swap(0, leader);
+            // Spawn all members before releasing any foreground leases.
+            for script in scripts {
+                let mut command = Command::new("sh");
+                command
+                    .args(["-c", script])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                children.push(ForegroundChild::spawn(command, false, true, &state)?);
+            }
+            children.swap(0, leader);
+            let mut result = Vec::new();
+            for mut child in children {
+                let input = child.as_mut().stdin.take().unwrap();
+                let jobs = tester.engine_state.jobs.clone();
+                let id = jobs.lock().unwrap().next_id();
+                let pid = child.pid();
+                let callback = PostWaitCallback::for_job_control(
+                    &tester.engine_state,
+                    Some(pid),
+                    Some("sh".into()),
+                );
+                ChildProcess::new(child, None, false, Span::test_data(), Some(callback))?.wait()?;
+                result.push((Self { jobs, id, pid }, input));
+            }
+            Ok(result)
         }
     }
 
     impl Drop for FrozenProcess {
         fn drop(&mut self) {
-            let child = self.0.as_mut();
-            // A successful unfreeze already reaps the child. Only kill children
-            // that are still ours and running or stopped.
-            if matches!(child.try_wait(), Ok(None)) {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Ok(jobs) = self.jobs.lock()
+                && let Some(job) = jobs.lookup(self.id)
+            {
+                let _ = job.kill();
             }
         }
     }
 
     #[rstest]
-    #[case("job kill 3")]
-    #[case("job unfreeze 3")]
+    #[case("job unfreeze 1")]
+    #[case("job unfreeze 2")]
+    #[case("job unfreeze")]
     #[nu_test_support::test]
     #[cfg_attr(ci, serial)]
-    fn resumes_remaining_jobs_after_latest_is_removed(#[case] remove: &str) -> Result {
+    fn resumes_group_and_keeps_refrozen_identity(
+        #[case] command: &str,
+        #[values(0, 1)] leader: usize,
+    ) -> Result {
+        let mut tester = test();
+        // Job 2 stops twice, either as leader or as the last remaining member.
+        let mut scripts = ["kill -STOP $$;"; 4];
+        scripts[1] = "kill -STOP $$; kill -STOP $$;";
+        let _group = FrozenProcess::group(&mut tester, &scripts, leader)?;
+        tester.run::<()>(command)?;
+        tester.run("job list | get id").expect_value_eq([2])?;
+        tester
+            .run("job list | get description | first")
+            .expect_value_eq("sh")?;
+        tester.run::<()>("job unfreeze")?;
+        tester.run("job list | is-empty").expect_value_eq(true)
+    }
+
+    #[test]
+    #[cfg_attr(ci, serial)]
+    fn resumes_leader_immediately_after_killing_member() -> Result {
+        let mut tester = test();
+        let _group = FrozenProcess::group(&mut tester, &["kill -STOP $$;"; 2], 0)?;
+        tester.run::<()>("job kill 2; job unfreeze 1")?;
+        tester.run("job list | is-empty").expect_value_eq(true)
+    }
+
+    #[test]
+    #[cfg_attr(ci, serial)]
+    fn continued_member_rejoins_the_active_foreground_group() -> Result {
+        let mut tester = test();
+        let independent = FrozenProcess::new(&mut tester, 1)?;
+        let scripts = [
+            "kill -STOP $$; kill -STOP $$; read -r x; exit 7",
+            "kill -STOP $$; read -r x; exit 0",
+        ];
+        let mut members = FrozenProcess::group(&mut tester, &scripts, 0)?;
+        let (b, release_b) = members.pop().unwrap();
+        let (a, release_a) = members.pop().unwrap();
+        let table = a.jobs.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut jobs = table.lock().unwrap();
+        let changed = jobs.job_removed();
+        let timeout = Duration::from_secs(5);
+        let _guard = jobs.resume_group(a.id, None, None, tx)?;
+        let (mut jobs, timed) = changed
+            .wait_timeout_while(jobs, timeout, |jobs| !jobs.is_frozen(a.id))
+            .unwrap();
+        assert!(!timed.timed_out());
+        // A has stopped again, but B still holds their group open. A is
+        // frozen and otherwise selectable, so this tests the group claim.
+        let (duplicate, _) = std::sync::mpsc::channel();
+        assert!(jobs.resume_group(a.id, None, None, duplicate).is_err());
+        assert!(jobs.is_frozen(a.id));
+        let (other, completed) = std::sync::mpsc::channel();
+        let _other_guard = jobs.resume_group(independent.id, None, None, other)?;
+        drop(jobs);
+        let (status, refrozen) = completed
+            .recv_timeout(timeout)
+            .expect("independent group blocked")?;
+        assert!(matches!(status, Some(nu_system::ExitStatus::Exited(0))));
+        assert!(refrozen.is_empty());
+        let jobs = table.lock().unwrap();
+        assert!(jobs.lookup(independent.id).is_none());
+        assert!(jobs.is_frozen(a.id));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        drop(jobs);
+        kill(Pid::from_raw(a.pid as i32), Signal::SIGCONT).unwrap();
+        let (jobs, timed) = changed
+            .wait_timeout_while(table.lock().unwrap(), timeout, |jobs| jobs.is_frozen(a.id))
+            .unwrap();
+        assert!(!timed.timed_out());
+        drop(release_b);
+        let (jobs, timed) = changed
+            .wait_timeout_while(jobs, timeout, |jobs| jobs.lookup(b.id).is_some())
+            .unwrap();
+        assert!(!timed.timed_out());
+        assert!(jobs.lookup(a.id).is_some());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        drop(jobs);
+        drop(release_a);
+        let (status, refrozen) = rx.recv_timeout(timeout).expect("resume did not finish")?;
+        assert!(matches!(status, Some(nu_system::ExitStatus::Exited(7))));
+        assert!(refrozen.is_empty());
+        assert!(table.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(ci, serial)]
+    fn failed_terminal_claim_preserves_frozen_order() -> Result {
+        let mut tester = test();
+        let first = FrozenProcess::new(&mut tester, 1)?;
+        let second = FrozenProcess::new(&mut tester, 1)?;
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let state = Arc::default();
+        let mut other = ForegroundChild::spawn(command, false, true, &state)?;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut jobs = first.jobs.lock().unwrap();
+        let result = jobs.resume_group(first.id, Some(&state), None, tx);
+        other.abort_start()?;
+        assert!(result.is_err());
+        assert_eq!(jobs.most_recent_frozen_job_id(), Some(second.id));
+        assert!(jobs.lookup(first.id).is_some());
+        drop(jobs);
+        tester.run::<()>("job unfreeze")?;
+        tester.run("job list | get id").expect_value_eq([1])?;
+        tester.run::<()>("job unfreeze")?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(ci, serial)]
+    fn external_continue_immediately_stopping_again_keeps_same_job() -> Result {
+        let mut tester = test();
+        let first = FrozenProcess::new(&mut tester, 2)?;
+        let other = FrozenProcess::new(&mut tester, 1)?;
+        // Hold the publication lock until both signals have been sent. The
+        // first child immediately stops itself again on return from SIGCONT.
+        let jobs = first.jobs.lock().unwrap();
+        assert_eq!(jobs.most_recent_frozen_job_id(), Some(other.id));
+        kill(Pid::from_raw(first.pid as i32), Signal::SIGCONT).unwrap();
+        let changed = jobs.job_removed();
+        let (jobs, timeout) = changed
+            .wait_timeout_while(jobs, Duration::from_secs(5), |jobs| {
+                jobs.most_recent_frozen_job_id() != Some(first.id)
+            })
+            .unwrap();
+        assert!(!timeout.timed_out());
+        drop(jobs);
+        tester
+            .run("job wait 1")
+            .expect_error_code_eq("nu::shell::job::already_frozen")?;
+        tester.run::<()>("job unfreeze")?;
+        tester.run("job list | get id").expect_value_eq([2])?;
+        tester.run::<()>("job unfreeze")?;
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(false)]
+    #[case(true)]
+    #[nu_test_support::test]
+    #[cfg_attr(ci, serial)]
+    fn wait_tracks_external_continue_until_exit_or_refreeze(#[case] refreeze: bool) -> Result {
+        let mut tester = test();
+        let script = if refreeze {
+            "kill -STOP $$; read -r line; kill -STOP $$; exit 0"
+        } else {
+            "kill -STOP $$; read -r line; exit 0"
+        };
+        let (child, stdin) = FrozenProcess::group(&mut tester, &[script], 0)?.remove(0);
+        let (id, pid) = (child.id, child.pid);
+        kill(Pid::from_raw(pid as i32), Signal::SIGCONT).unwrap();
+        let jobs = child.jobs.lock().unwrap();
+        let changed = jobs.job_removed();
+        let (jobs, timeout) = changed
+            .wait_timeout_while(jobs, Duration::from_secs(5), |jobs| jobs.is_frozen(id))
+            .unwrap();
+        assert!(!timeout.timed_out());
+        assert!(jobs.lookup(id).is_some());
+        drop(jobs);
+        tester
+            .run("job list | first | get type")
+            .expect_value_eq("running")?;
+        tester
+            .run("try { 'hello' | job send 1; false } catch { |e| $e.msg == 'External job 1 has no mailbox' }")
+            .expect_value_eq(true)?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(stdin);
+        });
+        if refreeze {
+            tester
+                .run("job wait 1")
+                .expect_error_code_eq("nu::shell::job::already_frozen")?;
+            tester
+                .run("job list | first | get type")
+                .expect_value_eq("frozen")?;
+            tester
+                .run("'hello' | job send 1")
+                .expect_error_code_eq("nu::shell::job::already_frozen")?;
+            tester.run::<()>("job unfreeze 1")?;
+        } else {
+            tester.run::<()>("job wait 1")?;
+        }
+        release.join().unwrap();
+        tester.run("job list | is-empty").expect_value_eq(true)?;
+        assert!(kill(Pid::from_raw(pid as i32), None).is_err());
+        Ok(())
+    }
+
+    // Interrupt only this wait if the killed external is never reaped.
+    fn wait_for_killed_job(tester: &mut NuTester, command: &str) -> Result {
+        let previous = tester.engine_state.signals().clone();
+        let signals = Signals::new(Arc::default());
+        tester.engine_state.set_signals(signals.clone());
+        let result = std::thread::scope(|scope| {
+            // Dropping the sender when the command returns cancels the timer.
+            let (_done, timer) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                if let Err(mpsc::RecvTimeoutError::Timeout) =
+                    timer.recv_timeout(Duration::from_secs(5))
+                {
+                    signals.trigger();
+                }
+            });
+            tester.run(command)
+        });
+        let timed_out = tester.engine_state.signals().interrupted();
+        tester.engine_state.set_signals(previous);
+        assert!(!timed_out, "timed out running {command}");
+        result
+    }
+
+    #[rstest]
+    #[case(true)]
+    #[case(false)]
+    #[nu_test_support::test]
+    #[cfg_attr(ci, serial)]
+    fn resumes_remaining_jobs_after_latest_is_removed(#[case] kill_latest: bool) -> Result {
         let mut tester = test();
         let _first = FrozenProcess::new(&mut tester, 1)?;
         let _second = FrozenProcess::new(&mut tester, 1)?;
         let _third = FrozenProcess::new(&mut tester, 1)?;
 
-        tester.run::<()>(remove)?;
+        if kill_latest {
+            tester.run::<()>("job kill 3")?;
+        } else {
+            tester.run::<()>("job unfreeze 3")?;
+            tester
+                .run("job list | get id | sort")
+                .expect_value_eq([1, 2])?;
+        }
+
         tester.run::<()>("job unfreeze")?;
+        if kill_latest {
+            wait_for_killed_job(&mut tester, "job wait 3")?;
+        }
         tester.run("job list | get id").expect_value_eq([1])?;
         tester.run::<()>("job unfreeze")?;
         tester.run("job list | is-empty").expect_value_eq(true)?;
@@ -114,8 +372,10 @@ mod unfreeze {
         let _second = FrozenProcess::new(&mut tester, 1)?;
         let _third = FrozenProcess::new(&mut tester, 1)?;
 
-        tester.run::<()>("job kill 2; let background = job spawn { job recv }")?;
+        // Bound the receiver's lifetime if the test exits before killing it.
+        tester.run::<()>("job kill 2; let background = job spawn { job recv --timeout 30sec }")?;
         tester.run::<()>("job unfreeze")?;
+        wait_for_killed_job(&mut tester, "job wait 2")?;
         tester
             .run("job list | get id | sort")
             .expect_value_eq([1, 4])?;

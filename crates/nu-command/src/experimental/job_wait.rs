@@ -66,10 +66,14 @@ Frozen jobs cannot be waited for, as they don't make progress until they are res
         let job_removed = jobs.job_removed();
 
         loop {
+            #[cfg(unix)]
+            jobs.check_wait_ownership(id, span)?;
             match jobs.lookup(id) {
                 None => return Ok(Value::nothing(head).into_pipeline_data()),
-                Some(Job::Frozen(_)) => return Err(JobError::AlreadyFrozen { span, id }.into()),
-                Some(Job::Thread(_)) => {}
+                Some(Job::Frozen(_)) if jobs.is_frozen(id) => {
+                    return Err(JobError::AlreadyFrozen { span, id }.into());
+                }
+                Some(Job::Thread(_) | Job::Frozen(_)) => {}
             }
 
             engine_state.signals().check(&head)?;

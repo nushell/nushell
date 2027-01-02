@@ -41,7 +41,8 @@ impl Command for JobList {
                     "id" => Value::int(id.get() as i64, head),
                     "type" => match job {
                         Job::Thread(_) => Value::string("thread", head),
-                        Job::Frozen(_) => Value::string("frozen", head),
+                        Job::Frozen(_) if jobs.is_frozen(id) => Value::string("frozen", head),
+                        Job::Frozen(_) => Value::string("running", head),
                     },
                     "pids" => match job {
                         Job::Thread(job) => Value::list(
