@@ -794,9 +794,17 @@ fn list_directory_contains_invalid_utf8(playground: Playground) -> Result {
         .run("ls | get type.0")
         .expect_value_eq("dir")?;
 
-    // Explicit glob `ls *` continues exercising `nu-glob`'s non-UTF-8 warning path.
-    let result: CompleteResult = test().cwd(cwd).run("nu -n -c 'ls *' | complete")?;
+    // `ls *` lists it too, but nu-glob skips it with a warning.
+    let ls_all = |dc_glob: bool| {
+        test().cwd(cwd).run(format!(
+            "nu -n --experimental-options '[dc-glob={dc_glob}]' -c 'ls * | get type | to text' | complete"
+        ))
+    };
+    let result: CompleteResult = ls_all(true)?;
+    assert_eq!(result.stdout.trim(), "dir");
+    assert_eq!(result.stderr, "");
 
+    let result: CompleteResult = ls_all(false)?;
     assert_contains("warning: get non-utf8 filename", result.stdout);
     assert_contains("No matches found for", result.stderr);
 
