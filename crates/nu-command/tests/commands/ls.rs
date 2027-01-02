@@ -14,6 +14,22 @@ fn lists_regular_files(playground: Playground) -> Result {
         .expect_value_eq(["andres.txt", "jt.txt", "yehuda.txt"])
 }
 
+/// A `..` after a wildcard can be followed by more of the pattern.
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn lists_below_a_parent_after_a_wildcard(playground: Playground) -> Result {
+    playground.empty_file("one/src/lib.rs")?;
+    playground.empty_file("one/Cargo.toml")?;
+    playground.empty_file("two/src/lib.rs")?;
+    playground.empty_file("two/Cargo.toml")?;
+    playground.empty_file("three/Cargo.toml")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls */src/../Cargo.toml | get name | path split | each { str join '/' }")
+        .expect_value_eq(["one/src/../Cargo.toml", "two/src/../Cargo.toml"])
+}
+
 #[test]
 fn lists_multiple_directory_arguments(playground: Playground) -> Result {
     playground.empty_file("one/a.txt")?;
@@ -779,9 +795,17 @@ fn list_directory_contains_invalid_utf8(playground: Playground) -> Result {
         .run("ls | get type.0")
         .expect_value_eq("dir")?;
 
-    // Explicit glob `ls *` continues exercising `nu-glob`'s non-UTF-8 warning path.
-    let result: CompleteResult = test().cwd(cwd).run("nu -n -c 'ls *' | complete")?;
+    // `ls *` lists it too, but nu-glob skips it with a warning.
+    let ls_all = |dc_glob: bool| {
+        test().cwd(cwd).run(format!(
+            "nu -n --experimental-options '[dc-glob={dc_glob}]' -c 'ls * | get type | to text' | complete"
+        ))
+    };
+    let result: CompleteResult = ls_all(true)?;
+    assert_eq!(result.stdout.trim(), "dir");
+    assert_eq!(result.stderr, "");
 
+    let result: CompleteResult = ls_all(false)?;
     assert_contains("warning: get non-utf8 filename", result.stdout);
     assert_contains("No matches found for", result.stderr);
 

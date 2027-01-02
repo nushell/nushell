@@ -62,11 +62,11 @@ pub(crate) struct LazyAncestors {
 }
 
 impl LazyAncestors {
-    /// The directory where a `**` walk starts.
-    pub(crate) fn root() -> Arc<Self> {
+    /// The directory where a `**` walk starts, `depth` levels below the walk root.
+    pub(crate) fn root(depth: usize) -> Arc<Self> {
         Arc::new(Self {
             parent: None,
-            depth: 0,
+            depth,
             resolved: OnceLock::new(),
         })
     }

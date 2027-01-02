@@ -1050,7 +1050,7 @@ fn fill_todo(
         }
         // The components before this `**` select the root of its recursive walk.
         (WalkAncestors::Untracked, Some(_)) if pattern.is_recursive => {
-            WalkAncestors::BeforeLink(LazyAncestors::root())
+            WalkAncestors::BeforeLink(LazyAncestors::root(0))
         }
         (WalkAncestors::BeforeLink(parent), Some(_)) => WalkAncestors::BeforeLink(parent.child()),
         _ => ancestors.clone(),

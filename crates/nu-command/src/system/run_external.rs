@@ -588,6 +588,9 @@ fn expand_glob(
                 result.push(fallback());
             }
         }
+        // An interrupted glob just ends, and the command must not run with only part of its
+        // arguments.
+        signals.check(&span)?;
 
         if result.is_empty() {
             result.push(fallback());
@@ -1115,6 +1118,18 @@ mod test {
         let actual = expand_glob("../[ab].txt", &sub, Span::test_data(), Signals::empty()).unwrap();
         let parent = Path::new("..");
         assert_eq!(actual, [parent.join("a.txt"), parent.join("b.txt")]);
+
+        Ok(())
+    }
+
+    /// A command must not run with part of its arguments.
+    #[test]
+    fn interrupted_glob_is_an_error(playground: Playground) -> Result {
+        playground.empty_file("a.txt")?;
+        let signals = Signals::new(std::sync::Arc::new(true.into()));
+
+        let result = expand_glob("*.txt", playground.path(), Span::test_data(), signals);
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
 
         Ok(())
     }
