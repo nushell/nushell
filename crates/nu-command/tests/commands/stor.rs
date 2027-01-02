@@ -1,4 +1,6 @@
+use nu_protocol::shell_error::ErrorSite;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn stor_insert() -> Result {
@@ -12,6 +14,31 @@ fn stor_insert() -> Result {
     "#;
 
     test().run(code).expect_value_eq("'Initial value'")
+}
+
+#[rstest]
+#[case::duplicate_table(
+    "stor create -t stor_duplicate_table -c {id: int} | ignore;
+     stor create -t stor_duplicate_table -c {id: int}",
+    "already exists"
+)]
+#[case::reserved_name(
+    "stor create -t sqlite_reserved -c {id: int}",
+    "reserved for internal use"
+)]
+fn stor_create_reports_sqlite_error_at_command(#[case] code: &str, #[case] detail: &str) -> Result {
+    let mut tester = test();
+    let err = tester.run(code).expect_shell_error()?;
+    let ShellError::Generic(err) = err else {
+        panic!("expected a SQLite error, got {err:?}");
+    };
+    let ErrorSite::Span(span) = err.site else {
+        panic!("expected the command span, got {err:?}");
+    };
+    assert_eq!(tester.engine_state.get_span_contents(span), b"stor create");
+    assert_contains("Failed to create SQLite table", &err.error);
+    assert_contains(detail, &err.msg);
+    Ok(())
 }
 
 #[test]

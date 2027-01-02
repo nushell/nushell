@@ -127,9 +127,10 @@ fn process(
             // dbg!(&create_stmt);
 
             conn.execute(&create_stmt, []).map_err(|err| {
-                ShellError::Generic(GenericError::new_internal(
-                    "Failed to open SQLite connection to the in-memory SQLite databasefrom create.",
+                ShellError::Generic(GenericError::new(
+                    "Failed to create SQLite table",
                     err.to_string(),
+                    span,
                 ))
             })?;
         }
