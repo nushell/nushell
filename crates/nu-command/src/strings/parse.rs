@@ -200,43 +200,36 @@ fn operate(
         })
         .collect::<Vec<_>>();
 
-    let type_error = move |value: &Value| ShellError::OnlySupportsThisInputType {
-        exp_input_type: "string".into(),
-        wrong_type: value.get_type().to_string(),
-        dst_span: head,
-        src_span: value.span(),
-    };
     let into_string = move |value| match value {
         Value::String { val, .. } => Ok(val),
         Value::Error { error, .. } => Err(*error),
-        other => Err(type_error(&other)),
+        other => Err(ShellError::OnlySupportsThisInputType {
+            exp_input_type: "string".into(),
+            wrong_type: other.get_type().to_string(),
+            dst_span: head,
+            src_span: other.span(),
+        }),
+    };
+
+    // A list is parsed item by item, the same as a list stream.
+    let input = match input {
+        PipelineData::Value(Value::List { vals, .. }, ..) => {
+            ListStream::new(vals.into_iter(), head, Signals::empty()).into()
+        }
+        input => input,
     };
 
     match input {
         PipelineData::Empty => Ok(PipelineData::empty()),
-        PipelineData::Value(value, ..) => match value {
-            Value::String { val, .. } => {
-                let captures = regex
-                    .captures_iter(val.as_str())
-                    .map(|captures| captures_to_value(captures, &columns, head))
-                    .collect::<Result<_, _>>()?;
+        PipelineData::Value(value, ..) => {
+            let val = into_string(value)?;
+            let captures = regex
+                .captures_iter(val.as_str())
+                .map(|captures| captures_to_value(captures, &columns, head))
+                .collect::<Result<_, _>>()?;
 
-                Ok(Value::list(captures, head).into_pipeline_data())
-            }
-            Value::List { vals, .. } => {
-                let iter = ParseIter {
-                    captures: VecDeque::new(),
-                    regex,
-                    columns,
-                    iter: vals.into_iter().map(into_string),
-                    span: head,
-                    signals: engine_state.signals().clone(),
-                };
-
-                Ok(ListStream::new(iter, head, Signals::empty()).into())
-            }
-            value => Err(type_error(&value)),
-        },
+            Ok(Value::list(captures, head).into_pipeline_data())
+        }
         PipelineData::ListStream(stream, ..) => Ok(stream
             .modify(|stream| ParseIter {
                 captures: VecDeque::new(),

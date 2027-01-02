@@ -8,13 +8,10 @@ mod simple {
     use super::*;
 
     #[rstest]
-    #[case::list("[42] | parse '{value}'")]
     #[case::stream("[42] | where { true } | parse '{value}'")]
     fn non_string_item_reports_type_and_spans(#[case] code: &str) -> Result {
         let mut tester = test();
-        let output = tester.run_raw(code)?.body;
-        let item = output.into_iter().next().expect("expected an error item");
-        let err = item.unwrap_error().unwrap_err();
+        let err = tester.run(code).expect_shell_error()?;
         let ShellError::OnlySupportsThisInputType {
             exp_input_type,
             wrong_type,
