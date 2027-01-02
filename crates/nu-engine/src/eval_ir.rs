@@ -265,6 +265,31 @@ impl<'a> EvalContext<'a> {
         reg.early_return = false;
     }
 
+    /// Empty a register in place, instead of moving its contents out like [`Self::take_reg`].
+    #[inline]
+    fn clear_reg(&mut self, reg_id: RegId) {
+        let reg = &mut self.registers[reg_id.get() as usize];
+        reg.body = PipelineData::empty();
+        #[cfg(feature = "os")]
+        reg.exit.clear();
+        reg.early_return = false;
+    }
+
+    /// Whether a register holds a plain value already, so that collecting it changes nothing.
+    #[inline]
+    fn is_plain(&self, reg_id: RegId) -> bool {
+        let reg = &self.registers[reg_id.get() as usize];
+        #[cfg(feature = "os")]
+        if !reg.exit.is_empty() {
+            return false;
+        }
+        match &reg.body {
+            PipelineData::Value(Value::Error { .. }, _) => false,
+            PipelineData::Value(_, None) => true,
+            _ => false,
+        }
+    }
+
     /// Borrow the contents of a register.
     #[inline]
     fn borrow_reg(&self, reg_id: RegId) -> &PipelineData {
@@ -325,6 +350,9 @@ impl<'a> EvalContext<'a> {
         reg.exit.clear();
         reg.early_return = false;
         let body = std::mem::replace(&mut reg.body, PipelineData::empty());
+        if let PipelineData::Value(value, _) = body {
+            return Ok(value);
+        }
         let span = body.span().unwrap_or(fallback_span);
         body.into_value(span)
     }
@@ -784,6 +812,11 @@ fn eval_instruction<D: DebugContext>(
             ctx.put_reg(*dst, PipelineExecutionData::from(data));
             Ok(Continue)
         }
+        Instruction::Collect { src_dst } | Instruction::CheckedCollect { src_dst }
+            if ctx.is_plain(*src_dst) =>
+        {
+            Ok(Continue)
+        }
         Instruction::Collect { src_dst } => {
             let data = ctx.take_reg(*src_dst);
             let value = collect(data, *span)?;
@@ -820,6 +853,10 @@ fn eval_instruction<D: DebugContext>(
             ctx.take_reg(*src);
             Ok(Continue)
         }
+        Instruction::Drain { src } if ctx.is_plain(*src) => {
+            ctx.clear_reg(*src);
+            Ok(Continue)
+        }
         Instruction::Drain { src } => {
             let data = ctx.take_reg(*src);
             drain(ctx, data)
@@ -845,7 +882,13 @@ fn eval_instruction<D: DebugContext>(
                 let value = get_var_with_origin(ctx, *var_id, *span)?;
                 ctx.put_value(*dst, value);
             } else {
-                let value = get_var(ctx, *var_id, *span)?;
+                // Most variables are right here. Cloning one into the register skips moving it
+                // through several results.
+                let found = ctx.stack.vars.iter().find(|(id, _)| id == var_id);
+                let value = match found {
+                    Some((_, value)) => value.clone().with_span(*span),
+                    None => get_var(ctx, *var_id, *span)?,
+                };
                 match ctx.stack.get_var_metadata(*var_id) {
                     Some(metadata) => ctx.put_reg(
                         *dst,
@@ -1450,6 +1493,10 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::Jump { index } => Ok(Branch(*index)),
         Instruction::BranchIf { cond, index } => {
+            if let PipelineData::Value(Value::Bool { val, .. }, _) = *ctx.borrow_reg(*cond) {
+                ctx.clear_reg(*cond);
+                return Ok(if val { Branch(*index) } else { Continue });
+            }
             let data = ctx.take_reg(*cond);
             let data_span = data.span();
             let val = match data.body {
@@ -1487,9 +1534,22 @@ fn eval_instruction<D: DebugContext>(
             src,
             index,
         } => {
-            let value = ctx.clone_reg_value(*src, *span)?;
+            let nothing;
+            let value = match &ctx.registers[src.get() as usize].body {
+                PipelineData::Value(value, _) => value,
+                PipelineData::Empty => {
+                    nothing = Value::nothing(*span);
+                    &nothing
+                }
+                _ => {
+                    return Err(ShellError::IrEvalError {
+                        msg: "Must collect to value before matching".into(),
+                        span: Some(*span),
+                    });
+                }
+            };
             ctx.matches.clear();
-            if pattern.check(*span, &value, &mut ctx.matches).is_ok() {
+            if pattern.check(*span, value, &mut ctx.matches).is_ok() {
                 // Match succeeded: set variables and branch
                 for (var_id, match_value) in ctx.matches.drain(..) {
                     ctx.stack.add_var(var_id, match_value);
@@ -1779,7 +1839,7 @@ fn binary_op(
         _ => None,
     };
     let result = if let Some(result) = in_place {
-        ctx.take_reg(rhs);
+        ctx.clear_reg(rhs);
         result?
     } else {
         let lhs_val = ctx.collect_reg(lhs_dst, span)?;
@@ -3047,31 +3107,32 @@ fn eval_iterate(
     end_index: usize,
     span: Span,
 ) -> Result<InstructionResult, ShellError> {
-    let mut data = ctx.take_reg(stream);
-    if let PipelineData::ListStream(list_stream, _) = &mut data.body {
-        // Modify the stream, taking one value off, and branching if it's empty
-        if let Some(val) = list_stream.next_value() {
-            ctx.put_reg(dst, PipelineExecutionData::from(val.into_pipeline_data()));
-            ctx.put_reg(stream, data); // put the stream back so it can be iterated on again
-            Ok(InstructionResult::Continue)
+    // Take the value off the stream where it is.
+    if let PipelineData::ListStream(list_stream, _) = &mut ctx.registers[stream.get() as usize].body
+    {
+        return Ok(if let Some(value) = list_stream.next_value() {
+            ctx.put_value(dst, value);
+            InstructionResult::Continue
         } else {
-            ctx.put_reg(dst, PipelineExecutionData::empty());
-            Ok(InstructionResult::Branch(end_index))
-        }
-    } else {
-        // Convert the PipelineData to an iterator, and wrap it in a ListStream so it can be
-        // iterated on
-        let metadata = data.body.take_metadata();
-        let span = data.span().unwrap_or(span);
-        ctx.put_reg(
-            stream,
-            PipelineExecutionData::from(PipelineData::list_stream(
-                ListStream::new(data.body.into_iter(), span, Signals::EMPTY),
-                metadata,
-            )),
-        );
-        eval_iterate(ctx, dst, stream, end_index, span)
+            ctx.clear_reg(stream);
+            ctx.clear_reg(dst);
+            InstructionResult::Branch(end_index)
+        });
     }
+
+    let mut data = ctx.take_reg(stream);
+    // Convert the PipelineData to an iterator, and wrap it in a ListStream so it can be
+    // iterated on
+    let metadata = data.body.take_metadata();
+    let span = data.span().unwrap_or(span);
+    ctx.put_reg(
+        stream,
+        PipelineExecutionData::from(PipelineData::list_stream(
+            ListStream::new(data.body.into_iter(), span, Signals::EMPTY),
+            metadata,
+        )),
+    );
+    eval_iterate(ctx, dst, stream, end_index, span)
 }
 
 #[cfg(test)]
