@@ -5,17 +5,15 @@ use url::Url;
 
 use super::query::{record_to_query_string, table_to_query_string};
 
+// https://url.spec.whatwg.org/#fragment-percent-encode-set
+const FRAGMENT_ENCODE_SET: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`');
+
 // https://url.spec.whatwg.org/#path-percent-encode-set
 // Leave % intact so encoded components from url parse round-trip.
-const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
+const PATH_ENCODE_SET: &AsciiSet = &FRAGMENT_ENCODE_SET
     .add(b'#')
-    .add(b'<')
-    .add(b'>')
     .add(b'?')
     .add(b'^')
-    .add(b'`')
     .add(b'{')
     .add(b'}');
 
@@ -418,7 +416,10 @@ impl UrlComponents {
                 .unwrap_or_default(),
             utf8_percent_encode(self.path.as_deref().unwrap_or_default(), PATH_ENCODE_SET),
             self.query.as_deref().unwrap_or_default(),
-            self.fragment.as_deref().unwrap_or_default()
+            utf8_percent_encode(
+                self.fragment.as_deref().unwrap_or_default(),
+                FRAGMENT_ENCODE_SET
+            )
         ))
     }
 
