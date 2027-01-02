@@ -22,7 +22,7 @@ impl Command for FromCsv {
             .named(
                 "separator",
                 SyntaxShape::String,
-                "A character to separate columns (either single char or 4 byte unicode sequence), defaults to ','.",
+                "An ASCII character to separate columns (either a single char or a 4-digit hex code), defaults to ','.",
                 Some('s'),
             )
             .named(
@@ -200,10 +200,14 @@ fn from_csv(
             let mut chars = sep.chars();
             let item = match (chars.next(), chars.next()) {
                 (Some(ch), None) => ch,
-                _ if sep.len() == 4 => {
-                    let unicode_sep = u32::from_str_radix(&sep, 16);
-                    char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
-                }
+                _ if sep.len() == 4 => u32::from_str_radix(&sep, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or(ShellError::IncorrectValue {
+                        msg: "separator should be a valid 4-digit hex codepoint".into(),
+                        val_span: span,
+                        call_span: call.head,
+                    })?,
                 _ => {
                     return Err(ShellError::NonUtf8Custom {
                         msg: "separator should be a single char or a 4-byte unicode".into(),
@@ -356,6 +360,29 @@ mod test {
                 .expect_error_code_eq("nu::shell::incorrect_value")?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn test_invalid_hex_separator_is_rejected() -> nu_test_support::Result {
+        // A 4-character separator that isn't a hex codepoint must not silently
+        // fall back to U+001F (or the default ',') and parse with the wrong
+        // delimiter.
+        for code in [
+            r#""a:b\n1:2" | from csv --separator "zzzz""#,
+            r#""a:b\n1:2" | from csv --separator "D800""#,
+        ] {
+            nu_test_support::test()
+                .run(code)
+                .expect_error_code_eq("nu::shell::incorrect_value")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_ascii_hex_separator_is_accepted() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(r#""a:b\n1:2" | from csv --separator "003A" | to nuon"#)
+            .expect_value_eq(r#"[[a, b]; ["1", "2"]]"#)
     }
 
     #[test]
