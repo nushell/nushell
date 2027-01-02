@@ -114,6 +114,23 @@ def dirs_next [] {
 }
 
 @test
+def dirs_add_no_args [] {
+    let $c = $in
+    cd $c.base_path
+
+    hide-env -i DIRS_LIST DIRS_POSITION
+    use std/dirs
+
+    dirs add $c.path_a $c.path_b
+    cur_ring_check $c.path_a 1 "add 2, but pwd is first one added"
+
+    dirs add
+    cur_dir_check $c.path_a "add without paths keeps PWD"
+    cur_ring_check $c.path_a 1 "add without paths keeps position"
+    assert equal [$c.base_path $c.path_a $c.path_b] $env.DIRS_LIST "add without paths keeps list"
+}
+
+@test
 def dirs_cd [] {
     # must capture value of $in before executing `use`s
     let $c = $in

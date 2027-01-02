@@ -293,6 +293,29 @@ def str-unindent_whitespace_works_with_tabs [] {
 }
 
 @test
+def str-dedent_accepts_lf_and_crlf [] {
+    let lf = char nl
+    let crlf = $"(char cr)($lf)"
+    let expected = $"Heading(char lsep)  Indented"
+
+    for newline in [$lf $crlf] {
+        let actual = $"($newline)  Heading($newline)    Indented($newline)  " | str dedent
+        assert equal $actual $expected
+    }
+}
+
+@test
+def str-unindent_accepts_lf_and_crlf [] {
+    let lf = char nl
+    let crlf = $"(char cr)($lf)"
+
+    for newline in [$lf $crlf] {
+        let actual = $"($newline)  Content($newline)    More($newline)" | str unindent
+        assert equal $actual $"Content($newline)  More"
+    }
+}
+
+@test
 def str-align_simple [] {
     let actual = [
         "let a = 1"
@@ -424,6 +447,36 @@ def str-align_empty_input_noop [] {
     let expected = ""
 
     let actual = [] | str align '='
+
+    assert equal $actual $expected
+}
+
+@test
+def str-align_wide_unicode_prefix [] {
+    let actual = [
+        "今天 = 1"
+        "abcde = 2"
+    ] | str align '='
+
+    let expected = [
+        "今天  = 1"
+        "abcde = 2"
+    ] | str join "\n"
+
+    assert equal $actual $expected
+}
+
+@test
+def str-align_unicode_center [] {
+    let actual = [
+        "é = 1"
+        "abc = 2"
+    ] | str align '=' --center
+
+    let expected = [
+        "  é = 1"
+        "abc = 2"
+    ] | str join "\n"
 
     assert equal $actual $expected
 }

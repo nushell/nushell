@@ -117,10 +117,25 @@ impl LanguageServer {
 
         let pos_to_search = location.saturating_add(span.start).saturating_sub(1);
         let active_call = find_active_call(&block, &working_set, pos_to_search, false)?;
-        let active_signature = working_set.get_decl(active_call.call.decl_id).signature();
+        let decl = working_set.get_decl(active_call.call.decl_id);
+        let active_signature = decl.signature().for_help(decl.command_type());
         let label = get_signature_label(&active_signature, false);
 
-        let param_num_before_pos = active_call.positionals_before(pos_to_search + 1) as u32;
+        let mut position = active_call.positionals_before(pos_to_search + 1);
+        // A keyword can skip an optional argument, as in `try {} finally {}`.
+        if let Some((keyword, _)) = active_call
+            .call
+            .positional_iter()
+            .nth(position)
+            .and_then(|arg| arg.as_keyword_with_name())
+            && let Some(index) = active_signature
+                .optional_positional
+                .iter()
+                .position(|arg| matches!(&arg.shape, SyntaxShape::Keyword(kw, _) if kw == keyword))
+        {
+            // A recovery node for an incomplete keyword can name an earlier option.
+            position = position.max(active_signature.required_positional.len() + index);
+        }
 
         let str_to_doc = |s: String| {
             Some(Documentation::MarkupContent(MarkupContent {
@@ -159,7 +174,7 @@ impl LanguageServer {
         }
 
         let max_idx = parameters.len().saturating_sub(1) as u32;
-        let active_parameter = Some(param_num_before_pos.min(max_idx));
+        let active_parameter = Some((position as u32).min(max_idx));
         // also include flags in the end, just for documentation
         parameters.extend(active_signature.named.into_iter().map(flag_to_param_info));
 
@@ -277,6 +292,16 @@ mod tests {
             "label": "echo {flags} ...(rest)",
             "activeParameter": 0
         }]})
+    )]
+    #[case::try_finally_without_catch(
+        None,
+        (18, 16),
+        serde_json::json!({ "signatures": [{ "activeParameter": 2 }], "activeSignature": 0 })
+    )]
+    #[case::try_incomplete_keyword_after_catch(
+        None,
+        (19, 19),
+        serde_json::json!({ "signatures": [{ "activeParameter": 2 }], "activeSignature": 0 })
     )]
     #[case::custom_command_foo_bar(
         Some(r#"export def "foo bar" [

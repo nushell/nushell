@@ -138,6 +138,12 @@ pub trait Command: Send + Sync + CommandClone + Any {
         None
     }
 
+    /// Whether this command is declared with `def --env`. A predeclaration has no block yet,
+    /// so it records the flag here; a defined command reports it through its block.
+    fn redirects_env(&self) -> bool {
+        false
+    }
+
     // Return reference to the command as Alias
     fn as_alias(&self) -> Option<&Alias> {
         None

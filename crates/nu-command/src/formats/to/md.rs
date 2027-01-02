@@ -1,6 +1,6 @@
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
-use nu_protocol::{Config, ast::PathMember};
+use nu_protocol::{Config, ast::PathMember, engine::named_flags::call_has_flag};
 use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
@@ -169,6 +169,20 @@ impl Command for ToMd {
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -178,11 +192,11 @@ impl Command for ToMd {
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
 
-        let pretty = call.has_flag(engine_state, stack, "pretty")?;
-        let per_element = call.has_flag(engine_state, stack, "per-element")?;
-        let escape_md = call.has_flag(engine_state, stack, "escape-md")?;
-        let escape_html = call.has_flag(engine_state, stack, "escape-html")?;
-        let escape_both = call.has_flag(engine_state, stack, "escape-all")?;
+        let pretty = call_has_flag(call, stack, self, "pretty")?;
+        let per_element = call_has_flag(call, stack, self, "per-element")?;
+        let escape_md = call_has_flag(call, stack, self, "escape-md")?;
+        let escape_html = call_has_flag(call, stack, self, "escape-html")?;
+        let escape_both = call_has_flag(call, stack, self, "escape-all")?;
         let center: Option<Vec<CellPath>> = call.get_flag(engine_state, stack, "center")?;
         let list_style_str: Option<Spanned<String>> = call.get_flag(engine_state, stack, "list")?;
 
@@ -375,11 +389,26 @@ fn format_list_item(
     let value_string = input.to_expanded_string("|", config);
     let escaped = escape_value(value_string, escape_md, escape_html, false);
 
-    match list_style {
-        ListStyle::Ordered => format!("{}. {}\n", index + 1, escaped),
-        ListStyle::Unordered => format!("* {}\n", escaped),
-        ListStyle::None => format!("{}\n", escaped),
+    let mut item = match list_style {
+        ListStyle::Ordered => format!("{}. ", index + 1),
+        ListStyle::Unordered => String::from("* "),
+        ListStyle::None => return format!("{escaped}\n"),
+    };
+    // Continuation blocks must start under the first character after the marker.
+    let indent = item.len();
+    let mut lines = escaped
+        .split("\r\n")
+        .flat_map(|line| line.split(['\r', '\n']));
+    item.push_str(lines.next().unwrap_or_default());
+    for line in lines {
+        item.push('\n');
+        if !line.is_empty() {
+            item.extend(std::iter::repeat_n(' ', indent));
+            item.push_str(line);
+        }
     }
+    item.push('\n');
+    item
 }
 
 fn escape_markdown_characters(input: String, escape_md: bool, for_table: bool) -> String {
@@ -451,8 +480,22 @@ fn fragment(
                 };
 
                 let value_string = data.to_expanded_string("|", config);
+                let escaped = escape_value(value_string, escape_md, escape_html, false);
+                if markup == "> " && escaped.contains(['\n', '\r']) {
+                    // Blank lines also need a marker to keep the next paragraph in the quote.
+                    // Markdown also treats a lone CR as a line break.
+                    for line in escaped.lines().flat_map(|line| line.split('\r')) {
+                        out.push('>');
+                        if !line.is_empty() {
+                            out.push(' ');
+                            out.push_str(line);
+                        }
+                        out.push('\n');
+                    }
+                    return out;
+                }
                 out.push_str(markup);
-                out.push_str(&escape_value(value_string, escape_md, escape_html, false));
+                out.push_str(&escaped);
             }
             _ => {
                 out = table(

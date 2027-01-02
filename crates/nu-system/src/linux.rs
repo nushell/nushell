@@ -4,8 +4,11 @@ use log::info;
 use nu_utils::time::Instant;
 use procfs::process::{Process, Stat, Status};
 use procfs::{FromBufRead, ProcResult, WithCurrentSystemInfo};
+use std::collections::HashMap;
+use std::fs;
 use std::io::Read;
 use std::mem::MaybeUninit;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -122,6 +125,7 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
 
     // now get process info again, build up results
     let mut user_names = UserNames::default();
+    let devices = long.then(char_devices);
     base_procs
         .into_iter()
         .filter_map(|(pid, prev_sample, prev_time)| {
@@ -183,6 +187,9 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
                 start_time: stat.starttime().get().ok().map(SystemTime::from),
                 process_group_id: Some(stat.pgrp),
                 session_id: Some(stat.session.into()),
+                tty: devices
+                    .as_ref()
+                    .and_then(|devices| tty_name(&stat, devices)),
                 // The kernel's scheduling priority
                 priority: Some(stat.priority),
                 nice: Some(stat.nice),
@@ -195,6 +202,33 @@ pub fn collect_proc(interval: Duration, long: bool) -> Vec<ProcessInfo> {
             })
         })
         .collect()
+}
+
+/// Names of the character devices in `/dev` by device number.
+fn char_devices() -> HashMap<u64, String> {
+    fs::read_dir("/dev")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            meta.file_type()
+                .is_char_device()
+                .then(|| (meta.rdev(), name))
+        })
+        .collect()
+}
+
+/// Name of the controlling terminal relative to `/dev/`, such as `pts/0` or `tty1`.
+fn tty_name(stat: &Stat, devices: &HashMap<u64, String>) -> Option<String> {
+    match stat.tty_nr() {
+        // No controlling terminal.
+        (0, 0) => None,
+        // Named after its number. One from a container has no node in our `/dev/pts`.
+        (136, minor) => Some(format!("pts/{minor}")),
+        _ => devices.get(&u64::from(stat.tty_nr as u32)).cloned(),
+    }
 }
 
 /// Returns the file name of the first path (argv[0], then the executable) whose first 15 bytes
@@ -230,8 +264,14 @@ fn process_status(state: char) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMM_MAX_LEN, untruncated_name};
+    use super::{COMM_MAX_LEN, char_devices, untruncated_name};
     use std::path::Path;
+
+    #[test]
+    fn char_devices_are_keyed_by_device_number() {
+        // `/dev/null` is always major 1, minor 3.
+        assert_eq!(char_devices().get(&0x103).map(String::as_str), Some("null"));
+    }
 
     #[test]
     fn untruncated_name_restores_cut_names() {

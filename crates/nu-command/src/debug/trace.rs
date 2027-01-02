@@ -1,6 +1,6 @@
 use super::util::run_with_debugger;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
-use nu_protocol::{ByteStreamSource, debugger::Tracer, engine::Closure};
+use nu_protocol::{ByteStreamSource, PipelineExecutionData, debugger::Tracer, engine::Closure};
 
 #[derive(Clone)]
 pub struct DebugTrace;
@@ -43,31 +43,44 @@ and the output of an external command still stream."
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        self.run_with_exit_status(engine_state, stack, call, input)
+            .map(|p| p.body)
+    }
+
+    fn run_with_exit_status(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineExecutionData, ShellError> {
         let closure: Closure = call.req(engine_state, stack, 0)?;
 
         let tracer = Box::new(Tracer::default());
-        let (data, _) =
-            run_with_debugger(
+        let (data, _) = run_with_debugger(engine_state, tracer, call.head, || {
+            let mut data = ClosureEvalOnce::try_new_preserve_out_dest(
                 engine_state,
-                tracer,
+                stack,
+                closure,
                 call.head,
-                || match ClosureEvalOnce::try_new(engine_state, stack, closure, call.head)?
-                    .run_with_input(input)?
+            )?
+            .run_with_input_and_exit_status(input)?;
+            data.body = match data.body {
+                PipelineData::ListStream(stream, metadata) => {
+                    PipelineData::value(stream.into_value()?, metadata)
+                }
+                // `to text` and `str join` turn a list stream into bytes, closures and all, so this
+                // collects such a stream. `open --follow` looks the same. Other files and the output
+                // of external commands still stream.
+                PipelineData::ByteStream(stream, metadata)
+                    if matches!(stream.source(), ByteStreamSource::Read(_)) =>
                 {
-                    PipelineData::ListStream(stream, metadata) => {
-                        Ok(PipelineData::value(stream.into_value()?, metadata))
-                    }
-                    // `to text` and `str join` turn a list stream into bytes, closures and all, so this
-                    // collects such a stream. `open --follow` looks the same. Other files and the output of
-                    // external commands still stream.
-                    PipelineData::ByteStream(stream, metadata)
-                        if matches!(stream.source(), ByteStreamSource::Read(_)) =>
-                    {
-                        Ok(PipelineData::value(stream.into_value()?, metadata))
-                    }
-                    data => Ok(data),
-                },
-            )?;
+                    PipelineData::value(stream.into_value()?, metadata)
+                }
+                body => body,
+            };
+            Ok(data)
+        })?;
         Ok(data)
     }
 

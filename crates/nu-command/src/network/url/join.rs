@@ -5,9 +5,9 @@ use url::Url;
 
 use super::query::{record_to_query_string, table_to_query_string};
 
-// https://url.spec.whatwg.org/#userinfo-percent-encode-set (matches `url::Url::set_password`,
-// leaving `%` intact so already-encoded userinfo from `url parse` round-trips).
-const USERINFO_ENCODE_SET: &AsciiSet = &CONTROLS
+// https://url.spec.whatwg.org/#path-percent-encode-set
+// Leave % intact so encoded components from url parse round-trip.
+const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
     .add(b'#')
@@ -17,7 +17,10 @@ const USERINFO_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'^')
     .add(b'`')
     .add(b'{')
-    .add(b'}')
+    .add(b'}');
+
+// https://url.spec.whatwg.org/#userinfo-percent-encode-set
+const USERINFO_ENCODE_SET: &AsciiSet = &PATH_ENCODE_SET
     .add(b'/')
     .add(b':')
     .add(b';')
@@ -50,7 +53,9 @@ impl Command for UrlJoin {
         "A leading '#' in `fragment` is the delimiter. Both 'intro' and '#intro' produce '#intro'.
 Use '##intro' for a fragment whose data starts with '#'.
 
-`url parse` removes the delimiter, so `url parse | url join` drops one '#' when the fragment data starts with '#'."
+`url parse` removes the delimiter, so `url parse | url join` drops one '#' when the fragment data starts with '#'.
+
+`path` is percent-encoded, so '?' and '#' in it stay part of the path. Put a query in `query` or `params` and a fragment in `fragment`."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -411,7 +416,7 @@ impl UrlComponents {
                 .map(|p| format!(":{p}"))
                 .as_deref()
                 .unwrap_or_default(),
-            self.path.as_deref().unwrap_or_default(),
+            utf8_percent_encode(self.path.as_deref().unwrap_or_default(), PATH_ENCODE_SET),
             self.query.as_deref().unwrap_or_default(),
             self.fragment.as_deref().unwrap_or_default()
         ))

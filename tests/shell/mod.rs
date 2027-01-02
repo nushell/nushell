@@ -5,7 +5,11 @@ use rstest::rstest;
 mod background_jobs;
 mod environment;
 mod pipeline;
+#[cfg(target_os = "linux")]
+mod ps;
 mod repl;
+mod script_args;
+mod watch_time;
 
 //FIXME: jt: we need to focus some fixes on wix as the plugins will differ
 #[ignore]

@@ -268,7 +268,7 @@ export def "str contains" [left: string, right: string, message?: string] {
         ($left | core str contains $right)
         ([
             $message
-            "`$left` does not have the correct length"
+            "`$left` does not contain `$right`"
         ] | compact | str join (char newline))
         --error-labels [
             {text: $"expected: ($right)" span: (metadata $right).span}

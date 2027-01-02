@@ -224,3 +224,61 @@ fn other_extension_type(#[context] ctx: Context, #[ignore] playground: Playgroun
     assert_eq!(error, "Unknown MessagePack extension");
     Ok(())
 }
+
+#[test]
+fn const_to_and_from_msgpack() -> Result {
+    test()
+        .run("const bin = {a: 1, b: [2, 3]} | to msgpack; const data = $bin | from msgpack; $data.b.1")
+        .expect_value_eq(3)?;
+
+    test()
+        .run("const vals = 0x[0102] | from msgpack --objects; $vals")
+        .expect_value_eq([1, 2])
+}
+
+#[test]
+fn const_to_msgpack_serializes_closure_source() -> Result {
+    test()
+        .run("const bin = attr structured [-x] { from json } | to msgpack --serialize; $bin | from msgpack | get decode")
+        .expect_value_eq("{ from json }")
+}
+
+#[rstest]
+#[case::truncated_msgpack("const x = 0x[81] | from msgpack; 'unused'")]
+#[case::unserialized_closure("const x = attr structured [-x] { from json } | to msgpack; 'unused'")]
+fn const_msgpack_errors_fail_at_parse_time(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::ParseTimeEval { .. }));
+    Ok(())
+}
+
+#[rstest]
+#[case::timestamp_32_last_second("2106-02-07T06:28:15Z", "D6FFFFFFFFFF")]
+#[case::timestamp_64_nanos("1970-01-01T00:00:00.000000001Z", "D7FF0000000400000000")]
+#[case::timestamp_64_last_second("2514-05-30T01:53:03.000000001Z", "D7FF00000007FFFFFFFF")]
+#[case::timestamp_96_after_64("2514-05-30T01:53:04Z", "C70CFF000000000000000400000000")]
+#[case::timestamp_96_negative("1969-12-31T23:59:59Z", "C70CFF00000000FFFFFFFFFFFFFFFF")]
+fn to_msgpack_uses_the_smallest_timestamp(#[case] date: &str, #[case] hex: &str) -> Result {
+    test()
+        .run(format!("{date} | to msgpack | encode hex"))
+        .expect_value_eq(hex)
+}
+
+// At second 59 the date constructor would otherwise treat excess nanos as a leap second.
+#[rstest]
+#[case::one_billion("D7FFEE6B28000000003B")]
+#[case::all_nanos_bits_set("D7FFFFFFFFFC0000003B")]
+fn msgpack_timestamp_64_rejects_invalid_nanos(#[case] hex: &str) -> Result {
+    let error = test()
+        .run(format!("0x[{hex}] | from msgpack"))
+        .expect_error()?;
+    assert_eq!(error.generic_error()?, "Invalid MessagePack timestamp");
+    Ok(())
+}
+
+#[test]
+fn msgpack_timestamp_64_accepts_last_nanosecond() -> Result {
+    test()
+        .run("0x[D7FFEE6B27FC0000003B] | from msgpack | into int")
+        .expect_value_eq(59_999_999_999_i64)
+}

@@ -79,6 +79,20 @@ fn def_fails_with_invalid_name(#[case] alias: &str) -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::direct("def --env comp [] { [] }; def target [arg: string@comp] {}")]
+#[case::through_alias("def --env comp [] { [] }; alias c = comp; def target [arg: string@c] {}")]
+#[case::defined_after("def target [arg: string@comp] {}; def --env comp [] { [] }")]
+#[case::complete_attribute("def --env comp [] { [] }\n@complete comp\ndef target [...args] {}")]
+fn def_rejects_env_completer(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(
+        matches!(err, ParseError::IncorrectValue(_, _, ref help) if help.contains("def --env")),
+        "unexpected parse error: {err:?}"
+    );
+    Ok(())
+}
+
 #[track_caller]
 fn assert_name_is_keyword_command(err: &ParseError, name: &str) {
     assert!(
@@ -465,6 +479,83 @@ fn def_body_if_output_matches_return_type() -> Result {
 )]
 fn def_body_error_make_branches_parse(#[case] code: &str) -> Result {
     let (): () = test().run(code)?;
+    Ok(())
+}
+
+#[rstest]
+#[case::top_level(
+    r#"def f []: nothing -> int { return "a" }"#,
+    "int",
+    "string",
+    r#""a""#
+)]
+#[case::bare_return("def f []: nothing -> int { return }", "int", "nothing", "return")]
+#[case::in_if(
+    r#"def f [x: bool]: nothing -> int { if $x { return "a" }; 1 }"#,
+    "int",
+    "string",
+    r#""a""#
+)]
+#[case::in_try_catch(
+    r#"def f []: nothing -> int { try { 1 } catch { return "a" } }"#,
+    "int",
+    "string",
+    r#""a""#
+)]
+#[case::in_try_block(
+    r#"def f []: nothing -> int { try { return "a" }; 1 }"#,
+    "int",
+    "string",
+    r#""a""#
+)]
+#[case::multi_output(
+    "def f []: [nothing -> int, nothing -> string] { return true }",
+    "int or string",
+    "bool",
+    "true"
+)]
+fn def_body_return_output_mismatch(
+    #[case] code: &str,
+    #[case] expected: &str,
+    #[case] actual: &str,
+    #[case] span_text: &str,
+) -> Result {
+    let mut tester = test();
+    let base = tester.engine_state.next_span_start();
+    let err = tester.run(code).expect_parse_error()?;
+    let ParseError::OutputMismatch(got_expected, got_actual, span) = err else {
+        panic!("expected OutputMismatch, got {err:?}");
+    };
+    assert_eq!(got_expected, expected);
+    assert_eq!(got_actual, actual);
+    assert_eq!(&code[span.start - base..span.end - base], span_text);
+    Ok(())
+}
+
+#[rstest]
+#[case::multi_output(
+    r#"def f [x: bool]: [nothing -> int, nothing -> string] { if $x { return 1 }; "a" }; f true"#,
+    1
+)]
+#[case::nested_closure_return(
+    r#"def f []: nothing -> int { [1] | each { return "a" } | ignore; 1 }; f"#,
+    1
+)]
+#[case::nested_def_return(
+    r#"def f []: nothing -> int { def inner []: nothing -> string { return "a" }; 1 }; f"#,
+    1
+)]
+#[case::return_error_make(
+    r#"def f []: nothing -> int { if false { return (error make { msg: "boom" }) }; 1 }; f"#,
+    1
+)]
+fn def_body_valid_return(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn def_body_bare_return_matches_nothing() -> Result {
+    let (): () = test().run("def f [x: bool]: nothing -> nothing { if $x { return } }; f true")?;
     Ok(())
 }
 

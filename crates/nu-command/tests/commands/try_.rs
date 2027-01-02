@@ -504,6 +504,81 @@ fn finally_should_not_run_twice_when_error_in_finally() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::external("fail")]
+#[case::pipefail("fail | lines")]
+#[case::stream("[1] | each { error make { msg: 'oh no' } }")]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+#[deps(TESTBIN_FAIL)]
+fn error_in_last_pipeline_of_finally_leaves_the_try(#[case] pipeline: &str) -> Result {
+    let code = format!("try {{ try {{ 1 }} finally {{ {pipeline} }} }} catch {{ 'caught' }}");
+    test().run(code).expect_value_eq("caught")
+}
+
+#[test]
+#[deps(TESTBIN_FAIL)]
+fn failed_external_in_finally_replaces_the_original_error() -> Result {
+    test()
+        .run("try { try { fail 3 } finally { fail 4 } } catch {|err| $err.exit_code }")
+        .expect_value_eq(4)
+}
+
+#[test]
+#[deps(NU, TESTBIN_FAIL)]
+fn failed_external_in_finally_replaces_the_exit_code() -> Result {
+    let code = "try { exit 3 } finally { fail }";
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.exit_code, 1);
+    Ok(())
+}
+
+#[test]
+fn try_with_finally_can_be_redirected_to_a_file(playground: Playground) -> Result {
+    let () = test()
+        .cwd(playground.path())
+        .run("try { 1 } finally { 2 } o> out.txt")?;
+    assert_eq!(fs::read_to_string(playground.path().join("out.txt"))?, "1");
+    Ok(())
+}
+
+#[test]
+fn stream_at_the_end_of_finally_runs(playground: Playground) -> Result {
+    test()
+        .cwd(playground.path())
+        .run("try { 1 } finally { [a b] | each {|x| $x | save --append log.txt } }")
+        .expect_value_eq(1)?;
+    assert_eq!(fs::read_to_string(playground.path().join("log.txt"))?, "ab");
+    Ok(())
+}
+
+/// The output of `finally` never reaches the next command, so it is shown, like that of the earlier
+/// pipelines in the block.
+#[rstest]
+#[case::stdout("let x = try { 1 } finally { cococo hi }; print $x", "hi\n1\n", "")]
+#[case::stderr(
+    "$env.ERR = 'hi'; try { 1 } finally { echo_env_stderr ERR } | ignore",
+    "",
+    "hi\n"
+)]
+#[nu_test_support::test]
+#[deps(NU, TESTBIN_COCOCO, TESTBIN_ECHO_ENV_STDERR)]
+fn external_at_the_end_of_finally_shows_its_output(
+    #[case] child_code: &str,
+    #[case] stdout: &str,
+    #[case] stderr: &str,
+) -> Result {
+    let result: CompleteResult = test().run_with_data(
+        "let child_code; nu -n -c $child_code | complete",
+        child_code,
+    )?;
+    assert_eq!(result.stdout, stdout);
+    assert_eq!(result.stderr, stderr);
+    assert_eq!(result.exit_code, 0);
+    Ok(())
+}
+
 #[test]
 #[exp(PIPE_FAIL)]
 #[deps(TESTBIN_FAIL)]
@@ -934,6 +1009,27 @@ fn finally_runs_when_interrupted_during_try_body(#[case] code: &str) -> Result {
     assert_eq!(result.stdout.trim_end(), "cleanup");
     assert_contains("Operation interrupted", result.stderr);
     assert_ne!(result.exit_code, 0);
+    Ok(())
+}
+
+/// Ctrl-C while Nushell feeds an external command's stdin inside `try` is caught by `catch`,
+/// matching other commands inside `try`.
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn catch_runs_when_interrupted_feeding_external_stdin() -> Result {
+    let code = "try { 1..100 | each {|x| if $x == 3 { kill --signal 2 $nu.pid }; sleep 20ms; $x } | to text | ^cat o> /dev/null } catch {|e| print $'caught ($e.msg)' }; print after";
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(
+        result.stdout.trim_end(),
+        "caught Operation interrupted\nafter",
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.stderr, "");
+    assert_eq!(result.exit_code, 0);
     Ok(())
 }
 

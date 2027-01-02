@@ -165,7 +165,7 @@ pub fn help_modules(
                             format!("{name} ({CB}{command_name}{RESET})")
                         }
                     } else {
-                        format!("{name}")
+                        name.into_owned()
                     }
                 })
                 .collect::<Vec<String>>()
@@ -204,7 +204,7 @@ pub fn help_modules(
                             format!("{name} ({CB}{alias_name}{RESET})")
                         }
                     } else {
-                        format!("{name}")
+                        name.into_owned()
                     }
                 })
                 .collect::<Vec<String>>()
@@ -228,7 +228,7 @@ pub fn help_modules(
                     if engine_state.find_type_alias(name_bytes, &[]) == Some(**id) {
                         format!("{CB}{name}{RESET}")
                     } else {
-                        format!("{name}")
+                        name.into_owned()
                     }
                 })
                 .collect::<Vec<String>>()

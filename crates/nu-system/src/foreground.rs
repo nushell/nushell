@@ -148,8 +148,33 @@ pub fn prepare_background_command(command: &mut Command) {
     }
 }
 
+/// Spawn `command` so that it keeps running after this process and its terminal are gone.
+///
+/// Caller must keep all of its stdio off the terminal.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    settle_before_fork();
+
+    #[cfg(unix)]
+    child_pgroup::prepare_detached_command(command);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        // With a console of its own that has no window, closing the terminal doesn't end it.
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | CREATE_NO_WINDOW.0);
+    }
+
+    command.spawn()
+}
+
 #[cfg(unix)]
-use nix::{sys::signal, sys::wait, unistd::Pid};
+use nix::{
+    sys::signal,
+    sys::termios::{SetArg, Termios, tcgetattr, tcsetattr},
+    sys::wait,
+    unistd::Pid,
+};
 
 /// A simple wrapper for [`std::process::Child`]
 ///
@@ -216,6 +241,12 @@ impl ForegroundChild {
         background: bool,
         pipeline_state: &Arc<ForegroundState>,
     ) -> io::Result<Self> {
+        // On macOS, Rust std creates pipes without `O_CLOEXEC` before forking when a `pre_exec`
+        // hook is set. Serialize spawning so another child cannot inherit a pipe write-end
+        // between `pipe()` and `fcntl(FD_CLOEXEC)`, which can deadlock both spawns and waits.
+        #[cfg(target_os = "macos")]
+        let _spawn_guard = macos_spawn_lock();
+
         let interactive = interactive && io::stdin().is_terminal();
         settle_before_fork();
 
@@ -245,7 +276,7 @@ impl ForegroundChild {
         {
             let child_pid = Pid::from_raw(self.inner.id() as i32);
 
-            unix_wait(child_pid).inspect(|result| {
+            unix_wait(child_pid, self.interactive).inspect(|result| {
                 if let (true, ForegroundWaitStatus::Frozen(_)) = (self.interactive, result) {
                     child_pgroup::reset();
                 }
@@ -261,7 +292,7 @@ impl ForegroundChild {
 }
 
 #[cfg(unix)]
-fn unix_wait(child_pid: Pid) -> std::io::Result<ForegroundWaitStatus> {
+fn unix_wait(child_pid: Pid, foreground: bool) -> std::io::Result<ForegroundWaitStatus> {
     use ForegroundWaitStatus::*;
 
     // the child may be stopped multiple times, we loop until it exits
@@ -281,7 +312,11 @@ fn unix_wait(child_pid: Pid) -> std::io::Result<ForegroundWaitStatus> {
                 }));
             }
             Ok(wait::WaitStatus::Stopped(_, _)) => {
-                return Ok(Frozen(UnfreezeHandle { child_pid }));
+                return Ok(Frozen(UnfreezeHandle {
+                    child_pid,
+                    // Only a process that had the terminal has set its modes.
+                    terminal_modes: foreground.then(|| tcgetattr(io::stdin()).ok()).flatten(),
+                }));
             }
             Ok(_) => {
                 // keep waiting
@@ -305,6 +340,9 @@ impl From<std::process::ExitStatus> for ForegroundWaitStatus {
 pub struct UnfreezeHandle {
     #[cfg(unix)]
     child_pid: Pid,
+    /// The modes the process had set when it was frozen, since the prompt changes them.
+    #[cfg(unix)]
+    terminal_modes: Option<Termios>,
 }
 
 impl UnfreezeHandle {
@@ -314,6 +352,11 @@ impl UnfreezeHandle {
         pipeline_state: Option<Arc<ForegroundState>>,
     ) -> io::Result<ForegroundWaitStatus> {
         // bring child's process group back into foreground and continue it
+
+        let foreground = pipeline_state.is_some();
+        if foreground && let Some(modes) = &self.terminal_modes {
+            let _ = tcsetattr(io::stdin(), SetArg::TCSANOW, modes);
+        }
 
         // we only keep the guard for its drop impl
         let _guard = pipeline_state.map(|pipeline_state| {
@@ -326,7 +369,7 @@ impl UnfreezeHandle {
 
         let child_pid = self.child_pid;
 
-        unix_wait(child_pid)
+        unix_wait(child_pid, foreground)
     }
 
     pub fn pid(&self) -> u32 {
@@ -467,6 +510,18 @@ impl Drop for ForegroundGuard {
     }
 }
 
+/// Serialize spawning processes on macOS.
+///
+/// Rust std creates pipes without `O_CLOEXEC` on macOS, so a concurrent `fork()` can give a
+/// child another spawn's pipe write-end. The child then keeps that pipe alive and can deadlock
+/// the spawn waiting for EOF, or another process waiting for the child's stdin to close.
+/// Hold this lock around creating any pipe in the shell as well as around spawning.
+#[cfg(target_os = "macos")]
+pub fn macos_spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+    SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Have the system libraries ready for a fork that follows. On macOS, the system spawns most
 /// commands without forking, but std forks one that [`child_pgroup`] prepares, and one whose
 /// program is looked up in a `PATH` of its own, such as a script plugin's interpreter. Elsewhere
@@ -565,6 +620,27 @@ mod child_pgroup {
         }
     }
 
+    /// Like [`prepare_isolated_command`], with the signals that the shell ignores set back.
+    pub fn prepare_detached_command(command: &mut Command) {
+        prepare_isolated_command(command);
+        // SAFETY: `sigaction` is async-signal-safe, see `prepare_command`.
+        unsafe {
+            command.pre_exec(|| {
+                reset_signals();
+                Ok(())
+            });
+        }
+    }
+
+    /// `terminal.rs` makes the shell process ignore some signals, so we set them to their default
+    /// behavior for our child. Async-signal-safe.
+    fn reset_signals() {
+        let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
+            let _ = unsafe { sigaction(signal, &default) };
+        }
+    }
+
     /// Returned from `pre_exec` if the group to join has no processes left. `exec` never fails with
     /// this error.
     const GROUP_GONE: Errno = Errno::ESRCH;
@@ -595,13 +671,7 @@ mod child_pgroup {
                 // group as well.
                 join_group(group.load(Ordering::Relaxed), background)?;
 
-                // `terminal.rs` makes the shell process ignore some signals,
-                //  so we set them to their default behavior for our child
-                let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-
-                let _ = sigaction(Signal::SIGQUIT, &default);
-                let _ = sigaction(Signal::SIGTSTP, &default);
-                let _ = sigaction(Signal::SIGTERM, &default);
+                reset_signals();
 
                 Ok(())
             });
@@ -687,6 +757,8 @@ mod tests {
             .collect();
         for child in &mut children {
             drop(child.as_mut().stdin.take());
+        }
+        for child in &mut children {
             let _ = child.wait();
         }
 

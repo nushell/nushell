@@ -123,7 +123,11 @@ impl Command for Table {
                 Some('a'),
             )
             .switch("list", "List available table modes/themes.", Some('l'))
-            .switch("icons", "Add icons to file paths in tables.", Some('o'),
+            .switch("icons", "Add icons to file paths in tables.", Some('o'))
+            .switch(
+                "light-icons",
+                "Add file path icons colored for a light terminal background (implies --icons).",
+                None,
             )
             .category(Category::Viewers)
     }
@@ -238,6 +242,11 @@ impl Command for Table {
                 example: "[[a b]; [1 2] [3 4]] | table --no-headers",
                 result: None,
             },
+            Example {
+                description: "Render a table with file icons colored for a light terminal background",
+                example: "ls | table --light-icons",
+                result: None,
+            },
         ]
     }
 }
@@ -276,6 +285,7 @@ struct TableConfig {
     no_headers: bool,
     use_ansi_coloring: bool,
     icons: bool,
+    light_icons: bool,
     width_priority_columns: Vec<String>,
 }
 
@@ -304,6 +314,7 @@ struct CLIArgs {
     no_headers: bool,
     use_ansi_coloring: bool,
     icons: bool,
+    light_icons: bool,
 }
 
 fn parse_table_config(
@@ -319,6 +330,7 @@ fn parse_table_config(
         no_headers,
         use_ansi_coloring,
         icons,
+        light_icons,
         ..
     } = get_cli_args(call, state, stack)?;
 
@@ -335,6 +347,7 @@ fn parse_table_config(
         no_headers,
         use_ansi_coloring,
         icons,
+        light_icons,
         width_priority_columns: vec![],
     };
 
@@ -368,7 +381,8 @@ fn get_cli_args(call: &Call, state: &EngineState, stack: &mut Stack) -> ShellRes
     let theme =
         get_theme_flag(call, state, stack)?.unwrap_or_else(|| stack.get_config(state).table.mode);
     let index = get_index_flag(call, state, stack)?;
-    let icons = call.has_flag(state, stack, "icons")?;
+    let light_icons = call.has_flag(state, stack, "light-icons")?;
+    let icons = call.has_flag(state, stack, "icons")? || light_icons;
     let index_explicit = call
         .get_flag::<Value>(state, stack, "index")?
         .is_some_and(|v| !matches!(v, Value::Nothing { .. }));
@@ -389,6 +403,7 @@ fn get_cli_args(call: &Call, state: &EngineState, stack: &mut Stack) -> ShellRes
         no_headers,
         use_ansi_coloring,
         icons,
+        light_icons,
     })
 }
 
@@ -493,6 +508,14 @@ impl<'a> CmdInput<'a> {
 }
 
 fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
+    // An alias can call table as an intermediate step on the same stack.
+    // Only count a renderer from the default display hook itself.
+    let files = input.engine_state.get_file_contents();
+    let index = files.partition_point(|file| file.covered_span.end <= input.call.head.start);
+    input.stack.table_called = files.get(index).is_some_and(|file| {
+        file.covered_span.contains_span(input.call.head)
+            && file.content.as_ref() == nu_protocol::Hooks::DEFAULT_DISPLAY_OUTPUT.as_bytes()
+    });
     let span = input.data.span().unwrap_or(input.call.head);
     match input.data {
         // Binary streams should behave as if they really are `binary` data, and printed as hex
@@ -706,6 +729,7 @@ fn handle_record(
             input.cwd.clone(),
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
+            input.cfg.light_icons,
         )?
     {
         renderer.render_record(&mut record);
@@ -846,7 +870,7 @@ fn handle_row_stream(
                 if let Value::Record { val: record, .. } = &mut value {
                     for (rec_col, rec_val) in record.to_mut().iter_mut() {
                         // Every column in the HTML theme table except 'name' is colored
-                        if rec_col != "name" {
+                        if rec_col == "name" {
                             continue;
                         }
                         // Simple routine to grab the hex code, convert to a style,
@@ -891,6 +915,7 @@ fn handle_row_stream(
             input.cwd.clone(),
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
+            input.cfg.light_icons,
         )? {
             stream.map(move |mut value| {
                 if let Value::Record { val: record, .. } = &mut value {
@@ -941,6 +966,8 @@ struct PagingTableCreator {
     stack: Stack,
     elements_displayed: usize,
     reached_end: bool,
+    /// The error that ended the stream, reported after the rows before it
+    error: Option<ShellError>,
     table_config: TableConfig,
     row_offset: usize,
     config: std::sync::Arc<Config>,
@@ -964,6 +991,7 @@ impl PagingTableCreator {
             table_config,
             elements_displayed: 0,
             reached_end: false,
+            error: None,
             row_offset: 0,
         }
     }
@@ -998,32 +1026,45 @@ impl Iterator for PagingTableCreator {
     type Item = ShellResult<Vec<u8>>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(error) = self.error.take() {
+            return Some(Err(error));
+        }
+
         if self.reached_end && self.elements_displayed > 0 {
             return None;
         }
 
         let signals = self.engine_state.signals();
-        let (batch, omitted_rows, end) = match (&mut self.stream, self.table_config.abbreviation) {
-            (RowSource::Direct(stream), Some(abbr)) => {
-                stream_collect_abbreviated(stream, abbr, signals, self.head)
-            }
-            (stream, _) => {
-                // Pull from stream until time runs out or we have enough items
-                let (batch, end) = stream.collect_page(
-                    self.config.table.stream_page_size.get() as usize,
-                    self.config.table.batch_duration,
-                    signals,
-                    self.head,
-                );
-                (batch, None, end)
-            }
-        };
+        let (mut batch, omitted_rows, end) =
+            match (&mut self.stream, self.table_config.abbreviation) {
+                (RowSource::Direct(stream), Some(abbr)) => {
+                    stream_collect_abbreviated(stream, abbr, signals, self.head)
+                }
+                (stream, _) => {
+                    // Pull from stream until time runs out or we have enough items
+                    let (batch, end) = stream.collect_page(
+                        self.config.table.stream_page_size.get() as usize,
+                        self.config.table.batch_duration,
+                        signals,
+                        self.head,
+                    );
+                    (batch, None, end)
+                }
+            };
 
         let batch_size = batch.len();
 
         // Count how much elements were displayed and if end of stream was reached
         self.elements_displayed += batch_size;
         self.reached_end = self.reached_end || end;
+
+        if let Some(Value::Error { error, .. }) = batch.pop_if(|value| value.is_error()) {
+            self.reached_end = true;
+            if batch.is_empty() {
+                return Some(Err(*error));
+            }
+            self.error = Some(*error);
+        }
 
         if batch.is_empty() {
             // If this iterator has not displayed a single entry and reached its end, display
@@ -1099,7 +1140,12 @@ fn stream_collect(
 
     let mut batch = Vec::with_capacity(size);
     for (i, item) in stream.enumerate() {
+        // Getting more items could run more of a closure that has failed.
+        let is_error = item.is_error();
         batch.push(item);
+        if is_error {
+            break;
+        }
 
         // We buffer until `$env.config.table.batch_duration`, then we send out what we have so far
         if (Instant::now() - start_time) >= batch_duration {
@@ -1142,7 +1188,12 @@ fn stream_collect_abbreviated(
         return (vec![], None, false);
     }
 
+    let mut error = None;
     for item in stream {
+        if item.is_error() {
+            error = Some(item);
+            break;
+        }
         read += 1;
 
         if read <= size {
@@ -1172,6 +1223,7 @@ fn stream_collect_abbreviated(
         Some(omitted)
     };
     head.extend(tail);
+    head.extend(error);
 
     (head, omitted_rows, end)
 }
@@ -1230,6 +1282,7 @@ struct PathColumnRenderer {
     use_cache: bool,
     cwd: Option<NuPathBuf>,
     icons: bool,
+    light_icons: bool,
     /// `None` in the lightweight icons-only path (`!use_ansi_coloring && icons`).
     ansi: Option<AnsiPathState>,
     icon_dir_buf: String,
@@ -1692,6 +1745,7 @@ impl PathColumnRenderer {
         cwd: Option<NuPathBuf>,
         use_ansi_coloring: bool,
         icons: bool,
+        light_icons: bool,
     ) -> ShellResult<Option<Self>> {
         if path_columns.is_empty() || !config.ls.use_ls_colors || (!use_ansi_coloring && !icons) {
             return Ok(None);
@@ -1766,6 +1820,7 @@ impl PathColumnRenderer {
             use_cache,
             cwd,
             icons,
+            light_icons,
             ansi,
             icon_dir_buf: String::new(),
         }))
@@ -1846,10 +1901,20 @@ impl PathColumnRenderer {
     fn render_path(&mut self, path: &str, type_col: Option<&Value>) -> String {
         let stripped_path = nu_utils::strip_ansi_unlikely(path);
         let cached = self.lookup_cached(stripped_path.as_ref(), type_col);
+        // Short-name listings of other directories keep the full entry paths in the
+        // cache so styling, icons, and clickable links use the real entries.
+        let cached_fullpath = self
+            .path_metadata_cache
+            .get_full_path(stripped_path.as_ref());
+        // `Some(None)` means the display name came from several directories, so
+        // neither its cached path nor a `cwd` lookalike identifies the row.
+        let is_ambiguous = matches!(cached_fullpath, Some(None));
+        let cached_fullpath = cached_fullpath.flatten();
 
         let Self {
             cwd,
             icons,
+            light_icons,
             ansi,
             icon_dir_buf,
             ..
@@ -1865,6 +1930,7 @@ impl PathColumnRenderer {
                 None,
                 cwd.as_deref(),
                 is_known_dir,
+                false,
             );
             let mut out = String::with_capacity(file_icon.icon.len_utf8() + 2 + path.len());
             out.push(file_icon.icon);
@@ -1875,7 +1941,9 @@ impl PathColumnRenderer {
 
         let mut resolved_fullpath: Option<Cow<'_, Path>> = None;
         let (ansi_style, has_metadata, is_known_dir) = if let Some(packed) = cached {
-            if packed.file_type == PathFileType::Symlink && ansi.needs_orphan_check {
+            if let Some(full_path) = cached_fullpath.as_deref() {
+                resolved_fullpath = Some(Cow::Owned(full_path.as_path().to_path_buf()));
+            } else if packed.file_type == PathFileType::Symlink && ansi.needs_orphan_check {
                 resolved_fullpath = Some(join_with_cwd(
                     Path::new(stripped_path.as_ref()),
                     cwd.as_deref(),
@@ -1892,7 +1960,11 @@ impl PathColumnRenderer {
             (ansi_style, true, packed.file_type == PathFileType::Dir)
         } else {
             let fullpath = join_with_cwd(Path::new(stripped_path.as_ref()), cwd.as_deref());
-            let metadata = std::fs::symlink_metadata(&*fullpath).ok();
+            let metadata = if is_ambiguous {
+                None
+            } else {
+                std::fs::symlink_metadata(&*fullpath).ok()
+            };
             let has_metadata = metadata.is_some();
             let is_known_dir = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
             let style_path: &Path = if metadata
@@ -1935,6 +2007,7 @@ impl PathColumnRenderer {
                 resolved_fullpath.as_deref(),
                 cwd.as_deref(),
                 is_known_dir,
+                *light_icons,
             );
             let icon_style = *ansi
                 .icon_style_cache
@@ -1954,8 +2027,14 @@ impl PathColumnRenderer {
         // URI format based on https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
         if show_clickable_links {
             out.push_str("\x1b]8;;");
-            ansi.clickable_links
-                .write_url(&mut out, stripped_path.as_ref(), cwd.as_deref());
+            if let Some(full_path) = cached_fullpath.as_deref() {
+                let full_path = full_path.to_string_lossy();
+                ansi.clickable_links
+                    .write_url(&mut out, full_path.as_ref(), None);
+            } else {
+                ansi.clickable_links
+                    .write_url(&mut out, stripped_path.as_ref(), cwd.as_deref());
+            }
             out.push_str("\x1b\\");
             out.push_str(path);
             out.push_str("\x1b]8;;\x1b\\");
@@ -1976,23 +2055,29 @@ fn icon_for_entry(
     fullpath: Option<&Path>,
     cwd: Option<&NuPath>,
     is_known_dir: bool,
+    light_icons: bool,
 ) -> devicons::FileIcon {
+    let theme = Some(if light_icons {
+        devicons::Theme::Light
+    } else {
+        devicons::Theme::Dark
+    });
     if is_known_dir {
         if stripped_path.ends_with('/') {
-            icon_for_file(stripped_path, &None)
+            icon_for_file(stripped_path, &theme)
         } else {
             // Trailing `'/'` lets `devicons` short-circuit `is_dir()` (0 syscalls)
             // while preserving exact dir name matching (e.g. `.git`) via `Path::file_name()`.
             icon_dir_buf.clear();
             icon_dir_buf.push_str(stripped_path);
             icon_dir_buf.push('/');
-            icon_for_file(icon_dir_buf.as_str(), &None)
+            icon_for_file(icon_dir_buf.as_str(), &theme)
         }
     } else if let Some(fullpath) = fullpath {
-        icon_for_file(fullpath, &None)
+        icon_for_file(fullpath, &theme)
     } else {
         let joined = join_with_cwd(Path::new(stripped_path), cwd);
-        icon_for_file(&*joined, &None)
+        icon_for_file(&*joined, &theme)
     }
 }
 
@@ -2259,12 +2344,12 @@ mod tests {
             has_multiple_links: false,
         };
 
-        let cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), true);
-        cache.insert("subdir", dir_meta);
-        cache.insert("code.rs", file_meta);
-        cache.insert("mystery", other_meta);
-        cache.insert(r"hooks\u{1b}E", file_meta);
-        cache.insert("bad\u{FFFD}name", file_meta);
+        let cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), true, true);
+        cache.insert("subdir", dir_meta, Path::new("subdir"));
+        cache.insert("code.rs", file_meta, Path::new("code.rs"));
+        cache.insert("mystery", other_meta, Path::new("mystery"));
+        cache.insert(r"hooks\u{1b}E", file_meta, Path::new("hooks"));
+        cache.insert("bad\u{FFFD}name", file_meta, Path::new("bad"));
 
         let renderer = PathColumnRenderer {
             path_columns: vec!["name".to_string()],
@@ -2272,6 +2357,7 @@ mod tests {
             use_cache: true,
             cwd: None,
             icons: false,
+            light_icons: false,
             ansi: None,
             icon_dir_buf: String::new(),
         };
@@ -2315,14 +2401,15 @@ mod tests {
         );
 
         // `ls -m` (`check_type_column == false`) accepts MIME types without rejecting cache hit.
-        let mime_cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), false);
-        mime_cache.insert("code.rs", file_meta);
+        let mime_cache = PathMetadataCache::new(std::path::PathBuf::from("/tmp/work"), false, true);
+        mime_cache.insert("code.rs", file_meta, Path::new("code.rs"));
         let mime_renderer = PathColumnRenderer {
             path_columns: vec!["name".to_string()],
             path_metadata_cache: mime_cache,
             use_cache: true,
             cwd: None,
             icons: false,
+            light_icons: false,
             ansi: None,
             icon_dir_buf: String::new(),
         };
@@ -2360,8 +2447,8 @@ mod tests {
             mode: 0o040755,
             has_multiple_links: false,
         };
-        let cache = PathMetadataCache::new(dir_a.as_std_path().to_path_buf(), true);
-        cache.insert("item.rs", dir_meta);
+        let cache = PathMetadataCache::new(dir_a.as_std_path().to_path_buf(), true, true);
+        cache.insert("item.rs", dir_meta, Path::new("item.rs"));
 
         let engine_state = EngineState::new();
         let mut stack = Stack::new();
@@ -2375,6 +2462,7 @@ mod tests {
             &mut stack,
             Some(dir_a),
             true,
+            false,
             false,
         )
         .unwrap()
@@ -2391,6 +2479,7 @@ mod tests {
             Some(dir_b),
             true,
             false,
+            false,
         )
         .unwrap()
         .expect("mismatched cwd should build renderer");
@@ -2405,6 +2494,7 @@ mod tests {
             &mut stack,
             None,
             true,
+            false,
             false,
         )
         .unwrap()

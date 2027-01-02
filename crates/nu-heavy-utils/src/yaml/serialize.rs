@@ -29,9 +29,9 @@
 use crate::yaml::{KnownTag, Spec, error::SerializeError};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use nu_protocol::{
-    FromValue, Range, ShellError, Span, Value,
+    BlockId, FromValue, Range, ShellError, Span, Value,
     ast::CellPath,
-    engine::{Closure, EngineState},
+    engine::{Closure, EngineState, StateWorkingSet},
 };
 use nu_utils::FmtHandle;
 use scopeguard::defer;
@@ -44,6 +44,7 @@ use serde_saphyr::{
 };
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fmt::{self, Write},
 };
 
@@ -288,10 +289,62 @@ pub fn serialize(
     Ok(writer.take())
 }
 
+/// Serialize a [`Value`] into a YAML string during const evaluation.
+///
+/// Like [`serialize`], except closures whose blocks only exist in `working_set` are resolved
+/// from `working_set` when using [`NonRoundtrip::Lossy`].
+pub fn serialize_const(
+    value: &Value,
+    span: Span,
+    options: SerializeOptions,
+    working_set: &StateWorkingSet,
+) -> Result<String, ShellError> {
+    let new_blocks = working_set.permanent().num_blocks()..working_set.num_blocks();
+    if matches!(options.non_roundtrip, NonRoundtrip::Lossy { .. }) && !new_blocks.is_empty() {
+        let mut sources = HashMap::new();
+        collect_working_set_closures(value, working_set, &new_blocks, &mut sources);
+        if !sources.is_empty() {
+            CLOSURE_SOURCES.set(sources);
+            defer!(CLOSURE_SOURCES.with_borrow_mut(HashMap::clear));
+            return serialize(value, span, options);
+        }
+    }
+    serialize(value, span, options)
+}
+
+fn collect_working_set_closures(
+    value: &Value,
+    working_set: &StateWorkingSet,
+    new_blocks: &std::ops::Range<usize>,
+    sources: &mut HashMap<BlockId, Option<String>>,
+) {
+    match value {
+        Value::Closure { val, .. } if new_blocks.contains(&val.block_id.get()) => {
+            sources.entry(val.block_id).or_insert_with(|| {
+                working_set.get_block(val.block_id).span.map(|span| {
+                    String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned()
+                })
+            });
+        }
+        Value::List { vals, .. } => {
+            for item in vals {
+                collect_working_set_closures(item, working_set, new_blocks, sources);
+            }
+        }
+        Value::Record { val, .. } => {
+            for (_, item) in val.iter() {
+                collect_working_set_closures(item, working_set, new_blocks, sources);
+            }
+        }
+        _ => {}
+    }
+}
+
 thread_local! {
     static WRITER: RefCell<Option<FmtHandle<String>>> = const { RefCell::new(None) };
     static CONTAINERS: RefCell<Vec<Container>> = const { RefCell::new(Vec::new()) };
     static OPTIONS: RefCell<SerializeOptions> = RefCell::new(SerializeOptions::default());
+    static CLOSURE_SOURCES: RefCell<HashMap<BlockId, Option<String>>> = RefCell::new(HashMap::new());
 }
 
 // Global core tags (`!!binary`, `!!timestamp`) are written directly to the underlying string
@@ -407,6 +460,16 @@ impl Serialize for YamlValue<'_> {
             OPTIONS.with_borrow(|options| match &options.non_roundtrip {
                 NonRoundtrip::Null => serializer.serialize_unit(),
                 NonRoundtrip::Lossy { engine_state } => {
+                    let cached = CLOSURE_SOURCES
+                        .with_borrow(|sources| sources.get(&closure.block_id).cloned());
+                    if let Some(contents) = cached {
+                        if let Some(contents) = contents {
+                            return serialize_local_tag(serializer, tag, contents);
+                        } else {
+                            return Err(S::Error::custom(SerializeError::CLOSURE_SPAN_NOT_FOUND));
+                        }
+                    }
+
                     let block = engine_state.try_get_block(closure.block_id);
                     if let Some(span) = block.and_then(|block| block.span) {
                         let contents = engine_state.get_span_contents(span);

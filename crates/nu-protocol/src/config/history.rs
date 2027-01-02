@@ -98,8 +98,8 @@ impl HistoryConfig {
     /// Resolve the history file path.
     ///
     /// For [`HistoryPath::Default`], joins the history file name under
-    /// `config_home`. Callers **must** pass the session's already-resolved
-    /// config directory (`EngineState.config_dirs.config_home`) so that CLI
+    /// `history_dir`. Callers **must** pass the session's already-resolved
+    /// history directory (`EngineState.config_dirs.history_dir`) so that CLI
     /// overrides such as `--config-home` are honored.
     ///
     /// Do **not** re-resolve config location from the process environment here —
@@ -107,13 +107,13 @@ impl HistoryConfig {
     ///
     /// # Arguments
     ///
-    /// * `config_home` — resolved nushell config directory for this session.
-    pub fn file_path(&self, config_home: &Path) -> Option<PathBuf> {
+    /// * `history_dir` — resolved history directory for this session.
+    pub fn file_path(&self, history_dir: &Path) -> Option<PathBuf> {
         let path = match &self.path {
             HistoryPath::Custom(path) => Some(path.clone()),
             HistoryPath::Disabled => None,
             HistoryPath::Default => {
-                let mut history_path = config_home.to_path_buf();
+                let mut history_path = history_dir.to_path_buf();
                 history_path.push(self.file_format.default_file_name());
                 Some(history_path)
             }

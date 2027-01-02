@@ -74,6 +74,28 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     Ok(())
 }
 
+/// A glob written with a leading `./` keeps it in the expanded arguments. Expanding the literal
+/// prefix used to drop it, so `./src/*.rs` arrived as `src/lib.rs` and tools like `go build`
+/// couldn't tell it from a package name.
+// End-to-end check that the parser hands `./sub/*` to expand_glob unchanged.
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn glob_keeps_leading_dot_slash(playground: Playground) -> Result {
+    playground.dir("sub")?;
+    playground.empty_file("sub/a.txt")?;
+
+    let actual: String = test().cwd(playground.path()).run("^cococo ./sub/*")?;
+
+    assert_eq!(
+        actual,
+        cfg_select! {
+            windows => r".\sub\a.txt",
+            _ => "./sub/a.txt",
+        }
+    );
+    Ok(())
+}
+
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,
 /// `?` or `[` isn't a glob, so it reaches the program unchanged. Glob matches come in
 /// filesystem order, so the arguments are sorted before comparing.
@@ -280,6 +302,16 @@ fn external_command_dots_inside_component_args(prefix: &str) -> Result {
         .expect_value_eq("origin/main... origin//main... a.../b")
 }
 
+// #13381
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn external_command_bazel_targets(prefix: &str) -> Result {
+    test()
+        .run(format!("{prefix}cococo //... //foo/... @repo//..."))
+        .expect_value_eq("//... //foo/... @repo//...")
+}
+
 #[apply(run_external_prefixes)]
 #[nu_test_support::test]
 #[deps(TESTBIN_COCOCO)]
@@ -354,6 +386,69 @@ fn external_command_expand_tilde_with_back_quotes(
         .run(format!("{prefix}nonu `~`"))?;
     assert_contains_not("~", actual);
     Ok(())
+}
+
+// rstest names each `#[values]` case after its text, e.g. `input_1___1kb__`,
+// which `non_snake_case` rejects; the lint is allowed for the whole module.
+#[allow(
+    non_snake_case,
+    reason = "rstest names the cases after the piped values"
+)]
+mod piped_values {
+    use super::*;
+
+    #[apply(run_external_prefixes)]
+    #[nu_test_support::test]
+    #[deps(TESTBIN_RELAY)]
+    fn external_command_receives_plain_values_as_text(
+        prefix: &str,
+        #[values(
+            ("5", "5"),
+            ("-3", "-3"),
+            ("5.12", "5.12"),
+            ("true", "true"),
+            ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05.000Z"),
+        )]
+        (input, expected): (&str, &str),
+    ) -> Result {
+        test()
+            .run(format!("{input} | {prefix}relay"))
+            .expect_value_eq(expected)
+    }
+
+    #[apply(run_external_prefixes)]
+    #[nu_test_support::test]
+    #[deps(TESTBIN_RELAY)]
+    fn external_command_receives_no_input_for_values_without_text_form(
+        prefix: &str,
+        #[values("1kb", "1hr")] input: &str,
+    ) -> Result {
+        test()
+            .run(format!("{input} | {prefix}relay"))
+            .expect_value_eq("")
+    }
+}
+
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_RELAY)]
+fn external_command_receives_null_as_no_input(prefix: &str) -> Result {
+    test()
+        .run(format!("null | {prefix}relay"))
+        .expect_value_eq("")
+}
+
+// `nonu` never reads its input, so a value it can't be given as text must not fail it.
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_NONU)]
+fn external_command_not_reading_values_without_text_form(prefix: &str) -> Result {
+    test()
+        .run(format!("[1kb 2kb] | each {{ {prefix}nonu hi }} | to nuon"))
+        .expect_value_eq("[hi, hi]")?;
+    test()
+        .run(format!("1kb | {prefix}nonu; 'continued'"))
+        .expect_value_eq("continued")
 }
 
 #[apply(run_external_prefixes)]
@@ -746,6 +841,24 @@ fn non_executable_shebang_interpreter_error(
         }
         err => Err(err.into()),
     }
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::dot_slash("./test.sh", "./test.sh")]
+#[case::cd_deep_then_ndots("cd sub/deep; .../test.sh", "../../test.sh")]
+#[nu_test_support::test]
+fn shebang_script_preserves_relative_dollar_zero(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    super::generate_completions::write_script(&playground, "test.sh", "#!/bin/sh\necho \"$0\"\n");
+    playground.dir("sub/deep")?;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(expected)
 }
 
 /// `sleep` keeps the pipe open after `sh` has exited, so without the interrupt these would wait

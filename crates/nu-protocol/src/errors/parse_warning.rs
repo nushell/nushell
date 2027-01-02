@@ -78,6 +78,17 @@ pub enum ParseWarning {
         #[help]
         help: String,
     },
+    /// The first command of a block needs the input of the block, but `$in` in a later statement
+    /// takes it, like in `{ let x = str length; $in }`.
+    #[error("Command gets no input")]
+    #[diagnostic(code(nu::parser::input_taken_by_in))]
+    InputTakenByIn {
+        #[label("`$in` in a later statement takes the input, so `{name}` gets none")]
+        span: Span,
+        name: String,
+        #[help]
+        help: String,
+    },
     /// Syntax of other shells in the arguments of an external command, like `^cmd > file`. The
     /// command gets it as text.
     #[error("Syntax of another shell")]
@@ -123,6 +134,7 @@ impl ParseWarning {
             | ParseWarning::RangeCountsDown { span, .. }
             | ParseWarning::RangePatternWithoutStart { span }
             | ParseWarning::IgnoredPipelineInput { span, .. }
+            | ParseWarning::InputTakenByIn { span, .. }
             | ParseWarning::OtherShellSyntax { span, .. } => *span,
         }
     }
@@ -138,6 +150,7 @@ impl Reportable for ParseWarning {
             ParseWarning::RangeCountsDown { .. }
             | ParseWarning::RangePatternWithoutStart { .. }
             | ParseWarning::IgnoredPipelineInput { .. }
+            | ParseWarning::InputTakenByIn { .. }
             | ParseWarning::OtherShellSyntax { .. } => ReportMode::EveryUse,
         }
     }
@@ -161,7 +174,8 @@ impl Hash for ParseWarning {
                 span.end.hash(state);
                 label.hash(state);
             }
-            ParseWarning::RangePatternWithoutStart { span } => {
+            ParseWarning::RangePatternWithoutStart { span }
+            | ParseWarning::InputTakenByIn { span, .. } => {
                 span.start.hash(state);
                 span.end.hash(state);
             }

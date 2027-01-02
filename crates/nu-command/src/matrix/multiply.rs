@@ -279,9 +279,7 @@ mod test {
         let a = ArrayD::from_shape_vec(vec![2, 3], vec![1.0; 6]).unwrap();
         let b = ArrayD::from_shape_vec(vec![4, 2], vec![1.0; 8]).unwrap();
         let result = multiply_arrays(a, b, head);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        let msg = format!("{err}");
+        let msg = result.unwrap_err().to_string();
         assert!(
             msg.contains("Shape mismatch"),
             "expected shape mismatch error, got: {msg}"
@@ -295,9 +293,7 @@ mod test {
         let a = ArrayD::from_shape_vec(vec![2, 3], vec![1.0; 6]).unwrap();
         let b = ArrayD::from_shape_vec(vec![4], vec![1.0; 4]).unwrap();
         let result = multiply_arrays(a, b, head);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        let msg = format!("{err}");
+        let msg = result.unwrap_err().to_string();
         assert!(
             msg.contains("Shape mismatch"),
             "expected shape mismatch error, got: {msg}"
@@ -311,9 +307,7 @@ mod test {
         let a = ArrayD::from_shape_vec(vec![3], vec![1.0; 3]).unwrap();
         let b = ArrayD::from_shape_vec(vec![4, 2], vec![1.0; 8]).unwrap();
         let result = multiply_arrays(a, b, head);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        let msg = format!("{err}");
+        let msg = result.unwrap_err().to_string();
         assert!(
             msg.contains("Shape mismatch"),
             "expected shape mismatch error, got: {msg}"

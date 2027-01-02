@@ -9,9 +9,9 @@ use nu_protocol::{
 #[cfg(unix)]
 use std::os::unix::prelude::FileTypeExt;
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     io::{Error, ErrorKind},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const TRASH_SUPPORTED: bool = cfg!(all(
@@ -102,7 +102,11 @@ impl Command for Rm {
                 Some('p'),
             )
             .switch("recursive", "Delete subdirectories recursively.", Some('r'))
-            .switch("force", "Suppress error when no file.", Some('f'))
+            .switch(
+                "force",
+                "Suppress error when no file. When given last, overrides `--interactive` and `--interactive-once`.",
+                Some('f'),
+            )
             .switch("verbose", "Return a table for each processed path.", Some('v'))
             .switch("interactive", "Ask user to confirm action.", Some('i'))
             .switch(
@@ -151,12 +155,28 @@ impl Command for Rm {
             result: None,
         });
         examples.push(Example {
+            description: "Recursively delete a directory and list every processed path.",
+            example: "rm -rv dir",
+            result: None,
+        });
+        examples.push(Example {
             description: "Delete all 0KB files in the current directory.",
             example: "ls | where size == 0KB and type == file | each { rm $in.name } | null",
             result: None,
         });
         examples
     }
+}
+
+/// Whether `--force` comes after both interactive flags, so the last one wins like in GNU `rm`.
+fn force_is_last(call: &Call, stack: &Stack) -> bool {
+    call.named_iter(stack)
+        .filter(|(name, value)| {
+            matches!(name.item, "force" | "interactive" | "interactive-once")
+                && !matches!(value, Some(Value::Bool { val: false, .. }))
+        })
+        .last()
+        .is_some_and(|(name, _)| name.item == "force")
 }
 
 fn rm(
@@ -169,8 +189,13 @@ fn rm(
     let recursive = call.has_flag(engine_state, stack, "recursive")?;
     let force = call.has_flag(engine_state, stack, "force")?;
     let verbose = call.has_flag(engine_state, stack, "verbose")?;
-    let interactive = call.has_flag(engine_state, stack, "interactive")?;
-    let interactive_once = call.has_flag(engine_state, stack, "interactive-once")? && !interactive;
+    // The last of `--force` and the interactive flags wins, e.g. `rm -i -f`, `rm -f -i`,
+    // `alias rm = rm -i` followed by `rm -f` (force wins) or `alias rm = rm -f` followed by
+    // `rm -i` (interactive wins).
+    let force_last = force && force_is_last(call, stack);
+    let interactive = call.has_flag(engine_state, stack, "interactive")? && !force_last;
+    let interactive_once =
+        call.has_flag(engine_state, stack, "interactive-once")? && !interactive && !force_last;
     if interactive || interactive_once {
         stack.require_stdin(call.head)?;
     }
@@ -243,12 +268,12 @@ fn rm(
     if unique_argument_check.is_some() && !(interactive_once || interactive) {
         return Err(ShellError::Generic(GenericError::new(
             "You are trying to remove your home dir",
-            "If you really want to remove your home dir, please use -I or -i",
+            "If you really want to remove your home dir, please use -I or -i without -f",
             unique_argument_check.unwrap_or(call.head),
         )));
     }
 
-    let mut all_targets: HashMap<PathBuf, Span> = HashMap::new();
+    let mut all_targets: BTreeMap<PathBuf, Span> = BTreeMap::new();
     let mut verbose_out = Vec::new();
     let mut first_error = None;
     let mut collect_rm_result =
@@ -256,7 +281,16 @@ fn rm(
             if verbose {
                 let error = err.map_or_else(
                     || Value::nothing(span),
-                    |err| Value::string(err.to_string(), span),
+                    |err| {
+                        let reason = match &err {
+                            ShellError::Io(IoError {
+                                additional_context: Some(context),
+                                ..
+                            }) => context.to_string(),
+                            _ => err.to_string(),
+                        };
+                        Value::string(reason, span)
+                    },
                 );
                 verbose_out.push(
                     record! {
@@ -460,7 +494,8 @@ fn rm(
         }
     }
 
-    for (f, span) in all_targets {
+    // In reverse, so what's inside a directory goes before the directory itself.
+    for (f, span) in all_targets.into_iter().rev() {
         if let Err(err) = engine_state.signals().check(&call.head) {
             return stop_early(err, first_error, &verbose_out, engine_state, stack);
         }
@@ -503,6 +538,17 @@ fn rm(
                     Err(err) => {
                         return stop_early(err, first_error, &verbose_out, engine_state, stack);
                     }
+                };
+
+                let descendants = if verbose && metadata.is_dir() && (!interactive || confirmed) {
+                    match list_descendants(&f, engine_state.signals(), call.head) {
+                        Ok(descendants) => descendants,
+                        Err(err) => {
+                            return stop_early(err, first_error, &verbose_out, engine_state, stack);
+                        }
+                    }
+                } else {
+                    Vec::new()
                 };
 
                 let result = if let Err(e) = interaction {
@@ -558,13 +604,40 @@ fn rm(
                     }
                 };
 
+                // A removal that fails can still have removed part of the tree.
+                if result.is_ok() || f.symlink_metadata().is_ok() {
+                    for path in descendants {
+                        let is_gone = || {
+                            matches!(
+                                path.symlink_metadata(),
+                                Err(e) if e.kind() == ErrorKind::NotFound
+                            )
+                        };
+                        if result.is_ok() || is_gone() {
+                            collect_rm_result(
+                                path.to_string_lossy().into_owned(),
+                                true,
+                                None,
+                                call.head,
+                            );
+                        }
+                    }
+                }
+
                 if let Err(e) = result {
                     // The entry may have disappeared between inspecting and removing it,
                     // for example when parallel `rm` calls remove a directory and its children.
                     if !(force && e.kind() == ErrorKind::NotFound) {
                         let original_error = e.to_string();
+                        // A failed prompt or trash has the kind `Other`,
+                        // which `IoError` doesn't take from an `std::io::Error`.
+                        let kind = if e.kind() == ErrorKind::Other {
+                            shell_error::io::ErrorKind::from_std(ErrorKind::Other)
+                        } else {
+                            e.into()
+                        };
                         let error = ShellError::Io(IoError::new_with_additional_context(
-                            e,
+                            kind,
                             span,
                             f.clone(),
                             original_error,
@@ -622,6 +695,26 @@ fn rm(
     } else {
         Ok(PipelineData::empty())
     }
+}
+
+/// Lists everything under `dir`, children before their parent, without following symlinks.
+/// A directory that can't be read is listed without its contents.
+fn list_descendants(dir: &Path, signals: &Signals, span: Span) -> Result<Vec<PathBuf>, ShellError> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        signals.check(&span)?;
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            signals.check(&span)?;
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+                pending.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    found.reverse();
+    Ok(found)
 }
 
 /// `rm` keeps the first error, or with `--verbose` the table of results, to return it at the end.
@@ -724,5 +817,17 @@ mod tests {
     #[test]
     fn not_found_on_first_call_is_an_error() {
         assert_eq!(run(&[Err(NotFound)]), (Err(NotFound), 1));
+    }
+
+    #[test]
+    fn list_descendants_stops_on_interrupt() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(&tree)?;
+        std::fs::write(tree.join("a.txt"), "")?;
+
+        let result = list_descendants(&tree, &interrupted(), Span::test_data());
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+        Ok(())
     }
 }

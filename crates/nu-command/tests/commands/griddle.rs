@@ -49,3 +49,41 @@ fn test_output_with_column_name(#[case] code: &str, #[case] expected: &str) -> R
         .run(format!("{code} | grid name --width 100"))
         .expect_value_eq(expected)
 }
+
+#[test]
+fn grid_icons_and_light_icons(playground: Playground) -> Result {
+    playground.empty_file("README.md")?;
+
+    let cwd = playground.path();
+    let run_grid = |pipeline: &str| -> Result<String> {
+        let code = format!(
+            "
+                $env.config.use_ansi_coloring = true
+                {pipeline}
+            "
+        );
+        test().cwd(cwd).run(&code)
+    };
+
+    // devicons colors for README.md (.md): dark #dddddd, light #4a4a4a, icon \u{f48a}
+    let dark_md = "\x1b[38;2;221;221;221m\u{f48a}\x1b[0m";
+    let light_md = "\x1b[38;2;74;74;74m\u{f48a}\x1b[0m";
+
+    // `ls` streams, and `sort-by` collects into a list. `--light-icons` implies `--icons`.
+    let dark_out = run_grid("ls | grid --color --icons --width 100")?;
+    let light_out = run_grid("ls | grid --color --light-icons --width 100")?;
+    let list_out = run_grid("ls | sort-by name | grid --color --icons --light-icons --width 100")?;
+
+    assert_eq!(light_out, list_out);
+
+    assert!(
+        dark_out.contains(dark_md),
+        "expected dark devicon ANSI colors, got: {dark_out:?}"
+    );
+    assert!(
+        light_out.contains(light_md),
+        "expected light devicon ANSI colors, got: {light_out:?}"
+    );
+
+    Ok(())
+}

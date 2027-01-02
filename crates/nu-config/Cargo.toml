@@ -34,6 +34,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 nu-test-support = { path = "../nu-test-support", default-features = false }
+rstest = { workspace = true, default-features = false }
 
 [lints]
 workspace = true

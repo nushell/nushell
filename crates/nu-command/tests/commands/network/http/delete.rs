@@ -101,6 +101,30 @@ fn http_delete_redirect_mode_error() -> Result {
 }
 
 #[test]
+fn http_delete_does_not_retry_redirect_failed() -> Result {
+    let mut server = Server::new();
+
+    let mock = server
+        .mock("DELETE", "/foo")
+        .with_status(307)
+        .with_header("Location", "/bar")
+        .with_body("moved")
+        .expect(1)
+        .create();
+
+    let code = format!("http delete --full {url}/foo", url = server.url());
+    let err = test().run(code).expect_shell_error()?;
+    match err {
+        ShellError::NetworkFailure { msg, .. } => {
+            assert_contains("redirect failed", msg);
+            mock.assert();
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
+}
+
+#[test]
 fn http_delete_timeout() -> Result {
     let mut server = unpooled_server();
 

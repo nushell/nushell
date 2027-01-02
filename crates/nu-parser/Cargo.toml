@@ -32,6 +32,7 @@ stacker = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true, default-features = false }
+strum = { workspace = true }
 
 [features]
 plugin = ["nu-plugin-engine", "nu-engine/plugin"]

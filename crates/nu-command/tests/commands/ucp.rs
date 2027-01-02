@@ -63,14 +63,15 @@ fn interactive_recursive_copy_protects_approved_link_replacement(playground: Pla
 #[rstest]
 #[case::without_progress("")]
 #[case::with_progress("--progress")]
+#[case::without_reflink("--no-reflink")]
 #[nu_test_support::test]
 #[deps(NU)]
-fn copies_a_file(#[ignore] playground: Playground, #[case] progress_flag: &str) -> Result {
+fn copies_a_file(#[ignore] playground: Playground, #[case] flags: &str) -> Result {
     let test_file = FIXTURES.join("formats/sample.ini");
     // Get the hash of the file content to check integrity after copy.
     let first_hash = file_hash(&test_file)?;
 
-    let code = format!("cp {progress_flag} `{}` sample.ini", test_file.display());
+    let code = format!("cp {flags} `{}` sample.ini", test_file.display());
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
 

@@ -36,8 +36,8 @@ use crate::{
 use itertools::Itertools;
 use log::trace;
 use nu_protocol::{
-    CompareTypes, IntoSpanned, ParseError, PositionalArg, Signature, Span, Spanned, SyntaxShape,
-    Type, TypeSet, VarId, ast::*, engine::StateWorkingSet,
+    CollectionColumns, CompareTypes, IntoSpanned, ParseError, PositionalArg, Signature, Span,
+    Spanned, SyntaxShape, Type, TypeSet, VarId, ast::*, engine::StateWorkingSet,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -47,7 +47,11 @@ pub fn is_math_expression_like(working_set: &mut StateWorkingSet, span: Span) ->
         [] => return false,
         b"true" | b"false" | b"null" | b"not" | b"if" | b"match" => return true,
         [b'r', b'#', ..] => return true,
-        [b'(' | b'{' | b'[' | b'$' | b'"' | b'\'' | b'-', ..] => return true,
+        [b'(' | b'{' | b'[' | b'$' | b'"' | b'\'', ..] => return true,
+        // Unary negation (`-$x`, `-(expr)`) and `-(` bareword interpolations start with `-`,
+        // while negative literals (`-1`, `-10kb`, `-5sec`, `-1..5`) are matched by
+        // `is_literal_like` below; other leading-`-` words are command names (#11723).
+        [b'-', b'$', _, ..] | [b'-', b'(', ..] => return true,
         _ => {}
     }
 
@@ -1704,9 +1708,8 @@ pub fn parse_math_expression(
         idx += 1;
 
         if idx == spans.len() {
-            // Handle broken math expr `1 +` etc
-            working_set.error(ParseError::IncompleteMathExpression(spans[idx - 1]));
-
+            // The final fold reports IncompleteMathExpression for the garbage operator.
+            // Keep the missing operand's span separate for editor tooling.
             expr_stack.push(Expression::garbage(working_set, spans[idx - 1]));
             let missing_span = Span::new(spans[idx - 1].end, spans[idx - 1].end);
             expr_stack.push(Expression::garbage(working_set, missing_span));
@@ -2239,6 +2242,18 @@ fn record_key_position_help(found: &[u8]) -> String {
     }
 }
 
+/// Removes the field `name` from `fields` if it only came from an optional field of a spread record.
+fn forget_optional_field(
+    fields: &mut Vec<(String, Type)>,
+    optional_fields: &mut Vec<String>,
+    name: &str,
+) {
+    if let Some(idx) = optional_fields.iter().position(|field| field == name) {
+        optional_fields.remove(idx);
+        fields.retain(|(field, _)| field != name);
+    }
+}
+
 pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression {
     let Some(_depth) = crate::parse_helpers::enter_parse_depth(working_set, span) else {
         return garbage(working_set, span);
@@ -2340,6 +2355,8 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
     let mut idx = 0;
 
     let mut field_types = Some(vec![]);
+    // Fields that only come from an optional field of a spread record.
+    let mut optional_fields: Vec<String> = vec![];
     let mut field_names = HashMap::new();
     while idx < tokens.len() {
         let curr_span = tokens[idx].span;
@@ -2354,6 +2371,21 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
                 Type::Record(inner_fields) => {
                     if let Some(fields) = &mut field_types {
                         for (field, ty) in inner_fields.iter() {
+                            // An optional field may be missing from the spread record, so the
+                            // same field can be given elsewhere, and that one counts.
+                            if !inner_fields.is_optional(field) {
+                                forget_optional_field(fields, &mut optional_fields, field);
+                            } else if let Some((_, known)) =
+                                fields.iter_mut().find(|(name, _)| name == field)
+                            {
+                                // Either spread may leave it out, so either type can end up here.
+                                if optional_fields.contains(field) {
+                                    *known = known.clone().union(ty.clone());
+                                }
+                                continue;
+                            } else {
+                                optional_fields.push(field.clone());
+                            }
                             fields.push((field.clone(), ty.clone()));
                         }
                     }
@@ -2469,6 +2501,7 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
 
             if let Some(field) = field.as_string() {
                 if let Some(fields) = &mut field_types {
+                    forget_optional_field(fields, &mut optional_fields, &field);
                     fields.push((field, value.ty.clone()));
                 }
             } else {
@@ -2485,7 +2518,10 @@ pub fn parse_record(working_set: &mut StateWorkingSet, span: Span) -> Expression
         Expr::Record(output),
         span,
         if let Some(fields) = field_types {
-            Type::Record(fields.into())
+            Type::Record(
+                CollectionColumns::from(fields)
+                    .with_optional(|name| optional_fields.iter().any(|field| field == name)),
+            )
         } else {
             Type::Any
         },

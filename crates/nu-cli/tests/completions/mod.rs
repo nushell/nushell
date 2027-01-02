@@ -670,6 +670,81 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     vec!["foo test bar".into()],
     8
 )]
+#[case::prefix_extern_alias_subcommands_partial(r#"
+    extern "pueue status" []
+    extern "pueue add" []
+    alias pu = pueue"#,
+    "pu st", None,
+    vec!["pueue status".into()],
+    5
+)]
+#[case::prefix_builtin_alias_subcommands(
+    "alias st = str",
+    "st repl", None,
+    vec!["str replace".into()],
+    7
+)]
+#[case::prefix_multiword_extern_alias_subcommands(r#"
+    extern "git add" []
+    extern "git remote add" []
+    alias gr = git remote"#,
+    "gr a", None,
+    vec!["git remote add".into()],
+    4
+)]
+#[case::prefix_alias_with_flag_does_not_drop_flag(r#"
+    def animals [] { [cat dog eel] }
+    def cmd [--opt: string@animals] {}
+    def "cmd dog" [] {}
+    alias a = cmd --opt"#,
+    "a d", None,
+    vec!["dog".into()],
+    1
+)]
+#[case::prefix_alias_preserves_direct_subcommands(r#"
+    def foo [i?: string] {}
+    def "foo bar" [] {}
+    alias zz = foo
+    def "zz baz" [] {}"#,
+    "zz ", None,
+    vec!["zz baz".into(), "foo bar".into()],
+    3
+)]
+#[case::prefix_alias_with_env_extern_does_not_drop_env(r#"
+    extern "pueue status" []
+    alias pu = FOO=1 pueue"#,
+    "pu st", None,
+    vec![],
+    0
+)]
+#[case::prefix_alias_with_env_builtin_does_not_drop_env(
+    "alias st = FOO=1 str",
+    "st repl", None,
+    vec![],
+    0
+)]
+#[case::prefix_alias_with_quoted_space_arg_does_not_split(r#"
+    extern "git a b sub" []
+    alias g = git "a b""#,
+    "g s", None,
+    vec![],
+    0
+)]
+#[case::prefix_alias_after_user_env(r#"
+    extern "pueue status" []
+    alias pu = pueue"#,
+    "FOO=1 pu st", None,
+    vec!["pueue status".into()],
+    5
+)]
+#[case::prefix_utf8_alias_subcommands(r#"
+    def カフェ [i?: string] {}
+    def "カフェ 状態" [] {}
+    alias ぷ = カフェ"#,
+    "ぷ 状", None,
+    vec!["カフェ 状態".into()],
+    "ぷ 状".len()
+)]
 #[case::fuzzy_alias_subcommands(r#"
     $env.config.completions.algorithm = "fuzzy"
     def foo [i?: string] {}
@@ -820,9 +895,48 @@ fn command_argument_completions(
     let suggestions = completer.complete_blocking(input, span_end);
     match_suggestions_by_string(&expected, &suggestions);
 
-    let last_res = suggestions.last().unwrap();
-    assert_eq!(last_res.span.start, span_end - span_size);
-    assert_eq!(last_res.span.end, span_end);
+    if let Some(last_res) = suggestions.last() {
+        assert_eq!(last_res.span.start, span_end - span_size);
+        assert_eq!(last_res.span.end, span_end);
+    }
+}
+
+/// An alias from a file the commandline loads is parsed after it, so its words have
+/// later spans than the alias name. They still belong to the alias.
+#[rstest]
+#[case::external_words(
+    r#"extern "git add" []; extern "git remote add" []"#,
+    "export alias gr = git remote",
+    "gr a",
+    vec!["git remote add"]
+)]
+#[case::internal_flag(
+    r#"def foo [--x] {}; def "foo bar" [] {}"#,
+    "export alias zz = foo --x",
+    "zz b",
+    vec![]
+)]
+fn alias_from_loaded_file_keeps_its_arguments(
+    #[ignore] playground: Playground,
+    #[case] setup: &str,
+    #[case] aliases: &str,
+    #[case] line: &str,
+    #[case] expected: Vec<&str>,
+) -> Result {
+    playground.file("aliases.nu", aliases)?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+    let (_, _, mut engine, mut stack) = new_engine_helper(pwd);
+    assert!(support::merge_input(setup.as_bytes(), &mut engine, &mut stack).is_ok());
+
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let input = format!("use ./aliases.nu *; {line}");
+    let suggestions = completer.complete_blocking(&input, input.len());
+    match_suggestions(&expected, &suggestions);
+    if let Some(last_res) = suggestions.last() {
+        assert_eq!(last_res.span.start, input.len() - line.len());
+        assert_eq!(last_res.span.end, input.len());
+    }
+    Ok(())
 }
 
 #[rstest]
@@ -3402,6 +3516,7 @@ fn command_watch_with_filecompletion() {
         "test_b\\",
         ".hidden_file",
         ".hidden_folder\\",
+        "watch time",
     ];
     #[cfg(not(windows))]
     let expected_paths: Vec<_> = vec![
@@ -3414,6 +3529,7 @@ fn command_watch_with_filecompletion() {
         "test_b/",
         ".hidden_file",
         ".hidden_folder/",
+        "watch time",
     ];
 
     match_suggestions(&expected_paths, &suggestions)
@@ -3448,6 +3564,35 @@ fn subcommand_vs_external_completer() {
     let prefix = "foot bar";
     let suggestions = subcommand_completer.complete_blocking(prefix, prefix.len());
     match_suggestions(&vec!["external", "foo-test-command bar"], &suggestions);
+}
+
+/// Regression test for #16982.
+#[test]
+#[serial]
+fn external_commands_in_tilde_path_entry() -> std::io::Result<()> {
+    let dir = tempfile::tempdir_in(expand_tilde("~"))?;
+    let (source, command) = if cfg!(windows) {
+        ("sleep.exe", "tilde-command.exe")
+    } else {
+        ("sleep", "tilde-command")
+    };
+    let fixture = FIXTURES.join("external_completions/path").join(source);
+    std::fs::copy(fixture, dir.path().join(command))?;
+
+    let dir_name = dir.path().file_name().unwrap().to_string_lossy();
+    let mut engine = new_external_engine();
+    engine.add_env_var(
+        "PATH".into(),
+        Value::test_list(vec![Value::test_string(format!("~/{dir_name}"))]),
+    );
+
+    let mut completer = NuCompleter::new(
+        Arc::new(engine),
+        Arc::new(nu_protocol::engine::Stack::new()),
+    );
+    let suggestions = completer.complete_blocking("tilde-com", 9);
+    match_suggestions(&vec![command], &suggestions);
+    Ok(())
 }
 
 #[rstest]
@@ -3652,7 +3797,7 @@ fn flag_completions() {
 
     // https://github.com/nushell/nushell/issues/16375
     let suggestions = completer.complete_blocking("table -", 7);
-    assert_eq!(23, suggestions.len());
+    assert_eq!(24, suggestions.len());
     assert!(
         suggestions
             .iter()
@@ -4223,6 +4368,19 @@ fn table_cell_path_completions(#[case] input: &str, #[case] expected: Vec<&str>)
     match_suggestions(&expected, &suggestions);
 }
 
+#[rstest]
+#[case("$foo.", "a")]
+#[case("$foo.a.", "b")]
+fn optional_field_cell_path_completions(#[case] cell_path: &str, #[case] expected: &str) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    // A parameter has no value yet, so the completions come from its type.
+    let input = format!("def f [foo: record<a?: record<b: int>>] {{ {cell_path}");
+    let suggestions = completer.complete_blocking(&input, input.len());
+    match_suggestions(&vec![expected], &suggestions);
+}
+
 #[test]
 fn custom_value_cell_path_completions() {
     let (_, _, mut engine, mut stack) = new_engine();
@@ -4663,9 +4821,10 @@ fn filecompletions_for_redirection_target() {
     let sep = std::path::MAIN_SEPARATOR;
     let expected = [format!("`dir with space{sep}`"), format!("path{sep}")];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-    let command = "echo 'foo' o> ";
-    let suggestions = completer.complete_blocking(command, command.len());
-    match_suggestions(&expected, &suggestions);
+    for command in ["echo 'foo' o> ", "(echo 'foo' o> "] {
+        let suggestions = completer.complete_blocking(command, command.len());
+        match_suggestions(&expected, &suggestions);
+    }
 }
 
 #[rstest]
@@ -4964,7 +5123,7 @@ fn assignment_operator_completions(mut custom_completer: NuCompleter) {
 
     // default operators for all mutables
     let expected: Vec<_> = vec!["!=", "=", "==", "in", "not-in"];
-    let suggestions = custom_completer.complete_blocking("mut foo = null; $foo ", 21);
+    let suggestions = custom_completer.complete_blocking("mut foo: nothing = null; $foo ", 30);
     match_suggestions(&expected, &suggestions);
 
     // $env should be considered mutable
@@ -5313,4 +5472,18 @@ fn variables_complete_in_unfinished_module_example() {
     let input = "module mymod {\nexport def sub [] {}\n@example 'x' { let foo_bar = 1; do { $foo_";
     let suggestions = completer.complete_blocking(input, input.len());
     match_suggestions(&vec!["$foo_bar"], &suggestions);
+}
+
+#[rstest]
+#[case::encode_utf(r#""abc" | encode utf-"#, vec!["utf-16be", "utf-16le", "utf-8"])]
+#[case::decode_utf("0x[61] | decode utf-", vec!["utf-16", "utf-16be", "utf-16le", "utf-8"])]
+#[case::decode_oem_code_pages("0x[61] | decode 85", vec!["850", "852", "855", "858"])]
+#[case::encode_no_oem_code_pages(r#""abc" | encode 85"#, vec![])]
+#[case::encode_koi8(r#""abc" | encode koi"#, vec!["koi8-r", "koi8-u"])]
+fn encode_and_decode_encoding_completions(#[case] input: &str, #[case] expected: Vec<&str>) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    let suggestions = completer.complete_blocking(input, input.len());
+    match_suggestions(&expected, &suggestions);
 }

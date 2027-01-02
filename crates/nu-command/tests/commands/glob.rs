@@ -335,6 +335,22 @@ fn glob_dc_glob_exclude_braces(playground: Playground) -> Result {
         ])
 }
 
+/// `**` matches directory names that contain a newline, in the pattern and in `--exclude`.
+#[cfg(unix)]
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_dc_glob_recursive_wildcard_matches_newline(playground: Playground) -> Result {
+    playground.empty_file("a\nb/c.txt")?;
+
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run("glob --relative-paths '**/*.txt'")
+        .expect_value_eq(["a\nb/c.txt"])?;
+    tester
+        .run("glob '*/*.txt' --exclude ['**/c.txt'] | length")
+        .expect_value_eq(0)
+}
+
 /// With dc-glob, `--exclude` and `--dbg-glob` read `...` as `../..`, as the pattern does.
 #[test]
 #[exp(nu_experimental::DC_GLOB)]
@@ -1011,6 +1027,35 @@ fn glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
 #[exp(nu_experimental::DC_GLOB)]
 fn glob_no_dir_skips_dir_symlinks_dc_glob(playground: Playground) -> Result {
     assert_glob_no_dir_skips_dir_symlinks(playground)
+}
+
+fn assert_glob_collapses_repeated_separators(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.dir("sub/deep")?;
+    playground.empty_file("sub/b.txt")?;
+    playground.empty_file("sub/deep/c.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob **//*.txt | path basename | sort")
+        .expect_value_eq(["a.txt", "b.txt", "c.txt"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob **/*.txt --exclude [**//b.txt] | path basename | sort")
+        .expect_value_eq(["a.txt", "c.txt"])
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_collapses_repeated_separators(playground: Playground) -> Result {
+    assert_glob_collapses_repeated_separators(playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_collapses_repeated_separators_dc_glob(playground: Playground) -> Result {
+    assert_glob_collapses_repeated_separators(playground)
 }
 
 #[cfg(unix)]

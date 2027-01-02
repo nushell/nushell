@@ -1652,6 +1652,42 @@ fn unary_minus_type_error() -> Result {
     Ok(())
 }
 
+// https://github.com/nushell/nushell/issues/11723
+#[test]
+fn leading_hyphen_custom_command_and_alias_are_callable() -> Result {
+    test()
+        .run(r#"def "-test" [x: int, --double] { if $double { $x * 2 } else { $x } }; -test 21 --double"#)
+        .expect_value_eq(42)?;
+    test()
+        .run(r#"def "-test" [] { "ok" }; alias t = -test; t"#)
+        .expect_value_eq("ok")
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[test]
+fn unknown_leading_hyphen_command_fails_as_external() -> Result {
+    let err = test().run("-what?").expect_shell_error()?;
+    assert_matches!(err, ShellError::ExternalCommand { .. });
+    Ok(())
+}
+
+// https://github.com/nushell/nushell/issues/11723
+#[rstest]
+#[case::int("-42", "int")]
+#[case::float("-3.5", "float")]
+#[case::leading_dot_float("-.5", "float")]
+#[case::hex("-0x10", "int")]
+#[case::inf("-inf", "float")]
+#[case::nan("-NaN", "float")]
+#[case::duration("-5sec", "duration")]
+#[case::filesize("-10kb", "filesize")]
+#[case::range("-3..1", "range")]
+fn negative_literals_remain_values(#[case] code: &str, #[case] expected_type: &str) -> Result {
+    test()
+        .run(format!("{code} | describe"))
+        .expect_value_eq(expected_type)
+}
+
 #[test]
 fn comment_in_multiple_pipelines() -> Result {
     let code = "

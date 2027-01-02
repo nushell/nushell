@@ -1,9 +1,21 @@
 use nu_protocol::{
     CompareTypes, ParseError, Span, Type, TypeSet,
-    ast::{Assignment, Block, Comparison, Expr, Expression, Math, Operator, Pipeline, Range},
+    ast::{
+        Assignment, Block, Comparison, Expr, Expression, Math, Operator, Pipeline, Range, Traverse,
+    },
     combined_type_string,
     engine::StateWorkingSet,
 };
+use std::{cell::RefCell, ops::ControlFlow};
+
+/// Whether `is_supported` accepts `ty` or, if it is a `oneof`, any of its members. An operator
+/// takes a `oneof` as soon as one member works, see [`type_combinations`].
+fn supports_type(ty: &Type, is_supported: impl Fn(&Type) -> bool) -> bool {
+    match ty {
+        Type::OneOf(types) => types.iter().any(is_supported),
+        ty => is_supported(ty),
+    }
+}
 
 fn type_error(
     op: Operator,
@@ -12,7 +24,11 @@ fn type_error(
     rhs: &Expression,
     is_supported: fn(&Type) -> bool,
 ) -> (Type, Option<ParseError>) {
-    let is_supported = |ty| is_supported(ty) || matches!(ty, Type::Any | Type::Custom(_));
+    let is_supported = |ty| {
+        supports_type(ty, |ty| {
+            is_supported(ty) || matches!(ty, Type::Any | Type::Custom(_))
+        })
+    };
     let err = match (is_supported(&lhs.ty), is_supported(&rhs.ty)) {
         (true, true) => ParseError::OperatorIncompatibleTypes {
             op: op.as_str(),
@@ -369,6 +385,14 @@ fn has_op(lhs: &Type, rhs: &Type) -> Option<Type> {
     in_op(rhs, lhs)
 }
 
+/// Whether `ty` can be on the right of `in` or on the left of `has`.
+fn is_container(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::List(_) | Type::Range | Type::String | Type::Record(_) | Type::Custom(_) | Type::Any
+    )
+}
+
 // Custom math/boolean ops still return the custom type. Comparison-class ops
 // use `custom_comparison_type` (`oneof<bool, custom>`).
 pub fn math_result_type(
@@ -481,16 +505,19 @@ pub fn math_result_type(
             Some(ty) => (ty, None),
             None => {
                 *op = Expression::garbage(working_set, op.span);
-                let is_supported = |ty: &Type| {
-                    matches!(
-                        ty,
-                        Type::List(_)
-                            | Type::Table(_)
-                            | Type::String
-                            | Type::Binary
-                            | Type::Any
-                            | Type::Custom(_)
-                    )
+                let is_supported = |ty| {
+                    supports_type(ty, |ty| {
+                        matches!(
+                            ty,
+                            Type::List(_)
+                                | Type::Table(_)
+                                | Type::Range
+                                | Type::String
+                                | Type::Binary
+                                | Type::Any
+                                | Type::Custom(_)
+                        )
+                    })
                 };
                 let help = if matches!(lhs.ty, Type::List(_) | Type::Table(_))
                     || matches!(rhs.ty, Type::List(_) | Type::Table(_))
@@ -611,15 +638,7 @@ pub fn math_result_type(
         Operator::Comparison(Comparison::In | Comparison::NotIn) => match in_op(&lhs.ty, &rhs.ty) {
             Some(ty) => (ty, None),
             None => {
-                let err = if matches!(
-                    &rhs.ty,
-                    Type::List(_)
-                        | Type::Range
-                        | Type::String
-                        | Type::Record(_)
-                        | Type::Custom(_)
-                        | Type::Any
-                ) {
+                let err = if supports_type(&rhs.ty, is_container) {
                     ParseError::OperatorIncompatibleTypes {
                         op: operator.as_str(),
                         lhs: lhs.ty.clone(),
@@ -647,15 +666,7 @@ pub fn math_result_type(
                 Some(ty) => (ty, None),
                 None => {
                     *op = Expression::garbage(working_set, op.span);
-                    let err = if matches!(
-                        &lhs.ty,
-                        Type::List(_)
-                            | Type::Range
-                            | Type::String
-                            | Type::Record(_)
-                            | Type::Custom(_)
-                            | Type::Any
-                    ) {
+                    let err = if supports_type(&lhs.ty, is_container) {
                         ParseError::OperatorIncompatibleTypes {
                             op: operator.as_str(),
                             lhs: lhs.ty.clone(),
@@ -811,6 +822,92 @@ pub fn check_pipeline_type(
     }
 }
 
+/// Returns a `ParseError::OutputMismatch` (or `InternalError` if `actual` has no displayable type)
+/// when `actual` is assignable to none of the types in `expected`.
+fn check_output_type<'a>(
+    actual: &Type,
+    expected: impl Iterator<Item = &'a Type> + Clone,
+    span: Span,
+) -> Option<ParseError> {
+    if expected
+        .clone()
+        .any(|output| actual.is_assignable_to(output))
+    {
+        return None;
+    }
+
+    let current_ty_string = match actual {
+        Type::OneOf(types) => combined_type_string(types.iter(), "or"),
+        ty => combined_type_string(std::slice::from_ref(ty).iter(), "or"),
+    };
+
+    let Some(current_ty_string) = current_ty_string else {
+        return Some(ParseError::InternalError(
+            "Block has no type at this point".to_string(),
+            span,
+        ));
+    };
+
+    Some(ParseError::OutputMismatch(
+        combined_type_string(expected, "or").unwrap_or_default(),
+        current_ty_string,
+        span,
+    ))
+}
+
+/// Visitor that pushes an error for each `return` whose value fits none of the outputs in
+/// `items`. It returns `Break(None)` for expressions whose nested `return`s exit another block,
+/// so `find_map` does not descend into them.
+fn check_return_expr(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+    items: &[(Type, Type)],
+    errors: &RefCell<&mut Vec<ParseError>>,
+) -> ControlFlow<Option<()>> {
+    match &expr.expr {
+        // `return` inside a closure or row condition exits that closure, not this block, and
+        // attributes only decorate definitions.
+        Expr::Closure(_) | Expr::RowCondition(_) | Expr::AttributeBlock(_) => {
+            ControlFlow::Break(None)
+        }
+        // Inline `catch` and `finally` clauses parse as `Expr::Closure` but compile
+        // inline into the enclosing block, so `return` inside them exits this block.
+        Expr::Keyword(kw) if matches!(kw.keyword.as_ref(), b"catch" | b"finally") => {
+            let Expr::Closure(block_id) = kw.expr.expr else {
+                return ControlFlow::Continue(());
+            };
+            working_set.get_block(block_id).find_map(working_set, &|e| {
+                check_return_expr(working_set, e, items, errors)
+            });
+            ControlFlow::Break(None)
+        }
+        Expr::Call(call) if !call.parser_info.contains_key("percent_forced_builtin") => {
+            if call.named_iter().any(|(flag, _, _)| flag.item == "help") {
+                return ControlFlow::Break(None);
+            }
+            // These names are parser keywords, which no other command can take.
+            match working_set.get_decl(call.decl_id).name() {
+                "return" => {
+                    let (ty, span) = match call.positional_iter().next() {
+                        Some(arg) => (&arg.ty, arg.span),
+                        None => (&Type::Nothing, call.head),
+                    };
+                    if *ty != Type::Error
+                        && let Some(err) =
+                            check_output_type(ty, items.iter().map(|(_, output)| output), span)
+                    {
+                        errors.borrow_mut().push(err);
+                    }
+                    ControlFlow::Continue(())
+                }
+                "module" | "export module" | "export-env" => ControlFlow::Break(None),
+                _ => ControlFlow::Continue(()),
+            }
+        }
+        _ => ControlFlow::Continue(()),
+    }
+}
+
 pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) -> Vec<ParseError> {
     // let inputs = block.input_types();
     let mut output_errors = vec![];
@@ -820,7 +917,11 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
         items => items,
     };
 
-    for (input_type, output_type) in items {
+    for (index, (input_type, _)) in items.iter().enumerate() {
+        // The first entry with this input type checks all outputs for it.
+        if items[..index].iter().any(|(input, _)| input == input_type) {
+            continue;
+        }
         let current_output_type = match block.pipelines.as_slice() {
             [] => input_type.clone(),
             pipelines => {
@@ -840,43 +941,29 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
             }
         };
 
-        if current_output_type.is_assignable_to(output_type) {
+        // With several outputs for the same input, the body can give any of them.
+        let outputs = items[index..]
+            .iter()
+            .filter(|(input, _)| input == input_type)
+            .map(|(_, output)| output);
+        let Some(span) = (match block.pipelines.as_slice() {
+            [] => block.span,
+            [.., last] => last.elements.last().map(|elem| elem.expr.span),
+        }) else {
             continue;
         };
 
-        // Error handling
-        let span = match block.pipelines.as_slice() {
-            [] => match block.span {
-                Some(span) => span,
-                None => continue,
-            },
-            [.., last] => {
-                last.elements
-                    .last()
-                    .expect("internal error: we should have elements")
-                    .expr
-                    .span
-            }
-        };
+        if let Some(err) = check_output_type(&current_output_type, outputs, span) {
+            output_errors.push(err);
+        }
+    }
 
-        let current_ty_string = match &current_output_type {
-            Type::OneOf(types) => combined_type_string(types.iter(), "or"),
-            ty => combined_type_string(std::slice::from_ref(ty).iter(), "or"),
-        };
-
-        let Some(current_ty_string) = current_ty_string else {
-            output_errors.push(ParseError::InternalError(
-                "Block has no type at this point".to_string(),
-                span,
-            ));
-            continue;
-        };
-
-        output_errors.push(ParseError::OutputMismatch(
-            output_type.clone(),
-            current_ty_string,
-            span,
-        ))
+    // Check the `return`s that exit this block, unless an `any` output accepts all of them.
+    if !items.iter().any(|(_, output)| *output == Type::Any) {
+        let errors = RefCell::new(&mut output_errors);
+        block.find_map(working_set, &|expr| {
+            check_return_expr(working_set, expr, items, &errors)
+        });
     }
 
     output_errors
@@ -960,5 +1047,142 @@ fn compound_assignment_result_type(
             };
             (Type::Nothing, Some(err))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::{
+        ast::{Bits, Boolean},
+        engine::EngineState,
+    };
+    use strum::IntoEnumIterator;
+
+    const LEFT: Span = Span { start: 0, end: 1 };
+    const OPERATOR: Span = Span { start: 2, end: 3 };
+    const RIGHT: Span = Span { start: 4, end: 5 };
+
+    #[derive(Debug, PartialEq)]
+    enum Blame {
+        Left,
+        Right,
+        Pair,
+    }
+
+    fn operators() -> impl Iterator<Item = Operator> {
+        Comparison::iter()
+            .map(Operator::Comparison)
+            .chain(Math::iter().map(Operator::Math))
+            .chain(Boolean::iter().map(Operator::Boolean))
+            .chain(Bits::iter().map(Operator::Bits))
+    }
+
+    fn operand_types() -> Vec<Type> {
+        vec![
+            Type::Int,
+            Type::Float,
+            Type::Number,
+            Type::String,
+            Type::Bool,
+            Type::Date,
+            Type::Duration,
+            Type::Filesize,
+            Type::Binary,
+            Type::Nothing,
+            Type::list(Type::Int),
+            Type::list(Type::Any),
+            Type::record(),
+            Type::table(),
+            Type::Range,
+            Type::CellPath,
+            Type::Glob,
+            Type::Closure,
+            Type::one_of([Type::Float, Type::table()]),
+            Type::one_of([Type::Int, Type::String]),
+            Type::one_of([Type::Nothing, Type::Bool]),
+            Type::one_of([Type::list(Type::Int), Type::String]),
+            Type::one_of([Type::Duration, Type::String]),
+        ]
+    }
+
+    /// The operand that the error for `lhs operator rhs` points at, or `None` without an error.
+    fn blame(operator: Operator, lhs: &Type, rhs: &Type) -> Option<Blame> {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let mut new =
+            |expr, span, ty: &Type| Expression::new(&mut working_set, expr, span, ty.clone());
+        let mut lhs = new(Expr::Nothing, LEFT, lhs);
+        let mut op = new(Expr::Operator(operator), OPERATOR, &Type::Any);
+        let mut rhs = new(Expr::Nothing, RIGHT, rhs);
+
+        match math_result_type(&mut working_set, &mut lhs, &mut op, &mut rhs).1? {
+            ParseError::OperatorIncompatibleTypes { .. } => Some(Blame::Pair),
+            ParseError::OperatorUnsupportedType {
+                unsupported,
+                unsupported_span,
+                ..
+            } => {
+                let (blame, operand) = match unsupported_span {
+                    LEFT => (Blame::Left, &lhs),
+                    RIGHT => (Blame::Right, &rhs),
+                    span => panic!("unexpected span for `{operator}`: {span:?}"),
+                };
+                assert_eq!(unsupported, operand.ty, "type named for `{operator}`");
+                Some(blame)
+            }
+            err => panic!("unexpected error for `{operator}`: {err:?}"),
+        }
+    }
+
+    /// An operand is at fault if the operator takes its type with no other type. If each operand
+    /// works with some other type, the pair is at fault.
+    #[test]
+    fn operator_errors_blame_the_operand_at_fault() {
+        let types = operand_types();
+        // Some operators take `nothing` with any type, which says nothing about that type.
+        let is_partner = |partner: &Type, ty: &Type| {
+            *ty == Type::Nothing || !supports_type(partner, |ty| *ty == Type::Nothing)
+        };
+        let mut wrong = vec![];
+
+        for operator in operators() {
+            let blamed: Vec<Vec<Option<Blame>>> = types
+                .iter()
+                .map(|lhs| types.iter().map(|rhs| blame(operator, lhs, rhs)).collect())
+                .collect();
+
+            for (lhs, row) in types.iter().zip(&blamed) {
+                let fits_left = (types.iter().zip(row))
+                    .any(|(rhs, blamed)| is_partner(rhs, lhs) && blamed.is_none());
+                for (right, rhs) in types.iter().enumerate() {
+                    let Some(blame) = &row[right] else {
+                        continue;
+                    };
+                    let fits_right = (types.iter().zip(&blamed))
+                        .any(|(lhs, row)| is_partner(lhs, rhs) && row[right].is_none());
+                    let at_fault: &[Blame] = match (fits_left, fits_right) {
+                        (true, true) => &[Blame::Pair],
+                        (true, false) => &[Blame::Right],
+                        (false, true) => &[Blame::Left],
+                        (false, false) => &[Blame::Left, Blame::Right],
+                    };
+                    // A pair with a hint of its own, such as to swap the operands, is blamed as one.
+                    let has_hint = operator.incompatible_types_help(lhs, rhs).is_some();
+                    if !at_fault.contains(blame) && !(has_hint && *blame == Blame::Pair) {
+                        wrong.push(format!(
+                            "{lhs} {operator} {rhs}: blames {blame:?}, expected {at_fault:?}"
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 }

@@ -40,6 +40,136 @@ fn help_has_no_ansi_when_stdout_is_not_terminal() -> TestResult {
     Ok(())
 }
 
+const SCALAR_COLOR_SETTINGS: &str = "
+    $env.config.use_ansi_coloring = true
+    $env.config.color_config.string = 'red'
+    $env.config.color_config.bool = 'red'
+    $env.config.color_config.int = { |n| if $n == 42 { 'blue' } else { 'red' } }
+    $env.config.color_config.float = 'red'
+    $env.config.color_config.datetime = 'red'
+    $env.config.color_config.nothing = 'red'
+    $env.config.datetime_format.normal = '%Y-%m-%d'
+";
+
+#[rstest::rstest]
+#[case::string("'hello'", "\x1b[31mhello\x1b[0m\n")]
+#[case::source_metadata("'text' | metadata set -f file", "\x1b[31mtext\x1b[0m\n")]
+#[case::integer("42", "\x1b[34m42\x1b[0m\n")]
+#[case::float_precision("1.2345678", "\x1b[31m1.2345678\x1b[0m\n")]
+#[case::date_format("2024-03-04", "\x1b[31m2024-03-04\x1b[0m\n")]
+#[case::boolean("true", "\x1b[31mtrue\x1b[0m\n")]
+#[case::nothing("null", "")]
+#[case::table_preserves_input_type("42 | table | describe", "\x1b[31mint\x1b[0m\n")]
+#[case::already_colored("$'(ansi green)hello(ansi reset)'", "\x1b[32mhello\x1b[0m\n")]
+#[case::trailing_newline("'hello' + (char nl)", "\x1b[31mhello\n\x1b[0m\n")]
+#[case::empty_string("''", "\n")]
+#[case::json_integer("42 | metadata set -c application/json", "42\n")]
+#[case::remove_string_type(
+    "'hello' | metadata set -c text/plain | metadata set -c null",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::json_text("42 | to json -r", "42\n")]
+#[case::stored_string("let x = (42 | to json -r); $x", "\x1b[31m42\x1b[0m\n")]
+#[case::no_hook("$env.config.hooks.display_output = null; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::converted_search_result(
+    "$env.config.hooks.display_output = null; '42' | find '4' | into int",
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::blank_hook("$env.config.hooks.display_output = ' '; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::empty_closure("$env.config.hooks.display_output = {||}; 42", "\x1b[34m42\x1b[0m\n")]
+#[case::custom_hook("$env.config.hooks.display_output = {|| 'custom' }; 42", "custom\n")]
+#[case::shadowed_table("def table [--expand(-e)] { 'custom' }; 'x'", "custom\n")]
+#[case::alias_pipeline(
+    "def 'term size' [] { {columns: 200, rows: 50} }
+             alias 'table -e' = if true { table | math abs }
+             -42",
+    "42\n"
+)]
+#[case::custom_integer(
+    "def 'term size' [] { {columns: 200, rows: 50} }
+             def 'table -e' [] { math abs }
+             42",
+    "42\n"
+)]
+#[case::custom_table_pipeline(
+    "def 'term size' [] { {columns: 200, rows: 50} }
+             def 'table -e' [] { table | math abs }
+             42",
+    "42\n"
+)]
+#[case::unused_renderer(
+    "def 'term size' [] { {columns: 80, rows: 50} }
+             def 'table -e' [] { 'custom' }
+             42",
+    "\x1b[34m42\x1b[0m\n"
+)]
+#[case::empty_date_format("$env.config.datetime_format.normal = ''; 2024-03-04", "\n")]
+#[case::formatted_date(
+    "$env.config.color_config.datetime = {|| error make {msg: 'unexpected styling'} }
+             $env.config.datetime_format.normal = $'(ansi green)%Y(ansi reset)'
+             2024-03-04",
+    "\x1b[32m2024\x1b[0m\n"
+)]
+#[case::ansi_disabled("$env.config.use_ansi_coloring = false; 42", "42\n")]
+#[case::renderer_disables_ansi(
+    "def --env 'term size' [] {
+                $env.config.use_ansi_coloring = false
+                {columns: 80, rows: 24}
+             }
+             'hello'",
+    "hello\n"
+)]
+#[case::metadata_hook(
+    "$env.config.hooks.display_output = 'metadata | columns | str join'; {PORT: 8080} | to dotenv",
+    "span"
+)]
+#[case::force_without_hook(
+    "$env.config.hooks.display_output = null; $env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
+    "\x1b[31mtrue\x1b[0m\n"
+)]
+#[case::force_with_hook(
+    "$env.config.use_ansi_coloring = 'auto'; $env.FORCE_COLOR = '1'; true",
+    "\x1b[31mtrue\x1b[0m\n"
+)]
+#[case::empty_closure_string(
+    "$env.config.hooks.display_output = {||}; 'hello'",
+    "\x1b[31mhello\x1b[0m\n"
+)]
+#[case::uncolored_pipeline("'hello' | str length", "\x1b[31m5\x1b[0m\n")]
+fn scalar_colors_only_affect_final_display(
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> TestResult {
+    let output = Command::new(cargo_bin!())
+        .args([
+            "-n",
+            "--no-std-lib",
+            "-c",
+            &format!("{SCALAR_COLOR_SETTINGS}{code}"),
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stderr.is_empty(),
+        "{code}: {stderr}"
+    );
+    assert_eq!(String::from_utf8(output.stdout)?, expected, "{code}");
+    Ok(())
+}
+
+#[test]
+fn hidden_force_color_does_not_color_a_scalar() -> TestResult {
+    let output = Command::new(cargo_bin!())
+        .env_clear()
+        .env("FORCE_COLOR", "1")
+        .env("NO_COLOR", "1")
+        .args(["-n", "--no-std-lib", "-c", "hide-env FORCE_COLOR; true"])
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"true\n");
+    Ok(())
+}
+
 #[test]
 fn help_lists_all_flags() -> TestResult {
     let mut cmd = Command::new(cargo_bin!());
@@ -536,6 +666,31 @@ fn error_style_flag_accepts_value() -> TestResult {
 
     assert!(output.status.success());
 
+    Ok(())
+}
+
+#[rstest::rstest]
+#[case::commands(&["-c", "let x = "])]
+#[case::script_file(&["script.nu"])]
+#[case::repl(&["--execute", "let x = "])]
+#[case::repl_after_config_update(&["--execute", "$env.config.show_banner = false; error make {msg: boom}"])]
+fn error_style_plain_applies_to(
+    #[case] args: &[&str],
+    #[ignore] playground: Playground,
+) -> TestResult {
+    playground.file("script.nu", "let x = ")?;
+    let output = Command::new(cargo_bin!())
+        .current_dir(playground.path())
+        .args(["--no-config-file", "--no-std-lib", "--error-style", "plain"])
+        .args(args)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Diagnostic severity: error"),
+        "expected a plain error report, got: {stderr}"
+    );
     Ok(())
 }
 
@@ -2740,5 +2895,40 @@ fn script_from_stdin_in_a_login_shell_sees_the_config(playground: Playground) ->
     let args = ["--config-home", ".", "--login"];
     let output = pipe_into_nu(playground.path(), &args, "greet")?;
     assert_eq!(output.stdout.trim(), "hello", "{}", output.stderr);
+    Ok(())
+}
+
+/// `nu script.nu | head -1` ends like other programs do, without an error message.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::text("1..100000 | to text")]
+#[case::table("1..100000")]
+#[case::print("loop { print x }")]
+#[case::print_in_closure("1..100000 | each {|x| print $x } | ignore")]
+#[case::main("def main [] { 1..100000 | to text }")]
+#[case::before_main("loop { print x }\ndef main [] { loop { print x } }")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn closed_stdout_is_no_error(#[case] code: &str, #[values(false, true)] script: bool) -> Result {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("script.nu");
+    std::fs::write(&file, code)?;
+    let mut nu = Command::new(NU.path());
+    nu.arg("-n");
+    if script {
+        nu.arg(&file);
+    } else {
+        nu.args(["-c", code]);
+    }
+    let mut nu = nu.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Nobody reads the output.
+    drop(nu.stdout.take());
+    let output = nu.wait_with_output()?;
+
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(output.status.signal(), Some(nix::libc::SIGPIPE));
     Ok(())
 }

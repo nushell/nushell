@@ -6,35 +6,42 @@ use log::trace;
 #[cfg(feature = "plugin")]
 use nu_cli::read_plugin_file;
 use nu_cli::{
-    EvaluateCommandsOpts, evaluate_commands, evaluate_file, evaluate_repl, evaluate_stdin_script,
+    EvaluateCommandsOpts, end_if_stdout_is_closed, evaluate_commands, evaluate_file, evaluate_repl,
+    evaluate_stdin_script,
 };
 use nu_config::ConfigFileKind;
 use nu_engine::exit::kill_jobs_and_exit;
 use nu_protocol::{
-    PipelineData, ShellError,
+    IntoValue, PipelineData, ShellError, Span,
     engine::{EngineState, Stack},
     report_shell_error,
 };
 use nu_utils::perf;
 use nu_utils::time::Instant;
 
-/// Load the config for commands and for a script from stdin. As a login shell, that's the same as
-/// for the REPL.
+/// Load startup config files for non-REPL invocations (`-c`, stdin scripts, and script files).
+///
+/// Interactive mode (`--interactive`) loads `env.nu`, `config.nu`, and autoload dirs, plus
+/// `login.nu` when `--login` is also passed. When `load_login_config` is true (`-c` and stdin
+/// scripts), `--login` alone also loads those files plus `login.nu`.
 fn load_config(
     engine_state: &mut EngineState,
     stack: &mut Stack,
     parsed_nu_cli_args: &command::NushellCliArgs,
     use_color: bool,
+    load_login_config: bool,
 ) {
-    let start_time = nu_utils::time::Instant::now();
-    let create_scaffold = !engine_state.config_dirs.config_home.exists();
-
     // if the --no-config-file(-n) option is NOT passed, load the plugin file,
     // load the default env file or custom (depending on whether env was overridden),
     // and maybe a custom config file
     //
     // if the --no-config-file(-n) flag is passed, do not load plugin, env, or config files
     if parsed_nu_cli_args.no_config_file.is_none() {
+        let start_time = Instant::now();
+        let create_scaffold = !engine_state.config_dirs.config_home.exists();
+        let loads_user_config = (load_login_config && parsed_nu_cli_args.login_shell.is_some())
+            || parsed_nu_cli_args.interactive_shell.is_some();
+
         #[cfg(feature = "plugin")]
         read_plugin_file(
             engine_state,
@@ -45,16 +52,17 @@ fn load_config(
 
         let start_time = Instant::now();
         nu_cli::eval_default_prompts(engine_state, stack);
-        // If we have an env file override *OR* we have a login shell parameter, read the env file
-        if engine_state.config_dirs.env_file.is_override()
-            || parsed_nu_cli_args.login_shell.is_some()
-        {
+        // Load user env.nu when explicitly overridden or when running in a config-loading mode.
+        // Only explicit `--env-config` overrides stay strict; default env.nu errors are reported
+        // and execution continues, matching the REPL, `login.nu`, and autoload scripts.
+        let env_override = engine_state.config_dirs.env_file.is_override();
+        if env_override || loads_user_config {
             config_files::read_config_file(
                 engine_state,
                 stack,
                 ConfigFileKind::Env,
                 create_scaffold,
-                true,
+                env_override,
                 parsed_nu_cli_args.env_file.as_ref(),
             );
         } else {
@@ -65,38 +73,37 @@ fn load_config(
 
         let start_time = Instant::now();
 
-        // If we have a config file override *OR* we have a login shell parameter, read the config file
-        if engine_state.config_dirs.config_file.is_override()
-            || parsed_nu_cli_args.login_shell.is_some()
-        {
+        // Load user config.nu when explicitly overridden or when running in a config-loading mode.
+        // Only explicit `--config` overrides stay strict; default config.nu errors are reported
+        // and execution continues, matching the REPL, `login.nu`, and autoload scripts.
+        let config_override = engine_state.config_dirs.config_file.is_override();
+        if config_override || loads_user_config {
             config_files::read_config_file(
                 engine_state,
                 stack,
                 ConfigFileKind::Config,
                 create_scaffold,
-                true,
+                config_override,
                 parsed_nu_cli_args.config_file.as_ref(),
             );
         }
 
         perf!("read config.nu", start_time, use_color);
 
-        // If we have a login shell parameter, read the login file
-        let start_time = Instant::now();
-        if parsed_nu_cli_args.login_shell.is_some() {
+        // If we are loading user config and `--login` was passed, read the login file.
+        if loads_user_config && parsed_nu_cli_args.login_shell.is_some() {
+            let start_time = Instant::now();
             config_files::read_loginshell_file(engine_state, stack, false);
+            perf!("read login.nu", start_time, use_color);
         }
 
-        perf!("read login.nu", start_time, use_color);
-
-        // Autoload scripts are part of the login shell environment just like
-        // they are in `nu --login --execute` and the interactive REPL.
-        let start_time = Instant::now();
-        if parsed_nu_cli_args.login_shell.is_some() {
+        // Autoload scripts are part of the login and interactive shell environment
+        // just like they are in `nu --login --execute` and the interactive REPL.
+        if loads_user_config {
+            let start_time = Instant::now();
             config_files::read_vendor_autoload_files(engine_state, stack);
+            perf!("read autoload dirs", start_time, use_color);
         }
-
-        perf!("read autoload dirs", start_time, use_color);
     }
 }
 
@@ -116,7 +123,13 @@ pub(crate) fn run_commands(
         ..
     } = parsed_cli;
 
-    load_config(engine_state, &mut stack, &parsed_nu_cli_args, use_color);
+    load_config(
+        engine_state,
+        &mut stack,
+        &parsed_nu_cli_args,
+        use_color,
+        true,
+    );
 
     // Startup ends when the commands start running.
     engine_state.finish_startup();
@@ -140,6 +153,7 @@ pub(crate) fn run_commands(
         Ok(()) => engine_state.wait_for_foreground(),
         Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
         Err(err) => {
+            end_if_stdout_is_closed(engine_state, &err);
             report_shell_error(Some(&stack), engine_state, &err);
             engine_state.wait_for_foreground();
             kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
@@ -157,7 +171,13 @@ pub(crate) fn run_stdin_script(
 ) {
     trace!("run_stdin_script");
 
-    load_config(engine_state, &mut stack, &parsed_nu_cli_args, use_color);
+    load_config(
+        engine_state,
+        &mut stack,
+        &parsed_nu_cli_args,
+        use_color,
+        true,
+    );
     run_script(
         engine_state,
         stack,
@@ -182,51 +202,28 @@ pub(crate) fn run_file(
         args_to_script,
     } = parsed_cli;
 
-    // if the --no-config-file(-n) option is NOT passed, load the plugin file,
-    // load the default env file or custom (depending on whether env was overridden),
-    // and maybe a custom config file
-    //
-    // if the --no-config-file(-n) flag is passed, do not load plugin, env, or config files
-    if parsed_nu_cli_args.no_config_file.is_none() {
-        let start_time = Instant::now();
-        let create_scaffold = !engine_state.config_dirs.config_home.exists();
-        #[cfg(feature = "plugin")]
-        read_plugin_file(
-            engine_state,
-            parsed_nu_cli_args.plugin_file.as_ref().map(|s| s.span),
-        );
-        perf!("read plugins", start_time, use_color);
+    // Capture the launch working directory before startup files run so a `cd` in
+    // env.nu, config.nu, login.nu, or autoload scripts cannot redirect a relative script path.
+    let initial_cwd = engine_state.cwd_as_string(Some(&stack)).ok();
 
-        let start_time = Instant::now();
-        nu_cli::eval_default_prompts(engine_state, &mut stack);
-        // only want to load config and env if relative argument is provided.
-        if engine_state.config_dirs.env_file.is_override() {
-            config_files::read_config_file(
-                engine_state,
-                &mut stack,
-                ConfigFileKind::Env,
-                create_scaffold,
-                true,
-                parsed_nu_cli_args.env_file.as_ref(),
-            );
-        } else {
-            config_files::read_default_env_file(engine_state, &mut stack)
-        }
-        perf!("read env.nu", start_time, use_color);
+    load_config(
+        engine_state,
+        &mut stack,
+        &parsed_nu_cli_args,
+        use_color,
+        false,
+    );
 
-        let start_time = Instant::now();
-        if engine_state.config_dirs.config_file.is_override() {
-            config_files::read_config_file(
-                engine_state,
-                &mut stack,
-                ConfigFileKind::Config,
-                create_scaffold,
-                true,
-                parsed_nu_cli_args.config_file.as_ref(),
-            );
-        }
-        perf!("read config.nu", start_time, use_color);
-    }
+    let script_name = if std::path::Path::new(&script_name).is_relative()
+        && let Some(initial_cwd) = initial_cwd
+        && engine_state.cwd_as_string(Some(&stack)).ok().as_deref() != Some(initial_cwd.as_str())
+        && let Ok(abs) = nu_path::absolute_with(&script_name, &initial_cwd)
+        && let Ok(abs_str) = abs.into_os_string().into_string()
+    {
+        abs_str
+    } else {
+        script_name
+    };
 
     run_script(
         engine_state,
@@ -237,6 +234,37 @@ pub(crate) fn run_file(
             evaluate_file(script_name, &args_to_script, engine_state, stack, input)
         },
     );
+}
+
+/// Apply the `--table-mode` and `--error-style` flags, which win over the config files.
+fn apply_cli_config_overrides(
+    engine_state: &mut EngineState,
+    stack: &mut Stack,
+    args: &command::NushellCliArgs,
+) {
+    let mut config = engine_state.get_config().as_ref().clone();
+    let mut changed = false;
+
+    if let Some(ref t_mode) = args.table_mode
+        && let Ok(s) = t_mode.coerce_str()
+        && let Ok(mode) = s.parse()
+    {
+        config.table.mode = mode;
+        changed = true;
+    }
+
+    if let Some(ref e_style) = args.error_style
+        && let Ok(s) = e_style.coerce_str()
+        && let Ok(style) = s.parse()
+    {
+        config.error_style = style;
+        changed = true;
+    }
+
+    if changed {
+        stack.add_env_var("config".into(), config.clone().into_value(Span::unknown()));
+        engine_state.set_config(config);
+    }
 }
 
 /// Evaluate a script with `evaluate`, and exit if it fails.
@@ -250,15 +278,7 @@ fn run_script(
     // Startup ends when the script starts running.
     engine_state.finish_startup();
 
-    // Apply --table-mode / -m CLI flag override before evaluating the file
-    if let Some(ref t_mode) = parsed_nu_cli_args.table_mode
-        && let Ok(s) = t_mode.coerce_str()
-        && let Ok(mode) = s.parse()
-    {
-        let mut config = engine_state.get_config().as_ref().clone();
-        config.table.mode = mode;
-        engine_state.set_config(config);
-    }
+    apply_cli_config_overrides(engine_state, &mut stack, &parsed_nu_cli_args);
 
     let start_time = Instant::now();
     let result = evaluate(engine_state, &mut stack);
@@ -268,6 +288,7 @@ fn run_script(
         Ok(()) => engine_state.wait_for_foreground(),
         Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
         Err(err) => {
+            end_if_stdout_is_closed(engine_state, &err);
             report_shell_error(Some(&stack), engine_state, &err);
             engine_state.wait_for_foreground();
             kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
@@ -304,15 +325,7 @@ pub(crate) fn run_repl(
         .get(engine_state);
     perf!("setup_config", start_time, use_color);
 
-    // Apply --table-mode / -m CLI flag override before starting the REPL
-    if let Some(ref t_mode) = parsed_nu_cli_args.table_mode
-        && let Ok(s) = t_mode.coerce_str()
-        && let Ok(mode) = s.parse()
-    {
-        let mut config = engine_state.get_config().as_ref().clone();
-        config.table.mode = mode;
-        engine_state.set_config(config);
-    }
+    apply_cli_config_overrides(engine_state, &mut stack, &parsed_nu_cli_args);
 
     let start_time = Instant::now();
     let ret_val = evaluate_repl(

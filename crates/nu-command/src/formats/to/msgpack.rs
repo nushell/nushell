@@ -6,7 +6,8 @@ use std::io;
 use byteorder::{BigEndian, WriteBytesExt};
 use nu_engine::command_prelude::*;
 use nu_protocol::{
-    Signals, Spanned, ast::PathMember, shell_error::generic::GenericError, shell_error::io::IoError,
+    Signals, Spanned, ast::PathMember, engine::named_flags::call_has_flag,
+    shell_error::generic::GenericError, shell_error::io::IoError,
 };
 use rmp::encode as mp;
 
@@ -74,6 +75,23 @@ MessagePack: https://msgpack.org/
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -90,7 +108,7 @@ MessagePack: https://msgpack.org/
         let value = input.into_value(value_span)?;
         let mut out = vec![];
 
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let serialize_types = call_has_flag(call, stack, self, "serialize")?;
 
         write_value(
             &mut out,
@@ -192,10 +210,15 @@ pub(crate) fn write_value(
             // Whole seconds rounded down and the nanoseconds after them, as the extension holds.
             let seconds = val.unix_seconds();
             let subsec = val.subsec_nanos();
-            if subsec == 0 && seconds >= 0 && seconds < u32::MAX as i64 {
+            if subsec == 0 && u32::try_from(seconds).is_ok() {
                 // Timestamp extension type, 32-bit. u32 seconds since UNIX epoch only.
                 mp::write_ext_meta(out, 4, -1).err_span(span)?;
                 out.write_u32::<BigEndian>(seconds as u32).err_span(span)?;
+            } else if (0..(1_i64 << 34)).contains(&seconds) {
+                // Timestamp 64 packs 30 bits of nanoseconds above 34 bits of seconds.
+                let packed = (u64::from(subsec) << 34) | seconds as u64;
+                mp::write_ext_meta(out, 8, -1).err_span(span)?;
+                out.write_u64::<BigEndian>(packed).err_span(span)?;
             } else {
                 // Timestamp extension type, 96-bit. u32 nanoseconds and i64 seconds.
                 mp::write_ext_meta(out, 12, -1).err_span(span)?;

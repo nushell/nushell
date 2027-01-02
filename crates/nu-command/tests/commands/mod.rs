@@ -65,6 +65,7 @@ mod idx;
 mod if_;
 mod ignore;
 mod ignored_pipeline_input;
+mod input_taken_by_in;
 mod insert;
 mod inspect;
 mod interleave;
@@ -99,6 +100,19 @@ mod peek;
 mod platform;
 mod prepend;
 mod print;
+#[cfg(all(
+    feature = "os",
+    any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "macos",
+        target_os = "windows"
+    )
+))]
+mod ps;
 #[cfg(feature = "sqlite")]
 mod query;
 mod random;
@@ -125,6 +139,7 @@ mod slice;
 mod sort;
 mod sort_by;
 mod source_env;
+mod split_chars;
 mod split_column;
 mod split_row;
 mod start;

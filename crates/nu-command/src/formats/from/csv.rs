@@ -4,7 +4,7 @@ use super::delimited::{
 };
 use crate::formats::to::ascii_char_flag;
 use nu_engine::command_prelude::*;
-use nu_protocol::DeprecationEntry;
+use nu_protocol::{DeprecationEntry, engine::named_flags::call_has_flag};
 
 #[derive(Clone)]
 pub struct FromCsv;
@@ -22,7 +22,7 @@ impl Command for FromCsv {
             .named(
                 "separator",
                 SyntaxShape::String,
-                "A character to separate columns (either single char or 4 byte unicode sequence), defaults to ','.",
+                "An ASCII character to separate columns (either a single char or a 4-digit hex code), defaults to ','.",
                 Some('s'),
             )
             .named(
@@ -80,6 +80,20 @@ impl Command for FromCsv {
         no_infer_deprecation()
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -87,7 +101,7 @@ impl Command for FromCsv {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        from_csv(engine_state, stack, call, input)
+        from_csv(self, engine_state, stack, call, input)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -166,6 +180,7 @@ impl Command for FromCsv {
 }
 
 fn from_csv(
+    cmd: &dyn Command,
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,
@@ -184,18 +199,15 @@ fn from_csv(
         Some(Spanned { item: sep, span }) => {
             let mut chars = sep.chars();
             let item = match (chars.next(), chars.next()) {
-                (Some(ch), None) => ch,
-                _ if sep.len() == 4 => {
-                    let unicode_sep = u32::from_str_radix(&sep, 16);
-                    char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
-                }
-                _ => {
-                    return Err(ShellError::NonUtf8Custom {
-                        msg: "separator should be a single char or a 4-byte unicode".into(),
-                        span,
-                    });
-                }
-            };
+                (Some(ch), None) => Some(ch),
+                _ if sep.len() == 4 => u32::from_str_radix(&sep, 16).ok().and_then(char::from_u32),
+                _ => None,
+            }
+            .ok_or(ShellError::IncorrectValue {
+                msg: "separator should be a single char or a 4-digit hex code".into(),
+                val_span: span,
+                call_span: call.head,
+            })?;
             ascii_char_flag(Spanned { item, span }, "separator", call.head)?
         }
         None => b',',
@@ -204,9 +216,9 @@ fn from_csv(
     let quote = ascii_byte_flag(engine_state, stack, call, "quote")?.unwrap_or(b'"');
     let escape = ascii_byte_flag(engine_state, stack, call, "escape")?;
 
-    let infer = infer_from_flags(engine_state, stack, call)?;
-    let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
-    let flexible = call.has_flag(engine_state, stack, "flexible")?;
+    let infer = infer_from_flags(cmd, stack, call)?;
+    let noheaders = call_has_flag(call, stack, cmd, "noheaders")?;
+    let flexible = call_has_flag(call, stack, cmd, "flexible")?;
     let trim = trim_from_str(call.get_flag(engine_state, stack, "trim")?)?;
 
     let config = DelimitedReaderConfig {
@@ -341,6 +353,18 @@ mod test {
                 .expect_error_code_eq("nu::shell::incorrect_value")?;
         }
         Ok(())
+    }
+
+    // A 4-character separator that isn't a hex codepoint must not silently
+    // fall back to U+001F (or the default ',') and parse with the wrong
+    // delimiter.
+    #[rstest::rstest]
+    #[case::not_hex(r#""a:b\n1:2" | from csv --separator "zzzz""#)]
+    #[case::surrogate(r#""a:b\n1:2" | from csv --separator "D800""#)]
+    fn test_invalid_hex_separator_is_rejected(#[case] code: &str) -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(code)
+            .expect_error_code_eq("nu::shell::incorrect_value")
     }
 
     #[test]

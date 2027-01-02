@@ -3,6 +3,8 @@ mod command_context;
 mod config_files;
 mod experimental_options;
 mod ide;
+#[cfg(target_os = "linux")]
+mod locale;
 mod logger;
 mod run;
 mod signals;
@@ -274,17 +276,19 @@ fn main() -> Result<()> {
                 };
                 report_shell_error(None, &engine_state, &err);
             }
-            ConfigWarning::OldConfigDirHasFiles { .. } => {
-                // Commands and scripts leave the config directory alone unless `--login` loads it
-                // (except `plugin add` and `history import`). Every other mode can put files there,
-                // and then the warning never comes back.
+            ConfigWarning::OldConfigDirHasFiles { .. } | ConfigWarning::DotConfigIgnored { .. } => {
+                // Commands and scripts leave the config directory alone unless `--login` or
+                // `--interactive` loads it (except `plugin add` and `history import`). Every other
+                // mode can put files there, and then the warning never comes back.
                 let is_command_or_script = matches!(
                     run_mode,
                     RunMode::Commands(_) | RunMode::Script | RunMode::StdinScript(_)
                 );
+                let loads_user_config = parsed_nu_cli_args.login_shell.is_some()
+                    || parsed_nu_cli_args.interactive_shell.is_some();
                 if is_repl
                     || (parsed_nu_cli_args.no_config_file.is_none()
-                        && (!is_command_or_script || parsed_nu_cli_args.login_shell.is_some()))
+                        && (!is_command_or_script || loads_user_config))
                 {
                     eprintln!("{w}");
                 }
@@ -458,6 +462,13 @@ fn main() -> Result<()> {
     start_time = nu_utils::time::Instant::now();
     // First, set up env vars as strings only
     gather_parent_env_vars(&mut engine_state, init_cwd.as_ref());
+    #[cfg(target_os = "linux")]
+    if engine_state.is_login {
+        // A later line of the file replaces an earlier one.
+        for (name, value) in locale::system_locale() {
+            engine_state.add_env_var(name.to_string(), Value::string(value, Span::unknown()));
+        }
+    }
     perf!("gather env vars", start_time, use_color);
 
     let mut stack = Stack::new();
@@ -769,6 +780,7 @@ fn main() -> Result<()> {
             // The REPL exits Nu itself, so this only returns when the REPL can't keep running (for
             // example, when stdin isn't a terminal), with no prompt left to warn about jobs at.
             kill_all_jobs(&engine_state.jobs);
+            engine_state.temp_files.delete_all();
             result
         }
         RunMode::Commands(commands) => {

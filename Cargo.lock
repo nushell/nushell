@@ -4820,6 +4820,7 @@ dependencies = [
  "nu-plugin-engine",
  "nu-protocol",
  "nu-std",
+ "nu-system",
  "nu-test-support",
  "nu-utils",
  "nucleo-matcher",
@@ -4904,6 +4905,7 @@ dependencies = [
  "nu-path",
  "nu-plugin-engine",
  "nu-protocol",
+ "tempfile",
 ]
 
 [[package]]
@@ -5046,6 +5048,7 @@ dependencies = [
  "win_uds",
  "windows 0.62.2",
  "winreg",
+ "zip",
 ]
 
 [[package]]
@@ -5056,6 +5059,7 @@ dependencies = [
  "dirs 7.0.0",
  "nu-path",
  "nu-test-support",
+ "rstest",
  "thiserror 2.0.20",
  "windows-sys 0.61.2",
 ]
@@ -5141,6 +5145,7 @@ dependencies = [
  "nu-table",
  "nu-utils",
  "ratatui",
+ "rstest",
  "serde",
  "serde_json",
  "strip-ansi-escapes",
@@ -5270,6 +5275,7 @@ dependencies = [
  "rstest",
  "rustc-hash",
  "stacker",
+ "strum",
 ]
 
 [[package]]
@@ -7866,8 +7872,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.54.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9f6264605c18ca0419704a2be6557c26d43ee6807753048fe8892307d0e8af"
+source = "git+https://github.com/nushell/reedline?branch=main#beab43f32f78d87ad7a8738364953891ebfc0f59"
 dependencies = [
  "arboard",
  "crossterm",

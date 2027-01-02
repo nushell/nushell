@@ -753,28 +753,27 @@ fn overrides_and_hides_invalidate_cache_and_preserve_semantics(playground: Playg
         );
     }
 
-    // 7. `overlay new no_if; hide if` fails (matching uncached behavior) and stays uncached;
-    //    recovers after `overlay hide no_if`.
+    // 7. `overlay new no_table; hide table` invalidates the cache, fails (matching uncached
+    //    behavior), and recovers after `overlay hide no_table`.
     {
         let (mut engine, mut stack) = warm_engine()?;
-        let _ = eval_repl_line(&mut engine, &mut stack, "overlay new no_if; hide if");
+        let _ = eval_repl_line(&mut engine, &mut stack, "overlay new no_table; hide table");
         assert!(engine.display_output_cache().is_none());
 
         let hidden_err = run_display_output(&mut engine, &mut stack, &hook, one())
-            .expect_err("hidden `if` must fail instead of reusing the cached block");
-        assert!(engine.display_output_cache().is_none());
+            .expect_err("hidden `table` must fail instead of reusing the cached block");
 
         // Compare against uncached control to confirm identical failure semantics.
         let uncached_err = run_display_output(&mut engine, &mut stack, &uncached, one())
-            .expect_err("hidden `if` must also fail on uncached hook");
+            .expect_err("hidden `table` must also fail on uncached hook");
         assert_eq!(hidden_err.to_string(), uncached_err.to_string());
-        assert!(engine.display_output_cache().is_none());
 
-        let _ = eval_repl_line(&mut engine, &mut stack, "overlay hide no_if");
+        let _ = eval_repl_line(&mut engine, &mut stack, "overlay hide no_table");
+        assert!(engine.display_output_cache().is_none());
         let _ = run_display_output(&mut engine, &mut stack, &hook, one())?;
         assert!(
             engine.display_output_cache().is_some(),
-            "cache must recover after `overlay hide no_if`"
+            "cache must recover after `overlay hide no_table`"
         );
 
         // Also verify a parse-failing override (`def table []` rejects `-e`) returns a parse

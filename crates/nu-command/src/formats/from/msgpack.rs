@@ -9,9 +9,10 @@ use std::{
 
 use byteorder::{BigEndian, ReadBytesExt};
 use nu_engine::command_prelude::*;
-use nu_protocol::DateTime;
+use nu_protocol::{DateTime, jiff::tz::Offset};
 use nu_protocol::{
     Signals,
+    engine::named_flags::call_has_flag,
     shell_error::{bridge::ShellErrorBridge, generic::GenericError},
 };
 use rmp::decode::{self as mp, ValueReadError};
@@ -99,6 +100,20 @@ MessagePack: https://msgpack.org/
         ]
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -106,7 +121,7 @@ MessagePack: https://msgpack.org/
         call: &Call,
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let objects = call.has_flag(engine_state, stack, "objects")?;
+        let objects = call_has_flag(call, stack, self, "objects")?;
         let opts = Opts {
             span: call.head,
             objects,
@@ -471,20 +486,25 @@ fn read_ext(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, 
         // "timestamp 32" - u32 seconds only
         (-1, 4) => {
             let seconds = input.read_u32::<BigEndian>().err_span(span)?;
-            make_date(seconds as i64, 0, span)
+            let date = DateTime::from_unix_timestamp(seconds as i64, 0, Offset::UTC);
+            make_date(date, span)
         }
         // "timestamp 64" - nanoseconds + seconds packed into u64
         (-1, 8) => {
             let packed = input.read_u64::<BigEndian>().err_span(span)?;
             let nanos = packed >> 34;
             let secs = packed & ((1 << 34) - 1);
-            make_date(secs as i64, nanos as u32, span)
+            let date = DateTime::from_unix_timestamp(secs as i64, nanos as u32, Offset::UTC);
+            // Older Nushell versions encoded leap seconds with extra nanoseconds in
+            // timestamp 96 only. The packed format has no such compatibility exception.
+            make_date(date.filter(|_| nanos < 1_000_000_000), span)
         }
         // "timestamp 96" - nanoseconds + seconds
         (-1, 12) => {
             let nanos = input.read_u32::<BigEndian>().err_span(span)?;
             let secs = input.read_i64::<BigEndian>().err_span(span)?;
-            make_date(secs, nanos, span)
+            let date = DateTime::from_unix_timestamp(secs, nanos, Offset::UTC);
+            make_date(date, span)
         }
         _ => Err(ShellError::Generic(
             GenericError::new(
@@ -498,8 +518,8 @@ fn read_ext(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, 
     }
 }
 
-fn make_date(secs: i64, nanos: u32, span: Span) -> Result<Value, ReadError> {
-    match DateTime::from_unix_timestamp(secs, nanos, jiff::tz::Offset::UTC) {
+fn make_date(date: Option<DateTime>, span: Span) -> Result<Value, ReadError> {
+    match date {
         Some(dt) => Ok(Value::date(dt, span)),
         None => Err(ShellError::Generic(
             GenericError::new(

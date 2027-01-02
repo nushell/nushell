@@ -168,6 +168,17 @@ fn metadata_path_columns_multiple_with_icons() -> Result {
         .expect_value_eq(expected)
 }
 
+#[test]
+fn table_html_themes_color_swatches() -> Result {
+    let output: String =
+        test().run("$env.config.use_ansi_coloring = true; to html --list | table --width 240")?;
+    assert!(
+        output.contains("\u{1b}[38;2;"),
+        "expected truecolor color swatches for the hex columns of the HTML theme table"
+    );
+    Ok(())
+}
+
 /// A page is shown after `batch_duration`, even if the next row takes longer (#8016).
 #[test]
 fn shows_rows_of_a_slow_stream_on_time() -> Result {

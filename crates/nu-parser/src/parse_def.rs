@@ -53,6 +53,19 @@ fn rest_param_is_type_annotated(signature_source: &[u8], rest_name: &str) -> boo
     false
 }
 
+/// Whether `parse_def_predecl` already rejected the command name at `name_span`.
+fn predecl_rejected_name(working_set: &StateWorkingSet, name_span: Span) -> bool {
+    working_set.parse_errors.iter().any(|err| {
+        matches!(
+            err,
+            ParseError::CommandDefNotValid(span)
+                | ParseError::NameIsKeyword(_, _, span)
+                | ParseError::DuplicateCommandDef(span)
+                if *span == name_span
+        )
+    })
+}
+
 /// Predeclare the `def` or `extern` in `spans`, so that calls above the definition can see it.
 /// Returns the id of the predeclared command.
 pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> Option<DeclId> {
@@ -127,10 +140,16 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     let signature_pos = signature_pos?;
 
     let mut allow_unknown_args = false;
+    let mut redirect_env = false;
 
     for span in spans {
-        if working_set.get_span_contents(*span) == b"--wrapped" && !is_extern {
+        let contents = working_set.get_span_contents(*span);
+        if contents == b"--wrapped" && !is_extern {
             allow_unknown_args = true;
+        } else if contents == b"--env" && !is_extern {
+            // Remembered on the predeclaration so a `string@comp` signature parsed before
+            // `comp` is defined still knows it is a `def --env` command.
+            redirect_env = true;
         }
     }
 
@@ -173,7 +192,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
         CommandType::Custom
     };
 
-    let decl = signature.predeclare_with_command_type(command_type);
+    let decl = signature.predeclare_with_command_type(command_type, redirect_env);
 
     if working_set.add_predecl(decl).is_some() {
         working_set.error(ParseError::DuplicateCommandDef(spans[name_pos]));
@@ -621,6 +640,13 @@ fn parse_def_inner(
         return garbage_result(working_set);
     };
 
+    if predecl_rejected_name(working_set, name_expr.span) {
+        return (
+            Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
+            None,
+        );
+    }
+
     let Some(name) = name_expr.as_string() else {
         working_set.error(ParseError::UnknownState(
             "Could not get string from string expression".into(),
@@ -628,13 +654,6 @@ fn parse_def_inner(
         ));
         return garbage_result(working_set);
     };
-
-    if reject_parser_keyword_name(working_set, &name, "command", name_expr.span) {
-        return (
-            Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
-            None,
-        );
-    }
 
     if let Some(mod_name) = module_name
         && name.as_bytes() == mod_name
@@ -754,15 +773,14 @@ rest.name
                 .extend_from_slice(&typecheck_errors);
 
             result = Some((name.as_bytes().to_vec(), decl_id));
+            working_set.merge_predecl(name.as_bytes());
         } else {
             working_set.error(ParseError::InternalError(
                 "Predeclaration failed to add declaration".into(),
                 name_expr.span,
             ));
-        };
+        }
     }
-
-    working_set.merge_predecl(name.as_bytes());
 
     (
         Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
@@ -850,14 +868,14 @@ fn parse_extern_inner(
     };
 
     if let Some([name_expr, sig]) = name_and_sig_exprs {
-        if let (Some(name), Some(mut signature)) = (&name_expr.as_string(), sig.as_signature()) {
-            if reject_parser_keyword_name(working_set, name, "command", name_expr.span) {
-                return (
-                    Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
-                    None,
-                );
-            }
+        if predecl_rejected_name(working_set, name_expr.span) {
+            return (
+                Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
+                None,
+            );
+        }
 
+        if let (Some(name), Some(mut signature)) = (&name_expr.as_string(), sig.as_signature()) {
             if let Some(mod_name) = module_name
                 && name.as_bytes() == mod_name
             {
@@ -953,16 +971,14 @@ fn parse_extern_inner(
                 }
 
                 result = Some((name.as_bytes().to_vec(), decl_id));
+                working_set.merge_predecl(name.as_bytes());
             } else {
                 working_set.error(ParseError::InternalError(
                     "Predeclaration failed to add declaration".into(),
-                    spans[split_id],
+                    name_expr.span,
                 ));
-            };
-        }
-        if let Some(name) = name_expr.as_string() {
-            working_set.merge_predecl(name.as_bytes());
-        } else {
+            }
+        } else if name_expr.as_string().is_none() {
             working_set.error(ParseError::UnknownState(
                 "Could not get string from string expression".into(),
                 name_expr.span,
@@ -1037,10 +1053,13 @@ fn handle_special_attributes(
             },
             "complete" => match <Spanned<String>>::from_value(value) {
                 Ok(Spanned { item, span }) => {
-                    if let Some(decl) = working_set.find_command_decl(item.as_bytes(), span, &[]) {
-                        signature.complete = Some(CommandWideCompleter::Command(decl));
-                    } else {
-                        working_set.error(ParseError::UnknownCommand(span));
+                    match crate::parse_shape_specs::resolve_completer_command(
+                        working_set,
+                        &item,
+                        span,
+                    ) {
+                        Ok(decl) => signature.complete = Some(CommandWideCompleter::Command(decl)),
+                        Err(err) => working_set.error(err),
                     }
                 }
                 Err(_) => {

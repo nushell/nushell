@@ -71,7 +71,7 @@ impl Command for History {
             return Ok(PipelineData::empty());
         };
         // todo for sqlite history this command should be an alias to `open ~/.config/nushell/history.sqlite3 | get history`
-        let Some(history_path) = history.file_path(&engine_state.config_dirs.config_home) else {
+        let Some(history_path) = history.file_path(&engine_state.config_dirs.history_dir) else {
             return Err(ShellError::ConfigDirNotFound { span: head });
         };
 
@@ -191,6 +191,9 @@ impl Command for History {
                         "start_timestamp, command_line as command, cwd, duration_ms as duration, exit_status"
                             .to_string(),
                     );
+                }
+                if let Some(current_id) = engine_state.current_history_item_id {
+                    table = table.with_where("id != ?".to_string(), vec![current_id.to_string()]);
                 }
                 table = table
                     // Keep sqlite history output deterministic and append-ordered unless

@@ -926,7 +926,7 @@ fn heavy_lifting(
                 Err(err) => {
                     return Err(ShellError::Generic(GenericError::new(
                         "error parsing hex color",
-                        format!("{err}"),
+                        err.to_string(),
                         code.span(),
                     )));
                 }

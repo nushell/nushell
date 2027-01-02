@@ -6,6 +6,7 @@ use crossterm::{
 };
 use nu_protocol::{ShellError, Signals, Span, shell_error::generic::GenericError};
 use std::{
+    borrow::Cow,
     collections::HashSet,
     error::Error,
     io::{self, IsTerminal, Write},
@@ -123,6 +124,45 @@ fn get_interactive_confirmation(prompt: String) -> Result<Answer, Box<dyn Error>
     }
 }
 
+/// Collapse each run of separators into one. Exactly two leading separators stay, since they
+/// start a UNC path (`//server/share`, `\\server\share`).
+fn collapse_runs(pattern: &str, is_sep: fn(char) -> bool) -> Cow<'_, str> {
+    let mut chars = pattern.chars();
+    let keep_unc = matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(a), Some(b), c) if is_sep(a) && is_sep(b) && !c.is_some_and(is_sep)
+    );
+    let mut prev_sep = false;
+    let mut out = String::with_capacity(pattern.len());
+    for (i, ch) in pattern.chars().enumerate() {
+        let sep = is_sep(ch);
+        if !(sep && prev_sep) || (keep_unc && i == 1) {
+            out.push(ch);
+        }
+        prev_sep = sep;
+    }
+    if out.len() == pattern.len() {
+        Cow::Borrowed(pattern)
+    } else {
+        Cow::Owned(out)
+    }
+}
+
+/// Collapse consecutive `/` characters while keeping a leading `//` UNC prefix intact.
+///
+/// Used for `wax` glob patterns, where `/` is always the path separator and `\` is an escape.
+pub(super) fn collapse_repeated_slashes(pattern: &str) -> Cow<'_, str> {
+    collapse_runs(pattern, |ch| ch == '/')
+}
+
+/// Collapse consecutive path separators while keeping a leading two-separator UNC prefix intact.
+///
+/// Used where commands build `nu_glob::Pattern` or `DcPattern` values so `Pattern::new("a//b")`
+/// itself preserves its literal string-matching semantics.
+pub(super) fn collapse_repeated_separators(pattern: &str) -> Cow<'_, str> {
+    collapse_runs(pattern, std::path::is_separator)
+}
+
 /// Asks whether `command` may overwrite `dest`.
 pub(super) fn confirm_overwrite(
     command: &str,
@@ -223,6 +263,41 @@ pub(super) fn is_directory(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapse_repeated_slashes_preserves_unc_and_collapses_interior_runs() {
+        assert_eq!(collapse_repeated_slashes("**//*.txt"), "**/*.txt");
+        assert_eq!(collapse_repeated_slashes("**///b.txt"), "**/b.txt");
+        assert_eq!(collapse_repeated_slashes("sub//"), "sub/");
+        assert_eq!(collapse_repeated_slashes("//"), "//");
+        assert_eq!(
+            collapse_repeated_slashes("//server//share//*.txt"),
+            "//server/share/*.txt"
+        );
+        assert_eq!(collapse_repeated_slashes("///a//b"), "/a/b");
+        assert_eq!(
+            collapse_repeated_slashes(r"C\://Users//a.txt"),
+            r"C\:/Users/a.txt"
+        );
+        assert_eq!(collapse_repeated_slashes(r"a/\/b"), r"a/\/b");
+    }
+
+    #[test]
+    fn collapse_repeated_separators_matches_platform_separators() {
+        assert_eq!(collapse_repeated_separators("**//*.rs"), "**/*.rs");
+        assert_eq!(
+            collapse_repeated_separators("//server//share//b.txt"),
+            "//server/share/b.txt"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                collapse_repeated_separators(r"\\server\\share\\b.txt"),
+                r"\\server\share\b.txt"
+            );
+            assert_eq!(collapse_repeated_separators(r"C:\a\\b"), r"C:\a\b");
+        }
+    }
 
     #[test]
     fn only_an_interrupt_stops_the_remaining_items() {

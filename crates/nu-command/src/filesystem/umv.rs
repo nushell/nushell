@@ -310,13 +310,14 @@ impl Command for UMv {
         if case_only_rename {
             let src = &source_files[0];
             std::fs::rename(src, &abs_target_path).map_err(|err| {
-                ShellError::Generic(GenericError::new_internal(
+                ShellError::Generic(GenericError::new(
                     format!(
                         "cannot move '{}' to '{}'",
                         src.display(),
                         abs_target_path.display()
                     ),
                     err.to_string(),
+                    call.head,
                 ))
             })?;
         } else {
@@ -464,10 +465,9 @@ fn move_sources(
             .map(OsString::from)
             .collect();
         uu_mv::mv(&files, &options).map_err(|error| {
-            ShellError::Generic(GenericError::new_internal(
-                format!("{error}"),
-                translate!(&error.to_string()),
-            ))
+            let msg = error.to_string();
+            let translated = translate!(&msg);
+            ShellError::Generic(GenericError::new(msg, translated, span))
         })
     })?;
     Ok(declined)

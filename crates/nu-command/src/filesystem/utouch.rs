@@ -304,11 +304,11 @@ impl Command for UTouch {
                         "failed to read metadata",
                     ))
                 }
-                _ => ShellError::Generic(GenericError::new(
-                    format!("{err}"),
-                    translate!(&err.to_string()),
-                    call.head,
-                )),
+                _ => {
+                    let msg = err.to_string();
+                    let translated = translate!(&msg);
+                    ShellError::Generic(GenericError::new(msg, translated, call.head))
+                }
             };
             return Err(nu_err);
         }
