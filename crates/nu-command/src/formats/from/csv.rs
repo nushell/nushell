@@ -363,6 +363,7 @@ mod test {
     #[rstest::rstest]
     #[case::not_hex(r#""a:b\n1:2" | from csv --separator "zzzz""#)]
     #[case::surrogate(r#""a:b\n1:2" | from csv --separator "D800""#)]
+    #[case::plus_sign(r#""a,b\n1,2" | from csv --separator "+02c""#)]
     fn test_invalid_hex_separator_is_rejected(#[case] code: &str) -> nu_test_support::Result {
         nu_test_support::test()
             .run(code)
