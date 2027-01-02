@@ -393,6 +393,11 @@ impl Command for Ls {
                 result: None,
             },
             Example {
+                description: "Recursively list files, skipping directories that can't be read.",
+                example: "ls --ignore-permission-errors **/*",
+                result: None,
+            },
+            Example {
                 description: "Recursively list *.rs and *.toml files using the glob command.",
                 example: "ls ...(glob **/*.{rs,toml})",
                 result: None,
@@ -657,7 +662,7 @@ fn validate_pattern(
     }
     let options = glob_match_options(args.all, args.ignore_permission_errors);
     let (_, mut paths) = glob_from(pattern, cwd, pattern.span, options, signals.clone())?;
-    
+
     let first = paths.next();
     signals.check(&pattern.span)?;
     match first {

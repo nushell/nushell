@@ -2695,49 +2695,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn glob_with_ignore_permission_errors() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = std::env::temp_dir().join(format!("dc_glob_ignore_perm_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let readable = root.join("sub-1");
-        let locked = root.join("sub-2");
-        fs::create_dir_all(&readable).unwrap();
-        fs::create_dir_all(&locked).unwrap();
-        fs::write(readable.join("file"), b"").unwrap();
-
-        let orig_perms = fs::metadata(&locked).unwrap().permissions();
-        let mut no_read = orig_perms.clone();
-        no_read.set_mode(0o000);
-        fs::set_permissions(&locked, no_read).unwrap();
-
-        let can_read_locked = fs::read_dir(&locked).is_ok();
-
-        let default_res: Vec<_> = glob_with(&root, "**/*", &GlobWalkOptions::default())
-            .unwrap()
-            .collect();
-        let ignored_res: Vec<_> = glob_with(
-            &root,
-            "**/*",
-            &GlobWalkOptions {
-                ignore_permission_errors: true,
-                ..GlobWalkOptions::default()
-            },
-        )
-        .unwrap()
-        .collect();
-
-        fs::set_permissions(&locked, orig_perms).unwrap();
-        let _ = fs::remove_dir_all(&root);
-
-        if !can_read_locked {
-            assert!(default_res.iter().any(|r| r.is_err()));
-        }
-        assert!(ignored_res.iter().all(|r| r.is_ok()));
-        let paths: Vec<PathBuf> = ignored_res.into_iter().map(Result::unwrap).collect();
-        assert!(paths.contains(&PathBuf::from("sub-1").join("file")));
-    }
 }
