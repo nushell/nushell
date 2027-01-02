@@ -47,6 +47,58 @@ def date_floor_timezone_with_seconds [] {
 }
 
 @test
+def date_floor_across_clock_change [] {
+    (
+        assert equal
+        (2025-03-09T12:00:00-04:00[America/New_York] | date floor 1day)
+        (2025-03-09T00:00:00-05:00[America/New_York])
+    )
+    (
+        assert equal
+        (2025-11-02T12:00:00-05:00[America/New_York] | date floor 1day)
+        (2025-11-02T00:00:00-04:00[America/New_York])
+    )
+}
+
+# Cuba's clocks go back from 01:00 to 00:00, so the day starts at the first of two midnights.
+@test
+def date_floor_repeated_midnight [] {
+    (
+        assert equal
+        (2025-11-02T12:00:00-05:00[America/Havana] | date floor 1day)
+        (2025-11-02T00:00:00-04:00[America/Havana])
+    )
+}
+
+@test
+def date_floor_repeated_hour [] {
+    (
+        assert equal
+        (2025-11-02T01:30:00-04:00[America/New_York] | date floor 1hr)
+        (2025-11-02T01:00:00-04:00[America/New_York])
+    )
+    (
+        assert equal
+        (2025-11-02T01:30:00-05:00[America/New_York] | date floor 1hr)
+        (2025-11-02T01:00:00-05:00[America/New_York])
+    )
+}
+
+@test
+def date_floor_boundary_in_skipped_hour [] {
+    (
+        assert equal
+        (2025-03-09T03:10:00-04:00[America/New_York] | date floor 40min)
+        (2025-03-09T03:00:00-04:00[America/New_York])
+    )
+    (
+        assert equal
+        (2025-03-09T03:00:01-04:00[America/New_York] | date floor 7sec)
+        (2025-03-09T01:59:59-05:00[America/New_York])
+    )
+}
+
+@test
 def date_ceil [] {
     (
         assert equal
@@ -108,4 +160,41 @@ def date_ceil_timezone_with_seconds [] {
     let rounded = $date | date ceil 1hr
     assert equal ($rounded | format date '%H:%M:%S %::z') '12:00:00 -00:44:30'
     assert equal ($rounded | date to-timezone UTC) 1960-06-15T12:44:30Z
+}
+
+@test
+def date_ceil_across_clock_change [] {
+    (
+        assert equal
+        (2025-03-09T00:30:00-05:00[America/New_York] | date ceil 1day)
+        (2025-03-10T00:00:00-04:00[America/New_York])
+    )
+    (
+        assert equal
+        (2025-11-02T00:30:00-04:00[America/New_York] | date ceil 1day)
+        (2025-11-03T00:00:00-05:00[America/New_York])
+    )
+    (
+        assert equal
+        (2025-03-09T00:30:00-05:00[America/New_York] | date ceil 6hr)
+        (2025-03-09T06:00:00-04:00[America/New_York])
+    )
+}
+
+@test
+def date_ceil_repeated_hour [] {
+    (
+        assert equal
+        (2025-11-02T01:30:00-04:00[America/New_York] | date ceil 1hr)
+        (2025-11-02T01:00:00-05:00[America/New_York])
+    )
+}
+
+@test
+def date_ceil_repeated_hour_uneven_period [] {
+    (
+        assert equal
+        (2025-11-02T01:00:00-05:00[America/New_York] | date ceil 45min)
+        (2025-11-02T01:30:00-05:00[America/New_York])
+    )
 }
