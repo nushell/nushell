@@ -975,3 +975,79 @@ fn env_alias_keeps_shadowed_variable_in_repl() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn closure_display_output_preserves_ls_colors_without_leaking() -> Result {
+    let mut engine = new_engine();
+    let mut stack = Stack::new();
+    let _ = eval_repl_line(
+        &mut engine,
+        &mut stack,
+        "$env.config.use_ansi_coloring = true",
+    );
+    let _ = eval_repl_line(
+        &mut engine,
+        &mut stack,
+        "$env.config.shell_integration.osc8 = false",
+    );
+
+    let direct_hook = Value::string("table", Span::test_data());
+    let expected = normalize_output(
+        run_display_output(&mut engine, &mut stack, &direct_hook, make_ls_table())?,
+        &engine,
+    )?;
+
+    // Confirm rendering without path_columns actually differs, so the equality checks below
+    // verify LS_COLORS styling rather than plain table output.
+    let plain_input = match make_ls_table() {
+        PipelineData::Value(val, _) => PipelineData::value(val, None),
+        other => other,
+    };
+    let plain = normalize_output(
+        run_display_output(&mut engine, &mut stack, &direct_hook, plain_input)?,
+        &engine,
+    )?;
+    assert_ne!(
+        expected, plain,
+        "ls table with path_columns must differ from unstyled table"
+    );
+
+    for hook_src in [
+        "{|| $in | table }",
+        "{|| if ($in | is-empty) { '' } else { $in | table } }",
+        "{|| let _ = ($in | length); $in | table }",
+    ] {
+        let closure =
+            eval_repl_line(&mut engine, &mut stack, hook_src).into_value(Span::test_data())?;
+        let actual = normalize_output(
+            run_display_output(&mut engine, &mut stack, &closure, make_ls_table())?,
+            &engine,
+        )?;
+        assert_eq!(
+            actual, expected,
+            "closure display_output hook `{hook_src}` must preserve ls colors"
+        );
+    }
+
+    // A closure that ignores `$in` must not inherit `ls` path metadata on its own output.
+    let ignore_hook = eval_repl_line(
+        &mut engine,
+        &mut stack,
+        "{|| [[name type]; [alpha.txt file] [subdir dir]] | table }",
+    )
+    .into_value(Span::test_data())?;
+    let with_ls_input = normalize_output(
+        run_display_output(&mut engine, &mut stack, &ignore_hook, make_ls_table())?,
+        &engine,
+    )?;
+    let with_empty_input = normalize_output(
+        run_display_output(&mut engine, &mut stack, &ignore_hook, PipelineData::empty())?,
+        &engine,
+    )?;
+    assert_eq!(
+        with_ls_input, with_empty_input,
+        "closure ignoring `$in` must not leak ls metadata"
+    );
+
+    Ok(())
+}

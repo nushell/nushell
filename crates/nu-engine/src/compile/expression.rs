@@ -151,13 +151,32 @@ fn compile_expression_inner(
             move_in_reg_to_out_reg(builder)?;
             builder.push(Instruction::Span { src_dst: out_reg }.into_spanned(expr.span))
         }
+        Expr::Var(var_id)
+            if let Some(&(_, saved_reg)) = builder
+                .collected_input_vars
+                .iter()
+                .rev()
+                .find(|(id, _)| id == var_id) =>
+        {
+            // Clone the collected `$in` register so reads preserve `for_collect()` pipeline metadata
+            // (e.g. `ls` `path_columns`) while still tagging the value with `$in`'s span.
+            drop_input(builder)?;
+            builder.push(
+                Instruction::Clone {
+                    dst: out_reg,
+                    src: saved_reg,
+                }
+                .into_spanned(expr.span),
+            )?;
+            builder.push(Instruction::Span { src_dst: out_reg }.into_spanned(expr.span))
+        }
         Expr::Var(var_id) => {
             // Special case: $in should load from input register if available.
             // When the input register is present, we store it as $in for user access.
             if let Some(in_reg) = in_reg
                 && *var_id == IN_VARIABLE_ID
             {
-                // Clone input to a temporary register so it can be stored and loaded
+                // Store a clone in `$in`, then pass `in_reg` on so pipeline metadata is preserved.
                 let cloned_reg = builder.clone_reg(in_reg, expr.span)?;
                 builder.push(
                     Instruction::StoreVariable {
@@ -166,15 +185,9 @@ fn compile_expression_inner(
                     }
                     .into_spanned(expr.span),
                 )?;
-                // Now load it into output register
-                builder.push(
-                    Instruction::LoadVariable {
-                        dst: out_reg,
-                        var_id: IN_VARIABLE_ID,
-                        preserve_origin: false,
-                    }
-                    .into_spanned(expr.span),
-                )?;
+                builder.drop_reg(cloned_reg)?;
+                move_in_reg_to_out_reg(builder)?;
+                builder.push(Instruction::Span { src_dst: out_reg }.into_spanned(expr.span))?;
             } else {
                 drop_input(builder)?;
                 builder.push(
@@ -290,13 +303,19 @@ fn compile_expression_inner(
             result
         }
         Expr::Collect(var_id, expr) => {
-            let store_reg = if let Some(in_reg) = in_reg {
-                // Collect, clone, store
+            let (store_reg, saved_reg) = if let Some(in_reg) = in_reg {
+                // Collect, keep one copy in a register for metadata-preserving `$in` reads, and
+                // store another in `*var_id` for `metadata $in` and variable lookups.
                 builder.push(Instruction::Collect { src_dst: in_reg }.into_spanned(expr.span))?;
-                builder.clone_reg(in_reg, expr.span)?
+                let saved_reg = builder.clone_reg(in_reg, expr.span)?;
+                let store_reg = builder.clone_reg(in_reg, expr.span)?;
+                (store_reg, Some(saved_reg))
             } else {
                 // Just store nothing in the variable
-                builder.literal(Literal::Nothing.into_spanned(expr.span))?
+                (
+                    builder.literal(Literal::Nothing.into_spanned(expr.span))?,
+                    None,
+                )
             };
             builder.push(
                 Instruction::StoreVariable {
@@ -305,7 +324,11 @@ fn compile_expression_inner(
                 }
                 .into_spanned(expr.span),
             )?;
-            compile_collect_body(
+            builder.drop_reg(store_reg)?;
+            if let Some(saved_reg) = saved_reg {
+                builder.collected_input_vars.push((*var_id, saved_reg));
+            }
+            let result = compile_collect_body(
                 working_set,
                 builder,
                 *var_id,
@@ -313,7 +336,14 @@ fn compile_expression_inner(
                 redirect_modes,
                 in_reg,
                 out_reg,
-            )?;
+            );
+            if saved_reg.is_some() {
+                builder.collected_input_vars.pop();
+            }
+            result?;
+            if let Some(saved_reg) = saved_reg {
+                builder.drop_reg(saved_reg)?;
+            }
             // Clean it up afterward
             builder.push(Instruction::DropVariable { var_id: *var_id }.into_spanned(expr.span))?;
             Ok(())
