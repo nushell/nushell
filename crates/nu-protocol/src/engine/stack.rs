@@ -316,15 +316,8 @@ impl Stack {
         unique_stack
             .vars
             .retain(|(var, _)| !child.parent_deletions.contains(var));
-        unique_stack
-            .var_metadata
-            .retain(|(var, _)| !child.parent_deletions.contains(var));
         for (var, value) in child.vars {
             unique_stack.add_var(var, value);
-        }
-        for (var, metadata) in child.var_metadata {
-            unique_stack.remove_var_metadata(var);
-            unique_stack.var_metadata.push((var, metadata));
         }
         unique_stack.env_vars = child.env_vars;
         unique_stack.env_hidden = child.env_hidden;
@@ -693,7 +686,7 @@ impl Stack {
     }
 
     pub fn add_var(&mut self, var_id: VarId, value: Value) {
-        self.remove_var_metadata(var_id);
+        self.var_metadata.retain(|(id, _)| *id != var_id);
         //self.vars.insert(var_id, value);
         for (id, val) in &mut self.vars {
             if *id == var_id {
@@ -724,12 +717,6 @@ impl Stack {
             .iter()
             .find(|(id, _)| *id == var_id)
             .map(|(_, metadata)| metadata.clone())
-    }
-
-    fn remove_var_metadata(&mut self, var_id: VarId) {
-        if let Some(idx) = self.var_metadata.iter().position(|(id, _)| *id == var_id) {
-            self.var_metadata.remove(idx);
-        }
     }
 
     /// Return a mutable reference to a variable's value for in-place mutation.
@@ -772,7 +759,7 @@ impl Stack {
     }
 
     pub fn remove_var(&mut self, var_id: VarId) {
-        self.remove_var_metadata(var_id);
+        self.var_metadata.retain(|(id, _)| *id != var_id);
         for (idx, (id, _)) in self.vars.iter().enumerate() {
             if *id == var_id {
                 self.vars.remove(idx);
@@ -915,15 +902,11 @@ impl Stack {
     /// Every closure call builds its stack here, so this is where a closure call adds one to
     /// [`Self::recursion_count`].
     pub fn captures_to_stack_preserve_out_dest(&self, captures: Vec<(VarId, Value)>) -> Stack {
-        let var_metadata = captures
-            .iter()
-            .filter_map(|(id, _)| self.get_var_metadata(*id).map(|m| (*id, m)))
-            .collect();
         let env_vars = self.env_vars_for_callee();
 
         Stack {
             vars: captures,
-            var_metadata,
+            var_metadata: vec![],
             env_vars,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
@@ -963,7 +946,7 @@ impl Stack {
 
     /// A copy of this stack to keep as a callee's [`Self::parent_stack`].
     fn parent_snapshot(&self) -> Arc<Stack> {
-        self.parent_with_vars(self.vars.clone(), self.var_metadata.clone())
+        self.parent_with_vars(self.vars.clone())
     }
 
     /// This stack as a callee's [`Self::parent_stack`], holding `vars` as its variables.
@@ -973,14 +956,10 @@ impl Stack {
     /// parent keeps the variables, the deletions, the chain above it and the shared `$ans` slot,
     /// and leaves out the environment, overlays, arguments and output destinations that a full
     /// clone would copy on every custom command and closure call.
-    fn parent_with_vars(
-        &self,
-        vars: Vec<(VarId, Value)>,
-        var_metadata: Vec<(VarId, PipelineMetadata)>,
-    ) -> Arc<Stack> {
+    fn parent_with_vars(&self, vars: Vec<(VarId, Value)>) -> Arc<Stack> {
         Arc::new(Stack {
             vars,
-            var_metadata,
+            var_metadata: vec![],
             env_vars: Vec::new(),
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
@@ -1019,7 +998,6 @@ impl Stack {
         captures: &[(VarId, Span)],
     ) -> Stack {
         let mut vars = Vec::with_capacity(captures.len());
-        let mut var_metadata = Vec::new();
 
         let fake_span = Span::new(0, 0);
 
@@ -1030,9 +1008,6 @@ impl Stack {
             // block still points at the definition.
             if let Ok(value) = self.get_var_with_origin(*capture, fake_span) {
                 vars.push((*capture, value));
-                if let Some(metadata) = self.get_var_metadata(*capture) {
-                    var_metadata.push((*capture, metadata));
-                }
             } else if let Some(const_val) = &engine_state.get_var(*capture).const_val {
                 vars.push((*capture, const_val.clone()));
             }
@@ -1042,7 +1017,7 @@ impl Stack {
 
         Stack {
             vars,
-            var_metadata,
+            var_metadata: vec![],
             env_vars,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
@@ -1076,8 +1051,7 @@ impl Stack {
     /// panics and the panic is caught.
     pub fn lend_vars<'a>(&'a mut self, callee: &'a mut Stack) -> LentVars<'a> {
         let vars = std::mem::take(&mut self.vars);
-        let var_metadata = std::mem::take(&mut self.var_metadata);
-        callee.parent_stack = Some(self.parent_with_vars(vars, var_metadata));
+        callee.parent_stack = Some(self.parent_with_vars(vars));
         LentVars {
             caller: self,
             callee,
@@ -1867,16 +1841,10 @@ impl LentVars<'_> {
 impl Drop for LentVars<'_> {
     fn drop(&mut self) {
         if let Some(parent) = self.callee.parent_stack.take() {
-            match Arc::try_unwrap(parent) {
-                Ok(parent) => {
-                    self.caller.vars = parent.vars;
-                    self.caller.var_metadata = parent.var_metadata;
-                }
-                Err(parent) => {
-                    self.caller.vars = parent.vars.clone();
-                    self.caller.var_metadata = parent.var_metadata.clone();
-                }
-            }
+            self.caller.vars = match Arc::try_unwrap(parent) {
+                Ok(parent) => parent.vars,
+                Err(parent) => parent.vars.clone(),
+            };
         }
     }
 }

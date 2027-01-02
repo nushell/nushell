@@ -877,11 +877,9 @@ fn eval_instruction<D: DebugContext>(
             src,
             preserve_metadata,
         } => {
+            // `Collect` already ran the metadata through `for_collect()`.
             let metadata = if *preserve_metadata {
-                ctx.borrow_reg(*src)
-                    .metadata_ref()
-                    .cloned()
-                    .and_then(|m| m.for_collect())
+                ctx.borrow_reg(*src).metadata_ref().cloned()
             } else {
                 None
             };

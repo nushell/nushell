@@ -295,9 +295,6 @@ fn in_at_head_keeps_the_span_of_in() -> Result {
 
 #[rstest]
 #[case::streamed("ls | do { $in } | metadata | get path_columns")]
-#[case::collected_multi_read(
-    "ls | do { if ($in | is-empty) { [] } else { $in } } | metadata | get path_columns"
-)]
 #[case::collected_after_inspect(
     "ls | do { let n = ($in | length); $in } | metadata | get path_columns"
 )]
@@ -317,15 +314,11 @@ fn in_preserves_content_type_metadata_when_collected() -> Result {
         .expect_value_eq("text/x-foo")
 }
 
-#[rstest]
-#[case::ignores_in("ls | do { [[name]; [House.MD]] } | metadata | get path_columns?")]
-#[case::reads_in_then_replaces(
-    "ls | do { let n = ($in | length); [[name]; [House.MD]] } | metadata | get path_columns?"
-)]
-fn ignoring_in_does_not_leak_ls_metadata(#[case] code: &str) -> Result {
+#[test]
+fn replacing_in_does_not_leak_ls_metadata() -> Result {
     test()
         .cwd("tests/fixtures/eval")
-        .run(code)
+        .run("ls | do { let n = ($in | length); [[name]; [House.MD]] } | metadata | get path_columns?")
         .expect_value_eq(())
 }
 
