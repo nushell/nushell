@@ -820,6 +820,24 @@ impl Signature {
         self
     }
 
+    /// Show each optional keyword with its own argument in help and LSP output.
+    /// The parser needs all the alternatives because, for example, `finally`
+    /// can appear with or without `catch` in `try`.
+    pub fn for_help(mut self, command_type: CommandType) -> Self {
+        if command_type == CommandType::Keyword {
+            for positional in &mut self.optional_positional {
+                if let SyntaxShape::OneOf(choices) = &positional.shape
+                    && let Some(choice) = choices.iter().find(|choice| {
+                        matches!(choice, SyntaxShape::Keyword(kw, _) if kw == positional.name.as_bytes())
+                    })
+                {
+                    positional.shape = choice.clone();
+                }
+            }
+        }
+        self
+    }
+
     /// A string rendering of the command signature
     ///
     /// If the command has flags, all of them will be shown together as
@@ -964,15 +982,21 @@ impl Signature {
     /// signature so other definitions can see it. This placeholder is later replaced with the
     /// full definition in a second pass of the parser.
     pub fn predeclare(self) -> Box<dyn Command> {
-        self.predeclare_with_command_type(CommandType::Builtin)
+        self.predeclare_with_command_type(CommandType::Builtin, false)
     }
 
     /// Create a placeholder implementation of Command as a way to predeclare a definition's
-    /// signature with an explicit command type.
-    pub fn predeclare_with_command_type(self, command_type: CommandType) -> Box<dyn Command> {
+    /// signature with an explicit command type. `redirect_env` records a `--env` flag seen on
+    /// the definition, which cannot be read from a block until the body is parsed.
+    pub fn predeclare_with_command_type(
+        self,
+        command_type: CommandType,
+        redirect_env: bool,
+    ) -> Box<dyn Command> {
         Box::new(Predeclaration {
             signature: self,
             command_type,
+            redirect_env,
         })
     }
 
@@ -996,6 +1020,7 @@ impl Signature {
 struct Predeclaration {
     signature: Signature,
     command_type: CommandType,
+    redirect_env: bool,
 }
 
 impl Command for Predeclaration {
@@ -1033,6 +1058,10 @@ impl Command for Predeclaration {
 
     fn command_type(&self) -> CommandType {
         self.command_type
+    }
+
+    fn redirects_env(&self) -> bool {
+        self.redirect_env
     }
 }
 

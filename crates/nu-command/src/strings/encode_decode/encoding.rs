@@ -3,6 +3,50 @@ use encoding_rs::Encoding;
 use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{ShellError, Span, Spanned, Value};
 
+/// Canonical `encoding_rs` encoding names supported by `encode`
+/// (all statics except `replacement`).
+pub(super) const ENCODE_ENCODINGS: &[&str] = &[
+    "big5",
+    "euc-jp",
+    "euc-kr",
+    "gb18030",
+    "gbk",
+    "ibm866",
+    "iso-2022-jp",
+    "iso-8859-10",
+    "iso-8859-13",
+    "iso-8859-14",
+    "iso-8859-15",
+    "iso-8859-16",
+    "iso-8859-2",
+    "iso-8859-3",
+    "iso-8859-4",
+    "iso-8859-5",
+    "iso-8859-6",
+    "iso-8859-7",
+    "iso-8859-8",
+    "iso-8859-8-i",
+    "koi8-r",
+    "koi8-u",
+    "macintosh",
+    "shift_jis",
+    "utf-16be",
+    "utf-16le",
+    "utf-8",
+    "windows-1250",
+    "windows-1251",
+    "windows-1252",
+    "windows-1253",
+    "windows-1254",
+    "windows-1255",
+    "windows-1256",
+    "windows-1257",
+    "windows-1258",
+    "windows-874",
+    "x-mac-cyrillic",
+    "x-user-defined",
+];
+
 pub fn detect_encoding_name(
     _head: Span,
     _input: Span,
@@ -245,5 +289,28 @@ mod test {
             encoding_name,
             Encoding::for_label(expected.as_bytes()).unwrap()
         );
+    }
+
+    #[test]
+    fn all_encode_completion_encodings_roundtrip_ascii() {
+        let span = Span::test_data();
+        let mut seen = std::collections::HashSet::new();
+
+        for &name in ENCODE_ENCODINGS {
+            assert!(seen.insert(name), "duplicate encoding completion: {name}");
+            let encoding = Spanned {
+                item: name.to_owned(),
+                span,
+            };
+            let encoded = encode(span, encoding.clone(), "abc", span, false)
+                .unwrap_or_else(|err| panic!("encode failed for {name}: {err}"))
+                .coerce_into_binary()
+                .unwrap();
+            let decoded = decode(span, encoding, &encoded)
+                .unwrap_or_else(|err| panic!("decode failed for {name}: {err}"))
+                .coerce_into_string()
+                .unwrap();
+            assert_eq!(decoded, "abc", "round-trip mismatch for {name}");
+        }
     }
 }

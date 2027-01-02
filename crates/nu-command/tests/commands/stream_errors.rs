@@ -77,6 +77,7 @@ const RECOVER: &str = "each {|c| try { $c | ignore; $c } catch { 'caught' } }";
 #[case::combinations("failing 1 | combinations 2")]
 #[case::permutations("failing 1 | permutations")]
 #[case::to_md("failing 1 | to md")]
+#[case::to_ods("failing 1 | wrap a | to ods")]
 #[case::to_html("failing 1 | to html")]
 #[case::to_text("failing 1 | to text")]
 #[case::to_text_no_newline("failing 1 | to text --no-newline")]
@@ -425,8 +426,8 @@ fn do_ignore_errors_covers_an_error_in_the_input_of_an_external(#[case] pipeline
 #[rstest]
 // `nonu` doesn't read its input, so writing to it may fail, which is up to `nonu`.
 #[case::stops_reading("1..100000 | to text | nonu; 'continued'")]
-// A lone number has no bytes to write, which ends the input without being a failure.
-#[case::no_bytes_to_write("1 | relay; 'continued'")]
+// `null` has nothing to write, which ends the input without being a failure.
+#[case::nothing_to_write("null | relay; 'continued'")]
 #[nu_test_support::test]
 #[deps(TESTBIN_NONU, TESTBIN_RELAY)]
 fn external_input_ending_early_is_no_failure(#[case] pipeline: &str) -> Result {
@@ -559,5 +560,35 @@ fn strict_zero_stops_after_one_byte() -> Result {
         .body
         .into_value(Span::test_data())?;
     assert_eq!(out, Value::binary(Vec::<u8>::new(), Span::test_data()));
+    Ok(())
+}
+
+/// Showing a stream stops at the first error, like collecting it does.
+#[rstest]
+#[case::shown("")]
+#[case::table("| table")]
+#[case::expand("| table --expand")]
+#[case::abbreviated("| table --abbreviated 5")]
+#[case::print("| print")]
+#[case::where_("| where true")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn showing_a_stream_stops_at_an_error(#[case] consumer: &str) -> Result {
+    // #8615
+    let code = format!(
+        "[10 20 30 40] | each {{|x|
+            print --stderr $'run ($x)'
+            if $x == 30 {{ error make {{msg: boom}} }}
+            $x
+        }} {consumer}"
+    );
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_contains("run 30", &result.stderr);
+    assert_contains_not("run 40", &result.stderr);
+    assert_contains("boom", &result.stderr);
+    // The rows before the error are shown.
+    assert_contains("20", &result.stdout);
+    assert_eq!(result.exit_code, 1);
     Ok(())
 }

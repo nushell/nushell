@@ -110,3 +110,42 @@ fn uses_runtime_duration_max_unit() -> Result {
         .run("$env.config.duration_max_unit = 'sec'; [1day] | each {} | to text --no-newline")
         .expect_value_eq("86400sec")
 }
+
+#[test]
+fn const_to_text_and_to_txt() -> Result {
+    test()
+        .run("const s = [a b] | to text --no-newline; $s")
+        .expect_value_eq(format!("a{LINE_SEPARATOR_STR}b"))?;
+
+    test()
+        .run("const s = [a b] | to txt --no-newline; $s")
+        .expect_value_eq(format!("a{LINE_SEPARATOR_STR}b"))?;
+
+    test()
+        .run("const s = 1..3 | to text --no-newline; $s")
+        .expect_value_eq(format!("1{LINE_SEPARATOR_STR}2{LINE_SEPARATOR_STR}3"))?;
+
+    test()
+        .run("const s = [[a]; [1]] | to csv | to text --serialize; $s")
+        .expect_value_eq("a\n1\n")?;
+
+    test()
+        .run("const s = \"a,b\\n1,2\" | from csv | to text --serialize; $s == (\"a,b\\n1,2\" | from csv | to text --serialize)")
+        .expect_value_eq(true)?;
+
+    test()
+        .run("const s = \"a,b\\n1,2\" | from csv | to text --serialize --no-newline; $s == (\"a,b\\n1,2\" | from csv | to text --serialize --no-newline)")
+        .expect_value_eq(true)
+}
+
+#[test]
+fn const_to_text_serializes_closure_source() -> Result {
+    let serialized: String = test().run(
+        "const s = attr structured [-x] { from json } | to text --serialize --no-newline; $s",
+    )?;
+    assert!(
+        serialized.contains("decode: { from json }"),
+        "unexpected serialized text: {serialized}"
+    );
+    Ok(())
+}

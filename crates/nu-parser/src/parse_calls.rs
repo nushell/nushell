@@ -405,7 +405,13 @@ pub(crate) fn parse_regular_external_arg(
 
 /// Warn about redirections and `&` as in other shells. Nushell passes them to the command as text,
 /// so the output would silently go to the wrong place.
-fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span]) {
+///
+/// `signature` is the one of a known external.
+fn warn_about_other_shell_syntax(
+    working_set: &mut StateWorkingSet,
+    args: &[Span],
+    signature: Option<&Signature>,
+) {
     const REDIRECTIONS: [(&str, &str); 8] = [
         ("&>>", "o+e>>"),
         ("&>", "o+e>"),
@@ -452,6 +458,18 @@ fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span
             })
         };
 
+        // A known external parses the value of a declared `--flag=value` as code.
+        let flag_value_is_code = signature.is_some_and(|signature| {
+            arg.strip_prefix("--")
+                .and_then(|arg| arg.split_once('='))
+                .is_some_and(|(name, value)| {
+                    signature.get_long_flag(name).is_some()
+                        && value.starts_with(['$', '(', '[', '{'])
+                })
+        });
+        if found.is_none() && !flag_value_is_code {
+            warn_about_variable_in_bare_word(working_set, span);
+        }
         if let Some((operator, help)) = found {
             let warning = ParseWarning::OtherShellSyntax {
                 span,
@@ -461,6 +479,107 @@ fn warn_about_other_shell_syntax(working_set: &mut StateWorkingSet, args: &[Span
             working_set.warning(warning);
         }
     }
+}
+
+/// Warn about a variable in the middle of an unquoted argument, like `--prefix=$HOME/x`. Other
+/// shells insert its value there, but Nushell passes the name as text.
+fn warn_about_variable_in_bare_word(working_set: &mut StateWorkingSet, span: Span) {
+    let arg = working_set.get_span_contents(span);
+    // At the start, these are parsed as a variable or as code.
+    if matches!(arg, [] | [b'$' | b'(' | b'[' | b'{', ..])
+        || arg.starts_with(b"r#")
+        || extract_spread_list(arg.into_spanned(span)).is_some()
+    {
+        return;
+    }
+    let mut first = None;
+    let mut replaced = String::new();
+    let mut end = 0;
+    while let Some((range, name)) = find_bare_variable(&arg[end..]) {
+        let name = String::from_utf8_lossy(name);
+        let is_env = working_set
+            .find_variable(format!("${name}").as_bytes())
+            .is_none()
+            && (name.bytes().all(|b| !b.is_ascii_lowercase())
+                || working_set.get_env_var(&name).is_some());
+        let env = if is_env { "env." } else { "" };
+        let before = String::from_utf8_lossy(&arg[end..end + range.start]);
+        replaced.extend([&*before, "($", env, &*name, ")"]);
+        first.get_or_insert(end + range.start..end + range.end);
+        end += range.end;
+    }
+    let Some(first) = first else {
+        return;
+    };
+    replaced.push_str(&String::from_utf8_lossy(&arg[end..]));
+    let variable = String::from_utf8_lossy(&arg[first.clone()]).into_owned();
+
+    working_set.warning(ParseWarning::OtherShellSyntax {
+        span: Span::new(span.start + first.start, span.start + first.end),
+        label: format!("`{variable}` is passed to the command as text"),
+        help: format!(
+            "To insert the value, use `{replaced}`. If the command needs it as text, put it in \
+             quotes."
+        ),
+    });
+}
+
+/// The first `$name` or `${name}` in `arg` that isn't in quotes or parentheses, and its name. The
+/// name of `$env` and `$nu` includes the field, as in `$env.HOME`.
+fn find_bare_variable(arg: &[u8]) -> Option<(std::ops::Range<usize>, &[u8])> {
+    let mut depth = 0;
+    let mut quote = None;
+    let mut index = 0;
+    while index < arg.len() {
+        let ch = arg[index];
+        match quote {
+            Some(end) => {
+                if ch == end {
+                    quote = None;
+                } else if ch == b'\\' && end == b'"' {
+                    index += 1;
+                }
+            }
+            None => match ch {
+                b'"' | b'\'' | b'`' => quote = Some(ch),
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                b'$' if depth == 0 => {
+                    let rest = &arg[index + 1..];
+                    let braces = rest.first() == Some(&b'{');
+                    let start = index + 1 + usize::from(braces);
+                    let len = variable_name_len(&arg[start..]);
+                    let end = start + len + usize::from(braces);
+                    if len > 0 && (!braces || arg.get(end - 1) == Some(&b'}')) {
+                        return Some((index..end, &arg[start..start + len]));
+                    }
+                }
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The length of the variable name at the start of `text`, or 0 if there is none.
+fn variable_name_len(text: &[u8]) -> usize {
+    let is_name = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    if !text
+        .first()
+        .is_some_and(|b| is_name(b) && !b.is_ascii_digit())
+    {
+        return 0;
+    }
+    let len = text.iter().take_while(|b| is_name(b)).count();
+    if !matches!(&text[..len], b"env" | b"nu") || text.get(len) != Some(&b'.') {
+        return len;
+    }
+    let field = text[len + 1..]
+        .iter()
+        .take_while(|b| is_name(b) || **b == b'-')
+        .count();
+    if field == 0 { len } else { len + 1 + field }
 }
 
 pub fn parse_external_call(
@@ -482,7 +601,7 @@ pub fn parse_external_call(
         Box::new(parse_external_string(working_set, head_span))
     };
 
-    warn_about_other_shell_syntax(working_set, &spans[1..]);
+    warn_about_other_shell_syntax(working_set, &spans[1..], None);
     let args = spans[1..]
         .iter()
         .map(|&span| parse_external_arg(working_set, span))
@@ -1580,7 +1699,7 @@ pub fn parse_internal_call(
     let is_known_external = working_set.get_decl(call.decl_id).is_known_external();
     let allow_null_flag_value = !is_known_external;
     if is_known_external && matches!(arg_parsing_level, ArgumentParsingLevel::Full) {
-        warn_about_other_shell_syntax(working_set, spans);
+        warn_about_other_shell_syntax(working_set, spans, Some(&signature));
     }
     let mut end_of_options = false;
 
@@ -1938,7 +2057,45 @@ pub fn parse_internal_call(
 
         // Parse a positional arg if there is one
         if let Some(positional) = signature.get_positional(positional_idx) {
-            let end = calculate_end_span(working_set, &signature, spans, spans_idx, positional_idx);
+            let mut end =
+                calculate_end_span(working_set, &signature, spans, spans_idx, positional_idx);
+
+            // When a type annotation has an unclosed `<...>` and the following argument (`{ ... }`,
+            // `=`, `in`) hasn't been written yet (e.g. mid-input in the REPL), include the rest of
+            // the command in the type span so the parser reports `Unclosed(">")` rather than
+            // splitting the unfinished type into the next positional.
+            if end < spans.len() {
+                let type_spans = match positional.shape {
+                    SyntaxShape::Signature
+                        if !working_set.get_span_contents(spans[end]).starts_with(b"{") =>
+                    {
+                        Some(&spans[spans_idx..])
+                    }
+                    SyntaxShape::VarWithOptType
+                        if working_set
+                            .get_span_contents(spans[spans_idx])
+                            .ends_with(b":")
+                            && !spans[end..].iter().any(|&s| {
+                                matches!(working_set.get_span_contents(s), b"=" | b"in")
+                            }) =>
+                    {
+                        Some(&spans[spans_idx + 1..])
+                    }
+                    _ => None,
+                };
+                if let Some(type_spans) = type_spans {
+                    let mut depth = 0;
+                    for &span in type_spans {
+                        crate::lite_parser::update_type_angle_depth(
+                            working_set.get_span_contents(span),
+                            &mut depth,
+                        );
+                    }
+                    if depth > 0 {
+                        end = spans.len();
+                    }
+                }
+            }
 
             // Missing arguments before next keyword
             if end == spans_idx {
@@ -2381,7 +2538,7 @@ pub fn parse_call(
                 let mut head = head.clone();
                 head.span = Span::concat(&resolution_spans[cmd_start..pos]); // replacing the spans preserves syntax highlighting
 
-                warn_about_other_shell_syntax(working_set, &resolution_spans[pos..]);
+                warn_about_other_shell_syntax(working_set, &resolution_spans[pos..], None);
                 let mut final_args = args.clone().into_vec();
                 for arg_span in &resolution_spans[pos..] {
                     let arg = parse_external_arg(working_set, *arg_span);

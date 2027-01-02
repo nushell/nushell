@@ -1,8 +1,12 @@
+use crate::matrix::value::MatrixValue;
 use nu_engine::ClosureEval;
 use nu_protocol::shell_error::generic::GenericError;
-use nu_protocol::{PipelineData, Record, ShellError, Span, Value, ast::CellPath};
+use nu_protocol::{PipelineData, Record, ShellError, Signals, Span, Value, ast::CellPath};
 use nu_utils::IgnoreCaseExt;
-use std::{borrow::Cow, cmp::Ordering};
+use std::{
+    borrow::{Borrow, Cow},
+    cmp::Ordering,
+};
 
 /// A specification of sort order for `sort_by`.
 ///
@@ -346,7 +350,72 @@ pub fn compare_values(
             (Value::Float { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 Ok(lhs.total_cmp(&(*rhs as f64)))
             }
-            _ => Ok(left.partial_cmp(right).unwrap_or(Ordering::Equal)),
+            _ => Ok(sort_cmp(left, right).unwrap_or(Ordering::Equal)),
+        }
+    }
+}
+
+/// `Value::partial_cmp`, but text comes before custom values on either side, also inside lists and
+/// records, lists and records with `NaN` inside go where a plain `NaN` goes, and matrices have an
+/// answer.
+fn sort_cmp(left: &Value, right: &Value) -> Option<Ordering> {
+    match (left, right) {
+        // `Value::partial_cmp` puts text first only with the text on the left. With a version on the
+        // left, it compares version numbers.
+        (Value::Custom { .. }, Value::String { .. }) => Some(Ordering::Greater),
+        // Item by item, so the items are compared with these rules too.
+        (Value::List { vals: lhs, .. }, Value::List { vals: rhs, .. }) => {
+            compare_items(lhs.iter(), rhs.iter())
+        }
+        (Value::Record { val: lhs, .. }, Value::Record { val: rhs, .. }) => {
+            let mut lhs = lhs.clone().into_owned();
+            let mut rhs = rhs.clone().into_owned();
+            lhs.sort_cols();
+            rhs.sort_cols();
+            match lhs.columns().cmp(rhs.columns()) {
+                Ordering::Equal => compare_items(lhs.values(), rhs.values()),
+                ordering => Some(ordering),
+            }
+        }
+        _ => left.partial_cmp(right).or_else(|| match (left, right) {
+            // One of them is `NaN`.
+            (Value::Int { .. } | Value::Float { .. }, Value::Int { .. } | Value::Float { .. }) => {
+                compare_values(left, right, false, false).ok()
+            }
+            // A range compares as the list it counts through.
+            (Value::Range { val: lhs, .. }, Value::List { vals: rhs, .. }) => {
+                let items = lhs.into_range_iter(left.span(), Signals::empty());
+                compare_items(items, rhs.iter())
+            }
+            (Value::List { .. }, Value::Range { .. }) => {
+                sort_cmp(right, left).map(Ordering::reverse)
+            }
+            // Matrices with no order between them sort like lists.
+            (Value::Custom { val: lhs, .. }, Value::Custom { val: rhs, .. })
+                if lhs.as_any().is::<MatrixValue>() && rhs.as_any().is::<MatrixValue>() =>
+            {
+                sort_cmp(
+                    &lhs.to_base_value(left.span()).ok()?,
+                    &rhs.to_base_value(right.span()).ok()?,
+                )
+            }
+            _ => None,
+        }),
+    }
+}
+
+/// Compare two lists item by item, then by their length.
+fn compare_items(
+    mut left: impl Iterator<Item = impl Borrow<Value>>,
+    mut right: impl Iterator<Item = impl Borrow<Value>>,
+) -> Option<Ordering> {
+    loop {
+        match (left.next(), right.next()) {
+            (Some(left), Some(right)) => match sort_cmp(left.borrow(), right.borrow())? {
+                Ordering::Equal => {}
+                ordering => return Some(ordering),
+            },
+            (left, right) => return Some(left.is_some().cmp(&right.is_some())),
         }
     }
 }

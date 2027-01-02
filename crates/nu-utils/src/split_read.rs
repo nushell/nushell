@@ -40,7 +40,10 @@ impl<R: BufRead> Iterator for SplitRead<R> {
                 search_start = buf.len().saturating_sub(self.finder.needle().len() + 1);
                 let available = match r.fill_buf() {
                     Ok(n) => n,
-                    Err(ref e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(ref e) if e.kind() == ErrorKind::Interrupted => {
+                        self.reader = Some(r);
+                        continue;
+                    }
                     Err(e) => return Some(Err(e)),
                 };
 
@@ -150,5 +153,33 @@ mod tests {
         assert_eq!(split.next().unwrap(), "baz");
         assert_eq!(split.next().unwrap(), "");
         assert_eq!(split.next(), None);
+    }
+
+    /// A reader whose first `read` is interrupted by a signal, as can happen with
+    /// child-process and file streams.
+    struct InterruptOnce<R> {
+        inner: R,
+        interrupted: bool,
+    }
+
+    impl<R: Read> Read for InterruptOnce<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            self.inner.read(buf)
+        }
+    }
+
+    #[test]
+    fn interrupted_read_does_not_truncate() {
+        let reader = io::BufReader::new(InterruptOnce {
+            inner: Cursor::new("foo-bar-baz"),
+            interrupted: false,
+        });
+        let split = SplitRead::new(reader, "-").map(|r| String::from_utf8(r.unwrap()).unwrap());
+
+        assert_eq!(split.collect::<Vec<_>>(), vec!["foo", "bar", "baz"]);
     }
 }

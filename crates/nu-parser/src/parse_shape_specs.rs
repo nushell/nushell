@@ -232,10 +232,9 @@ pub fn parse_completer(
             .map(|vals| Completion::List(NuCow::Owned(vals))),
 
         // Command completions
-        Value::String { val, .. } => working_set
-            .find_command_decl(val.as_bytes(), span, &[])
-            .map(Completion::Command)
-            .ok_or(ParseError::UnknownCommand(span)),
+        Value::String { val, .. } => {
+            resolve_completer_command(working_set, &val, span).map(Completion::Command)
+        }
 
         val => Err(ParseError::OperatorUnsupportedType {
             op: "parameter completer",
@@ -258,6 +257,47 @@ pub fn parse_completer(
             working_set.error(err);
             None
         }
+    }
+}
+
+/// Resolve the command named as a completer (in `string@comp` or `@complete comp`), rejecting
+/// `def --env` commands whose environment changes a completion can never keep.
+pub(crate) fn resolve_completer_command(
+    working_set: &mut StateWorkingSet,
+    name: &str,
+    span: Span,
+) -> Result<nu_protocol::DeclId, ParseError> {
+    let decl_id = working_set
+        .find_command_decl(name.as_bytes(), span, &[])
+        .ok_or(ParseError::UnknownCommand(span))?;
+    if command_block_uses_env(working_set, decl_id) {
+        Err(ParseError::IncorrectValue(
+            "`def --env` completer".into(),
+            span,
+            "Environment changes made by a completion function are discarded; declare the completer with `def` instead of `def --env`.".into(),
+        ))
+    } else {
+        Ok(decl_id)
+    }
+}
+
+/// Whether the command a completer names is (or aliases) a `def --env` custom command.
+fn command_block_uses_env(working_set: &StateWorkingSet, decl_id: nu_protocol::DeclId) -> bool {
+    let mut command = working_set.get_decl(decl_id);
+    loop {
+        if let Some(block_id) = command.block_id() {
+            return working_set.get_block(block_id).redirect_env;
+        }
+        if command.redirects_env() {
+            return true;
+        }
+        let Some(alias) = command.as_alias() else {
+            return false;
+        };
+        let Some(next) = alias.command.as_deref() else {
+            return false;
+        };
+        command = next;
     }
 }
 
@@ -383,6 +423,7 @@ fn parse_named_type_params(
     }
 
     let mut sig = Vec::new();
+    let mut optional = Vec::new();
     let mut idx = 0;
 
     let key_error = |span| {
@@ -408,12 +449,22 @@ fn parse_named_type_params(
             continue;
         }
 
-        let Some(key) =
-            parse_value(working_set, tokens[idx].span, &SyntaxShape::String, None).as_string()
+        // `b?: int` and `"b"?: int` are the optional field `b`, `"b?": int` is a field named `b?`.
+        let mut key_span = tokens[idx].span;
+        let is_optional = matches!(working_set.get_span_contents(key_span), [_, .., b'?']);
+        if is_optional {
+            key_span.end -= 1;
+        }
+
+        let Some(key) = parse_value(working_set, key_span, &SyntaxShape::String, None).as_string()
         else {
             working_set.error(key_error(tokens[idx].span));
             return CollectionColumns::default();
         };
+
+        if is_optional {
+            optional.push(key.clone());
+        }
 
         // we want to allow such an annotation
         // `record<name>` where the user leaves out the type
@@ -453,7 +504,7 @@ fn parse_named_type_params(
         idx += 1;
     }
 
-    sig.into()
+    CollectionColumns::from(sig).with_optional(|name| optional.iter().any(|field| field == name))
 }
 
 fn parse_type_params(

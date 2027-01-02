@@ -782,8 +782,9 @@ fn piped_data_no_widget_can_show_is_an_error() -> Result {
 #[test]
 fn closing_the_tui_stops_an_external_producer() -> Result {
     // `tail -f` never exits on its own; `tui debug` must still return.
-    // The test shell has no PATH; `tail` lives here on macOS and Linux.
-    let live: bool = test().run("^/usr/bin/tail -f /dev/null | tui log | tui debug | get live")?;
+    let live: bool = test()
+        .inherit_path()
+        .run("^tail -f /dev/null | tui log | tui debug | get live")?;
     assert!(live);
     Ok(())
 }
@@ -1171,6 +1172,15 @@ fn bind_runs_a_hook_with_the_state_record() -> Result {
         "[a b] | tui table | tui bind {modifier: control, keycode: char_q} {|| {action: quit} } | tui debug --keys ctrl+q | get action",
     )?;
     assert_eq!(action, "quit");
+    Ok(())
+}
+
+#[test]
+fn reedline_record_bind_fires_on_real_key_chord() -> Result {
+    let rows: i64 = test().run(
+        r#"[a b] | tui table | tui bind {modifier: shift, keycode: backtab} {|| [x y z] } | tui debug --keys "shift+tab" | get rows"#,
+    )?;
+    assert_eq!(rows, 3);
     Ok(())
 }
 
@@ -1784,6 +1794,14 @@ fn progress_reads_values_and_data() -> Result {
 }
 
 #[test]
+fn progress_nan_value() -> Result {
+    let screen: String =
+        test().run(r#"tui progress --value ("NaN" | into float) | tui debug | get screen"#)?;
+    assert_contains("0%", &screen);
+    Ok(())
+}
+
+#[test]
 fn tui_theme_comes_from_config() -> Result {
     let cols: Vec<String> = test().run("$env.config.tui | columns")?;
     assert!(cols.iter().any(|c| c == "title_bar"), "got {cols:?}");
@@ -1819,6 +1837,37 @@ fn page_digits_beat_capture_keys() -> Result {
         "[{a: 1}] | tui tab one [(tui table --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys 2 | get page",
     )?;
     assert_eq!(page, 1);
+    Ok(())
+}
+
+#[test]
+fn ctrl_page_keys_beat_capture_keys() -> Result {
+    // From the first of two pages, both directions land on the second page.
+    for chord in ["ctrl+tab", "ctrl+right", "ctrl+shift+tab", "ctrl+left"] {
+        let page: i64 = test().run(format!(
+            "[{{a: 1}}] | tui tab one [(tui table --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys {chord} | get page"
+        ))?;
+        assert_eq!(page, 1, "{chord}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ctrl_page_keys_are_captured_without_tabs() -> Result {
+    let name: String = test().run(
+        "[[name modifier keycode]; [history_menu control char_r] [word_left control left]] | tui table --id t --capture-keys | tui debug --keys ctrl+left | get values.t.row.name",
+    )?;
+    assert_eq!(name, "word_left");
+    Ok(())
+}
+
+#[test]
+fn multi_select_click_runs_on_select_once() -> Result {
+    // Only the first click moves the highlight.
+    let runs: i64 = test().run(
+        "[small medium large] | tui select --multi --on-select {|s| {action: context, value: {n: ($s.context.n + 1)}} } | tui context {n: 0} | tui debug --keys 'click:3,3,click:3,3' | get context.n",
+    )?;
+    assert_eq!(runs, 1);
     Ok(())
 }
 

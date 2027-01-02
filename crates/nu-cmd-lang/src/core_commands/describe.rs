@@ -293,7 +293,13 @@ fn run(
                 describe_value(value, head, engine_state)
             }
         }
-        PipelineData::Empty => Value::string(Type::Nothing.to_string(), head),
+        PipelineData::Empty => {
+            if options.detailed {
+                describe_value(Value::nothing(head), head, engine_state)
+            } else {
+                Value::string(Type::Nothing.to_string(), head)
+            }
+        }
     };
 
     Ok(description.into_pipeline_data())

@@ -124,7 +124,9 @@ impl RecordView {
         self.mode = UIMode::View;
     }
 
-    pub fn get_current_value(&self) -> &Value {
+    /// Returns the value at the current cursor cell, or `None` if the layer is
+    /// empty or the cursor is out of bounds.
+    pub fn try_get_current_value(&self) -> Option<&Value> {
         let Position { row, column } = self.get_cursor_position();
         let layer = self.get_top_layer();
 
@@ -133,11 +135,7 @@ impl RecordView {
             Orientation::Left => (column, row),
         };
 
-        // These should never happen as long as the cursor is working correctly
-        assert!(row < layer.record_values.len(), "row out of bounds");
-        assert!(column < layer.column_names.len(), "column out of bounds");
-
-        &layer.record_values[row][column]
+        layer.record_values.get(row).and_then(|r| r.get(column))
     }
 
     fn create_table_widget<'a>(&'a mut self, cfg: ViewConfig<'a>) -> TableWidget<'a> {
@@ -421,10 +419,13 @@ impl View for RecordView {
             texts.push((name.clone(), TextStyle::default()));
         }
 
+        // Building a config is far more work than formatting a cell, so share one.
+        let config = Config::default();
+
         // Add data
         for row in &layer.record_values {
             for value in row {
-                let text = value.to_abbreviated_string(&Config::default());
+                let text = value.to_abbreviated_string(&config);
                 let text = strip_string(&text);
                 texts.push((text, TextStyle::default()));
             }
@@ -479,8 +480,10 @@ impl View for RecordView {
 }
 
 fn build_last_value(v: &RecordView) -> Value {
-    if v.mode == UIMode::Cursor {
-        v.get_current_value().clone()
+    if v.mode == UIMode::Cursor
+        && let Some(value) = v.try_get_current_value()
+    {
+        value.clone()
     } else if v.get_top_layer().holds_record() {
         build_table_as_record(v)
     } else {
@@ -641,9 +644,18 @@ impl CursorMoveHandler for RecordView {
     }
     fn handle_enter(&mut self) -> Result<Transition> {
         match self.mode {
-            UIMode::View => self.set_cursor_mode(),
+            UIMode::View => {
+                let layer = self.get_top_layer();
+                if layer.record_values.is_empty() || layer.column_names.is_empty() {
+                    return Ok(Transition::None);
+                }
+
+                self.set_cursor_mode();
+            }
             UIMode::Cursor => {
-                let value = self.get_current_value();
+                let Some(value) = self.try_get_current_value() else {
+                    return Ok(Transition::None);
+                };
 
                 // ...but it only makes sense to drill down into a few types of values
                 if !matches!(
@@ -889,6 +901,7 @@ fn strip_string(text: &str) -> String {
 mod tests {
     use super::*;
     use nu_protocol::{CustomValue, ShellError, Value, record, span::Span};
+    use rstest::rstest;
     use serde::{Deserialize, Serialize};
 
     // Helper to create a simple test Value::Record
@@ -1098,6 +1111,18 @@ mod tests {
         assert_eq!(view.exit(), Some(record));
     }
 
+    #[test]
+    fn collect_data_returns_headers_and_plain_abbreviated_text() {
+        let view = view_of(&Value::test_record(record! {
+            "red" => Value::test_string("\u{1b}[31mred\u{1b}[0m"),
+            "list" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
+        }));
+
+        let data = view.collect_data();
+        let texts: Vec<_> = data.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts, ["red", "list", "red", "[list 2 items]"]);
+    }
+
     /// Draws the view and returns the first row and column in view.
     fn draw(view: &mut RecordView, width: u16, height: u16) -> (usize, usize) {
         let engine_state = EngineState::new();
@@ -1173,7 +1198,10 @@ mod tests {
         for text in [cell(2, 1), cell(8, 1), cell(9, 6)] {
             search(&mut view, &text);
             draw(&mut view, 40, 7);
-            assert_eq!(view.get_current_value(), &Value::test_string(text));
+            assert_eq!(
+                view.try_get_current_value(),
+                Some(&Value::test_string(text))
+            );
         }
     }
 
@@ -1241,5 +1269,32 @@ mod tests {
         assert!(cursor.row() > cursor.row_limit());
 
         assert_eq!(report_row_position(cursor), "All");
+    }
+
+    #[rstest]
+    #[case::empty_list(view_of(&Value::test_list(vec![])), Value::test_list(vec![]))]
+    #[case::empty_record(
+        view_of(&Value::test_record(Record::new())),
+        Value::test_record(Record::new())
+    )]
+    #[case::nothing(view_of(&Value::test_nothing()), Value::test_list(vec![]))]
+    #[case::empty_string(view_of(&Value::test_string("")), Value::test_list(vec![]))]
+    #[case::no_columns(
+        RecordView::new(vec![], vec![vec![]], ExploreConfig::default()),
+        Value::test_list(vec![Value::test_record(Record::new())])
+    )]
+    fn empty_record_view_refuses_cursor_mode_and_exits_safely(
+        #[case] mut view: RecordView,
+        #[case] expected_exit: Value,
+    ) {
+        assert!(matches!(view.handle_enter().unwrap(), Transition::None));
+        assert_eq!(view.mode, UIMode::View);
+        assert_eq!(view.try_get_current_value(), None);
+        assert_eq!(view.exit(), Some(expected_exit.clone()));
+
+        // Even if cursor mode is forced directly, handle_enter and exit must not panic.
+        view.set_cursor_mode();
+        assert!(matches!(view.handle_enter().unwrap(), Transition::None));
+        assert_eq!(view.exit(), Some(expected_exit));
     }
 }

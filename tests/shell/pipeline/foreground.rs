@@ -24,7 +24,7 @@ static PTY_LOCK: Mutex<()> = Mutex::new(());
 
 // Put a controlling terminal on stdin and capture stdout/stderr on a socket
 // so terminal echo cannot satisfy assertions.
-fn with_nu<T>(
+pub(in crate::shell) fn with_nu<T>(
     args: &[&str],
     run: impl FnOnce(&mut File, &mut UnixStream) -> io::Result<T>,
 ) -> io::Result<T> {
@@ -96,7 +96,10 @@ fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
     })
 }
 
-fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<()> {
+pub(in crate::shell) fn read_until(
+    output: &mut UnixStream,
+    stop: impl Fn(&str) -> bool,
+) -> io::Result<()> {
     let mut buf = String::new();
     let mut chunk = [0u8; 4096];
 
@@ -118,6 +121,124 @@ fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Resul
 
 fn has_line(text: &str, expected: &str) -> bool {
     text.lines().any(|line| line == expected)
+}
+
+/// A program that crashes can leave the terminal in a state the prompt can't work with (#6367).
+#[test]
+#[deps(NU)]
+fn prompt_restores_the_terminal_after_a_command() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"^stty -onlcr -echo -icanon -icrnl -ixon\r")?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            // Within one line, a change is on purpose, for example to read a password.
+            terminal.write_all(b"^stty -a; ^stty ...[-echo]; ^stty -a; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let modes: Vec<&str> = output.split_whitespace().collect();
+    let count = |mode: &str| {
+        modes
+            .iter()
+            .filter(|m| m.trim_end_matches(';') == mode)
+            .count()
+    };
+    for mode in ["onlcr", "icanon", "icrnl", "-ixon"] {
+        assert_eq!(count(mode), 2, "{mode}: {output}");
+    }
+    assert_eq!((count("echo"), count("-echo")), (1, 1), "{output}");
+    Ok(())
+}
+
+/// With a job still running, `exit` only warns and the prompt comes back.
+#[test]
+#[deps(NU)]
+fn prompt_restores_the_terminal_after_a_declined_exit() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"job spawn { sleep 1min }; ^stty -onlcr -echo; exit\r")?;
+            read_until(output, |buf| {
+                buf.split_once("background_jobs_running")
+                    .is_some_and(|(_, rest)| rest.contains(PROMPT_END))
+            })?;
+            terminal.write_all(b"^stty -a; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let modes: Vec<&str> = output.split_whitespace().collect();
+    assert!(modes.contains(&"onlcr"), "{output}");
+    assert!(modes.contains(&"echo"), "{output}");
+    Ok(())
+}
+
+/// The prompt changes the terminal while a job is frozen, but the job goes on with its own modes.
+#[test]
+#[deps(NU)]
+fn unfrozen_job_gets_its_terminal_modes_back() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let output = with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(
+                b"^sh -c 'stty -echo -icanon; kill -TSTP $$; echo resumed; stty -a'\r",
+            )?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(b"job unfreeze; exit\r")?;
+            io::read_to_string(output)
+        },
+    )?;
+
+    let (_, modes) = output.split_once("resumed").expect("the job should go on");
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert!(modes.contains(&"-echo"), "{output}");
+    assert!(modes.contains(&"-icanon"), "{output}");
+    Ok(())
+}
+
+/// A job that stops in the background never had the terminal, so the modes at that time aren't its
+/// own but those of the prompt.
+#[test]
+#[deps(NU)]
+fn job_frozen_in_the_background_does_not_get_the_modes_of_the_prompt() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+
+    let dir = tempfile::tempdir()?;
+    let modes_file = dir.path().join("modes");
+    let path = modes_file.to_str().expect("tempdir path should be UTF-8");
+    let job = format!(
+        "job spawn {{ ^sh -c 'sleep 0.3; kill -TSTP $$; stty -a < /dev/tty > {path}' }} | ignore\r"
+    );
+
+    with_nu(
+        &["-n", "--no-history", "--no-std-lib"],
+        |terminal, output| {
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            terminal.write_all(job.as_bytes())?;
+            read_until(output, |buf| buf.contains(PROMPT_END))?;
+            // It has to stop while the prompt is waiting for input.
+            std::thread::sleep(Duration::from_secs(1));
+            terminal.write_all(b"job unfreeze; exit\r")?;
+            io::copy(output, &mut io::sink())
+        },
+    )?;
+
+    let modes = std::fs::read_to_string(&modes_file)?;
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert!(modes.contains(&"icanon"), "{modes:?}");
+    assert!(modes.contains(&"isig"), "{modes:?}");
+    Ok(())
 }
 
 #[test]
@@ -322,6 +443,46 @@ fn ctrl_c_at_verbose_rm_prompt_prints_what_was_done() -> Result {
         Ok(())
     })?;
 
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn rm_recursive_interactive_verbose_lists_confirmed_tree_and_skips_declined() -> Result {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("a/sub"))?;
+    std::fs::write(dir.path().join("a/sub/nested.txt"), "")?;
+    std::fs::create_dir_all(dir.path().join("b"))?;
+    std::fs::write(dir.path().join("b/keep.txt"), "")?;
+    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+    let code = format!(
+        "cd '{path}'; rm --permanent -r -i -v a b | select path deleted | to json --raw | print"
+    );
+
+    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+        // `b` comes first, because the arguments are handled in reverse order.
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"n")?;
+
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"y")?;
+
+        let mut rest = String::new();
+        output.read_to_string(&mut rest)?;
+        assert!(
+            rest.contains("nested.txt"),
+            "missing confirmed nested file: {rest:?}"
+        );
+        assert!(
+            !rest.contains("keep.txt"),
+            "declined directory children should not be listed: {rest:?}"
+        );
+        Ok(())
+    })?;
+
+    assert!(!dir.path().join("a").exists());
+    assert!(dir.path().join("b/keep.txt").exists());
     Ok(())
 }
 

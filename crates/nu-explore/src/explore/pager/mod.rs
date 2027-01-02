@@ -12,7 +12,7 @@ use self::{
 };
 use super::{
     config::ExploreConfig,
-    nu_common::{NuColor, NuConfig, NuStyle},
+    nu_common::{NuColor, NuConfig, NuStyle, byte_index},
     registry::{Command, CommandRegistry},
     views::{Layout, View, ViewConfig, util::nu_style_to_tui},
 };
@@ -29,7 +29,7 @@ use events::UIEvents;
 use lscolors::LsColors;
 use nu_color_config::StyleComputer;
 use nu_protocol::{
-    Value,
+    EditBindings, Value,
     engine::{EngineState, Stack},
 };
 use ratatui::{backend::CrosstermBackend, layout::Rect, widgets::Block};
@@ -754,7 +754,8 @@ fn handle_event<V: View>(
         return Transition::Exit;
     }
 
-    if handle_general_key_events1(&key, search, command, view.as_deref_mut()) {
+    let is_emacs = stack.get_config(engine_state).edit_mode == EditBindings::Emacs;
+    if handle_general_key_events1(&key, search, command, view.as_deref_mut(), is_emacs) {
         return Transition::None;
     }
 
@@ -774,6 +775,97 @@ fn handle_event<V: View>(
     Transition::None
 }
 
+/// Returns whether `modifiers` represent typed text rather than a control/alt shortcut.
+///
+/// Accepts plain/shifted keys as well as `Ctrl+Alt` (with or without `Shift`), which Windows
+/// terminals report for AltGr on international keyboards.
+fn is_text_char(modifiers: KeyModifiers) -> bool {
+    modifiers == KeyModifiers::NONE
+        || modifiers == KeyModifiers::SHIFT
+        || modifiers == KeyModifiers::CONTROL | KeyModifiers::ALT
+        || modifiers == KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT
+}
+
+/// Handles single-line cursor movement and editing keys on `(text, cursor_pos)`.
+///
+/// Returns `Some(true)` if `text` was modified, `Some(false)` if the key was consumed without
+/// changing `text`, or `None` if the key is not a line-editing key.
+pub(crate) fn edit_line_key(
+    text: &mut String,
+    cursor_pos: &mut usize,
+    key: &KeyEvent,
+    is_emacs: bool,
+) -> Option<bool> {
+    let ctrl = is_emacs && key.modifiers == KeyModifiers::CONTROL;
+    match (key.code, ctrl) {
+        (KeyCode::Left, _) | (KeyCode::Char('b'), true) => {
+            *cursor_pos = cursor_pos.saturating_sub(1);
+            Some(false)
+        }
+        (KeyCode::Right, _) | (KeyCode::Char('f'), true) => {
+            *cursor_pos = cursor_pos.saturating_add(1).min(text.chars().count());
+            Some(false)
+        }
+        (KeyCode::Home, _) | (KeyCode::Char('a'), true) => {
+            *cursor_pos = 0;
+            Some(false)
+        }
+        (KeyCode::End, _) | (KeyCode::Char('e'), true) => {
+            *cursor_pos = text.chars().count();
+            Some(false)
+        }
+        (KeyCode::Backspace, _) => {
+            if *cursor_pos > 0 {
+                *cursor_pos -= 1;
+                let idx = byte_index(text, *cursor_pos);
+                text.remove(idx);
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        (KeyCode::Delete, _) => {
+            if *cursor_pos < text.chars().count() {
+                let idx = byte_index(text, *cursor_pos);
+                text.remove(idx);
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        (KeyCode::Char('u'), true) => {
+            if *cursor_pos > 0 {
+                let idx = byte_index(text, *cursor_pos);
+                text.drain(..idx);
+                *cursor_pos = 0;
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        (KeyCode::Char('k'), true) => {
+            let idx = byte_index(text, *cursor_pos);
+            if idx < text.len() {
+                text.truncate(idx);
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        (KeyCode::Char(c), _) => {
+            if is_text_char(key.modifiers) {
+                let idx = byte_index(text, *cursor_pos);
+                text.insert(idx, c);
+                *cursor_pos += 1;
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        _ => None,
+    }
+}
+
 fn handle_exit_key_event(key: &KeyEvent) -> bool {
     if key.modifiers == KeyModifiers::CONTROL {
         // these are all common things people might try, might as well handle them all
@@ -789,16 +881,17 @@ fn handle_general_key_events1<V>(
     search: &mut SearchBuf,
     command: &mut CommandBuf,
     view: Option<&mut V>,
+    is_emacs: bool,
 ) -> bool
 where
     V: View,
 {
     if search.is_search_input {
-        return search_input_key_event(search, view, key);
+        return search_input_key_event(search, view, key, is_emacs);
     }
 
     if command.is_cmd_input {
-        return cmd_input_key_event(command, key);
+        return cmd_input_key_event(command, key, is_emacs);
     }
 
     false
@@ -879,9 +972,11 @@ fn search_input_key_event(
     buf: &mut SearchBuf,
     view: Option<&mut impl View>,
     key: &KeyEvent,
+    is_emacs: bool,
 ) -> bool {
-    match &key.code {
-        KeyCode::Esc => {
+    let ctrl = is_emacs && key.modifiers == KeyModifiers::CONTROL;
+    match (key.code, ctrl) {
+        (KeyCode::Esc, _) => {
             buf.buf_cmd_input.clear();
 
             if let Some(view) = view
@@ -896,7 +991,7 @@ fn search_input_key_event(
 
             true
         }
-        KeyCode::Enter => {
+        (KeyCode::Enter, _) | (KeyCode::Char('j'), true) => {
             buf.buf_cmd.clone_from(&buf.buf_cmd_input);
             buf.is_search_input = false;
 
@@ -915,7 +1010,7 @@ fn search_input_key_event(
 
             true
         }
-        KeyCode::Backspace => {
+        (KeyCode::Backspace, _) => {
             if buf.buf_cmd_input.is_empty() {
                 buf.is_search_input = false;
                 buf.is_reversed = false;
@@ -938,19 +1033,28 @@ fn search_input_key_event(
 
             true
         }
-        KeyCode::Char(c) => {
-            buf.buf_cmd_input.push(*c);
+        (KeyCode::Char('u'), true) => {
+            buf.buf_cmd_input.clear();
+            buf.search_results.clear();
+            buf.search_index = 0;
 
-            if let Some(view) = view
-                && !buf.buf_cmd_input.is_empty()
-            {
-                let data = view.collect_data().into_iter().map(|(text, _)| text);
-                buf.search_results = search_pattern(data, &buf.buf_cmd_input, buf.is_reversed);
-                buf.search_index = 0;
+            true
+        }
+        (KeyCode::Char(c), _) => {
+            if is_text_char(key.modifiers) {
+                buf.buf_cmd_input.push(c);
 
-                if !buf.search_results.is_empty() {
-                    let pos = buf.search_results[buf.search_index];
-                    view.show_data(pos);
+                if let Some(view) = view
+                    && !buf.buf_cmd_input.is_empty()
+                {
+                    let data = view.collect_data().into_iter().map(|(text, _)| text);
+                    buf.search_results = search_pattern(data, &buf.buf_cmd_input, buf.is_reversed);
+                    buf.search_index = 0;
+
+                    if !buf.search_results.is_empty() {
+                        let pos = buf.search_results[buf.search_index];
+                        view.show_data(pos);
+                    }
                 }
             }
 
@@ -975,67 +1079,25 @@ fn search_pattern(data: impl Iterator<Item = String>, pat: &str, rev: bool) -> V
     matches
 }
 
-// Convert a char index into `buf_cmd2` (as held by `cursor_pos`) into the byte
-// index required by `String::insert`/`String::remove`.
-fn byte_index(s: &str, char_index: usize) -> usize {
-    s.char_indices().nth(char_index).map_or(s.len(), |(i, _)| i)
-}
-
-fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
-    match &key.code {
-        KeyCode::Esc => {
+fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent, is_emacs: bool) -> bool {
+    let ctrl = is_emacs && key.modifiers == KeyModifiers::CONTROL;
+    match (key.code, ctrl) {
+        (KeyCode::Esc, _) => {
             buf.is_cmd_input = false;
             buf.buf_cmd2 = String::new();
             buf.cursor_pos = 0;
-            true
         }
-        KeyCode::Enter => {
+        (KeyCode::Enter, _) | (KeyCode::Char('j'), true) => {
             buf.is_cmd_input = false;
             buf.run_cmd = true;
             buf.cmd_history.push(buf.buf_cmd2.clone());
             buf.cmd_history_pos = buf.cmd_history.len();
             buf.cursor_pos = 0;
-            true
         }
-        KeyCode::Backspace => {
-            if buf.cursor_pos > 0 {
-                buf.cursor_pos -= 1;
-                let idx = byte_index(&buf.buf_cmd2, buf.cursor_pos);
-                buf.buf_cmd2.remove(idx);
-                buf.cmd_history_allow = false;
-            } else if buf.buf_cmd2.is_empty() {
-                buf.is_cmd_input = false;
-            }
-            true
+        (KeyCode::Backspace, _) if buf.cursor_pos == 0 && buf.buf_cmd2.is_empty() => {
+            buf.is_cmd_input = false;
         }
-        KeyCode::Delete => {
-            if buf.cursor_pos < buf.buf_cmd2.chars().count() {
-                let idx = byte_index(&buf.buf_cmd2, buf.cursor_pos);
-                buf.buf_cmd2.remove(idx);
-                buf.cmd_history_allow = false;
-            }
-            true
-        }
-        KeyCode::Left => {
-            if buf.cursor_pos > 0 {
-                buf.cursor_pos -= 1;
-            }
-            true
-        }
-        KeyCode::Right => {
-            if buf.cursor_pos < buf.buf_cmd2.chars().count() {
-                buf.cursor_pos += 1;
-            }
-            true
-        }
-        KeyCode::Char(c) => {
-            let idx = byte_index(&buf.buf_cmd2, buf.cursor_pos);
-            buf.buf_cmd2.insert(idx, *c);
-            buf.cursor_pos += 1;
-            buf.cmd_history_allow = false;
-            true
-        }
-        KeyCode::Down if buf.buf_cmd2.is_empty() || buf.cmd_history_allow => {
+        (KeyCode::Down, _) if buf.buf_cmd2.is_empty() || buf.cmd_history_allow => {
             if !buf.cmd_history.is_empty() {
                 buf.cmd_history_allow = true;
                 buf.cmd_history_pos = min(
@@ -1046,10 +1108,8 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
                     .clone_from(&buf.cmd_history[buf.cmd_history_pos]);
                 buf.cursor_pos = buf.buf_cmd2.chars().count();
             }
-
-            true
         }
-        KeyCode::Up if buf.buf_cmd2.is_empty() || buf.cmd_history_allow => {
+        (KeyCode::Up, _) if buf.buf_cmd2.is_empty() || buf.cmd_history_allow => {
             if !buf.cmd_history.is_empty() {
                 buf.cmd_history_allow = true;
                 buf.cmd_history_pos = buf.cmd_history_pos.saturating_sub(1);
@@ -1057,11 +1117,14 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
                     .clone_from(&buf.cmd_history[buf.cmd_history_pos]);
                 buf.cursor_pos = buf.buf_cmd2.chars().count();
             }
-
-            true
         }
-        _ => true,
+        _ => {
+            if edit_line_key(&mut buf.buf_cmd2, &mut buf.cursor_pos, key, is_emacs) == Some(true) {
+                buf.cmd_history_allow = false;
+            }
+        }
     }
+    true
 }
 
 fn report_level_style(level: Severity, config: &ExploreConfig) -> NuStyle {
@@ -1144,11 +1207,123 @@ impl CmdResult {
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandBuf, cmd_input_key_event};
+    use super::super::{create_command_registry, views::RecordView};
+    use super::{
+        CommandBuf, CommandRegistry, ExploreConfig, Layout, LsColors, NuConfig, Page, Pager,
+        PagerConfig, Report, SearchBuf, StyleComputer, Transition, ViewInfo, ViewStack,
+        cmd_input_key_event, draw_frame, edit_line_key, handle_event, pager_run_command,
+        react_to_event_result,
+    };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use nu_protocol::{
+        EditBindings, Value,
+        engine::{EngineState, Stack},
+        record,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+    use rstest::rstest;
 
     fn press(buf: &mut CommandBuf, code: KeyCode) {
-        cmd_input_key_event(buf, &KeyEvent::new(code, KeyModifiers::NONE));
+        cmd_input_key_event(buf, &KeyEvent::new(code, KeyModifiers::NONE), true);
+    }
+
+    struct PagerHarness<'a> {
+        engine_state: &'a EngineState,
+        stack: Stack,
+        pager: Pager<'a>,
+        commands: CommandRegistry,
+        view_stack: ViewStack,
+        info: ViewInfo,
+    }
+
+    impl PagerHarness<'_> {
+        /// Dispatches `code` through the pager and returns `true` if the pager exited.
+        fn send_key(&mut self, code: KeyCode) -> bool {
+            let transition = handle_event(
+                self.engine_state,
+                &mut self.stack,
+                &Layout::default(),
+                &mut self.info,
+                &mut self.pager.search_buf,
+                &mut self.pager.cmd_buf,
+                self.view_stack.curr_view.as_mut().map(|p| &mut p.view),
+                KeyEvent::new(code, KeyModifiers::NONE),
+            );
+
+            let (exit, _) = react_to_event_result(
+                transition,
+                self.engine_state,
+                &self.commands,
+                &mut self.pager,
+                &mut self.view_stack,
+                &mut self.stack,
+                &mut self.info,
+            );
+            if exit.is_some() {
+                return true;
+            }
+
+            if self.pager.cmd_buf.run_cmd {
+                let args = self.pager.cmd_buf.buf_cmd2.clone();
+                self.pager.cmd_buf.run_cmd = false;
+                self.pager.cmd_buf.buf_cmd2.clear();
+
+                match pager_run_command(
+                    self.engine_state,
+                    &mut self.stack,
+                    &mut self.pager,
+                    &mut self.view_stack,
+                    &self.commands,
+                    args,
+                ) {
+                    Ok(result) if result.exit => return true,
+                    Ok(_) => {}
+                    Err(err) => self.info.report = Some(Report::error(err)),
+                }
+            }
+
+            false
+        }
+
+        fn type_str(&mut self, s: &str) {
+            for c in s.chars() {
+                assert!(!self.send_key(KeyCode::Char(c)));
+            }
+        }
+
+        fn current_value(&mut self) -> Option<Value> {
+            self.view_stack
+                .curr_view
+                .as_mut()
+                .and_then(|page| page.view.exit())
+        }
+
+        fn render(&mut self, width: u16, height: u16) -> String {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let mut layout = Layout::default();
+            let info = self.info.clone();
+            terminal
+                .draw(|f| {
+                    draw_frame(
+                        f,
+                        &mut self.view_stack.curr_view,
+                        &mut self.pager,
+                        &mut layout,
+                        info,
+                    )
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf.cell((x, y)).map_or(" ", |c| c.symbol()))
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
     }
 
     #[test]
@@ -1190,5 +1365,377 @@ mod tests {
         press(&mut buf, KeyCode::Down);
         assert_eq!(buf.buf_cmd2, "é");
         assert_eq!(buf.cursor_pos, 1);
+    }
+
+    struct Line(String, usize);
+
+    impl Line {
+        fn key(&mut self, code: KeyCode, mods: KeyModifiers, emacs: bool) -> Option<bool> {
+            edit_line_key(&mut self.0, &mut self.1, &KeyEvent::new(code, mods), emacs)
+        }
+
+        fn ctrl(&mut self, c: char, emacs: bool) -> Option<bool> {
+            self.key(KeyCode::Char(c), KeyModifiers::CONTROL, emacs)
+        }
+    }
+
+    #[test]
+    fn edit_line_key_emacs_and_modifiers() {
+        let mut line = Line("héllo 界".to_string(), 7);
+
+        // Emacs cursor motion & boundary clamping (including Home/End in non-emacs mode)
+        assert_eq!(line.ctrl('a', true), Some(false));
+        assert_eq!(line.1, 0);
+        assert_eq!(line.ctrl('b', true), Some(false));
+        assert_eq!(line.1, 0);
+        assert_eq!(line.ctrl('e', true), Some(false));
+        assert_eq!(line.1, 7);
+        assert_eq!(line.ctrl('f', true), Some(false));
+        assert_eq!(line.1, 7);
+        assert_eq!(
+            line.key(KeyCode::Home, KeyModifiers::NONE, false),
+            Some(false)
+        );
+        assert_eq!(line.1, 0);
+        assert_eq!(
+            line.key(KeyCode::End, KeyModifiers::NONE, false),
+            Some(false)
+        );
+        assert_eq!(line.1, 7);
+
+        // Ctrl+k kills to end; Ctrl+u kills from start to cursor (multibyte-safe, no-op -> Some(false))
+        line.ctrl('b', true);
+        assert_eq!(line.ctrl('k', true), Some(true));
+        assert_eq!((line.0.as_str(), line.1), ("héllo ", 6));
+        assert_eq!(line.ctrl('k', true), Some(false));
+
+        line.1 = 2;
+        assert_eq!(line.ctrl('u', true), Some(true));
+        assert_eq!((line.0.as_str(), line.1), ("llo ", 0));
+        assert_eq!(line.ctrl('u', true), Some(false));
+
+        // Unhandled Ctrl/Alt consumed without inserting; Shift & AltGr insert; Tab returns None
+        assert_eq!(line.ctrl('z', true), Some(false));
+        assert_eq!(
+            line.key(KeyCode::Char('x'), KeyModifiers::ALT, true),
+            Some(false)
+        );
+        assert_eq!(
+            line.key(KeyCode::Char('A'), KeyModifiers::SHIFT, true),
+            Some(true)
+        );
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(line.key(KeyCode::Char('|'), altgr, true), Some(true));
+        assert_eq!(line.0, "A|llo ");
+        assert_eq!(line.key(KeyCode::Tab, KeyModifiers::NONE, true), None);
+    }
+
+    struct BarHarness {
+        engine: EngineState,
+        stack: Stack,
+        info: ViewInfo,
+        search: SearchBuf,
+        command: CommandBuf,
+    }
+
+    impl BarHarness {
+        fn with_command() -> Self {
+            Self {
+                engine: EngineState::new(),
+                stack: Stack::new(),
+                info: ViewInfo::default(),
+                search: SearchBuf::default(),
+                command: CommandBuf {
+                    is_cmd_input: true,
+                    buf_cmd2: "héllo 界".to_string(),
+                    cursor_pos: 3,
+                    cmd_history_allow: true,
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn with_search() -> Self {
+            Self {
+                engine: EngineState::new(),
+                stack: Stack::new(),
+                info: ViewInfo::default(),
+                search: SearchBuf {
+                    is_search_input: true,
+                    buf_cmd_input: "héllo".to_string(),
+                    search_results: vec![0, 2],
+                    search_index: 1,
+                    ..Default::default()
+                },
+                command: CommandBuf::default(),
+            }
+        }
+
+        fn set_mode(&mut self, edit_mode: EditBindings) {
+            self.engine.set_config(NuConfig {
+                edit_mode,
+                ..Default::default()
+            });
+        }
+
+        fn key(&mut self, code: KeyCode, mods: KeyModifiers) -> Transition {
+            handle_event(
+                &self.engine,
+                &mut self.stack,
+                &Layout::default(),
+                &mut self.info,
+                &mut self.search,
+                &mut self.command,
+                None::<&mut RecordView>,
+                KeyEvent::new(code, mods),
+            )
+        }
+
+        fn ctrl(&mut self, c: char) -> Transition {
+            self.key(KeyCode::Char(c), KeyModifiers::CONTROL)
+        }
+    }
+
+    #[test]
+    fn pager_input_bars_emacs() {
+        // Command bar: cmd_history_allow stays true on no-op kills and clears on mutating kills
+        let mut h = BarHarness::with_command();
+        h.set_mode(EditBindings::Emacs);
+        h.ctrl('e');
+        h.ctrl('k');
+        assert!(h.command.cmd_history_allow);
+        h.ctrl('b');
+        h.ctrl('k');
+        assert!(!h.command.cmd_history_allow);
+        assert_eq!(h.command.buf_cmd2, "héllo ");
+
+        h.command.cmd_history_allow = true;
+        h.ctrl('a');
+        h.ctrl('u');
+        assert!(h.command.cmd_history_allow);
+        h.ctrl('f');
+        h.ctrl('u');
+        assert!(!h.command.cmd_history_allow);
+        assert_eq!(h.command.buf_cmd2, "éllo ");
+
+        // Ctrl+j submits the command
+        h.ctrl('j');
+        assert!(!h.command.is_cmd_input && h.command.run_cmd && h.command.cursor_pos == 0);
+        assert_eq!(h.command.cmd_history, ["éllo "]);
+
+        // Search bar: unbound Ctrl/Alt are ignored; Emacs Ctrl+u clears and Ctrl+j submits
+        let mut h = BarHarness::with_search();
+        h.set_mode(EditBindings::Emacs);
+        h.ctrl('a');
+        h.key(KeyCode::Char('x'), KeyModifiers::ALT);
+        assert_eq!(h.search.buf_cmd_input, "héllo");
+        h.ctrl('u');
+        assert!(
+            h.search.buf_cmd_input.is_empty()
+                && h.search.search_results.is_empty()
+                && h.search.search_index == 0
+                && h.search.is_search_input
+        );
+        h.key(KeyCode::Char('界'), KeyModifiers::NONE);
+        h.ctrl('j');
+        assert!(!h.search.is_search_input);
+        assert_eq!(h.search.buf_cmd, "界");
+    }
+
+    /// Vi mode: command bar ignores Emacs chords without editing, submitting, or inserting chars.
+    #[rstest]
+    #[case::ctrl_a('a')]
+    #[case::ctrl_e('e')]
+    #[case::ctrl_b('b')]
+    #[case::ctrl_f('f')]
+    #[case::ctrl_u('u')]
+    #[case::ctrl_k('k')]
+    #[case::ctrl_j('j')]
+    fn command_bar_vi_mode_ignores_emacs_chords(#[case] c: char) {
+        let mut h = BarHarness::with_command();
+        h.set_mode(EditBindings::Vi);
+        assert!(matches!(h.ctrl(c), Transition::None));
+        assert_eq!(
+            (h.command.buf_cmd2.as_str(), h.command.cursor_pos),
+            ("héllo 界", 3)
+        );
+        assert!(h.command.is_cmd_input && !h.command.run_cmd && h.command.cmd_history_allow);
+    }
+
+    /// Ctrl+c and Ctrl+d still exit while the command bar is active.
+    #[rstest]
+    #[case::ctrl_c('c')]
+    #[case::ctrl_d('d')]
+    fn command_bar_exit_chords(#[case] c: char) {
+        let mut h = BarHarness::with_command();
+        assert!(matches!(h.ctrl(c), Transition::Exit));
+    }
+
+    /// Ctrl+c and Ctrl+d still exit while the search bar is active.
+    #[rstest]
+    #[case::ctrl_c('c')]
+    #[case::ctrl_d('d')]
+    fn search_bar_exit_chords(#[case] c: char) {
+        let mut h = BarHarness::with_search();
+        assert!(matches!(h.ctrl(c), Transition::Exit));
+    }
+
+    /// Vi mode: search bar ignores Emacs and unbound Ctrl chords without mutating or submitting.
+    #[rstest]
+    #[case::ctrl_u('u')]
+    #[case::ctrl_j('j')]
+    #[case::ctrl_a('a')]
+    fn search_bar_vi_mode_ignores_ctrl_chords(#[case] c: char) {
+        let mut h = BarHarness::with_search();
+        h.set_mode(EditBindings::Vi);
+        assert!(matches!(h.ctrl(c), Transition::None));
+        assert_eq!(h.search.buf_cmd_input, "héllo");
+        assert_eq!(h.search.search_results, [0, 2]);
+        assert_eq!(h.search.search_index, 1);
+        assert!(h.search.is_search_input);
+    }
+
+    #[test]
+    fn try_view_expand_round_trip_preserves_state() {
+        let mut explore_config = ExploreConfig {
+            try_reactive: true,
+            ..Default::default()
+        };
+        explore_config.table.show_header = true;
+        explore_config.table.show_index = true;
+        let long_cell = "alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda_mu";
+
+        let engine_state = EngineState::new();
+        let style_stack = Stack::new();
+        let nu_config = NuConfig::default();
+        let style_computer = StyleComputer::new(&engine_state, &style_stack, Default::default());
+        let lscolors = LsColors::default();
+        let config = PagerConfig::new(
+            &nu_config,
+            &explore_config,
+            &style_computer,
+            &lscolors,
+            false,
+            false,
+            "",
+        );
+        let initial_view = RecordView::new(
+            vec!["a".to_string(), "b".to_string()],
+            vec![
+                vec![Value::test_string(long_cell), Value::test_int(2)],
+                vec![Value::test_string("second"), Value::test_int(4)],
+            ],
+            explore_config.clone(),
+        );
+        let mut h = PagerHarness {
+            engine_state: &engine_state,
+            stack: Stack::new(),
+            pager: Pager::new(config),
+            commands: create_command_registry(),
+            view_stack: ViewStack::new(Some(Page::new(initial_view, true)), Vec::new()),
+            info: ViewInfo::default(),
+        };
+
+        // Open :try from the initial table view.
+        h.type_str(":try");
+        assert!(!h.send_key(KeyCode::Enter));
+        assert_eq!(h.view_stack.stack.len(), 1);
+        assert!(
+            h.view_stack
+                .curr_view
+                .as_ref()
+                .is_some_and(|page| page.stackable)
+        );
+
+        // Filter reactively, then position the command cursor before ']'.
+        h.type_str("[$in.0]");
+        assert!(!h.send_key(KeyCode::Left));
+
+        // Focus results, select the first cell, and expand it with 'e'.
+        assert!(!h.send_key(KeyCode::Tab));
+        assert!(!h.send_key(KeyCode::Enter));
+        assert_eq!(h.current_value(), Some(Value::test_string(long_cell)));
+
+        assert!(!h.send_key(KeyCode::Char('e')));
+        assert_eq!(h.view_stack.stack.len(), 2);
+        assert!(
+            h.view_stack
+                .curr_view
+                .as_ref()
+                .is_some_and(|page| !page.stackable)
+        );
+        let expanded_screen = h.render(80, 20);
+        assert!(expanded_screen.contains(long_cell), "{expanded_screen}");
+        assert!(!expanded_screen.contains("Command"), "{expanded_screen}");
+
+        // Esc from expand returns to :try with command, cursor, results, and focus intact.
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(h.view_stack.stack.len(), 1);
+        assert!(
+            h.view_stack
+                .curr_view
+                .as_ref()
+                .is_some_and(|page| page.stackable)
+        );
+        let returned_screen = h.render(80, 20);
+        assert!(returned_screen.contains("❯ [$in.0]"), "{returned_screen}");
+        assert!(returned_screen.contains("Results ◂"), "{returned_screen}");
+        assert_eq!(h.current_value(), Some(Value::test_string(long_cell)));
+
+        // Cursor mode in the results table is still active: move right and expand again.
+        assert!(!h.send_key(KeyCode::Right));
+        assert_eq!(h.current_value(), Some(Value::test_int(2)));
+        assert!(!h.send_key(KeyCode::Char('e')));
+        assert_eq!(h.view_stack.stack.len(), 2);
+        let second_expanded_screen = h.render(80, 20);
+        assert_eq!(
+            second_expanded_screen.lines().nth(1).map(str::trim),
+            Some("2"),
+            "{second_expanded_screen}"
+        );
+        assert!(
+            !second_expanded_screen.contains("Command"),
+            "{second_expanded_screen}"
+        );
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(h.view_stack.stack.len(), 1);
+        assert_eq!(h.current_value(), Some(Value::test_int(2)));
+
+        // Esc exits cursor mode -> Esc returns to command bar (preserving cursor_pos).
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(
+            h.current_value(),
+            Some(Value::test_list(vec![Value::test_record(record! {
+                "a" => Value::test_string(long_cell),
+                "b" => Value::test_int(2),
+            })]))
+        );
+        assert!(!h.send_key(KeyCode::Esc));
+        assert!(!h.send_key(KeyCode::Char(' ')));
+        let cmd_screen = h.render(80, 20);
+        assert!(cmd_screen.contains("Command ▸"), "{cmd_screen}");
+        assert!(cmd_screen.contains("❯ [$in.0 ]"), "{cmd_screen}");
+
+        // Esc in the command bar exits :try back to the original table view.
+        assert!(!h.send_key(KeyCode::Esc));
+        assert_eq!(h.view_stack.stack.len(), 0);
+        let outer_screen = h.render(80, 20);
+        assert!(!outer_screen.contains("Command"), "{outer_screen}");
+        assert_eq!(
+            h.current_value(),
+            Some(Value::test_list(vec![
+                Value::test_record(record! {
+                    "a" => Value::test_string(long_cell),
+                    "b" => Value::test_int(2),
+                }),
+                Value::test_record(record! {
+                    "a" => Value::test_string("second"),
+                    "b" => Value::test_int(4),
+                }),
+            ]))
+        );
+
+        // Esc in the root view exits the pager.
+        assert!(h.send_key(KeyCode::Esc));
     }
 }

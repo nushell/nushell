@@ -497,12 +497,26 @@ impl HttpBody {
     }
 }
 
-pub fn send_request_no_body(
-    request: RequestBuilder<WithoutBody>,
+/// Sends a request without a body, retrying without redirects if the server
+/// sends a redirect that ureq cannot follow.
+///
+/// ureq reports a 3xx response with a missing or malformed `Location` header as
+/// an error, discarding the response. Retrying with `max_redirects(0)` returns
+/// that response as-is (like `--redirect-mode manual`), instead of failing or
+/// swallowing it as a transport error.
+pub fn send_request_no_body<F>(
+    mut build_request: F,
     request_span: Span,
     span: Span,
     signals: &Signals,
-) -> (Result<Response, ShellError>, Headers) {
+) -> (Result<Response, ShellError>, Headers)
+where
+    F: FnMut() -> Result<RequestBuilder<WithoutBody>, ShellError>,
+{
+    let request = match build_request() {
+        Ok(request) => request,
+        Err(err) => return (Err(err), Headers::new()),
+    };
     let headers = extract_request_headers(&request);
     let request_url = request
         .uri_ref()
@@ -510,15 +524,75 @@ pub fn send_request_no_body(
         .unwrap_or_default()
         .to_string()
         .into_spanned(request_span);
-    let result = send_cancellable_request(
-        request_url.as_str(),
-        Box::new(|| request.call()),
-        span,
-        signals,
-    )
-    .map_err(|e| request_error_to_shell_error(span, e));
+    let send = |request: RequestBuilder<WithoutBody>| {
+        send_cancellable_request(
+            request_url.as_str(),
+            Box::new(|| request.call()),
+            span,
+            signals,
+        )
+    };
+    let result = match send(request) {
+        Err(ShellErrorOrRequestError::RequestError(url, err))
+            if is_unfollowable_redirect_error(&err) =>
+        {
+            match build_request() {
+                Ok(request) => {
+                    let request = request.config().max_redirects(0).build();
+                    match send(request) {
+                        Ok(mut response) if is_rejected_hop(&response, &err) => {
+                            response.extensions_mut().insert(UnfollowedRedirect);
+                            Ok(response)
+                        }
+                        // The retry only reaches the first hop. A usable `Location`
+                        // there means ureq failed further down the chain, so keep
+                        // its error.
+                        Ok(_) => Err(ShellErrorOrRequestError::RequestError(url, err)),
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(err) => return (Err(err), headers.unwrap_or_default()),
+            }
+        }
+        result => result,
+    };
+    let result = result.map_err(|e| request_error_to_shell_error(span, e));
 
     (result, headers.unwrap_or_default())
+}
+
+/// Marks a 3xx response that ureq could not follow because of a missing or
+/// malformed `Location` header and that was fetched again with redirects disabled.
+#[derive(Clone, Copy)]
+struct UnfollowedRedirect;
+
+/// Whether `response` is the redirect ureq gave up on: no `Location`, or the
+/// malformed one it named.
+fn is_rejected_hop(response: &Response, error: &Error) -> bool {
+    response
+        .headers()
+        .get(ureq::http::header::LOCATION)
+        .is_none_or(|location| {
+            error.to_string().ends_with(&format!(
+                "location header is malformed: {}",
+                String::from_utf8_lossy(location.as_bytes())
+            ))
+        })
+}
+
+/// Errors raised by ureq when it receives a 3xx response with a missing or
+/// malformed `Location` header. `ureq` doesn't re-export `ureq_proto::Error`,
+/// so match the display text of the two redirect-specific protocol errors
+/// instead of adding a dependency.
+fn is_unfollowable_redirect_error(error: &Error) -> bool {
+    match error {
+        Error::Protocol(err) => {
+            let message = err.to_string();
+            message == "missing a location header"
+                || message.starts_with("location header is malformed:")
+        }
+        _ => false,
+    }
 }
 
 // remove once all commands have been migrated
@@ -703,30 +777,71 @@ fn build_multipart_body(
         ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
     };
 
-    for (col, val) in record {
-        // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
-        let escaped_col = col
-            .replace('"', "%22")
+    // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
+    let escape = |name: &str| {
+        name.replace('"', "%22")
             .replace('\r', "%0D")
-            .replace('\n', "%0A");
-        if let Value::Binary { val, .. } = val {
-            let headers = [
-                "Content-Type: application/octet-stream".to_string(),
-                "Content-Transfer-Encoding: binary".to_string(),
-                format!(
-                    "Content-Disposition: form-data; name=\"{escaped_col}\"; filename=\"{escaped_col}\""
-                ),
-                format!("Content-Length: {}", val.len()),
-            ];
-            builder
-                .add(&mut Cursor::new(val), &headers.join("\r\n"))
-                .map_err(err)?;
-        } else {
-            let headers = format!(r#"Content-Disposition: form-data; name="{escaped_col}""#);
-            builder
-                .add(val.coerce_into_string()?.as_bytes(), &headers)
-                .map_err(err)?;
-        }
+            .replace('\n', "%0A")
+    };
+    for (col, val) in record {
+        let disposition = format!(r#"Content-Disposition: form-data; name="{}""#, escape(&col));
+        let mut filename = col.as_str();
+        let mut content_type = "application/octet-stream";
+        let data = match &val {
+            Value::Binary { val, .. } => val.as_slice(),
+            Value::Record { val: part, .. } => {
+                if let Some(key) = part
+                    .columns()
+                    .find(|k| !matches!(k.as_str(), "data" | "filename" | "content_type"))
+                {
+                    return Err(ShellError::IncorrectValue {
+                        msg: format!(
+                            "Unknown key '{key}' in a multipart file record. Expected 'data', 'filename' or 'content_type'."
+                        ),
+                        val_span: val.span(),
+                        call_span: span,
+                    }
+                    .into());
+                }
+                if let Some(name) = part.get("filename") {
+                    filename = name.as_str()?;
+                }
+                if let Some(mime) = part.get("content_type") {
+                    content_type = mime.as_str()?;
+                    if http::HeaderValue::from_str(content_type).is_err() {
+                        return Err(ShellError::IncorrectValue {
+                            msg: "The multipart 'content_type' must be a valid HTTP header value."
+                                .into(),
+                            val_span: mime.span(),
+                            call_span: span,
+                        }
+                        .into());
+                    }
+                }
+                part.get("data")
+                    .ok_or_else(|| ShellError::IncorrectValue {
+                        msg: "A multipart file record requires a 'data' field.".into(),
+                        val_span: val.span(),
+                        call_span: span,
+                    })?
+                    .coerce_binary()?
+            }
+            _ => {
+                builder
+                    .add(val.coerce_into_string()?.as_bytes(), &disposition)
+                    .map_err(err)?;
+                continue;
+            }
+        };
+        let headers = [
+            format!("Content-Type: {content_type}"),
+            "Content-Transfer-Encoding: binary".to_string(),
+            format!(r#"{disposition}; filename="{}""#, escape(filename)),
+            format!("Content-Length: {}", data.len()),
+        ];
+        builder
+            .add(&mut Cursor::new(data), &headers.join("\r\n"))
+            .map_err(err)?;
     }
     builder.finish().map_err(err)?;
 
@@ -1419,10 +1534,11 @@ pub(crate) fn handle_response_status(
     allow_errors: bool,
 ) -> Result<(), ShellError> {
     let manual_redirect = redirect_mode == RedirectMode::Manual;
+    let unfollowed_redirect = resp.extensions().get::<UnfollowedRedirect>().is_some();
 
     let is_success = resp.status().is_success()
         || allow_errors
-        || (resp.status().is_redirection() && manual_redirect);
+        || (resp.status().is_redirection() && (manual_redirect || unfollowed_redirect));
     if is_success {
         Ok(())
     } else {
@@ -2094,6 +2210,37 @@ mod test {
         ]);
 
         assert!(request_add_custom_headers(Some(headers), request).is_err());
+    }
+
+    #[test]
+    fn multipart_file_uses_explicit_filename_and_content_type() {
+        let mut rec = Record::new();
+        rec.push(
+            "upload",
+            Value::test_record(nu_protocol::record! {
+                "filename" => Value::test_string("my\"file.pdf"),
+                "content_type" => Value::test_string("application/pdf"),
+                "data" => Value::test_binary(b"%PDF".to_vec()),
+            }),
+        );
+        let (_, data) = build_multipart_body(rec, Span::test_data()).expect("valid file");
+        let body = String::from_utf8_lossy(&data);
+        assert!(body.contains(r#"name="upload"; filename="my%22file.pdf""#));
+        assert!(body.contains("Content-Type: application/pdf\r\n"));
+        assert!(body.contains("\r\n\r\n%PDF"));
+    }
+
+    #[test]
+    fn multipart_file_rejects_header_injection_in_content_type() {
+        let mut rec = Record::new();
+        rec.push(
+            "upload",
+            Value::test_record(nu_protocol::record! {
+                "content_type" => Value::test_string("text/plain\r\nX-Injected: 1"),
+                "data" => Value::test_binary(b"A".to_vec()),
+            }),
+        );
+        assert!(build_multipart_body(rec, Span::test_data()).is_err());
     }
 
     #[test]

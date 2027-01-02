@@ -1,6 +1,6 @@
 use rstest::rstest;
 
-use nu_protocol::{IntoPipelineData, PipelineMetadata, Span};
+use nu_protocol::{IntoPipelineData, PipelineMetadata, ShellError, Span};
 use nu_test_support::prelude::*;
 
 /// checks that garbage is highlighted as error
@@ -23,6 +23,7 @@ use nu_test_support::prelude::*;
 // https://github.com/nushell/nushell/issues/18369
 #[case::leading_pipe("| ls", "garbage")]
 #[case::wrong_keyword("try {} foo", "garbage")]
+#[case::semicolon("ls; ls", "semicolon")]
 fn nu_highlight_color_detection(#[case] cmd: &str, #[case] shape: &str) -> Result {
     let mut tester = test();
     let () = tester.run_with_data("let color = $in", "#112233")?;
@@ -30,6 +31,18 @@ fn nu_highlight_color_detection(#[case] cmd: &str, #[case] shape: &str) -> Resul
     tester
         .run_with_data("nu-highlight | $in has (ansi $color)", cmd)
         .expect_value_eq(true)
+}
+
+#[test]
+fn nu_highlight_rejects_missing_redirection_target() -> Result {
+    let error = test()
+        .run("'ls || foo; 1 o>' | nu-highlight --reject-garbage")
+        .expect_shell_error()?;
+    assert!(matches!(
+        error,
+        ShellError::OutsideSpannedLabeledError { span, .. } if span == Span::new(13, 15)
+    ));
+    Ok(())
 }
 
 #[test]
@@ -86,6 +99,7 @@ fn nu_highlight_aliased_external_unresolved() -> Result {
 #[case::env_shorthand("E=ENV ^env", "external", "env")]
 #[case::command_defined_later("alias foo = bar 1; def bar [a] {}", "external", "bar")]
 #[case::equals_argument("alias foo = ^echo a = b", "externalarg", "=")]
+#[case::alias_keyword("alias foo = ls", "keyword", "alias")]
 fn nu_highlight_alias_call(#[case] cmd: &str, #[case] shape: &str, #[case] text: &str) -> Result {
     let code = format!(
         r#"

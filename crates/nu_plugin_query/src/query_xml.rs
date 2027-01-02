@@ -25,23 +25,30 @@ impl SimplePluginCommand for QueryXml {
     }
 
     fn description(&self) -> &str {
-        "Execute XPath 1.0 query on XML input"
+        "Execute XPath 1.0 queries on XML input"
     }
 
     fn extra_description(&self) -> &str {
-        "Scalar results (Number, String, Boolean) are returned as nu scalars.
+        "The query argument accepts either one XPath expression as a string or a record of named XPath expressions. When a record is provided, the result is a record with the same keys and each value contains the corresponding XPath result.
+
+Scalar results (Number, String, Boolean) are returned as nu scalars.
 Output of the nodeset results depends on the flags used:
     - No flags: returns a table with `string_value` column.
     - You have to specify `--output-string-value` to include `string_value` in the output when using any other `--output-*` flags.
     - `--output-type` includes `type` column with node type.
     - `--output-names` includes `local_name`, `prefixed_name`, and `namespace` columns.
+    - `--output-attributes` includes an `attributes` record keyed by prefixed name for elements, or null for other nodes.
     - `--output-path` includes `path` column with the node's XPath-like location in the document.
         "
     }
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .required("query", SyntaxShape::String, "Xpath query.")
+            .required(
+                "query",
+                SyntaxShape::OneOf(vec![SyntaxShape::record(), SyntaxShape::String]),
+                "XPath query or record of named XPath queries.",
+            )
             .named(
                 "namespaces",
                 SyntaxShape::record(),
@@ -50,7 +57,7 @@ Output of the nodeset results depends on the flags used:
             )
             .switch(
                 "output-string-value",
-                "Include `string_value` in the nodeset output. On by default.",
+                "Include `string_value` in the nodeset output. Enabled by default when no other output flags are used.",
                 None,
             )
             .switch(
@@ -64,13 +71,16 @@ Output of the nodeset results depends on the flags used:
                 None,
             )
             .switch(
+                "output-attributes",
+                "Include `attributes` in the nodeset output. Off by default.",
+                None,
+            )
+            .switch(
                 "output-path",
                 "Include `path` in the nodeset output. Off by default.",
                 None,
             )
-            .input_output_types(vec![
-                (Type::String, Type::Any),
-            ])
+            .input_output_types(vec![(Type::String, Type::Any)])
             .category(Category::Filters)
     }
 
@@ -88,6 +98,11 @@ Output of the nodeset results depends on the flags used:
                 description: "Query the language of Nushell blog (`xml:` prefix is always available)",
                 example: "http get --raw https://www.nushell.sh/atom.xml
     | query xml 'string(/*/@xml:lang)'",
+                result: None,
+            },
+            Example {
+                description: "Get attributes alongside the text of each matching element",
+                example: r#"'<root><item id="1">one</item></root>' | query xml '//item' --output-attributes --output-string-value"#,
                 result: None,
             },
             // query attributes
@@ -113,6 +128,16 @@ Output of the nodeset results depends on the flags used:
     | each { {title: $in.0.string_value, link: $in.1.string_value} }"#,
                 result: None,
             },
+            Example {
+                description: "Query multiple XPath expressions and return named results",
+                example: r#"open --raw library.xml
+    | query xml {
+        titles: "//book/title",
+        authors: "//book/author",
+        book_count: "count(//book)"
+    }"#,
+                result: None,
+            },
         ]
     }
 
@@ -123,10 +148,25 @@ Output of the nodeset results depends on the flags used:
         call: &EvaluatedCall,
         input: &Value,
     ) -> Result<Value, LabeledError> {
-        let query: Option<Spanned<String>> = call.opt(0)?;
+        let query: Option<Spanned<Value>> = call.opt(0)?;
         let namespaces: Option<Record> = call.get_flag::<Record>("namespaces")?;
 
-        execute_xpath_query(call, input, query, namespaces)
+        match query {
+            Some(Spanned {
+                item: Value::String { val, .. },
+                span,
+            }) => execute_xpath_query(call, input, Some(Spanned { item: val, span }), namespaces),
+            Some(Spanned {
+                item: Value::Record { val, .. },
+                ..
+            }) => execute_multiple_xpath_queries(call, input, &val, namespaces),
+            Some(Spanned { item, span }) => Err(LabeledError::new("problem with input data")
+                .with_label(
+                    format!("expected a string or record, found {}", item.get_type()),
+                    span,
+                )),
+            None => execute_xpath_query(call, input, None, namespaces),
+        }
     }
 }
 
@@ -136,77 +176,127 @@ pub fn execute_xpath_query(
     query: Option<Spanned<String>>,
     namespaces: Option<Record>,
 ) -> Result<Value, LabeledError> {
-    let (query_string, span) = match &query {
-        Some(v) => (&v.item, v.span),
-        None => {
-            return Err(
-                LabeledError::new("problem with input data").with_label("query missing", call.head)
-            );
+    let Spanned {
+        item: query_string,
+        span,
+    } = query.ok_or_else(|| {
+        LabeledError::new("problem with input data").with_label("query missing", call.head)
+    })?;
+
+    let node_output_options = NodeOutputOptions::from_call(call)?;
+
+    let xpath = build_xpath(&query_string, span)?;
+    let (package, context) = parse_xml_and_prepare_context(call, input, namespaces)?;
+    let document = package.as_document();
+
+    let result = evaluate_xpath(&xpath, &context, Node::Root(document.root()), span)?;
+    Ok(convert_xpath_result(result, &node_output_options, call))
+}
+
+/// Evaluate an XPath expression without allowing a panic in `sxd-xpath` to crash the plugin.
+///
+/// In particular, sxd-xpath 0.4.x can panic when an expression refers to an unregistered
+/// namespace prefix. Keep the panic boundary narrow: parsing and result conversion remain outside
+/// it, and ordinary XPath errors are still returned unchanged.
+fn evaluate_xpath<'a>(
+    xpath: &sxd_xpath::XPath,
+    context: &Context<'a>,
+    node: Node<'a>,
+    span: Span,
+) -> Result<sxd_xpath::Value<'a>, LabeledError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        xpath.evaluate(context, node)
+    })) {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(err)) => {
+            Err(LabeledError::new("xpath query error").with_label(err.to_string(), span))
         }
-    };
+        Err(_) => Err(LabeledError::new("xpath query error").with_label(
+            "XPath evaluation failed unexpectedly; check that every namespace prefix is registered",
+            span,
+        )),
+    }
+}
 
-    let node_output_options = NodeOutputOptions::from_call(call);
+fn convert_xpath_result<'a>(
+    result: sxd_xpath::Value<'a>,
+    node_output_options: &NodeOutputOptions,
+    call: &EvaluatedCall,
+) -> Value {
+    match result {
+        sxd_xpath::Value::Boolean(b) => Value::bool(b, call.head),
+        sxd_xpath::Value::Number(n) => Value::float(n, call.head),
+        sxd_xpath::Value::String(s) => Value::string(s, call.head),
+        sxd_xpath::Value::Nodeset(ns) => {
+            let mut path_cache = NodePathCache::default();
+            let records: Vec<Value> = ns
+                .document_order()
+                .into_iter()
+                .map(|n| node_to_record(n, node_output_options, call.head, &mut path_cache))
+                .collect();
 
-    let xpath = build_xpath(query_string, span)?;
-    let input_string = input.coerce_str()?;
-    let package = parser::parse(&input_string);
+            Value::list(records, call.head)
+        }
+    }
+}
 
-    if let Err(err) = package {
-        return Err(
-            LabeledError::new("Invalid XML document").with_label(err.to_string(), input.span())
+fn execute_multiple_xpath_queries(
+    call: &EvaluatedCall,
+    input: &Value,
+    queries: &Record,
+    namespaces: Option<Record>,
+) -> Result<Value, LabeledError> {
+    if queries.is_empty() {
+        return Ok(Value::record(Record::new(), call.head));
+    }
+
+    let node_output_options = NodeOutputOptions::from_call(call)?;
+    let (package, context) = parse_xml_and_prepare_context(call, input, namespaces)?;
+    let document = package.as_document();
+
+    let mut results = Record::new();
+
+    for (name, query) in queries.iter() {
+        let xpath = build_xpath(query.as_str()?, query.span())?;
+
+        let result = evaluate_xpath(&xpath, &context, Node::Root(document.root()), query.span())?;
+
+        results.insert(
+            name.clone(),
+            convert_xpath_result(result, &node_output_options, call),
         );
     }
 
-    let package = package.expect("invalid xml document");
+    Ok(Value::record(results, call.head))
+}
 
-    let document = package.as_document();
+fn parse_xml_and_prepare_context(
+    call: &EvaluatedCall,
+    input: &Value,
+    namespaces: Option<Record>,
+) -> Result<(sxd_document::Package, Context<'static>), LabeledError> {
+    let input_string = input.coerce_str()?;
+    let package = parser::parse(&input_string).map_err(|err| {
+        LabeledError::new("Invalid XML document").with_label(err.to_string(), input.span())
+    })?;
+
     let mut context = Context::new();
-
     let mut namespaces = namespaces.unwrap_or_default();
 
+    const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
+
     if namespaces.get("xml").is_none() {
-        // XML namespace is always present, so we add it explicitly
-        // it's used in attributes like `xml:lang`, `xml:base`, etc.
-        namespaces.insert(
-            "xml",
-            Value::string("http://www.w3.org/XML/1998/namespace", call.head),
-        );
+        namespaces.insert("xml", Value::string(XML_NAMESPACE_URI, call.head));
     }
 
     // NB: `xmlns:whatever=` or `xmlns=` may look like an attribute, but XPath doesn't treat it as such.
     // Those are namespaces, and they are available through a separate axis (`namespace::`)
-    // Thus we don't need to register a namespace for `xmlns` prefix
-
-    for (prefix, uri) in namespaces.into_iter() {
+    // Thus we don't need to register a namespace for `xmlns` prefix.
+    for (prefix, uri) in namespaces {
         context.set_namespace(prefix.as_str(), uri.into_string()?.as_str());
     }
 
-    // leaving this here for augmentation at some point
-    // build_variables(&arguments, &mut context);
-    // build_namespaces(&arguments, &mut context);
-    let res = xpath.evaluate(&context, document.root());
-
-    match res {
-        Ok(sxd_xpath::Value::Boolean(b)) => Ok(Value::bool(b, call.head)),
-        Ok(sxd_xpath::Value::Number(n)) => Ok(Value::float(n, call.head)),
-        Ok(sxd_xpath::Value::String(s)) => Ok(Value::string(s, call.head)),
-        Ok(sxd_xpath::Value::Nodeset(ns)) => {
-            let mut records: Vec<Value> = vec![];
-            let mut path_cache = NodePathCache::default();
-            for n in ns.document_order() {
-                records.push(node_to_record(
-                    n,
-                    &node_output_options,
-                    call.head,
-                    &mut path_cache,
-                ));
-            }
-            Ok(Value::list(records, call.head))
-        }
-        Err(err) => {
-            Err(LabeledError::new("xpath query error").with_label(err.to_string(), call.head))
-        }
-    }
+    Ok((package, context))
 }
 
 fn node_to_record<'a>(
@@ -261,6 +351,26 @@ fn node_to_record<'a>(
                 None => Value::nothing(span),
             },
         );
+    }
+
+    if options.attributes {
+        let attributes = match n {
+            Node::Element(element) => {
+                let mut attributes = Record::new();
+                for attribute in element.attributes() {
+                    // Looking up a prefix by URI can pick a shadowed prefix from an ancestor.
+                    let local = attribute.name().local_part();
+                    let name = match attribute.preferred_prefix() {
+                        Some(prefix) => format!("{prefix}:{local}"),
+                        None => local.to_owned(),
+                    };
+                    attributes.push(name, Value::string(attribute.value(), span));
+                }
+                Value::record(attributes, span)
+            }
+            _ => Value::nothing(span),
+        };
+        record.push("attributes", attributes);
     }
 
     if options.path {
@@ -367,32 +477,26 @@ struct NodeOutputOptions {
     string_value: bool,
     type_: bool,
     names: bool,
+    attributes: bool,
     path: bool,
 }
 
 impl NodeOutputOptions {
-    fn from_call(call: &EvaluatedCall) -> Self {
-        match (
-            call.has_flag("output-string-value")
-                .expect("output-string-value flag"),
-            call.has_flag("output-type").expect("output-type flag"),
-            call.has_flag("output-names").expect("output-names flag"),
-            call.has_flag("output-path").expect("output-path flag"),
-        ) {
-            // no flags - old behavior - single column
-            (false, false, false, false) => NodeOutputOptions {
-                string_value: true,
-                type_: false,
-                names: false,
-                path: false,
-            },
-            (string_value, type_, names, path) => NodeOutputOptions {
-                string_value,
-                type_,
-                names,
-                path,
-            },
-        }
+    fn from_call(call: &EvaluatedCall) -> Result<Self, LabeledError> {
+        let type_ = call.has_flag("output-type")?;
+        let names = call.has_flag("output-names")?;
+        let attributes = call.has_flag("output-attributes")?;
+        let path = call.has_flag("output-path")?;
+        // Keep string_value as the default when no output columns are requested.
+        let string_value =
+            call.has_flag("output-string-value")? || !(type_ || names || attributes || path);
+        Ok(Self {
+            string_value,
+            type_,
+            names,
+            attributes,
+            path,
+        })
     }
 }
 
@@ -400,62 +504,44 @@ impl NodeOutputOptions {
 mod tests {
     use super::execute_xpath_query as query;
     use nu_plugin::EvaluatedCall;
-    use nu_protocol::{IntoSpanned, Span, Spanned, Value, record};
+    use nu_protocol::{IntoSpanned, Record, Span, Value, record};
 
     #[test]
     fn position_function_in_predicate() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         let text = Value::string(
             r#"<?xml version="1.0" encoding="UTF-8"?><a><b/><b/></a>"#,
             Span::test_data(),
         );
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "count(//a/*[position() = 2])".to_string(),
-            span: Span::test_data(),
-        };
+        let xpath = "count(//a/*[position() = 2])"
+            .to_string()
+            .into_spanned(Span::test_data());
 
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_float(1.0));
     }
 
     #[test]
     fn functions_implicitly_coerce_argument_types() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         let text = Value::string(
             r#"<?xml version="1.0" encoding="UTF-8"?><a>true</a>"#,
             Span::test_data(),
         );
+        let xpath = "count(//*[contains(., true)])"
+            .to_string()
+            .into_spanned(Span::test_data());
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "count(//*[contains(., true)])".to_string(),
-            span: Span::test_data(),
-        };
-
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_float(1.0));
     }
 
     #[test]
     fn namespaces_are_used() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         // document uses `dp` ("document prefix") as a prefix
         let text = Value::string(
             r#"<?xml version="1.0" encoding="UTF-8"?><a xmlns:dp="http://example.com/ns"><dp:b>yay</dp:b></a>"#,
@@ -466,14 +552,10 @@ mod tests {
         let namespaces = record! {
             "qp" => Value::string("http://example.com/ns", Span::test_data()),
         };
-
-        let spanned_str: Spanned<String> = Spanned {
-            item: "//qp:b/text()".to_string(),
-            span: Span::test_data(),
-        };
+        let xpath = "//qp:b/text()".to_string().into_spanned(Span::test_data());
 
         let actual =
-            query(&call, &text, Some(spanned_str), Some(namespaces)).expect("test should not fail");
+            query(&call, &text, Some(xpath), Some(namespaces)).expect("test should not fail");
 
         let expected = Value::list(
             vec![Value::test_record(record! {
@@ -488,110 +570,62 @@ mod tests {
 
     #[test]
     fn number_returns_float() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt/>"#);
+        let xpath = "count(/elt)".to_string().into_spanned(Span::test_data());
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "count(/elt)".to_string(),
-            span: Span::test_data(),
-        };
-
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_float(1.0));
     }
 
     #[test]
     fn boolean_returns_bool() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt/>"#);
+        let xpath = "false()".to_string().into_spanned(Span::test_data());
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "false()".to_string(),
-            span: Span::test_data(),
-        };
-
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_bool(false));
     }
 
     #[test]
     fn string_returns_string() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt/>"#);
+        let xpath = "local-name(/elt)"
+            .to_string()
+            .into_spanned(Span::test_data());
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "local-name(/elt)".to_string(),
-            span: Span::test_data(),
-        };
-
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_string("elt"));
     }
 
     #[test]
     fn nodeset_returns_table() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt>hello</elt>"#);
+        let xpath = "/elt".to_string().into_spanned(Span::test_data());
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/elt".to_string(),
-            span: Span::test_data(),
-        };
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
-
-        let expected = Value::list(
-            vec![Value::test_record(record! {
-                "string_value" => Value::string("hello", Span::test_data()),
-            })],
-            Span::test_data(),
-        );
+        let expected = Value::test_list(vec![Value::test_record(record! {
+            "string_value" => Value::test_string("hello"),
+        })]);
 
         assert_eq!(actual, expected);
     }
 
     #[test]
     fn have_to_specify_output_string_value_explicitly_with_other_output_flags() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![(
-                "output-type".to_string().into_spanned(Span::test_data()),
-                Some(Value::test_bool(true)),
-            )],
-        };
-
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span).with_flag("output-type".into_spanned(span));
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt>hello</elt>"#);
+        let xpath = "/elt".to_string().into_spanned(span);
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/elt".to_string(),
-            span: Span::test_data(),
-        };
-
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         let expected = Value::test_list(vec![Value::test_record(record! {
             "type" => Value::test_string("element"),
@@ -602,30 +636,14 @@ mod tests {
 
     #[test]
     fn output_string_value_adds_string_value_column() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![
-                (
-                    "output-string-value"
-                        .to_string()
-                        .into_spanned(Span::test_data()),
-                    Some(Value::test_bool(true)),
-                ),
-                (
-                    "output-type".to_string().into_spanned(Span::test_data()),
-                    Some(Value::test_bool(true)),
-                ),
-            ],
-        };
-
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span)
+            .with_flag("output-string-value".into_spanned(span))
+            .with_flag("output-type".into_spanned(span));
         let text = Value::test_string(r#"<?xml version="1.0" encoding="UTF-8"?><elt>hello</elt>"#);
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/elt".to_string(),
-            span: Span::test_data(),
-        };
+        let xpath = "/elt".to_string().into_spanned(span);
 
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         let expected = Value::test_list(vec![Value::test_record(record! {
             "string_value" => Value::test_string("hello"),
@@ -637,37 +655,20 @@ mod tests {
 
     #[test]
     fn output_names_adds_names_columns() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![
-                (
-                    "output-names".to_string().into_spanned(Span::test_data()),
-                    Some(Value::test_bool(true)),
-                ),
-                (
-                    "output-string-value"
-                        .to_string()
-                        .into_spanned(Span::test_data()),
-                    Some(Value::test_bool(true)),
-                ),
-            ],
-        };
-
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span)
+            .with_flag("output-names".into_spanned(span))
+            .with_flag("output-string-value".into_spanned(span));
         let text = Value::test_string(
             r#"<?xml version="1.0" encoding="UTF-8"?><elt xmlns="http://www.w3.org/2000/svg">hello</elt>"#,
         );
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/svg:elt".to_string(),
-            span: Span::test_data(),
-        };
-
+        let xpath = "/svg:elt".to_string().into_spanned(span);
         let namespaces = record! {
             "svg" => Value::test_string("http://www.w3.org/2000/svg"),
         };
 
         let actual =
-            query(&call, &text, Some(spanned_str), Some(namespaces)).expect("test should not fail");
+            query(&call, &text, Some(xpath), Some(namespaces)).expect("test should not fail");
 
         let expected = Value::test_list(vec![Value::test_record(record! {
             "string_value" => Value::test_string("hello"),
@@ -680,26 +681,43 @@ mod tests {
     }
 
     #[test]
-    fn output_path_adds_paths_for_nodes() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![(
-                "output-path".to_string().into_spanned(Span::test_data()),
-                Some(Value::test_bool(true)),
-            )],
-        };
+    fn output_attributes_keeps_prefixed_names_and_distinguishes_non_elements() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span).with_flag("output-attributes".into_spanned(span));
+        let text = Value::test_string(
+            r#"<root xmlns:a="urn:1"><group xmlns:b="urn:1"><item xmlns:b="urn:2" id="0" a:id="1" b:id="2">one</item><item/></group></root>"#,
+        );
+        let xpath = "//item | //text()".to_string().into_spanned(span);
 
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
+
+        assert_eq!(
+            actual,
+            Value::test_list(vec![
+                Value::test_record(record! { "attributes" => Value::test_record(record! {
+                    "id" => Value::test_string("0"),
+                    "a:id" => Value::test_string("1"),
+                    "b:id" => Value::test_string("2"),
+                }) }),
+                Value::test_record(record! { "attributes" => Value::test_nothing() }),
+                Value::test_record(record! { "attributes" => Value::test_record(record! {}) }),
+            ])
+        );
+    }
+
+    #[test]
+    fn output_path_adds_paths_for_nodes() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span).with_flag("output-path".into_spanned(span));
         let text = Value::test_string(
             r#"<?xml version="1.0" encoding="UTF-8"?><root><item id="a">one</item><item id="b">two</item><p>Hello <b>x</b> world</p><!--note--><!--note2--><?pi one?><?pi two?></root>"#,
         );
-        let spanned_str: Spanned<String> = Spanned {
-            item: "/ | //item | //p | //b | //@id | //text() | //comment() | //processing-instruction()"
-                .to_string(),
-            span: Span::test_data(),
-        };
+        let xpath =
+            "/ | //item | //p | //b | //@id | //text() | //comment() | //processing-instruction()"
+                .to_string()
+                .into_spanned(span);
 
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         let expected = Value::test_list(vec![
             Value::test_record(record! { "path" => Value::test_string("/") }),
@@ -729,23 +747,192 @@ mod tests {
 
     #[test]
     fn xml_namespace_is_always_present() {
-        let call = EvaluatedCall {
-            head: Span::test_data(),
-            positional: vec![],
-            named: vec![],
-        };
-
+        let call = EvaluatedCall::new(Span::test_data());
         let text = Value::test_string(
             r#"<?xml version="1.0" encoding="UTF-8"?><elt xml:lang="en">hello</elt>"#,
         );
+        let xpath = "string(/elt/@xml:lang)"
+            .to_string()
+            .into_spanned(Span::test_data());
 
-        let spanned_str: Spanned<String> = Spanned {
-            item: "string(/elt/@xml:lang)".to_string(),
-            span: Span::test_data(),
-        };
-
-        let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
+        let actual = query(&call, &text, Some(xpath), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_string("en"));
+    }
+
+    #[test]
+    fn multiple_queries_return_named_results() {
+        let call = EvaluatedCall::new(Span::test_data());
+        let text = Value::test_string("<root><a>one</a><a>two</a><b>three</b></root>");
+
+        let queries = record! {
+            "items" => Value::test_string("//a"),
+            "count" => Value::test_string("count(//a)"),
+            "exists" => Value::test_string("boolean(//b)"),
+            "first" => Value::test_string("string((//a)[1])"),
+        };
+
+        let actual = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect("queries should succeed");
+
+        let expected = Value::test_record(record! {
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("one"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("two"),
+                }),
+            ]),
+            "count" => Value::test_float(2.0),
+            "exists" => Value::test_bool(true),
+            "first" => Value::test_string("one"),
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn multiple_queries_use_namespaces() {
+        let call = EvaluatedCall::new(Span::test_data());
+        let text = Value::test_string(
+            r#"<root xmlns:dp="http://example.com/ns">
+            <dp:item xml:lang="en">hello</dp:item>
+            <dp:item xml:lang="sv">hej</dp:item>
+        </root>"#,
+        );
+
+        let namespaces = record! {
+            "qp" => Value::test_string("http://example.com/ns"),
+        };
+
+        let queries = record! {
+            "items" => Value::test_string("//qp:item"),
+            "languages" => Value::test_string("//qp:item/@xml:lang"),
+        };
+
+        let actual =
+            super::execute_multiple_xpath_queries(&call, &text, &queries, Some(namespaces))
+                .expect("queries should succeed");
+
+        let expected = Value::test_record(record! {
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("hello"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("hej"),
+                }),
+            ]),
+            "languages" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("en"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("sv"),
+                }),
+            ]),
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn multiple_queries_report_invalid_xpath() {
+        let call = EvaluatedCall::new(Span::test_data());
+        let text = Value::test_string("<root><a>hello</a></root>");
+
+        let valid_span = Span::new(0, 3);
+        let invalid_span = Span::new(10, 14);
+
+        let queries = record! {
+            "valid" => Value::string("//a", valid_span),
+            "invalid" => Value::string("//*[", invalid_span),
+        };
+
+        let error = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect_err("invalid XPath should fail");
+
+        assert_eq!(error.labels[0].span, invalid_span);
+    }
+
+    #[test]
+    fn empty_query_record_returns_empty_record() {
+        let call = EvaluatedCall::new(Span::test_data());
+        // Intentionally invalid XML: no query means no parsing should happen.
+        let text = Value::test_string("<root>");
+
+        let queries = Record::new();
+
+        let actual = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect("empty query record should succeed");
+
+        assert_eq!(actual, Value::test_record(Record::new()));
+    }
+
+    #[test]
+    fn multiple_queries_reject_non_string_values() {
+        let call = EvaluatedCall::new(Span::test_data());
+        let text = Value::test_string("<root/>");
+        let invalid_span = Span::new(10, 12);
+
+        let queries = record! {
+            "valid" => Value::test_string("//a"),
+            "invalid" => Value::int(42, invalid_span),
+        };
+
+        let error = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect_err("non-string query values should be rejected");
+
+        assert_eq!(error.labels[0].span, invalid_span);
+    }
+
+    #[test]
+    fn multiple_queries_respect_output_options() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span)
+            .with_flag("output-type".into_spanned(span))
+            .with_flag("output-string-value".into_spanned(span))
+            .with_flag("output-path".into_spanned(span));
+
+        let text =
+            Value::test_string("<root><item id=\"1\">one</item><item id=\"2\">two</item></root>");
+
+        let queries = record! {
+            "items" => Value::test_string("//item"),
+        };
+
+        let actual = super::execute_multiple_xpath_queries(&call, &text, &queries, None)
+            .expect("queries should succeed");
+
+        let expected = Value::test_record(record! {
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("one"),
+                    "type" => Value::test_string("element"),
+                    "path" => Value::test_string("/root/item[1]"),
+                }),
+                Value::test_record(record! {
+                    "string_value" => Value::test_string("two"),
+                    "type" => Value::test_string("element"),
+                    "path" => Value::test_string("/root/item[2]"),
+                }),
+            ]),
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn undefined_namespace_prefix_returns_error_instead_of_panicking() {
+        let span = Span::test_data();
+        let call = EvaluatedCall::new(span);
+        let text = Value::test_string("<root><item>one</item></root>");
+        let xpath = "//missing:item".to_string().into_spanned(span);
+
+        let error = query(&call, &text, Some(xpath), None)
+            .expect_err("an undefined namespace prefix should be reported as an error");
+
+        assert_eq!(error.labels[0].span, span);
     }
 }

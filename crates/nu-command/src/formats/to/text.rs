@@ -1,6 +1,7 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::{
-    ByteStream, DurationMaxUnit, PipelineMetadata, format_duration, shell_error::io::IoError,
+    ByteStream, DurationMaxUnit, PipelineMetadata, engine::named_flags::call_has_flag,
+    format_duration, shell_error::io::IoError,
 };
 use nu_utils::{ObviousFloat, consts::LINE_SEPARATOR_STR};
 use std::io::Write;
@@ -35,6 +36,23 @@ impl Command for ToTextLike {
         "Convert data into plain text format."
     }
 
+    fn is_const(&self) -> bool {
+        true
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        if call.has_flag_const(working_set, stack, "serialize")? {
+            input = super::resolve_const_closures(working_set, input, call.head)?;
+        }
+        self.run(working_set.permanent(), stack, call, input)
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -43,8 +61,8 @@ impl Command for ToTextLike {
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let no_newline = call.has_flag(engine_state, stack, "no-newline")?;
-        let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let no_newline = call_has_flag(call, stack, self, "no-newline")?;
+        let serialize_types = call_has_flag(call, stack, self, "serialize")?;
         let duration_max_unit = stack.get_config(engine_state).duration_max_unit;
         let meta = input.take_metadata();
         let input = input.try_expand_range()?;

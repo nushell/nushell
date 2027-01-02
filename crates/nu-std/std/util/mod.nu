@@ -127,7 +127,7 @@ export def null-device []: nothing -> path {
     [ls, internalcall, {start: 0, end: 2}]
     [-a, flag, {start: 3, end: 5}]
     ["|", pipe, {start: 6, end: 7}]
-    [where, internalcall, {start: 8, end: 13}]
+    [where, keyword, {start: 8, end: 13}]
     [name, string, {start: 14, end: 18}]
     ["==", operator, {start: 19, end: 21}]
     [foo, string, {start: 22, end: 25}]

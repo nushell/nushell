@@ -1,5 +1,7 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::engine::Closure;
+#[cfg(feature = "os")]
+use nu_protocol::process::check_exit_status_future;
 use nu_utils::time::Instant;
 
 #[derive(Clone)]
@@ -17,7 +19,7 @@ impl Command for TimeIt {
     fn extra_description(&self) -> &str {
         "Any pipeline input given to this command is passed to the closure. Note that streaming inputs may affect timing results, and it is recommended to add a `collect` command before this if the input is a stream.
 
-This command will bubble up any errors encountered when running the closure. The return pipeline of the closure is collected into a value and then discarded if `--output` is not set."
+This command will bubble up any errors encountered when running the closure. The return pipeline of the closure is collected into a value and then discarded if `--output` is not set. With `--output`, `pipefail` does not apply to the last pipeline of the closure, as with `let`."
     }
 
     fn signature(&self) -> nu_protocol::Signature {
@@ -73,7 +75,16 @@ This command will bubble up any errors encountered when running the closure. The
 
         // Get the start time after all other computation has been done.
         let start_time = Instant::now();
-        let closure_output = closure.run_with_input(input)?.into_value(call.head)?;
+        let output = closure.run_with_input_and_exit_status(input)?;
+        // Read the output before waiting for the exit statuses, because an external that fills a
+        // pipe nobody reads never exits.
+        let closure_output = output.body.into_value(call.head)?.unwrap_error()?;
+        // Like `let`, don't check pipefail when the output is kept, since an external may print
+        // the wanted output and still exit with a non-zero code.
+        #[cfg(feature = "os")]
+        if !include_output && nu_experimental::PIPE_FAIL.get() {
+            check_exit_status_future(output.exit)?;
+        }
         let time = Value::duration(start_time.elapsed().as_nanos() as i64, call.head);
 
         let output = if include_output {

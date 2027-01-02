@@ -32,9 +32,9 @@ export def main [
 ] {
     let $num_commands = ($commands | length)
     let $total_rounds = $rounds * $num_commands
-    if $setup != null { do $setup | ignore }
+    if $setup != null { do $setup | ignore --show-errors }
 
-    let results = (
+    let results = try {
         $commands | enumerate | each {|x|
             let code = $x.item
             let idx = $x.index
@@ -42,28 +42,28 @@ export def main [
             let bench_num = if $num_commands > 1 { $" ($idx + 1)"}
 
             seq 1 $warmup | each {|i|
-                if $progress { print -n $"Warmup($bench_num): ($i) / ($warmup)\r" }
-                if $prepare != null { $idx | do $prepare $idx | ignore }
-                do --ignore-errors=$ignore_errors $code | ignore
-                if $conclude != null { $idx | do $conclude $idx | ignore }
+                if $progress { print -e -n $"Warmup($bench_num): ($i) / ($warmup)\r" }
+                if $prepare != null { $idx | do $prepare $idx | ignore --show-errors }
+                do --ignore-errors=$ignore_errors $code | ignore --show-errors
+                if $conclude != null { $idx | do $conclude $idx | ignore --show-errors }
             }
 
-            if $progress and $warmup > 0 { print $"Warmup($bench_num): ($warmup) / ($warmup)" }
+            if $progress and $warmup > 0 { print -e $"Warmup($bench_num): ($warmup) / ($warmup)" }
 
             let times: list<duration> = (
                 seq 1 $rounds | each {|i|
-                    if $i mod 10 == 0 { print -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
-                    if $progress { print -n $"Benchmark($bench_num): ($i) / ($rounds)\r" }
+                    if $i mod 10 == 0 and (is-terminal --stderr) { print -e -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
+                    if $progress { print -e -n $"Benchmark($bench_num): ($i) / ($rounds)\r" }
 
-                    if $prepare != null { $idx | do $prepare $idx | ignore }
-                    let time = timeit { do --ignore-errors=$ignore_errors $code | ignore }
-                    if $conclude != null { $idx | do $conclude $idx | ignore }
+                    if $prepare != null { $idx | do $prepare $idx | ignore --show-errors }
+                    let time = timeit { do --ignore-errors=$ignore_errors $code | ignore --show-errors }
+                    if $conclude != null { $idx | do $conclude $idx | ignore --show-errors }
 
                     $time
                 }
             )
 
-            if $progress { print $"Benchmark($bench_num): ($rounds) / ($rounds)" }
+            if $progress { print -e $"Benchmark($bench_num): ($rounds) / ($rounds)" }
 
             {
                 mean: ($times | math avg)
@@ -73,10 +73,10 @@ export def main [
             }
             | if $verbose { merge { times: $times }} else {}
         }
-    )
-
-    if $cleanup != null { do $cleanup | ignore }
-    print -n $'(ansi osc)9;4;0(ansi st)'
+    } finally {
+        if (is-terminal --stderr) { print -e -n $'(ansi osc)9;4;0(ansi st)' }
+        if $cleanup != null { do $cleanup | ignore --show-errors }
+    }
 
     # One benchmark
     if $num_commands == 1 {

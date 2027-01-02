@@ -146,15 +146,15 @@ pub fn multi_test_parse_int() {
         ),
         Test("rad10 with leading - sign", b"0 + +42", Expr::Int(42), None),
         Test(
-            "flag char is string, not (invalid) int",
+            "flag char is not (invalid) int",
             b"-x",
-            Expr::String("-x".into()),
+            Expr::GlobPattern("-x".into(), false),
             None,
         ),
         Test(
-            "keyword parameter is string",
+            "keyword parameter is not (invalid) int",
             b"--exact",
-            Expr::String("--exact".into()),
+            Expr::GlobPattern("--exact".into(), false),
             None,
         ),
         Test(
@@ -1262,6 +1262,12 @@ pub fn parse_rejects_uncallable_command_names(#[case] name: &str) {
 #[case::float_spelling_infinity("infinity", "infinity")]
 #[case::float_spelling_inf("INF", "INF")]
 #[case::float_spelling_nan("Nan", "Nan")]
+#[case::leading_hyphen("-test", "-test")]
+#[case::single_hyphen("-", "-")]
+#[case::double_hyphen("--flag", "--flag")]
+#[case::leading_hyphen_hex_without_digits("-0xZZ", "-0xZZ")]
+#[case::leading_hyphen_float_spelling_inf("-INF", "-INF")]
+#[case::leading_hyphen_dollar("-$", "-$")]
 pub fn parse_accepts_bare_word_names_that_are_not_values(#[case] name: &str, #[case] call: &str) {
     // https://github.com/nushell/nushell/issues/16815
     // These are read as bare words rather than as values, so they name a command that can still
@@ -2164,6 +2170,32 @@ fn test_redirection_with_letmut(#[case] phase: &[u8]) {
 }
 
 #[rstest]
+#[case::end_of_input("ls o>", &[("ls", "shape_internalcall"), ("o>", "shape_redirection")])]
+#[case::separate("ls o> e> file", &[("ls", "shape_internalcall"), ("o>", "shape_redirection"), ("e>", "shape_redirection"), ("file", "shape_string")])]
+#[case::duplicate("ls o> a o>", &[("ls", "shape_internalcall"), ("o>", "shape_globpattern"), ("o>", "shape_redirection"), ("a", "shape_string")])]
+fn flatten_incomplete_file_redirection(#[case] source: &str, #[case] expected: &[(&str, &str)]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let sig = Signature::build("ls").optional("pattern", SyntaxShape::GlobPattern, "A glob.");
+    working_set.add_decl(sig.predeclare());
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(matches!(
+        working_set.parse_errors.first(),
+        Some(ParseError::Expected("redirection target", _))
+    ));
+    let flattened = flatten_block(&working_set, &block);
+    let shapes: Vec<_> = flattened
+        .iter()
+        .map(|(span, shape)| {
+            let content = std::str::from_utf8(working_set.get_span_contents(*span)).unwrap();
+            (content, shape.as_str())
+        })
+        .collect();
+    assert_eq!(shapes, expected);
+}
+
+#[rstest]
 #[case(b"o>")]
 #[case(b"o>>")]
 #[case(b"e>")]
@@ -2298,6 +2330,23 @@ fn failed_incomplete_redirection_keeps_existing_redirection_and_token() {
     assert!(
         matches!(flat[0].1, FlatShape::External(_)),
         "a lone incomplete redirection should still be parsed as an external command: {flat:?}"
+    );
+}
+
+#[test]
+fn incomplete_redirection_in_list_pattern_reports_missing_target() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = parse(&mut working_set, None, b"match [1] { [$a o>] => 1 }", false);
+
+    assert!(
+        working_set.parse_errors.contains(&ParseError::Expected(
+            "redirection target",
+            Span::new(16, 18)
+        )),
+        "parse errors: {:?}",
+        working_set.parse_errors
     );
 }
 
@@ -3258,6 +3307,44 @@ mod mock {
             _input: PipelineData,
         ) -> Result<PipelineData, ShellError> {
             todo!()
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct For;
+
+    impl Command for For {
+        fn name(&self) -> &str {
+            "for"
+        }
+
+        fn description(&self) -> &str {
+            "Mock for command."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            Signature::build("for")
+                .required("var_name", SyntaxShape::VarWithOptType, "Loop variable.")
+                .required(
+                    "range",
+                    SyntaxShape::Keyword(b"in".to_vec(), Box::new(SyntaxShape::Any)),
+                    "Values to iterate.",
+                )
+                .required("block", SyntaxShape::Block, "Loop block.")
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+
+        fn command_type(&self) -> nu_protocol::engine::CommandType {
+            nu_protocol::engine::CommandType::Keyword
         }
     }
     /// Counts how often its signature is built.
@@ -4419,6 +4506,26 @@ mod record {
 }
 
 #[test]
+fn incomplete_math_reports_each_trailing_operator_once() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, b"1 +; 2 + 3 *", false);
+
+    let [
+        ParseError::IncompleteMathExpression(first),
+        ParseError::IncompleteMathExpression(second),
+    ] = working_set.parse_errors.as_slice()
+    else {
+        panic!(
+            "Expected one error per operator, got {:?}",
+            working_set.parse_errors
+        );
+    };
+    assert_eq!(working_set.get_span_contents(*first), b"+");
+    assert_eq!(working_set.get_span_contents(*second), b"*");
+}
+
+#[test]
 fn parse_let_in_pipeline() {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
@@ -5244,7 +5351,7 @@ fn flatten_includes_a_match_guard() {
         })
         .collect();
     let expected = [
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("$x", "shape_vardecl"),
@@ -5268,19 +5375,19 @@ fn flatten_includes_a_match_guard() {
 /// emit `shape_block` for their delimiters, `shape_keyword` for guard `if`, and `shape_garbage`
 /// for an incomplete trailing arm.
 #[rstest]
-#[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
-#[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
-#[case(b"if else", &[("if", "shape_internalcall"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
-#[case(b"try 1 1 1 catch", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
-#[case(b"try {} catch", &[("try", "shape_internalcall"), ("catch", "shape_garbage")])]
-#[case(b"if true {} else { 1 + } foo", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("1", "shape_int"), ("+", "shape_garbage"), ("", "shape_garbage"), (" }", "shape_block"), ("foo", "shape_garbage")])]
-#[case(b"if true {} else $ 1 2", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("$", "shape_garbage"), ("1", "shape_garbage"), ("2", "shape_garbage")])]
-#[case(b"try {} 1 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("{}", "shape_garbage")])]
-#[case(b"try {} 1 2 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("2", "shape_garbage"), ("{}", "shape_garbage")])]
-#[case(b"try {} catch {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure")])]
-#[case(b"try {} finally {}", &[("try", "shape_internalcall"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
-#[case(b"try {} catch {} finally {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
-#[case(b"if 1 {} else { 2 }", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
+#[case(b"if 1 {} else", &[("if", "shape_keyword"), ("1", "shape_int"), ("else", "shape_garbage")])]
+#[case(b"if 1 {} else 2", &[("if", "shape_keyword"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
+#[case(b"if else", &[("if", "shape_keyword"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
+#[case(b"try 1 1 1 catch", &[("try", "shape_keyword"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
+#[case(b"try {} catch", &[("try", "shape_keyword"), ("catch", "shape_garbage")])]
+#[case(b"if true {} else { 1 + } foo", &[("if", "shape_keyword"), ("true", "shape_bool"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("1", "shape_int"), ("+", "shape_garbage"), ("", "shape_garbage"), (" }", "shape_block"), ("foo", "shape_garbage")])]
+#[case(b"if true {} else $ 1 2", &[("if", "shape_keyword"), ("true", "shape_bool"), ("else", "shape_keyword"), ("$", "shape_garbage"), ("1", "shape_garbage"), ("2", "shape_garbage")])]
+#[case(b"try {} 1 {}", &[("try", "shape_keyword"), ("1", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} 1 2 {}", &[("try", "shape_keyword"), ("1", "shape_garbage"), ("2", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} catch {}", &[("try", "shape_keyword"), ("catch", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} finally {}", &[("try", "shape_keyword"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} catch {} finally {}", &[("try", "shape_keyword"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"if 1 {} else { 2 }", &[("if", "shape_keyword"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
 #[case::empty_double(br#"$"""#, &[("$\"\"", "shape_string_interpolation")])]
 #[case::empty_single(b"$''", &[("$''", "shape_string_interpolation")])]
 #[case::empty_subexpressions(
@@ -5315,7 +5422,7 @@ fn flatten_includes_a_match_guard() {
 #[case::match_arms_with_block_and_comma(
     br#"match 1 { 1 | 2 => { "a" }, _ => "b" }"#,
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("1", "shape_match_pattern"),
@@ -5338,7 +5445,7 @@ fn flatten_includes_a_match_guard() {
         ("f", "shape_string"),
         ("[]", "shape_signature"),
         ("{ ", "shape_closure"),
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("_", "shape_nothing"),
@@ -5351,7 +5458,7 @@ fn flatten_includes_a_match_guard() {
 #[case::empty_match_block(
     b"match 1 {}",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{}", "shape_block"),
     ]
@@ -5359,7 +5466,7 @@ fn flatten_includes_a_match_guard() {
 #[case::match_empty_arm_body(
     b"match 1 { 1 => {}, _ => 2 }",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("1", "shape_match_pattern"),
@@ -5373,7 +5480,7 @@ fn flatten_includes_a_match_guard() {
 #[case::unclosed_match_block(
     b"match 1 { 1 => 2",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("1", "shape_match_pattern"),
@@ -5384,7 +5491,7 @@ fn flatten_includes_a_match_guard() {
 #[case::incomplete_match_arm(
     b"match 1 { [$a, $b] }",
     &[
-        ("match", "shape_internalcall"),
+        ("match", "shape_keyword"),
         ("1", "shape_int"),
         ("{ ", "shape_block"),
         ("[$a, $b]", "shape_garbage"),
@@ -5417,6 +5524,154 @@ fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
     let expected: Vec<_> = expected
         .iter()
         .map(|(text, shape)| (text.to_string(), shape.to_string()))
+        .collect();
+    assert_eq!(shapes, expected);
+}
+
+#[rstest]
+#[case::between_pipelines(
+    b"ls; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 2, 3),
+        ("ls", "shape_internalcall", 4, 6),
+    ]
+)]
+#[case::trailing(
+    b"ls;",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 2, 3),
+    ]
+)]
+#[case::consecutive(
+    b"ls;; ls",
+    &[
+        ("ls", "shape_internalcall", 0, 2),
+        (";", "shape_semicolon", 2, 3),
+        (";", "shape_semicolon", 3, 4),
+        ("ls", "shape_internalcall", 5, 7),
+    ]
+)]
+#[case::after_leading_pipe(
+    b"|; ls",
+    &[
+        ("|", "shape_garbage", 0, 1),
+        (";", "shape_semicolon", 1, 2),
+        ("ls", "shape_internalcall", 3, 5),
+    ]
+)]
+#[case::after_assignment(
+    b"let x = 1; $x",
+    &[
+        ("let", "shape_internalcall", 0, 3),
+        ("x", "shape_vardecl", 4, 5),
+        ("1", "shape_int", 8, 9),
+        (";", "shape_semicolon", 9, 10),
+        ("$x", "shape_variable", 11, 13),
+    ]
+)]
+#[case::after_attribute(
+    b"@echo; def f [] {}",
+    &[
+        ("echo", "shape_internalcall", 1, 5),
+        (";", "shape_semicolon", 5, 6),
+        ("def", "shape_internalcall", 7, 10),
+        ("f", "shape_string", 11, 12),
+        ("[]", "shape_signature", 13, 15),
+        ("{}", "shape_closure", 16, 18),
+    ]
+)]
+#[case::inside_blocks_and_empty_semicolon_block(
+    b"if true { ls; ls } else { ; }",
+    &[
+        ("if", "shape_keyword", 0, 2),
+        ("true", "shape_bool", 3, 7),
+        ("{ ", "shape_block", 8, 10),
+        ("ls", "shape_internalcall", 10, 12),
+        (";", "shape_semicolon", 12, 13),
+        ("ls", "shape_internalcall", 14, 16),
+        (" }", "shape_block", 16, 18),
+        ("else", "shape_keyword", 19, 23),
+        ("{ ", "shape_block", 24, 26),
+        (";", "shape_semicolon", 26, 27),
+        (" }", "shape_block", 27, 29),
+    ]
+)]
+#[case::inside_closure_and_subexpression(
+    b"def f [] { (ls; ls); ls }",
+    &[
+        ("def", "shape_internalcall", 0, 3),
+        ("f", "shape_string", 4, 5),
+        ("[]", "shape_signature", 6, 8),
+        ("{ ", "shape_closure", 9, 11),
+        ("(", "shape_block", 11, 12),
+        ("ls", "shape_internalcall", 12, 14),
+        (";", "shape_semicolon", 14, 15),
+        ("ls", "shape_internalcall", 16, 18),
+        (")", "shape_block", 18, 19),
+        (";", "shape_semicolon", 19, 20),
+        ("ls", "shape_internalcall", 21, 23),
+        (" }", "shape_closure", 23, 25),
+    ]
+)]
+#[case::with_in_variable_binding(
+    b"$in; $in",
+    &[
+        ("$in", "shape_variable", 0, 3),
+        (";", "shape_semicolon", 3, 4),
+        ("$in", "shape_variable", 5, 8),
+    ]
+)]
+#[case::with_same_block_alias(
+    b"alias m = mycmd -l; m -a; mycmd",
+    &[
+        ("alias", "shape_internalcall", 0, 5),
+        ("m", "shape_string", 6, 7),
+        ("=", "shape_keyword", 8, 9),
+        ("mycmd", "shape_internalcall", 10, 15),
+        ("-l", "shape_flag", 16, 18),
+        (";", "shape_semicolon", 18, 19),
+        ("m", "shape_internalcall", 20, 21),
+        ("-l", "shape_flag", 16, 18),
+        ("-a", "shape_flag", 22, 24),
+        (";", "shape_semicolon", 24, 25),
+        ("mycmd", "shape_internalcall", 26, 31),
+    ]
+)]
+fn flatten_semicolons(#[case] source: &[u8], #[case] expected: &[(&str, &str, usize, usize)]) {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Alias));
+    working_set.add_decl(Box::new(AttrEcho));
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(Let));
+    working_set.add_decl(Box::new(LsTest));
+    let mycmd = Signature::build("mycmd")
+        .switch("long", "Long format.", Some('l'))
+        .switch("all", "Show all.", Some('a'));
+    working_set.add_decl(mycmd.predeclare());
+    let _ = engine_state.merge_delta(working_set.render());
+
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let offset = working_set.next_span_start();
+    let block = parse(&mut working_set, None, source, false);
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+                span.start - offset,
+                span.end - offset,
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|&(text, shape, start, end)| (text.to_string(), shape.to_string(), start, end))
         .collect();
     assert_eq!(shapes, expected);
 }
@@ -6960,6 +7215,7 @@ fn export_test_engine() -> EngineState {
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(mock::Const));
     working_set.add_decl(Box::new(mock::Def));
+    working_set.add_decl(Box::new(mock::Extern));
     working_set.add_decl(Box::new(mock::Alias));
     working_set.add_decl(Box::new(AttrEcho));
     working_set.add_decl(Box::new(LsTest));
@@ -6967,6 +7223,7 @@ fn export_test_engine() -> EngineState {
         "module",
         "export",
         "export def",
+        "export extern",
         "export alias",
         "export module",
         "export const",
@@ -7137,44 +7394,6 @@ fn engine_for_missing_space_tests() -> EngineState {
     }
 
     #[derive(Clone)]
-    struct ForMocked;
-
-    impl Command for ForMocked {
-        fn name(&self) -> &str {
-            "for"
-        }
-
-        fn description(&self) -> &str {
-            "Mock for command."
-        }
-
-        fn signature(&self) -> Signature {
-            Signature::build("for")
-                .required("var_name", SyntaxShape::VarWithOptType, "Loop variable.")
-                .required(
-                    "range",
-                    SyntaxShape::Keyword(b"in".to_vec(), Box::new(SyntaxShape::Any)),
-                    "Values to iterate.",
-                )
-                .required("block", SyntaxShape::Block, "Loop block.")
-        }
-
-        fn run(
-            &self,
-            _engine_state: &EngineState,
-            _stack: &mut Stack,
-            _call: &nu_protocol::engine::Call,
-            _input: nu_protocol::PipelineData,
-        ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
-            todo!()
-        }
-
-        fn command_type(&self) -> nu_protocol::engine::CommandType {
-            nu_protocol::engine::CommandType::Keyword
-        }
-    }
-
-    #[derive(Clone)]
     struct ClosureWithFlagMocked;
 
     impl Command for ClosureWithFlagMocked {
@@ -7246,7 +7465,7 @@ fn engine_for_missing_space_tests() -> EngineState {
     working_set.add_decl(Box::new(TryMocked));
     working_set.add_decl(Box::new(MatchMocked));
     working_set.add_decl(Box::new(TimeitMocked));
-    working_set.add_decl(Box::new(ForMocked));
+    working_set.add_decl(Box::new(mock::For));
     working_set.add_decl(Box::new(Where));
     working_set.add_decl(Box::new(ClosureWithFlagMocked));
     working_set.add_decl(Box::new(NonBlockKeywordMocked));
@@ -7466,5 +7685,311 @@ fn missing_space_works_with_bracket_table_in_large_files() {
             ("no space between block and `else`".to_string(), 14),
             ("no space between `else` and block".to_string(), 18),
         ]
+    );
+}
+
+fn engine_for_multiline_type_tests() -> EngineState {
+    let mut engine_state = export_test_engine();
+    let mut setup_ws = StateWorkingSet::new(&engine_state);
+    setup_ws.add_decl(Box::new(mock::Let));
+    setup_ws.add_decl(Box::new(mock::Mut));
+    setup_ws.add_decl(Box::new(mock::For));
+    setup_ws.add_decl(Box::new(mock::Extern));
+    engine_state
+        .merge_delta(setup_ws.render())
+        .expect("merging mock declarations");
+    engine_state
+}
+
+#[rstest]
+// `let` / `mut` / `const` / destructuring
+#[case::let_record("let x: record<\n  a: int,\n  b: string\n> = {a: 1, b: \"hi\"}")]
+#[case::mut_table("mut x: table<\n  a: int,\n  b: string\n> = [[a b]; [1 \"hi\"]]")]
+#[case::const_list("const x: list<\n  int\n> = [1, 2]")]
+#[case::let_destructuring("let {$a}: record<\n  a: int\n> = {a: 1}")]
+// `def` output, input+output, space before `:`, params, `extern`
+#[case::def_output(
+    "def f []: nothing -> record<\n  a: int,\n  b: string\n> {\n  {a: 1, b: \"hi\"}\n}"
+)]
+#[case::def_input_and_output(
+    "def f []: record<\n  a: int\n> -> table<\n  b: string\n> {\n  [[b]; [\"ok\"]]\n}"
+)]
+#[case::def_space_before_colon("def f [] : nothing -> list<\n  int\n> { [1] }")]
+#[case::def_with_param_oneof("def f [x: int]: nothing -> oneof<\n  int,\n  string\n> { $x }")]
+#[case::extern_output("extern ext []: nothing -> table<\n  name: string,\n  size: filesize\n>")]
+// Quoted keys containing angle brackets and redirection-shaped column names
+#[case::quoted_keys_with_angle_brackets(
+    "let x: record<\n  \"a>b\": int,\n  'c<d': string,\n  `e>>f`: bool\n> = {\"a>b\": 1, 'c<d': \"x\", `e>>f`: true}"
+)]
+#[case::table_trailing_o_column("let x: table<\n  a,\n  o> = []")]
+#[case::table_trailing_e_column("let x: table<\n  a,\n  e> = []")]
+#[case::nested_list_table_trailing_o("let x: list<table<\n  a,\n  o>> = []")]
+// Nested generic types with comments inside `<...>`
+#[case::nested_generics_with_comments(
+    "let x: record<\n  # outer comment\n  a: list<\n    record<\n      x: int, # inline\n      y: string\n    >\n  >\n> = {a: [{x: 1, y: \"ok\"}]}"
+)]
+fn multiline_type_annotations_parse(#[case] source: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, source.as_bytes(), false);
+    assert!(
+        ws.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        ws.parse_errors
+    );
+}
+
+#[test]
+fn multiline_type_annotations_preserve_doc_comments() {
+    let engine_state = engine_for_multiline_type_tests();
+    // Comments inside a multiline type annotation must not overwrite or pollute a command's doc comment.
+    let doc_source = "\
+# Returns a record
+def documented []: nothing -> record<
+  # field comment
+  a: int, # inline comment
+  b: string
+> {
+  {a: 1, b: \"hi\"}
+}";
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, doc_source.as_bytes(), false);
+    assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+    let decl_id = ws
+        .find_decl(b"documented")
+        .expect("documented command should be declared");
+    assert_eq!(ws.get_decl(decl_id).description(), "Returns a record");
+}
+
+// Unclosed `<` in unfinished statements reports `Unclosed(">")` first (so REPL continues).
+#[rstest]
+#[case::let_open("let x: record<")]
+#[case::let_multiline("let x: record<\n  a: int,")]
+#[case::mut_open("mut x: record<")]
+#[case::const_open("const x: record<")]
+#[case::for_open("for x: list<")]
+#[case::def_output_open("def f []: nothing -> record<")]
+#[case::def_input_open("def f []: record<")]
+#[case::extern_output_open("extern f []: nothing -> record<")]
+fn multiline_type_annotations_unclosed_reports_unclosed_first(#[case] incomplete: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, incomplete.as_bytes(), false);
+    assert!(
+        matches!(
+            ws.parse_errors.first(),
+            Some(ParseError::Unclosed(delim, ..)) if delim == ">"
+        ),
+        "expected Unclosed(\">\") first for `{incomplete}`, got {:?}",
+        ws.parse_errors
+    );
+}
+
+// Unclosed `<` before `=`, `in`, or `{` recovers and does not swallow the following statement.
+#[rstest]
+#[case::before_assignment("let x: record<\n  a: int\n= {a: 1}\nlet y = 2")]
+#[case::before_for_in("for x: list<int in [[1]] { }\nlet y = 2")]
+#[case::before_def_body("def f []: nothing -> record<\n  a: int\n{ {a: 1} }\nlet y = 2")]
+fn multiline_type_annotations_unclosed_recovers_before_next_statement(#[case] recovery_case: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, recovery_case.as_bytes(), false);
+    assert_eq!(
+        block.pipelines.len(),
+        2,
+        "expected recovery to keep second statement separate for `{recovery_case}`"
+    );
+    assert!(
+        ws.parse_errors
+            .iter()
+            .any(|e| matches!(e, ParseError::Unclosed(delim, ..) if delim == ">")),
+        "expected Unclosed(\">\") for `{recovery_case}`, got {:?}",
+        ws.parse_errors
+    );
+}
+
+#[test]
+fn non_type_less_than_at_eol_does_not_absorb_next_line() {
+    // Ordinary `<` comparison at EOL in a binding value must not absorb the next line.
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, b"let x = 1 <\nlet y = 2", false);
+    assert_eq!(block.pipelines.len(), 2);
+}
+
+#[rstest]
+#[case::err("e>|", RedirectionSource::Stderr)]
+#[case::out_err("o+e>|", RedirectionSource::StdoutAndStderr)]
+fn multiline_pipe_redirection_continuation(
+    #[case] redir: &str,
+    #[case] expected_source: RedirectionSource,
+    #[values(
+        "git branch {redir}\n    next",
+        "git branch {redir}\r\n    next",
+        "git branch {redir} # comment\n    # line 2\n    next"
+    )]
+    layout: &str,
+) {
+    let source = layout.replace("{redir}", redir);
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, source.as_bytes(), true);
+
+    assert!(
+        ws.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        ws.parse_errors
+    );
+    assert_eq!(
+        block.pipelines.len(),
+        1,
+        "expected single pipeline for `{source}`"
+    );
+    let pipeline = &block.pipelines[0];
+    assert_eq!(
+        pipeline.elements.len(),
+        2,
+        "expected two pipeline elements for `{source}`"
+    );
+    assert!(
+        pipeline.elements[0].pipe.is_some(),
+        "expected pipe span on first element for `{source}`"
+    );
+    assert!(
+        matches!(
+            pipeline.elements[0].redirection.as_ref(),
+            Some(PipelineRedirection::Single {
+                source,
+                target: RedirectionTarget::Pipe { .. },
+            }) if *source == expected_source
+        ),
+        "unexpected redirection for `{source}`: {:?}",
+        pipeline.elements[0].redirection
+    );
+}
+
+#[rstest]
+#[case::let_out_err("let x = git branch o+e>|\n    next")]
+#[case::let_out_err_comment("let x = git branch o+e>| # comment\n    # line 2\n    next")]
+#[case::mut_err("mut x = git branch e>|\n    next")]
+fn multiline_pipe_redirection_in_assignments(#[case] source: &str) {
+    let engine_state = engine_for_multiline_type_tests();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut ws, None, source.as_bytes(), true);
+    assert!(
+        ws.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        ws.parse_errors
+    );
+    assert_eq!(block.pipelines.len(), 1);
+    assert_eq!(block.pipelines[0].elements.len(), 1);
+    let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+        panic!("expected Call for `{source}`");
+    };
+    let rvalue = call.positional_iter().nth(1).expect("missing rvalue");
+    let rvalue_block = ws.get_block(rvalue.as_block().expect("rvalue block"));
+    assert_eq!(rvalue_block.pipelines.len(), 1);
+    assert_eq!(rvalue_block.pipelines[0].elements.len(), 2);
+    assert!(matches!(
+        rvalue_block.pipelines[0].elements[0].redirection.as_ref(),
+        Some(PipelineRedirection::Single {
+            target: RedirectionTarget::Pipe { .. },
+            ..
+        })
+    ));
+}
+
+#[rstest]
+#[case::err(b"git branch e>|")]
+#[case::out_err(b"git branch o+e>|")]
+#[case::before_comment_and_newline(b"git branch o+e>| # comment\n")]
+#[case::in_let_assignment(b"let x = git branch o+e>|")]
+#[case::in_subexpression(b"(git branch o+e>|)")]
+fn trailing_pipe_redirection_is_unexpected_eof(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    ws.add_decl(Box::new(Let));
+    let _ = parse(&mut ws, None, text, true);
+    assert!(
+        matches!(ws.parse_errors.first(), Some(ParseError::UnexpectedEof(..))),
+        "expected UnexpectedEof for {:?}, got: {:?}",
+        String::from_utf8_lossy(text),
+        ws.parse_errors
+    );
+}
+
+#[rstest]
+#[case::leading_after_newline_out_err(b"cmd\n    o+e>| next")]
+#[case::leading_after_newline_err(b"cmd\n    e>| next")]
+#[case::after_semicolon_at_eof(b"cmd; o+e>|")]
+#[case::after_pipe_at_eof(b"cmd | e>|")]
+fn multiline_pipe_redirection_preserves_unexpected_redirection(#[case] text: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut ws, None, text, true);
+    assert!(
+        matches!(
+            ws.parse_errors.first(),
+            Some(ParseError::UnexpectedRedirection { .. })
+        ),
+        "expected UnexpectedRedirection for {:?}, got: {:?}",
+        String::from_utf8_lossy(text),
+        ws.parse_errors
+    );
+}
+
+/// The errors from parsing `source` with the commands of `export_test_engine`.
+fn def_parse_errors(source: &str) -> Vec<ParseError> {
+    let engine_state = export_test_engine();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(&mut working_set, None, source.as_bytes(), false);
+    working_set.parse_errors
+}
+
+#[rstest]
+#[case::def("def if [] {}", "if")]
+#[case::export_extern("export extern if []", "if")]
+fn def_keyword_name_emits_single_error(#[case] source: &str, #[case] keyword: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(
+            errs.as_slice(),
+            [ParseError::NameIsKeyword(kw, k, _)] if kw == keyword && k == "command"
+        ),
+        "{errs:?}"
+    );
+}
+
+#[rstest]
+#[case::def_raw_string("def r#'foo'# [] {}")]
+#[case::extern_raw_string("extern r#'foo'# []")]
+fn def_uncallable_name_emits_single_error(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::CommandDefNotValid(_)]),
+        "{errs:?}"
+    );
+}
+
+#[rstest]
+#[case::def("def foo [] {}; def foo [] {}")]
+#[case::extern_decl("extern foo []; extern foo []")]
+fn def_duplicate_emits_single_error(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::DuplicateCommandDef(_)]),
+        "{errs:?}"
+    );
+}
+
+// Invalid first signature must not consume a later valid definition's predeclaration.
+#[rstest]
+#[case::def("def foo bad_sig {}; def foo [] {}")]
+#[case::extern_decl("extern foo bad_sig; extern foo []")]
+fn def_invalid_first_signature_preserves_later_predecl(#[case] source: &str) {
+    let errs = def_parse_errors(source);
+    assert!(
+        matches!(errs.as_slice(), [ParseError::Expected("[ or (", _)]),
+        "{errs:?}"
     );
 }

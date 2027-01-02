@@ -57,6 +57,25 @@ def date_ceil [] {
 
 
 @test
+def date_ceil_exact_boundary [] {
+    (
+        assert equal
+        (2026-07-15T12:00:00-04:00 | date ceil 1hr)
+        (2026-07-15T12:00:00-04:00)
+    )
+    (
+        assert equal
+        (2026-07-15T00:00:00-04:00 | date ceil 1day)
+        (2026-07-15T00:00:00-04:00)
+    )
+    (
+        assert equal
+        (1969-12-31T23:00:00+00:00 | date ceil 1hr)
+        (1969-12-31T23:00:00+00:00)
+    )
+}
+
+@test
 def date_ceil_day_duration [] {
     (
         assert equal

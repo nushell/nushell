@@ -112,6 +112,7 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("shape_range", str("yellow_bold")),
         ("shape_record", str("cyan_bold")),
         ("shape_redirection", str("purple_bold")),
+        ("shape_semicolon", str("default")),
         ("shape_signature", str("green_bold")),
         ("shape_string", str("green")),
         ("shape_string_interpolation", str("cyan_bold")),
@@ -152,6 +153,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(false)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("columnar"),
@@ -168,6 +170,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(false)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: rec(record! {
                 "text" => str("green"),
                 "selected_text" => rec(record! { "attr" => str("r") }),
@@ -198,6 +201,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("list"),
@@ -211,6 +215,7 @@ pub fn default_menus() -> Vec<ParsedMenu> {
             only_buffer_difference: Some(bool(true)),
             input_mode: None,
             output_mode: None,
+            preselect: None,
             style: menu_style_basic(),
             r#type: rec(record! {
                 "layout" => str("description"),
