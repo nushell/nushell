@@ -73,9 +73,10 @@ pub fn get_full_help_for_name(
 /// Returns the display/prefix name if `command` is a module's `export def main`.
 ///
 /// Prefers `scope_name` when it is a non-empty, non-`"main"` name (such as `"outer inner"` for a
-/// re-exported module), and otherwise falls back to the exporting module's name. Treating `"main"`
-/// as absent handles module-local aliases (`export alias go = main`) and hidden/shadowed `--help`
-/// fallbacks that resolve to the bare declaration name.
+/// re-exported module). Otherwise looks up the name that the module's `main` currently has in
+/// scope, and finally falls back to the exporting module's name. Treating `"main"` as absent
+/// handles module-local aliases (`export alias go = main`) and hidden/shadowed `--help` fallbacks
+/// that resolve to the bare declaration name.
 pub fn module_main_display_name(
     command: &dyn Command,
     scope_name: Option<&str>,
@@ -84,7 +85,12 @@ pub fn module_main_display_name(
     let module = find_main_module(command, engine_state)?;
     let name = match scope_name {
         Some(name) if !name.is_empty() && name != "main" => name.to_owned(),
-        _ => String::from_utf8_lossy(&module.name).into_owned(),
+        _ => {
+            let in_scope = module
+                .main
+                .and_then(|id| engine_state.find_decl_name(id, &[]));
+            String::from_utf8_lossy(in_scope.unwrap_or(&module.name)).into_owned()
+        }
     };
     Some(name)
 }

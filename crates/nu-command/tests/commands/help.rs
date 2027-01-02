@@ -1417,3 +1417,34 @@ fn help_directory_module_main_uses_directory_name(playground: Playground) -> Res
     assert_contains_not("> mod", &via_alias);
     Ok(())
 }
+
+#[test]
+fn help_reexported_module_local_alias_to_main_uses_in_scope_name() -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module m {
+                export def main [] { "main" }
+                export def sub [] { "sub" }
+                export alias start = main
+            }
+            module outer { export use m }
+            use outer
+        "#,
+    )?;
+
+    for cmd in [
+        "help outer m start | ansi strip",
+        "help aliases outer m start | ansi strip",
+        "help commands outer m start | ansi strip",
+        "outer m start --help | ansi strip",
+    ] {
+        let out: String = tester.run(cmd)?;
+        assert_contains("Usage:\n  > outer m", &out);
+        assert_contains("outer m sub (custom)", &out);
+        assert_contains("outer m start (alias)", &out);
+        assert_contains_not("Usage:\n  > m\n", &out);
+        assert_contains_not("Usage:\n  > main", &out);
+    }
+    Ok(())
+}
