@@ -1057,3 +1057,28 @@ fn glob_collapses_repeated_separators(playground: Playground) -> Result {
 fn glob_collapses_repeated_separators_dc_glob(playground: Playground) -> Result {
     assert_glob_collapses_repeated_separators(playground)
 }
+
+#[cfg(unix)]
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_dc_glob_skips_unreadable_directory(playground: Playground) -> Result {
+    use std::os::unix::fs::PermissionsExt;
+
+    playground.empty_file("parent/sub-1/file")?;
+    playground.dir("parent/sub-2")?;
+
+    let locked = playground.path().join("parent/sub-2");
+    let original_permissions = std::fs::metadata(&locked)?.permissions();
+
+    let mut permissions = original_permissions.clone();
+    permissions.set_mode(0o000);
+    std::fs::set_permissions(&locked, permissions)?;
+
+    let result: Result<Value> = test()
+        .cwd(playground.path())
+        .run("glob 'parent/**/*' | each { path basename } | sort");
+
+    std::fs::set_permissions(&locked, original_permissions)?;
+
+    result.expect_value_eq(["file", "sub-1", "sub-2"])
+}

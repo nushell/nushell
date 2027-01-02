@@ -49,6 +49,7 @@
 //!     require_literal_separator: false,
 //!     require_literal_leading_dot: false,
 //!     recursive_match_hidden_dir: true,
+//!     ignore_permission_errors: false,
 //! };
 //! for entry in glob_with("local/*a*", options, Uninterruptible).unwrap() {
 //!     if let Ok(path) = entry {
@@ -1154,10 +1155,14 @@ fn fill_todo(
                     }
                 }
                 Err(e) => {
-                    todo.push(Err(GlobError {
-                        path: path.to_path_buf(),
-                        error: e,
-                    }));
+                    if !(options.ignore_permission_errors
+                        && e.kind() == io::ErrorKind::PermissionDenied)
+                    {
+                        todo.push(Err(GlobError {
+                            path: path.to_path_buf(),
+                            error: e,
+                        }));
+                    }
                 }
             }
         }
@@ -1251,6 +1256,10 @@ pub struct MatchOptions {
     /// if given pattern contains `**`, this flag check if `**` matches hidden directory.
     /// For example: if true, `**` will match `.abcdef/ghi`.
     pub recursive_match_hidden_dir: bool,
+
+    /// Whether or not to skip directories that cannot be read due to permission errors
+    /// (`io::ErrorKind::PermissionDenied`) during traversal.
+    pub ignore_permission_errors: bool,
 }
 
 // Overwrite default behavior, because we want to make `recursive_match_hidden_dir` to true.
@@ -1261,6 +1270,7 @@ impl Default for MatchOptions {
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         }
     }
 }
@@ -1547,6 +1557,7 @@ mod test {
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
 
         assert!(pat.matches_with("aBcDeFg", options));
@@ -1565,12 +1576,14 @@ mod test {
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: false,
+            ignore_permission_errors: false,
         };
         let options_case_sensitive = MatchOptions {
             case_sensitive: true,
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: false,
+            ignore_permission_errors: false,
         };
 
         assert!(pat_within.matches_with("a", options_case_insensitive));
@@ -1589,12 +1602,14 @@ mod test {
             require_literal_separator: true,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
         let options_not_require_literal = MatchOptions {
             case_sensitive: true,
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
 
         assert!(
@@ -1647,12 +1662,14 @@ mod test {
             require_literal_separator: false,
             require_literal_leading_dot: true,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
         let options_not_require_literal_leading_dot = MatchOptions {
             case_sensitive: true,
             require_literal_separator: false,
             require_literal_leading_dot: false,
             recursive_match_hidden_dir: true,
+            ignore_permission_errors: false,
         };
 
         let f = |options| {

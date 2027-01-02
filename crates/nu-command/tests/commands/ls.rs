@@ -1352,3 +1352,72 @@ fn ls_metadata_exposes_no_internal_cache_keys(playground: Playground) -> Result 
 
     Ok(())
 }
+
+#[cfg(unix)]
+fn assert_ls_ignore_permission_errors(playground: Playground) -> Result {
+    use nu_protocol::shell_error::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    playground.empty_file("parent/sub-1/file")?;
+    playground.empty_file("parent/.hidden/secret")?;
+    playground.dir("parent/sub-2")?;
+
+    let is_root = nix::unistd::Uid::effective().is_root();
+    let locked = playground.path().join("parent/sub-2");
+    let original_permissions = std::fs::metadata(&locked)?.permissions();
+
+    let mut permissions = original_permissions.clone();
+    permissions.set_mode(0o000);
+    std::fs::set_permissions(&locked, permissions)?;
+
+    let mut tester = test().cwd(playground.path());
+    let without_flag: Result<Value> = tester.run("ls parent/**/*");
+    let with_flag: Result<Value> = tester.run(
+        "ls --ignore-permission-errors parent/**/* | get name | each { path split | str join '/' } | sort",
+    );
+    let with_threads: Result<Value> = tester.run(
+        "ls --ignore-permission-errors --threads parent/**/* | get name | each { path split | str join '/' } | sort",
+    );
+    let with_all: Result<Value> = tester.run(
+        "ls --ignore-permission-errors -a parent/**/* | get name | each { path split | str join '/' } | sort",
+    );
+    let direct_locked: Result<Value> = tester.run("ls --ignore-permission-errors parent/sub-2");
+
+    std::fs::set_permissions(&locked, original_permissions)?;
+
+    if !is_root {
+        assert!(without_flag.is_err());
+
+        let err = direct_locked.expect_io_error()?;
+        assert_matches!(
+            err.kind,
+            ErrorKind::Std(std::io::ErrorKind::PermissionDenied, ..)
+        );
+    }
+
+    with_flag.expect_value_eq(["parent/sub-1", "parent/sub-1/file", "parent/sub-2"])?;
+    with_threads.expect_value_eq(["parent/sub-1", "parent/sub-1/file", "parent/sub-2"])?;
+    with_all.expect_value_eq([
+        "parent/.hidden",
+        "parent/.hidden/secret",
+        "parent/sub-1",
+        "parent/sub-1/file",
+        "parent/sub-2",
+    ])?;
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn ls_ignore_permission_errors(playground: Playground) -> Result {
+    assert_ls_ignore_permission_errors(playground)
+}
+
+#[cfg(unix)]
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn ls_dc_glob_ignore_permission_errors(playground: Playground) -> Result {
+    assert_ls_ignore_permission_errors(playground)
+}

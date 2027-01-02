@@ -3771,13 +3771,14 @@ fn flag_completions() {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     // Test completions for the 'ls' flags
     let suggestions = completer.complete_blocking("ls -", 4);
-    assert_eq!(18, suggestions.len());
+    assert_eq!(19, suggestions.len());
     let expected: Vec<_> = vec![
         "--all",
         "--directory",
         "--du",
         "--full-paths",
         "--help",
+        "--ignore-permission-errors",
         "--long",
         "--mime-type",
         "--short-names",

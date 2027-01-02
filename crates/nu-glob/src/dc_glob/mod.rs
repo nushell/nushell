@@ -39,6 +39,9 @@ pub struct GlobWalkOptions {
     /// it nor lets the rest of the pattern match it. Mirrors
     /// [`MatchOptions::recursive_match_hidden_dir`](crate::MatchOptions) set to `false`.
     pub skip_hidden_in_recursion: bool,
+    /// When `true`, skip directories and entries that cannot be read due to
+    /// permission errors (`io::ErrorKind::PermissionDenied`) during traversal.
+    pub ignore_permission_errors: bool,
 }
 
 impl GlobWalkOptions {
@@ -50,6 +53,7 @@ impl GlobWalkOptions {
             ignore_case: !options.case_sensitive,
             require_literal_leading_dot: options.require_literal_leading_dot,
             skip_hidden_in_recursion: !options.recursive_match_hidden_dir,
+            ignore_permission_errors: options.ignore_permission_errors,
             ..GlobWalkOptions::default()
         }
     }
@@ -154,6 +158,7 @@ pub fn glob_with(
         globber::TraversalOptions {
             max_depth: options.max_depth,
             follow_symlinks: options.follow_symlinks,
+            ignore_permission_errors: options.ignore_permission_errors,
         },
         exclude_programs,
         globber::InterruptFlag(options.interrupt.clone()),

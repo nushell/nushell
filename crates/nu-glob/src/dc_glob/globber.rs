@@ -35,6 +35,7 @@ pub(crate) enum BasenameToken {
 pub struct TraversalOptions {
     pub max_depth: Option<usize>,
     pub follow_symlinks: bool,
+    pub ignore_permission_errors: bool,
 }
 
 /// An interrupt flag that can be set to stop an in-progress glob traversal.
@@ -500,6 +501,11 @@ fn glob_to(
                         let file_type = match dir_entry.file_type() {
                             Ok(file_type) => file_type,
                             Err(err) => {
+                                if state.options.ignore_permission_errors
+                                    && err.kind() == std::io::ErrorKind::PermissionDenied
+                                {
+                                    continue;
+                                }
                                 let wrapped_err = anyhow!("{}: {}", dir_entry_path.display(), err);
                                 state.tx.send(Err(wrapped_err))?;
                                 continue;
@@ -517,6 +523,11 @@ fn glob_to(
                         )?;
                     }
                     Err(err) => {
+                        if state.options.ignore_permission_errors
+                            && err.kind() == std::io::ErrorKind::PermissionDenied
+                        {
+                            continue;
+                        }
                         let wrapped_err = anyhow!("{}: {}", target.display(), err);
                         state.tx.send(Err(wrapped_err))?;
                     }
@@ -535,6 +546,11 @@ fn glob_to(
                     err.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 )
+            {
+                return;
+            }
+            if state.options.ignore_permission_errors
+                && err.kind() == std::io::ErrorKind::PermissionDenied
             {
                 return;
             }
