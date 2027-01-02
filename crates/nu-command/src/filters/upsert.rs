@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
-use nu_protocol::ast::PathMember;
+use nu_protocol::{CellPathMutation, InsertPosition, ast::PathMember};
+
+use super::utils::parse_column_position;
 
 #[derive(Clone)]
 pub struct Upsert;
@@ -31,6 +33,23 @@ impl Command for Upsert {
                 SyntaxShape::Any,
                 "The new value to give the cell(s), or a closure to create the value.",
             )
+            .switch(
+                "first",
+                "Insert or move the column as the first column.",
+                None,
+            )
+            .named(
+                "before",
+                SyntaxShape::String,
+                "Insert or move the column before the specified column.",
+                None,
+            )
+            .named(
+                "after",
+                SyntaxShape::String,
+                "Insert or move the column after the specified column.",
+                None,
+            )
             .allow_variants_without_examples(true)
             .category(Category::Filters)
     }
@@ -44,7 +63,9 @@ impl Command for Upsert {
 Referencing `$in` inside the closure will provide the value at the column for the current row or null if the column does not exist.
 
 When updating a specific index, the closure will instead be run once. The first argument to the closure and the `$in` value will both be the current value at the index. \
-If the command is inserting at the end of a list or table, then both of these values will be null."
+If the command is inserting at the end of a list or table, then both of these values will be null.
+
+Use `--first`, `--before`, or `--after` (mutually exclusive) to position the column; if the column already exists, it is moved to that position."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -79,6 +100,32 @@ If the command is inserting at the end of a list or table, then both of these va
                     "stars" =>    Value::test_int(5),
                     "language" => Value::test_string("Rust"),
                 })),
+            },
+            Example {
+                description: "Insert a new entry at the beginning of a record.",
+                example: "{'name': 'nu', 'stars': 5} | upsert id 1 --first",
+                result: Some(Value::test_record(record! {
+                    "id" => Value::test_int(1),
+                    "name" => Value::test_string("nu"),
+                    "stars" => Value::test_int(5),
+                })),
+            },
+            Example {
+                description: "Update and move an existing column before another column.",
+                example: "[[name, stars]; ['nu', 5]] | upsert stars 10 --before name",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "stars" => Value::test_int(10),
+                    "name" => Value::test_string("nu"),
+                })])),
+            },
+            Example {
+                description: "Insert a new column after an existing column.",
+                example: "[[name, stars]; ['nu', 5]] | upsert lang 'Rust' --after name",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("nu"),
+                    "lang" => Value::test_string("Rust"),
+                    "stars" => Value::test_int(5),
+                })])),
             },
             Example {
                 description: "Update each row of a table.",
@@ -172,6 +219,7 @@ fn upsert_recursive(
     replacement: Value,
     input: PipelineData,
     cell_paths: &[PathMember],
+    action: CellPathMutation,
 ) -> Result<PipelineData, ShellError> {
     match input {
         PipelineData::Value(mut value, metadata) => {
@@ -182,9 +230,10 @@ fn upsert_recursive(
                     head_span,
                     cell_paths,
                     false,
+                    &action,
                 )?;
             } else {
-                value.upsert_data_at_cell_path(cell_paths, replacement)?;
+                value.mutate_data_at_cell_path(cell_paths, replacement, &action)?;
             }
             Ok(value.into_pipeline_data_with_metadata(metadata))
         }
@@ -198,6 +247,10 @@ fn upsert_recursive(
                 path,
             )) = cell_paths.split_first()
             {
+                if path.is_empty() && action.position().is_some() {
+                    return Err(InsertPosition::reject_list_index(path_span));
+                }
+
                 let mut stream = stream.into_iter();
                 let mut pre_elems = vec![];
 
@@ -239,9 +292,10 @@ fn upsert_recursive(
                             head_span,
                             path,
                             true,
+                            &action,
                         )?;
                     } else {
-                        value.upsert_data_at_cell_path(path, replacement)?;
+                        value.mutate_data_at_cell_path(path, replacement, &action)?;
                     }
                     value
                 };
@@ -264,13 +318,19 @@ fn upsert_recursive(
                     replacement,
                     PipelineData::ListStream(stream, metadata),
                     &new_cell_paths,
+                    action,
                 )
             } else if let Value::Closure { val, .. } = replacement {
                 let mut closure = ClosureEval::try_new(engine_state, stack, *val, head_span)?;
                 let cell_paths = cell_paths.to_vec();
                 let stream = stream.map(move |mut value| {
-                    let err =
-                        upsert_value_by_closure(&mut value, &mut closure, head_span, &cell_paths);
+                    let err = upsert_value_by_closure(
+                        &mut value,
+                        &mut closure,
+                        head_span,
+                        &cell_paths,
+                        &action,
+                    );
 
                     if let Err(e) = err {
                         Value::error(e, head_span)
@@ -283,7 +343,8 @@ fn upsert_recursive(
             } else {
                 let cell_paths = cell_paths.to_vec();
                 let stream = stream.map(move |mut value| {
-                    if let Err(e) = value.upsert_data_at_cell_path(&cell_paths, replacement.clone())
+                    if let Err(e) =
+                        value.mutate_data_at_cell_path(&cell_paths, replacement.clone(), &action)
                     {
                         Value::error(e, head_span)
                     } else {
@@ -314,19 +375,31 @@ fn upsert(
     let head = call.head;
     let cell_path: CellPath = call.req(engine_state, stack, 0)?;
     let replacement: Value = call.req(engine_state, stack, 1)?;
+    let position = parse_column_position(engine_state, stack, call)?;
+    let action = CellPathMutation::Upsert { position };
 
     // Change one item of a list where it is instead of going through all of them. The stream below
     // adds new items and reports the error for an item that holds one.
     if let PipelineData::Value(Value::List { vals, .. }, ..) = &mut input
-        && let Some((&PathMember::Int { val: index, .. }, path)) = cell_path.members.split_first()
+        && let Some((
+            &PathMember::Int {
+                val: index,
+                span: path_span,
+                ..
+            },
+            path,
+        )) = cell_path.members.split_first()
         && vals.get(index).is_some_and(|item| !item.is_error())
     {
+        if path.is_empty() && action.position().is_some() {
+            return Err(InsertPosition::reject_list_index(path_span));
+        }
         let item = &mut vals.to_mut()[index];
         if let Value::Closure { val, .. } = replacement {
             let closure = ClosureEvalOnce::try_new(engine_state, stack, *val, head)?;
-            upsert_single_value_by_closure(item, closure, head, path, true)?;
+            upsert_single_value_by_closure(item, closure, head, path, true, &action)?;
         } else {
-            item.upsert_data_at_cell_path(path, replacement)?;
+            item.mutate_data_at_cell_path(path, replacement, &action)?;
         }
         return Ok(input);
     }
@@ -340,6 +413,7 @@ fn upsert(
         replacement,
         input,
         &cell_path.members,
+        action,
     )
 }
 
@@ -348,6 +422,7 @@ fn upsert_value_by_closure(
     closure: &mut ClosureEval,
     span: Span,
     cell_path: &[PathMember],
+    action: &CellPathMutation,
 ) -> Result<(), ShellError> {
     let value_at_path = value.follow_cell_path(cell_path);
 
@@ -361,7 +436,7 @@ fn upsert_value_by_closure(
         .run_with_input(input)?
         .into_value(span)?;
 
-    value.upsert_data_at_cell_path(cell_path, new_value)
+    value.mutate_data_at_cell_path(cell_path, new_value, action)
 }
 
 fn upsert_single_value_by_closure(
@@ -370,6 +445,7 @@ fn upsert_single_value_by_closure(
     span: Span,
     cell_path: &[PathMember],
     cell_value_as_arg: bool,
+    action: &CellPathMutation,
 ) -> Result<(), ShellError> {
     let value_at_path = value.follow_cell_path(cell_path);
 
@@ -395,7 +471,7 @@ fn upsert_single_value_by_closure(
         .run_with_input(input)?
         .into_value(span)?;
 
-    value.upsert_data_at_cell_path(cell_path, new_value)
+    value.mutate_data_at_cell_path(cell_path, new_value, action)
 }
 
 #[cfg(test)]

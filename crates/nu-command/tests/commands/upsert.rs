@@ -1,5 +1,6 @@
 use nu_experimental::REORDER_CELL_PATHS;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn sets_the_column() -> Result {
@@ -352,4 +353,75 @@ fn upsert_list_item_leaves_copies_alone() -> Result {
     test()
         .run(code)
         .expect_value_eq("[[[1, 2], {b: 3}], [[1, 5], {b: 6}]]")
+}
+
+#[rstest]
+#[case("{a: 1, b: 2} | upsert c 3 --first", "{c: 3, a: 1, b: 2}")]
+#[case("{a: 1, b: 2} | upsert c 3 --before b", "{a: 1, c: 3, b: 2}")]
+#[case("{a: 1, b: 2} | upsert c 3 --after a", "{a: 1, c: 3, b: 2}")]
+#[case("{a: 1, b: 2, c: 3} | upsert c 30 --first", "{c: 30, a: 1, b: 2}")]
+#[case("{a: 1, b: 2, c: 3} | upsert a 10 --before c", "{b: 2, a: 10, c: 3}")]
+#[case("{a: 1, b: 2, c: 3} | upsert a 10 --after c", "{b: 2, c: 3, a: 10}")]
+#[case("{a: 1, b: 2, c: 3} | upsert c 30 --before b", "{a: 1, c: 30, b: 2}")]
+#[case("{a: 1, b: 2, c: 3} | upsert c 30 --after a", "{a: 1, c: 30, b: 2}")]
+#[case("{a: 1, b: 2, c: 3} | upsert b 20 --after a", "{a: 1, b: 20, c: 3}")]
+#[case("{A: 1, b: 2} | upsert a! 10 --after b", "{b: 2, A: 10}")]
+#[case("{a: {x: 1, y: 2}} | upsert a.y 20 --first", "{a: {y: 20, x: 1}}")]
+#[case(
+    "[{a: 1, b: 2}, {c: 4, a: 3, b: 5}] | upsert c 9 --before b",
+    "[[a, c, b]; [1, 9, 2], [3, 9, 5]]"
+)]
+#[case(
+    "[[a, b]; [1, 2], [3, 4]] | every 1 | upsert b { $in * 10 } --first",
+    "[[b, a]; [20, 1], [40, 3]]"
+)]
+#[case(
+    "[[a, b]; [1, 2], [3, 4]] | every 1 | upsert c {|r| $r.a + $r.b } --after a",
+    "[[a, c, b]; [1, 3, 2], [3, 7, 4]]"
+)]
+#[case("[[a, b]; [1, 2]] | upsert 0.b 20 --first", "[[b, a]; [20, 1]]")]
+fn upsert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Result {
+    test()
+        .run(format!("{code} | to nuon"))
+        .expect_value_eq(expected_nuon)
+}
+
+#[rstest]
+#[case(
+    "{a: 1, b: 2} | upsert c 3 --first --before a",
+    "nu::shell::incompatible_parameters"
+)]
+#[case(
+    "{a: 1, b: 2} | upsert c 3 --before a --after b",
+    "nu::shell::incompatible_parameters"
+)]
+#[case("{a: 1, b: 2} | upsert c 3 --before z", "nu::shell::column_not_found")]
+#[case("{a: 1, b: 2} | upsert a 10 --after z", "nu::shell::column_not_found")]
+#[case(
+    "[[a, b]; [1, 2]] | every 1 | upsert b 20 --before z",
+    "nu::shell::column_not_found"
+)]
+#[case(
+    "{a: 1, b: 2} | upsert b 20 --before b",
+    "nu::shell::incompatible_parameters"
+)]
+#[case(
+    "{a: 1, b: 2} | upsert b 20 --after b",
+    "nu::shell::incompatible_parameters"
+)]
+#[case(
+    "let col = 'b'; {a: 1, b: 2} | upsert $col 20 --before $col",
+    "nu::shell::incompatible_parameters"
+)]
+#[case("[1, 2] | upsert 0 9 --first", "nu::shell::incompatible_parameters")]
+#[case(
+    "[1, 2] | every 1 | upsert 1 9 --after a",
+    "nu::shell::incompatible_parameters"
+)]
+#[case(
+    "{a: [1, 2]} | upsert a.0 9 --first",
+    "nu::shell::incompatible_parameters"
+)]
+fn upsert_position_flags_errors(#[case] code: &str, #[case] expected_code: &str) -> Result {
+    test().run(code).expect_error_code_eq(expected_code)
 }

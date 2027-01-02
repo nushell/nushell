@@ -396,6 +396,12 @@ impl Record {
         self.inner.push((col.into(), val));
     }
 
+    /// Insert a column and value at `index`, clamping to the end if `index` is out of bounds.
+    pub(crate) fn push_at(&mut self, index: usize, col: impl Into<String>, val: Value) {
+        let index = index.min(self.inner.len());
+        self.inner.insert(index, (col.into(), val));
+    }
+
     pub fn get_index(&self, idx: usize) -> Option<(&String, &Value)> {
         self.inner.get(idx).map(|(col, val): &(_, _)| (col, val))
     }
@@ -407,6 +413,11 @@ impl Record {
     /// Remove single value by index
     fn remove_index(&mut self, index: usize) -> Value {
         self.inner.remove(index).1
+    }
+
+    /// Remove and return the `(column, value)` pair at `index`, if in bounds.
+    pub(crate) fn remove_entry_at(&mut self, index: usize) -> Option<(String, Value)> {
+        (index < self.inner.len()).then(|| self.inner.remove(index))
     }
 
     /// Remove elements in-place that do not satisfy `keep`

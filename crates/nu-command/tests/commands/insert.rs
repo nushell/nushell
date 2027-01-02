@@ -181,3 +181,67 @@ fn insert_nested_path_into_empty_list_creates_containers() -> Result {
         .run("[] | insert 0.a {|x| if $x == null { 1 } else { $x + 1 } } | to nuon")
         .expect_value_eq("[[a]; [1]]")
 }
+
+#[rstest]
+#[case("{a: 1, b: 2} | insert c 3 --first", "{c: 3, a: 1, b: 2}")]
+#[case("{a: 1, b: 2} | insert c 3 --before b", "{a: 1, c: 3, b: 2}")]
+#[case("{a: 1, b: 2} | insert c 3 --after a", "{a: 1, c: 3, b: 2}")]
+#[case("{a: 1, b: 2} | insert c 3 --after b", "{a: 1, b: 2, c: 3}")]
+#[case("{} | insert a 1 --first", "{a: 1}")]
+#[case(
+    "{a: {x: 1, y: 2}} | insert a.z 3 --before y",
+    "{a: {x: 1, z: 3, y: 2}}"
+)]
+#[case(
+    "[[a, b]; [1, 2], [3, 4]] | insert c 9 --first",
+    "[[c, a, b]; [9, 1, 2], [9, 3, 4]]"
+)]
+#[case(
+    "[[a, b]; [1, 2], [3, 4]] | insert c {|r| $r.a + $r.b } --before b",
+    "[[a, c, b]; [1, 3, 2], [3, 7, 4]]"
+)]
+#[case(
+    "[[a, b]; [1, 2], [3, 4]] | every 1 | insert c 9 --after a",
+    "[[a, c, b]; [1, 9, 2], [3, 9, 4]]"
+)]
+#[case(
+    "[[a, b]; [1, 2], [3, 4]] | every 1 | insert c {|r| $r.a * 10 } --first",
+    "[[c, a, b]; [10, 1, 2], [30, 3, 4]]"
+)]
+#[case("[[a, b]; [1, 2]] | insert 0.c 3 --first", "[[c, a, b]; [3, 1, 2]]")]
+fn insert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Result {
+    test()
+        .run(format!("{code} | to nuon"))
+        .expect_value_eq(expected_nuon)
+}
+
+#[rstest]
+#[case(
+    "{a: 1, b: 2} | insert c 3 --first --before a",
+    "nu::shell::incompatible_parameters"
+)]
+#[case(
+    "{a: 1, b: 2} | insert c 3 --first --after a",
+    "nu::shell::incompatible_parameters"
+)]
+#[case(
+    "{a: 1, b: 2} | insert c 3 --before a --after b",
+    "nu::shell::incompatible_parameters"
+)]
+#[case("{a: 1, b: 2} | insert c 3 --before z", "nu::shell::column_not_found")]
+#[case(
+    "[[a, b]; [1, 2]] | every 1 | insert c 3 --after z",
+    "nu::shell::column_not_found"
+)]
+#[case("[1, 2] | insert 0 9 --first", "nu::shell::incompatible_parameters")]
+#[case(
+    "[1, 2] | every 1 | insert 1 9 --before a",
+    "nu::shell::incompatible_parameters"
+)]
+#[case(
+    "{a: [1, 2]} | insert a.0 9 --first",
+    "nu::shell::incompatible_parameters"
+)]
+fn insert_position_flags_errors(#[case] code: &str, #[case] expected_code: &str) -> Result {
+    test().run(code).expect_error_code_eq(expected_code)
+}

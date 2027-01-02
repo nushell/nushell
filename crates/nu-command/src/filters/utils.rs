@@ -1,7 +1,8 @@
 use itertools::Itertools;
 use nu_engine::{CallExt, ClosureEval};
 use nu_protocol::{
-    FloatRange, IntRange, IntoPipelineData, PipelineData, Range, ShellError, Signals, Span, Value,
+    FloatRange, InsertPosition, IntRange, IntoPipelineData, PipelineData, Range, ShellError,
+    Signals, Span, Spanned, Value,
     ast::CellPath,
     engine::{Call, Closure, EngineState, Stack},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
@@ -394,5 +395,33 @@ pub(crate) fn push_unique_cell_path(
     key.make_insensitive();
     if seen.insert(CellPathKey(key)) {
         out.push(column);
+    }
+}
+
+/// Parse mutually exclusive `--first`, `--before`, and `--after` column position flags.
+pub(crate) fn parse_column_position(
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    call: &Call,
+) -> Result<Option<InsertPosition>, ShellError> {
+    let after: Option<Value> = call.get_flag(engine_state, stack, "after")?;
+    let before: Option<Value> = call.get_flag(engine_state, stack, "before")?;
+    let first = call.has_flag(engine_state, stack, "first")?;
+
+    match (after, before, first) {
+        (None, None, false) => Ok(None),
+        (Some(v), None, false) => Ok(Some(InsertPosition::After(Spanned {
+            span: v.span(),
+            item: v.coerce_into_string()?,
+        }))),
+        (None, Some(v), false) => Ok(Some(InsertPosition::Before(Spanned {
+            span: v.span(),
+            item: v.coerce_into_string()?,
+        }))),
+        (None, None, true) => Ok(Some(InsertPosition::First)),
+        _ => Err(ShellError::IncompatibleParametersSingle {
+            msg: "Use only one of `--first`, `--before`, or `--after`".to_string(),
+            span: call.head,
+        }),
     }
 }

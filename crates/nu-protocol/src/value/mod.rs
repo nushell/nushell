@@ -25,7 +25,7 @@ pub use record::Record;
 
 use crate::{
     BlockId, CompareTypes, Config, DateTime, HumanTime, SecondsFormat, ShellError, Signals, Span,
-    Type, TypeRelation,
+    Spanned, Type, TypeRelation,
     ast::{Bits, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     did_you_mean,
     engine::{Closure, EngineState},
@@ -466,12 +466,53 @@ impl Clone for Value {
     }
 }
 
+/// Where to place a record column when inserting or upserting via a cell path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InsertPosition {
+    /// Place the column first.
+    First,
+    /// Place the column immediately before the named column.
+    Before(Spanned<String>),
+    /// Place the column immediately after the named column.
+    After(Spanned<String>),
+}
+
+impl InsertPosition {
+    /// Error returned when a column position flag is combined with a list-index cell path.
+    pub fn reject_list_index(span: Span) -> ShellError {
+        ShellError::IncompatibleParametersSingle {
+            msg:
+                "Position flags (`--first`, `--before`, `--after`) cannot be used with a list index"
+                    .to_string(),
+            span,
+        }
+    }
+}
+
 /// Describes the type of mutation to perform when traversing a cell path.
+#[derive(Clone, Debug)]
 pub enum CellPathMutation {
-    Upsert,
+    Upsert {
+        position: Option<InsertPosition>,
+    },
     Update,
-    Insert { head_span: Span },
-    Remove { member: PathMember },
+    Insert {
+        head_span: Span,
+        position: Option<InsertPosition>,
+    },
+    Remove {
+        member: PathMember,
+    },
+}
+
+impl CellPathMutation {
+    /// Returns the requested column insertion position, if any.
+    pub fn position(&self) -> Option<&InsertPosition> {
+        match self {
+            Self::Insert { position, .. } | Self::Upsert { position } => position.as_ref(),
+            Self::Update | Self::Remove { .. } => None,
+        }
+    }
 }
 
 impl Value {
@@ -1404,7 +1445,11 @@ impl Value {
         cell_path: &[PathMember],
         new_val: Value,
     ) -> Result<(), ShellError> {
-        self.mutate_data_at_cell_path(cell_path, new_val, &CellPathMutation::Upsert)
+        self.mutate_data_at_cell_path(
+            cell_path,
+            new_val,
+            &CellPathMutation::Upsert { position: None },
+        )
     }
 
     /// Follow a given cell path into the value: for example accessing select elements in a stream or list
@@ -1448,7 +1493,14 @@ impl Value {
         new_val: Value,
         head_span: Span,
     ) -> Result<(), ShellError> {
-        self.mutate_data_at_cell_path(cell_path, new_val, &CellPathMutation::Insert { head_span })
+        self.mutate_data_at_cell_path(
+            cell_path,
+            new_val,
+            &CellPathMutation::Insert {
+                head_span,
+                position: None,
+            },
+        )
     }
 
     /// Leaf operation for `CellPathMutation::Remove`
@@ -1536,6 +1588,57 @@ impl Value {
         }
     }
 
+    /// Resolve the target column index in `record` for `position`.
+    ///
+    /// When `existing_idx` is `Some`, rejects positioning a column relative to itself and adjusts
+    /// the returned index for removing `existing_idx` prior to re-insertion.
+    fn resolve_record_insert_index(
+        record: &Record,
+        position: &InsertPosition,
+        col_span: Span,
+        src_span: Span,
+        existing_idx: Option<usize>,
+    ) -> Result<usize, ShellError> {
+        match position {
+            InsertPosition::First => Ok(0),
+            InsertPosition::Before(pivot) | InsertPosition::After(pivot) => {
+                let Some(pivot_idx) = record.index_of(&pivot.item) else {
+                    return Err(ShellError::CantFindColumn {
+                        col_name: pivot.item.clone(),
+                        span: pivot.span,
+                        src_span,
+                    });
+                };
+
+                let adjusted_pivot = match existing_idx {
+                    Some(idx) if idx == pivot_idx => {
+                        return if col_span == pivot.span {
+                            Err(ShellError::IncompatibleParametersSingle {
+                                msg: "Column cannot be moved relative to itself".to_string(),
+                                span: pivot.span,
+                            })
+                        } else {
+                            Err(ShellError::IncompatibleParameters {
+                                left_message: "Column cannot be moved".to_string(),
+                                left_span: col_span,
+                                right_message: "relative to itself".to_string(),
+                                right_span: pivot.span,
+                            })
+                        };
+                    }
+                    Some(idx) if idx < pivot_idx => pivot_idx - 1,
+                    _ => pivot_idx,
+                };
+
+                Ok(match position {
+                    InsertPosition::Before(_) => adjusted_pivot,
+                    InsertPosition::After(_) => adjusted_pivot + 1,
+                    InsertPosition::First => 0,
+                })
+            }
+        }
+    }
+
     fn mutate_record_at_string_member(
         record: &mut Record,
         member: &PathMember,
@@ -1555,15 +1658,43 @@ impl Value {
                 msg: "mutate_record_at_string_member called with non-String PathMember".into(),
             });
         };
-        if let Some(val) = record.cased_mut(*casing).get_mut(col_name) {
-            if path.is_empty() && matches!(action, CellPathMutation::Insert { .. }) {
-                return Err(ShellError::ColumnAlreadyExists {
-                    col_name: col_name.to_owned(),
-                    span: *span,
-                    src_span,
-                });
+        if let Some(existing_idx) = record.cased(*casing).index_of(col_name) {
+            if path.is_empty() {
+                match action {
+                    CellPathMutation::Insert { .. } => {
+                        return Err(ShellError::ColumnAlreadyExists {
+                            col_name: col_name.to_owned(),
+                            span: *span,
+                            src_span,
+                        });
+                    }
+                    CellPathMutation::Upsert {
+                        position: Some(position),
+                    } => {
+                        let target_idx = Self::resolve_record_insert_index(
+                            record,
+                            position,
+                            *span,
+                            src_span,
+                            Some(existing_idx),
+                        )?;
+                        if target_idx == existing_idx {
+                            if let Some((_, val)) = record.get_index_mut(existing_idx) {
+                                *val = new_val;
+                            }
+                        } else if let Some((key, _)) = record.remove_entry_at(existing_idx) {
+                            record.push_at(target_idx, key, new_val);
+                        }
+                        return Ok(());
+                    }
+                    _ => {}
+                }
             }
-            val.mutate_data_at_cell_path(path, new_val, action)
+            if let Some((_, val)) = record.get_index_mut(existing_idx) {
+                val.mutate_data_at_cell_path(path, new_val, action)
+            } else {
+                Ok(())
+            }
         } else {
             match action {
                 CellPathMutation::Update | CellPathMutation::Remove { .. } => {
@@ -1577,8 +1708,19 @@ impl Value {
                     Ok(())
                 }
                 _ => {
+                    let target_idx = action
+                        .position()
+                        .map(|position| {
+                            Self::resolve_record_insert_index(
+                                record, position, *span, src_span, None,
+                            )
+                        })
+                        .transpose()?;
                     let new_col = Value::with_data_at_cell_path(path, new_val)?;
-                    record.push(col_name, new_col);
+                    match target_idx {
+                        Some(idx) => record.push_at(idx, col_name, new_col),
+                        None => record.push(col_name, new_col),
+                    }
                     Ok(())
                 }
             }
@@ -1630,7 +1772,7 @@ impl Value {
                                 }
                                 Value::Error { error, .. } => return Err(*error.clone()),
                                 v => match action {
-                                    CellPathMutation::Insert { head_span } => {
+                                    CellPathMutation::Insert { head_span, .. } => {
                                         return Err(ShellError::UnsupportedInput {
                                             msg: "expected table or record".into(),
                                             input: format!("input type: {:?}", v.get_type()),
@@ -1647,7 +1789,7 @@ impl Value {
                                             });
                                         }
                                     }
-                                    CellPathMutation::Upsert => {
+                                    CellPathMutation::Upsert { .. } => {
                                         return Err(ShellError::CantFindColumn {
                                             col_name: col_name.clone(),
                                             span: *span,
@@ -1679,7 +1821,7 @@ impl Value {
                     return Ok(());
                 }
                 v => match action {
-                    CellPathMutation::Insert { head_span } => {
+                    CellPathMutation::Insert { head_span, .. } => {
                         return Err(ShellError::UnsupportedInput {
                             msg: "table or record".into(),
                             input: format!("input type: {:?}", v.get_type()),
@@ -1696,7 +1838,7 @@ impl Value {
                             });
                         }
                     }
-                    CellPathMutation::Upsert => {
+                    CellPathMutation::Upsert { .. } => {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
                             span: *span,
@@ -1709,59 +1851,79 @@ impl Value {
                 val: row_num,
                 span,
                 optional,
-            } => match self {
-                Value::List { vals, .. } => {
-                    if *row_num < vals.len() {
-                        let vals = vals.to_mut();
-                        let v = &mut vals[*row_num];
-                        if path.is_empty() && matches!(action, CellPathMutation::Insert { .. }) {
-                            vals.insert(*row_num, new_val);
-                        } else {
-                            v.mutate_data_at_cell_path(path, new_val, action)?;
-                        }
-                    } else {
-                        match action {
-                            CellPathMutation::Upsert | CellPathMutation::Insert { .. } => {
-                                if vals.len() != *row_num {
-                                    return Err(ShellError::InsertAfterNextFreeIndex {
-                                        available_idx: vals.len(),
-                                        span: *span,
-                                    });
-                                }
-                                vals.to_mut()
-                                    .push(Value::with_data_at_cell_path(path, new_val)?);
+            } => {
+                if path.is_empty() && action.position().is_some() {
+                    return Err(InsertPosition::reject_list_index(*span));
+                }
+                match self {
+                    Value::List { vals, .. } => {
+                        if *row_num < vals.len() {
+                            let vals = vals.to_mut();
+                            let v = &mut vals[*row_num];
+                            if path.is_empty() && matches!(action, CellPathMutation::Insert { .. })
+                            {
+                                vals.insert(*row_num, new_val);
+                            } else {
+                                v.mutate_data_at_cell_path(path, new_val, action)?;
                             }
-                            CellPathMutation::Update | CellPathMutation::Remove { .. } => {
-                                if !*optional {
-                                    if vals.is_empty() {
-                                        return Err(ShellError::AccessEmptyContent { span: *span });
-                                    } else {
-                                        return Err(ShellError::AccessBeyondEnd {
-                                            max_idx: vals.len() - 1,
+                        } else {
+                            match action {
+                                CellPathMutation::Upsert { .. }
+                                | CellPathMutation::Insert { .. } => {
+                                    if vals.len() != *row_num {
+                                        return Err(ShellError::InsertAfterNextFreeIndex {
+                                            available_idx: vals.len(),
                                             span: *span,
                                         });
+                                    }
+                                    let elem = if action.position().is_some() {
+                                        let mut elem = match path.first() {
+                                            Some(PathMember::String { .. }) => {
+                                                Value::record(Record::new(), v_span)
+                                            }
+                                            _ => Value::list(vec![], v_span),
+                                        };
+                                        elem.mutate_data_at_cell_path(path, new_val, action)?;
+                                        elem
+                                    } else {
+                                        Value::with_data_at_cell_path(path, new_val)?
+                                    };
+                                    vals.to_mut().push(elem);
+                                }
+                                CellPathMutation::Update | CellPathMutation::Remove { .. } => {
+                                    if !*optional {
+                                        if vals.is_empty() {
+                                            return Err(ShellError::AccessEmptyContent {
+                                                span: *span,
+                                            });
+                                        } else {
+                                            return Err(ShellError::AccessBeyondEnd {
+                                                max_idx: vals.len() - 1,
+                                                span: *span,
+                                            });
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    Value::Error { error, .. } => return Err(*error.clone()),
+                    Value::Custom { val, .. } => {
+                        let mut full_path = vec![member.clone()];
+                        full_path.extend(path.iter().cloned());
+                        let result =
+                            val.update_data_at_cell_path(&full_path, new_val, action, v_span)?;
+                        *self = result;
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(ShellError::NotAList {
+                            dst_span: *span,
+                            src_span: v_span,
+                        });
+                    }
                 }
-                Value::Error { error, .. } => return Err(*error.clone()),
-                Value::Custom { val, .. } => {
-                    let mut full_path = vec![member.clone()];
-                    full_path.extend(path.iter().cloned());
-                    let result =
-                        val.update_data_at_cell_path(&full_path, new_val, action, v_span)?;
-                    *self = result;
-                    return Ok(());
-                }
-                _ => {
-                    return Err(ShellError::NotAList {
-                        dst_span: *span,
-                        src_span: v_span,
-                    });
-                }
-            },
+            }
         }
         Ok(())
     }

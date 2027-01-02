@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
-use nu_protocol::ast::PathMember;
+use nu_protocol::{CellPathMutation, InsertPosition, ast::PathMember};
+
+use super::utils::parse_column_position;
 
 #[derive(Clone)]
 pub struct Insert;
@@ -31,6 +33,19 @@ impl Command for Insert {
                 SyntaxShape::Any,
                 "The new value to give the cell(s).",
             )
+            .switch("first", "Insert the column as the first column.", None)
+            .named(
+                "before",
+                SyntaxShape::String,
+                "Insert the column before the specified column.",
+                None,
+            )
+            .named(
+                "after",
+                SyntaxShape::String,
+                "Insert the column after the specified column.",
+                None,
+            )
             .allow_variants_without_examples(true)
             .category(Category::Filters)
     }
@@ -41,7 +56,9 @@ impl Command for Insert {
 
     fn extra_description(&self) -> &str {
         "When inserting a column, the closure will be run for each row, and the current row will be passed as the first argument.
-When inserting into a specific index, the closure will instead get the current value at the index or null if inserting at the end of a list/table."
+When inserting into a specific index, the closure will instead get the current value at the index or null if inserting at the end of a list/table.
+
+Use `--first`, `--before`, or `--after` (mutually exclusive) to choose where the new column is inserted."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -70,12 +87,39 @@ When inserting into a specific index, the closure will instead get the current v
                 })),
             },
             Example {
+                description: "Insert a new entry at the beginning of a record",
+                example: "{'name': 'nu', 'stars': 5} | insert id 1 --first",
+                result: Some(Value::test_record(record! {
+                    "id" => Value::test_int(1),
+                    "name" => Value::test_string("nu"),
+                    "stars" => Value::test_int(5),
+                })),
+            },
+            Example {
                 description: "Insert a new column into a table, populating all rows",
                 example: "[[project, lang]; ['Nushell', 'Rust']] | insert type 'shell'",
                 result: Some(Value::test_list(vec![Value::test_record(record! {
                     "project" => Value::test_string("Nushell"),
                     "lang" => Value::test_string("Rust"),
                     "type" => Value::test_string("shell"),
+                })])),
+            },
+            Example {
+                description: "Insert a new column before an existing column",
+                example: "[[name, stars]; ['nu', 5]] | insert lang 'Rust' --before stars",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("nu"),
+                    "lang" => Value::test_string("Rust"),
+                    "stars" => Value::test_int(5),
+                })])),
+            },
+            Example {
+                description: "Insert a new column after an existing column",
+                example: "[[name, stars]; ['nu', 5]] | insert lang 'Rust' --after name",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("nu"),
+                    "lang" => Value::test_string("Rust"),
+                    "stars" => Value::test_int(5),
                 })])),
             },
             Example {
@@ -142,6 +186,7 @@ fn insert_recursive(
     replacement: Value,
     input: PipelineData,
     cell_paths: &[PathMember],
+    action: CellPathMutation,
 ) -> Result<PipelineData, ShellError> {
     match input {
         // Propagate errors in the pipeline
@@ -154,9 +199,10 @@ fn insert_recursive(
                     head_span,
                     cell_paths,
                     false,
+                    &action,
                 )?;
             } else {
-                value.insert_data_at_cell_path(cell_paths, replacement, head_span)?;
+                value.mutate_data_at_cell_path(cell_paths, replacement, &action)?;
             }
             Ok(value.into_pipeline_data_with_metadata(metadata))
         }
@@ -170,6 +216,10 @@ fn insert_recursive(
                 path,
             )) = cell_paths.split_first()
             {
+                if path.is_empty() && action.position().is_some() {
+                    return Err(InsertPosition::reject_list_index(path_span));
+                }
+
                 let mut stream = stream.into_iter();
                 let mut pre_elems = vec![];
 
@@ -215,9 +265,10 @@ fn insert_recursive(
                             head_span,
                             path,
                             true,
+                            &action,
                         )?;
                     } else {
-                        value.insert_data_at_cell_path(path, replacement, head_span)?;
+                        value.mutate_data_at_cell_path(path, replacement, &action)?;
                     }
                     pre_elems.push(value)
                 }
@@ -238,13 +289,19 @@ fn insert_recursive(
                     replacement,
                     PipelineData::ListStream(stream, metadata),
                     &new_cell_paths,
+                    action,
                 )
             } else if let Value::Closure { val, .. } = replacement {
                 let mut closure = ClosureEval::try_new(engine_state, stack, *val, head_span)?;
                 let cell_paths = cell_paths.to_vec();
                 let stream = stream.map(move |mut value| {
-                    let err =
-                        insert_value_by_closure(&mut value, &mut closure, head_span, &cell_paths);
+                    let err = insert_value_by_closure(
+                        &mut value,
+                        &mut closure,
+                        head_span,
+                        &cell_paths,
+                        &action,
+                    );
 
                     if let Err(e) = err {
                         Value::error(e, head_span)
@@ -257,7 +314,7 @@ fn insert_recursive(
                 let cell_paths = cell_paths.to_vec();
                 let stream = stream.map(move |mut value| {
                     if let Err(e) =
-                        value.insert_data_at_cell_path(&cell_paths, replacement.clone(), head_span)
+                        value.mutate_data_at_cell_path(&cell_paths, replacement.clone(), &action)
                     {
                         Value::error(e, head_span)
                     } else {
@@ -288,6 +345,11 @@ fn insert(
     let head = call.head;
     let cell_path: CellPath = call.req(engine_state, stack, 0)?;
     let replacement: Value = call.req(engine_state, stack, 1)?;
+    let position = parse_column_position(engine_state, stack, call)?;
+    let action = CellPathMutation::Insert {
+        head_span: head,
+        position,
+    };
     let input = input.into_stream_or_original(engine_state);
 
     insert_recursive(
@@ -297,6 +359,7 @@ fn insert(
         replacement,
         input,
         &cell_path.members,
+        action,
     )
 }
 
@@ -305,9 +368,10 @@ fn insert_value_by_closure(
     closure: &mut ClosureEval,
     span: Span,
     cell_path: &[PathMember],
+    action: &CellPathMutation,
 ) -> Result<(), ShellError> {
     let new_value = closure.run_with_value(value.clone())?.into_value(span)?;
-    value.insert_data_at_cell_path(cell_path, new_value, span)
+    value.mutate_data_at_cell_path(cell_path, new_value, action)
 }
 
 fn insert_single_value_by_closure(
@@ -316,6 +380,7 @@ fn insert_single_value_by_closure(
     span: Span,
     cell_path: &[PathMember],
     cell_value_as_arg: bool,
+    action: &CellPathMutation,
 ) -> Result<(), ShellError> {
     // FIXME: this leads to inconsistent behaviors between
     // `{a: b} | insert c {|x| print $x}` and
@@ -329,7 +394,7 @@ fn insert_single_value_by_closure(
         value.clone()
     };
     let new_value = closure.run_with_value(arg)?.into_value(span)?;
-    value.insert_data_at_cell_path(cell_path, new_value, span)
+    value.mutate_data_at_cell_path(cell_path, new_value, action)
 }
 
 #[cfg(test)]
