@@ -16,6 +16,7 @@ fn lists_regular_files(playground: Playground) -> Result {
 
 /// A `..` after a wildcard can be followed by more of the pattern.
 #[test]
+#[exp(nu_experimental::DC_GLOB)]
 fn lists_below_a_parent_after_a_wildcard(playground: Playground) -> Result {
     playground.empty_file("one/src/lib.rs")?;
     playground.empty_file("one/Cargo.toml")?;

@@ -2872,10 +2872,10 @@ fn script_from_stdin_reports_errors(playground: Playground) -> Result {
 #[deps(NU)]
 fn script_from_stdin_in_a_login_shell_keeps_experimental_options(playground: Playground) -> Result {
     let script = "debug experimental-options | where identifier == dc-glob | get 0.enabled";
-    for (args, enabled) in [(&["--login"][..], "false"), (&[], "true")] {
+    for (args, enabled) in [(&["--login"][..], "true"), (&[], "false")] {
         let code = format!(
             "let script; $script
-            | NU_EXPERIMENTAL_OPTIONS=dc-glob=false nu --no-std-lib --config-home . {}
+            | NU_EXPERIMENTAL_OPTIONS=dc-glob nu --no-std-lib --config-home . {}
             | str trim",
             args.join(" ")
         );
