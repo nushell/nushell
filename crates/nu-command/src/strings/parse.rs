@@ -200,6 +200,17 @@ fn operate(
         })
         .collect::<Vec<_>>();
 
+    let type_error = move |value: &Value| ShellError::OnlySupportsThisInputType {
+        exp_input_type: "string".into(),
+        wrong_type: value.get_type().to_string(),
+        dst_span: head,
+        src_span: value.span(),
+    };
+    let into_string = move |value| match value {
+        Value::String { val, .. } => Ok(val),
+        other => Err(type_error(&other)),
+    };
+
     match input {
         PipelineData::Empty => Ok(PipelineData::empty()),
         PipelineData::Value(value, ..) => match value {
@@ -212,55 +223,27 @@ fn operate(
                 Ok(Value::list(captures, head).into_pipeline_data())
             }
             Value::List { vals, .. } => {
-                let iter = vals.into_iter().map(move |val| {
-                    let span = val.span();
-                    let type_ = val.get_type();
-                    val.into_string()
-                        .map_err(|_| ShellError::OnlySupportsThisInputType {
-                            exp_input_type: "string".into(),
-                            wrong_type: type_.to_string(),
-                            dst_span: head,
-                            src_span: span,
-                        })
-                });
-
                 let iter = ParseIter {
                     captures: VecDeque::new(),
                     regex,
                     columns,
-                    iter,
+                    iter: vals.into_iter().map(into_string),
                     span: head,
                     signals: engine_state.signals().clone(),
                 };
 
                 Ok(ListStream::new(iter, head, Signals::empty()).into())
             }
-            value => Err(ShellError::OnlySupportsThisInputType {
-                exp_input_type: "string".into(),
-                wrong_type: value.get_type().to_string(),
-                dst_span: head,
-                src_span: value.span(),
-            }),
+            value => Err(type_error(&value)),
         },
         PipelineData::ListStream(stream, ..) => Ok(stream
-            .modify(|stream| {
-                let iter = stream.map(move |val| {
-                    let span = val.span();
-                    val.into_string().map_err(|_| ShellError::PipelineMismatch {
-                        exp_input_type: "string".into(),
-                        dst_span: head,
-                        src_span: span,
-                    })
-                });
-
-                ParseIter {
-                    captures: VecDeque::new(),
-                    regex,
-                    columns,
-                    iter,
-                    span: head,
-                    signals: engine_state.signals().clone(),
-                }
+            .modify(|stream| ParseIter {
+                captures: VecDeque::new(),
+                regex,
+                columns,
+                iter: stream.map(into_string),
+                span: head,
+                signals: engine_state.signals().clone(),
             })
             .into()),
         PipelineData::ByteStream(stream, ..) => {
