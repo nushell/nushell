@@ -872,33 +872,29 @@ fn handle_row_stream(
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
         )?;
-        if filenames.is_some() || highlighter.is_some() || html_themes || renderer.is_some() {
-            stream.map(move |mut value| {
-                // Match original names and save paths before any styling changes the text.
-                let mut originals = BTreeMap::new();
-                if let Some(names) = filenames.as_deref().filter(|names| !names.is_empty()) {
-                    if let Value::Record { val, .. } = &mut value {
-                        originals = escape_record_filenames(val.to_mut(), names);
-                    } else {
-                        escape_filename(&mut value, names);
-                    }
+        stream.map(move |mut value| {
+            // Match original names and save paths before any styling changes the text.
+            let mut originals = BTreeMap::new();
+            if let Some(names) = filenames.as_deref().filter(|names| !names.is_empty()) {
+                if let Value::Record { val, .. } = &mut value {
+                    originals = escape_record_filenames(val.to_mut(), names);
+                } else {
+                    escape_filename(&mut value, names);
                 }
-                if let Some(highlighter) = &highlighter {
-                    highlighter.highlight(&mut value);
+            }
+            if let Some(highlighter) = &highlighter {
+                highlighter.highlight(&mut value);
+            }
+            if let Value::Record { val: record, .. } = &mut value {
+                if html_themes {
+                    colorize_html_theme(record.to_mut());
                 }
-                if let Value::Record { val: record, .. } = &mut value {
-                    if html_themes {
-                        colorize_html_theme(record.to_mut());
-                    }
-                    if let Some(renderer) = &mut renderer {
-                        renderer.render_record_cow(record, &originals);
-                    }
+                if let Some(renderer) = &mut renderer {
+                    renderer.render_record_cow(record, &originals);
                 }
-                value
-            })
-        } else {
-            stream
-        }
+            }
+            value
+        })
     } else {
         stream
     };

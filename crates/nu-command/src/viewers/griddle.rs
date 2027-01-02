@@ -83,14 +83,17 @@ the 'name' column is missing, the entire record is rendered instead."
             None
         };
         let cwd = engine_state.cwd(Some(stack))?;
-        let filenames = input.metadata_ref().and_then(|m| m.filenames.clone());
+        let filenames = input
+            .metadata_ref()
+            .and_then(|m| m.filenames.clone())
+            .unwrap_or_default();
 
         let items = match input {
             PipelineData::Value(Value::List { vals, .. }, ..) => {
-                convert_to_list(vals, cell_path, config, filenames.as_deref())?
+                convert_to_list(vals, cell_path, config, &filenames)?
             }
             PipelineData::ListStream(stream, ..) => {
-                convert_to_list(stream, cell_path, config, filenames.as_deref())?
+                convert_to_list(stream, cell_path, config, &filenames)?
             }
             other => return Ok(other),
         };
@@ -244,7 +247,7 @@ fn convert_to_list(
     iter: impl IntoIterator<Item = Value>,
     cell_path: Option<CellPath>,
     config: &Config,
-    filenames: Option<&FilenameSet>,
+    names: &FilenameSet,
 ) -> Result<Vec<(String, Option<String>)>, ShellError> {
     iter.into_iter()
         .map(|item| {
@@ -258,20 +261,15 @@ fn convert_to_list(
             if let Value::Error { error, .. } = value.as_ref() {
                 return Err(*error.clone());
             }
-            if let Some(names) = filenames {
-                if let Value::String { val, .. } = value.as_ref() {
-                    if let Cow::Owned(label) = filename_label(val, names) {
-                        return Ok((label, Some(val.clone())));
-                    }
-                } else {
-                    return Ok((expanded_with_filenames(&value, ", ", config, names), None));
-                }
-            }
-            let label = match value {
+            let name = match value {
                 Cow::Owned(Value::String { val, .. }) => val,
-                value => value.to_expanded_string(", ", config),
+                Cow::Borrowed(Value::String { val, .. }) => val.clone(),
+                _ => return Ok((expanded_with_filenames(&value, ", ", config, names), None)),
             };
-            Ok((label, None))
+            Ok(match filename_label(&name, names) {
+                Cow::Borrowed(_) => (name, None),
+                Cow::Owned(label) => (label, Some(name)),
+            })
         })
         .collect()
 }

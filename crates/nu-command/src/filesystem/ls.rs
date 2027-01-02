@@ -342,9 +342,7 @@ impl Command for Ls {
         entries.set_metadata(Some(metadata)).map(
             move |row| {
                 if let Value::Record { val, .. } = &row
-                    // Search from the front: both row builders put the name first.
-                    && let Some((_, Value::String { val: name, .. })) =
-                        val.iter().find(|(key, _)| *key == "name")
+                    && let Some(Value::String { val: name, .. }) = val.get("name")
                 {
                     track(name);
                 }

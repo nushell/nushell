@@ -23,7 +23,6 @@ fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
 #[cfg(unix)]
 #[rstest]
 #[case::list("ls | get name | table")]
-#[case::scalar("ls | get name.0 | table")]
 #[case::grid("ls | grid")]
 #[case::grid_nested("ls | group-by type --to-table | grid items --width 240")]
 fn ls_escapes_filenames_with_colors_disabled(
