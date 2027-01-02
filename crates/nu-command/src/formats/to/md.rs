@@ -396,12 +396,9 @@ fn format_list_item(
     };
     // Continuation blocks must start under the first character after the marker.
     let indent = item.len();
-    let escaped = if escaped.contains('\r') {
-        escaped.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        escaped
-    };
-    let mut lines = escaped.split('\n');
+    let mut lines = escaped
+        .split("\r\n")
+        .flat_map(|line| line.split(['\r', '\n']));
     item.push_str(lines.next().unwrap_or_default());
     for line in lines {
         item.push('\n');
