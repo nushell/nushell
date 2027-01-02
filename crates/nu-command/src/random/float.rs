@@ -72,7 +72,7 @@ impl Command for RandomFloat {
             Example {
                 description: "Generate a reproducible random float with a seed.",
                 example: "random float --seed 42 0..1",
-                result: None,
+                result: Some(Value::test_float(0.6818961923066713)),
             },
         ]
     }

@@ -61,7 +61,7 @@ impl Command for RandomBool {
             Example {
                 description: "Generate a reproducible random boolean value with a seed.",
                 example: "random bool --seed 42",
-                result: None,
+                result: Some(Value::test_bool(false)),
             },
         ]
     }

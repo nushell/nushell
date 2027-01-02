@@ -27,12 +27,12 @@ pub use self::uuid::RandomUuid;
 pub use random_::Random;
 
 /// Construct a deterministic [`ChaCha8Rng`] from an `i64` seed.
-pub(super) fn seeded_rng(seed: i64) -> ChaCha8Rng {
+fn seeded_rng(seed: i64) -> ChaCha8Rng {
     ChaCha8Rng::seed_from_u64(seed.cast_unsigned())
 }
 
 /// Construct an RNG from an optional `--seed` flag, falling back to `rand::rng()`.
-pub(super) fn rng(
+fn rng(
     engine_state: &EngineState,
     stack: &mut Stack,
     call: &Call,

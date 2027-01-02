@@ -92,7 +92,7 @@ impl Command for RandomBinary {
             Example {
                 description: "Generate 4 reproducible random bytes with a seed.",
                 example: "random binary --seed 42 4",
-                result: None,
+                result: Some(Value::test_binary(vec![0xa1, 0x5b, 0x5d, 0x39])),
             },
         ]
     }

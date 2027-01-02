@@ -108,7 +108,7 @@ impl Command for RandomUuid {
             Example {
                 description: "Generate a reproducible uuid v4 string with a seed.",
                 example: "random uuid --seed 42",
-                result: None,
+                result: Some(Value::test_string("a1b588c6-8c08-42f9-b0d8-9e5b1401840d")),
             },
             Example {
                 description: "Generate a uuid v5 string (namespace with SHA1).",

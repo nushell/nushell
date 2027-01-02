@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn rejects_empty_range() -> Result {
@@ -89,14 +90,14 @@ fn single_float_range_gives_that_float() -> Result {
     test().run("random float 1.5..1.5").expect_value_eq(1.5)
 }
 
-#[test]
-fn seeded_float_is_deterministic() -> Result {
-    for range in ["", " 1.0..100.0"] {
-        let a: f64 = test().run(format!("random float --seed 42{range}"))?;
-        let b: f64 = test().run(format!("random float --seed 42{range}"))?;
-        let c: f64 = test().run(format!("random float --seed 43{range}"))?;
-        assert_eq!(a, b);
-        assert_ne!(a, c);
-    }
+#[rstest]
+#[case::no_range("")]
+#[case::range(" 1.0..100.0")]
+fn seeded_float_is_deterministic(#[case] range: &str) -> Result {
+    let a: f64 = test().run(format!("random float --seed 42{range}"))?;
+    let b: f64 = test().run(format!("random float --seed 42{range}"))?;
+    let c: f64 = test().run(format!("random float --seed 43{range}"))?;
+    assert_eq!(a, b);
+    assert_ne!(a, c);
     Ok(())
 }

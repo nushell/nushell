@@ -12,13 +12,10 @@ alias "random dice" = dice
 export def dice [
     --dice = 1  # The amount of dice being rolled
     --sides = 6  # The amount of sides a die has
+    --seed: int  # Seeds the RNG to get reproducible rolls
 ]: nothing -> list<int> {
     greater $dice 0 "The amount of dice must be greater than 0"
     greater $sides 1 "The amount of sides must be greater than 1"
 
-    mut out = []
-    for _ in 1..$dice {
-    	$out ++= [(random int 1..$sides)]
-    }
-    $out
+    1..$dice | each {|i| random int 1..$sides --seed (if $seed != null { $seed bit-xor $i }) }
 }

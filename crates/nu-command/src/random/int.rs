@@ -76,7 +76,7 @@ impl Command for RandomInt {
             Example {
                 description: "Generate a reproducible random integer with a seed.",
                 example: "random int --seed 42 1..100",
-                result: None,
+                result: Some(Value::test_int(96)),
             },
         ]
     }

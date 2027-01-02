@@ -36,3 +36,8 @@ def "random dice rejects one-sided dice" [] {
     random dice --sides 1
   } "--sides 1 should not have been accepted"
 }
+
+@test
+def "random dice with seed is reproducible" [] {
+  assert equal (random dice --dice 5 --seed 42) [4, 2, 1, 1, 3]
+}

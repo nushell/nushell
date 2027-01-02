@@ -68,7 +68,7 @@ impl Command for RandomChars {
             Example {
                 description: "Generate reproducible random chars with a seed.",
                 example: "random chars --seed 42 --length 10",
-                result: None,
+                result: Some(Value::test_string("OrJ8xbWovS")),
             },
         ]
     }
