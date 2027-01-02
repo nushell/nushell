@@ -363,6 +363,52 @@ fn runtime_mismatch_names_failing_fields(
     Ok(())
 }
 
+/// A field or column added after the declaration keeps the type of its value (#18951).
+#[rstest]
+#[case::nested_field(
+    r#"mut x = {a: {b: 1}}; $x.a.c = 1; $x.a.c = "s""#,
+    "expected int, got string"
+)]
+#[case::optional_field(r#"mut x = {}; $x.a? = 1; $x.a? = "s""#, "expected int, got string")]
+#[case::column(
+    r#"mut t = [[a]; [1]]; $t.b = 1; $t.b = "s""#,
+    "expected int, got string"
+)]
+#[case::add("mut x = {}; $x.a = 1; $x.a += 0.5", "expected int, got float")]
+#[case::append(
+    r#"mut x = {}; $x.a = [1]; $x.a ++= ["s"]"#,
+    "expected list<int>, got list<oneof<int, string>>"
+)]
+#[nu_test_support::test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn field_added_at_runtime_keeps_its_type(#[case] code: &str, #[case] expected: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    let labels: Vec<_> = err
+        .labels()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label.label().map(String::from))
+        .collect();
+    assert_contains(expected.to_string(), &labels);
+    Ok(())
+}
+
+#[rstest]
+#[case::under_any(r#"mut x: record<a: any> = {a: {b: 1}}; $x.a.b = "s"; $x.a.b"#, "s")]
+#[case::column_of_any_items(r#"mut l: list<any> = [{a: 1}]; $l.a = "s"; $l.0.a"#, "s")]
+#[case::null("mut x = {}; $x.a = null; $x.a = 'set'; $x.a", "set")]
+#[case::null_inside(
+    "mut x = {}; $x.a = [{n: null}]; $x.a ++= [{n: 2}]; $x.a.n | to nuon",
+    "[null, 2]"
+)]
+#[case::append_to_mixed_list("mut x = {}; $x.a = [1 b]; $x.a ++= [2]; $x.a | str join", "1b2")]
+#[case::append_to_empty_list("mut x = {}; $x.a = []; $x.a ++= [2]; $x.a | str join", "2")]
+#[nu_test_support::test]
+#[exp(ENFORCE_RUNTIME_ANNOTATIONS)]
+fn field_added_at_runtime_accepts(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn transpose_into_load_env() -> TestResult {
     run_test(

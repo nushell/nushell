@@ -680,29 +680,6 @@ pub fn parse_closure_signature(
     (signature, patterns)
 }
 
-/// The type of a parameter or a `mut` without an annotation, from the type of its default or first
-/// value.
-///
-/// A `null` there stands for a value that isn't known yet, and a variable of type `nothing`
-/// couldn't take any other. So `nothing` becomes `any`, on its own and as the type of a field, a
-/// column or a list item. As a member of a `oneof` it stays, since the other members already name
-/// the other values.
-pub(crate) fn type_from_default(ty: &Type) -> Type {
-    match ty {
-        Type::Nothing => Type::Any,
-        Type::List(item) => Type::list(type_from_default(item)),
-        Type::Record(fields) => Type::Record(fields.map(type_from_default)),
-        Type::Table(columns) => Type::Table(columns.map(type_from_default)),
-        // Members can become the same type, so take their union instead of a `oneof` of one type.
-        Type::OneOf(types) => Type::supertype_of(types.iter().map(|ty| match ty {
-            Type::Nothing => Type::Nothing,
-            ty => type_from_default(ty),
-        }))
-        .unwrap_or(Type::Any),
-        ty => ty.clone(),
-    }
-}
-
 /// [`parse_signature_helper`], with `patterns` collecting the pattern parameters where a
 /// signature can have them (see [`parse_closure_signature`]).
 fn parse_signature_inner(
@@ -1289,7 +1266,7 @@ fn parse_signature_inner(
                                 };
 
                                 let expression = parse_value(working_set, span, &shape, None);
-                                let inferred_type = type_from_default(&expression.ty);
+                                let inferred_type = expression.ty.nothing_as_any();
 
                                 //TODO check if we're replacing a custom parameter already
                                 match last {

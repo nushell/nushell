@@ -1,4 +1,4 @@
-use std::{fs::File, sync::Arc};
+use std::{borrow::Cow, fs::File, sync::Arc};
 
 use nu_path::{dots::expand_ndots_safe, expand_path, expand_path_with, expand_tilde};
 #[cfg(feature = "os")]
@@ -6,7 +6,7 @@ use nu_protocol::{ByteStreamSource, process::check_exit_status_future};
 use nu_protocol::{
     CompareTypes, DeclId, ENV_VARIABLE_ID, Flag, IntoPipelineData, IntoSpanned, LabeledError,
     ListStream, OutDest, PipelineData, PipelineExecutionData, PositionalArg, Range, Record, RegId,
-    ShellError, Signals, Signature, Span, Spanned, Type, Value, VarId,
+    ShellError, Signals, Signature, Span, Spanned, Type, TypeSet, Value, VarId,
     ast::{Bits, Block, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     combined_type_string,
     debugger::{DebugContext, WithDebug, WithoutDebug},
@@ -1408,7 +1408,12 @@ fn eval_instruction<D: DebugContext>(
             if let PipelineData::Value(Value::CellPath { val: path, .. }, _) = path.body {
                 let new_val = if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
                     let variable = ctx.engine_state.get_var(*var_id);
-                    let expected_ty = variable.ty.follow_cell_path(&path.members);
+                    let expected_ty = if is_added_at_runtime(&variable.ty, &path.members) {
+                        let value = ctx.stack.get_var(*var_id, *span)?;
+                        assigned_cell_type(&value, &path.members).map(Cow::Owned)
+                    } else {
+                        variable.ty.follow_cell_path(&path.members)
+                    };
                     if let Some(expected_ty) = expected_ty {
                         check_assignment_type(new_val, &expected_ty, *span)?
                     } else {
@@ -1800,10 +1805,10 @@ fn update_var_binary_op(
     let rhs = ctx.collect_reg(rhs, op.span)?;
 
     // The type of a field is unknown if the type of the variable doesn't mention it
-    let expected_ty = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS
-        .get()
-        .then(|| ctx.engine_state.get_var(var_id).ty.follow_cell_path(path))
-        .flatten();
+    let enforce = nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get();
+    let var_ty = &ctx.engine_state.get_var(var_id).ty;
+    let expected_ty = enforce.then(|| var_ty.follow_cell_path(path)).flatten();
+    let added_at_runtime = enforce && is_added_at_runtime(var_ty, path);
 
     // Adding items that fit the type of the variable can't make its value stop fitting, unless the
     // type is a union: `[1] ++ ['x']` fits neither side of `oneof<list<int>, list<string>>`.
@@ -1813,6 +1818,7 @@ fn update_var_binary_op(
         .is_none_or(|ty| !matches!(ty, Type::OneOf(_)) && rhs.is_assignable_to(ty))
         && let Some(var) = ctx.stack.get_var_mut(var_id)
         && let Some(lhs) = existing_value_mut(var, path)
+        && (!added_at_runtime || append_keeps_type(lhs, &rhs))
     {
         match append_in_place(lhs, &op.item, rhs, span) {
             Ok(()) => return Ok(InstructionResult::Continue),
@@ -1823,6 +1829,11 @@ fn update_var_binary_op(
     };
 
     let mut lhs = get_var(ctx, var_id, var_span)?;
+    let expected_ty = if added_at_runtime {
+        assigned_cell_type(&lhs, path).map(Cow::Owned)
+    } else {
+        expected_ty
+    };
     if !path.is_empty() {
         lhs = lhs.follow_cell_path(path)?.into_owned();
     }
@@ -2513,6 +2524,64 @@ fn check_type(val: &Value, ty: &Type) -> Result<(), ShellError> {
             span: val.span(),
             help: val.explain_type_mismatch(ty),
         }),
+    }
+}
+
+/// Whether appending `rhs` to `lhs` can't change the type of `lhs`.
+///
+/// An item that fits one element of a list fits the list's type. Searching from the end finds it
+/// within a few elements when a loop appends a mix of types, such as rows with a `null` cell.
+fn append_keeps_type(lhs: &Value, rhs: &Value) -> bool {
+    match (lhs, rhs) {
+        (Value::List { vals: lhs, .. }, Value::List { vals: rhs, .. }) => rhs.iter().all(|item| {
+            lhs.iter()
+                .rev()
+                .any(|el| item.is_assignable_to(&el.get_type()))
+        }),
+        _ => true,
+    }
+}
+
+/// Whether `path` leads to a member that `ty` doesn't mention, so its type is that of its value.
+/// Members below an `any` don't count: they stay unchecked.
+fn is_added_at_runtime(ty: &Type, path: &[PathMember]) -> bool {
+    matches!(ty, Type::Record(_) | Type::Table(_) | Type::List(_))
+        && ty.follow_cell_path(path).is_none()
+        && !path.iter().enumerate().any(|(n, member)| {
+            match ty.follow_cell_path(&path[..n]).as_deref() {
+                Some(Type::Any) => true,
+                Some(Type::List(item)) => {
+                    **item == Type::Any && matches!(member, PathMember::String { .. })
+                }
+                _ => false,
+            }
+        })
+}
+
+/// The type of the existing cells that assigning to `path` would overwrite: one cell, or one in
+/// each row for a column. `None` if there are none, or if they are `null`, and a `null` inside them
+/// counts as `any`, as in the first value of a `mut`.
+fn assigned_cell_type(value: &Value, path: &[PathMember]) -> Option<Type> {
+    let Some((member, rest)) = path.split_first() else {
+        return (!value.is_nothing()).then(|| value.get_type().nothing_as_any());
+    };
+    match (value, member) {
+        (Value::Record { val: record, .. }, PathMember::String { val, casing, .. }) => {
+            assigned_cell_type(record.cased(*casing).get(val)?, rest)
+        }
+        (Value::List { vals, .. }, PathMember::Int { val: idx, .. }) => {
+            assigned_cell_type(vals.get(*idx)?, rest)
+        }
+        (Value::List { vals, .. }, PathMember::String { .. }) => {
+            match Value::try_put_int_path_member_on_top(path) {
+                Some(path) => assigned_cell_type(value, &path),
+                None => vals
+                    .iter()
+                    .filter_map(|row| assigned_cell_type(row, path))
+                    .reduce(Type::union),
+            }
+        }
+        _ => None,
     }
 }
 
