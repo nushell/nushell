@@ -116,6 +116,23 @@ fn md_per_element_string_does_not_join_record_group() -> Result {
     test().run(code).expect_value_eq("# Title\n* h1")
 }
 
+#[rstest::rstest]
+#[case::paragraphs(r#"["one\n\ntwo" next] | to md"#, "* one\n\n  two\n* next")]
+#[case::carriage_return(r#"["one\r- two" next] | to md"#, "* one\n  - two\n* next")]
+#[case::trailing_break(r#"["one\n" next] | to md"#, "* one\n\n* next")]
+#[case::ordered(
+    r#"["one\r\n- two" next] | to md --list ordered"#,
+    "1. one\n   - two\n2. next"
+)]
+#[case::two_digits(
+    r#"[(1..9 | each { into string }) "ten\nmore"] | flatten | to md --list ordered | lines | last 2 | str join (char nl)"#,
+    "10. ten\n    more"
+)]
+#[case::plain(r#"["one\ntwo" next] | to md --list none"#, "one\ntwo\nnext")]
+fn md_multiline_list_items(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn md_combined() -> Result {
     let code = r#"
