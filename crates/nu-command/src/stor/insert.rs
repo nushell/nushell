@@ -1,5 +1,6 @@
 use crate::database::{
-    MEMORY_DB, SQLiteDatabase, get_shared_mem_conn, quote_sqlite_identifier, values_to_sql,
+    MEMORY_DB, SQLiteDatabase, create_table_if_missing, get_shared_mem_conn, prepare_stor_rows,
+    quote_sqlite_identifier, values_to_sql,
 };
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
@@ -35,6 +36,11 @@ impl Command for StorInsert {
                 "A record of column names and column values to insert into the specified table. Takes precedence over pipeline input.",
                 Some('d'),
             )
+            .switch(
+                "create",
+                "Create the table if it does not exist, inferring column names and types from the first record.",
+                None,
+            )
             .allow_variants_without_examples(true)
             .category(Category::Database)
     }
@@ -49,6 +55,11 @@ impl Command for StorInsert {
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
+            Example {
+                description: "Create a table from the first row if needed and insert both rows.",
+                example: "[[id name]; [1 Alice] [2 Bob]] | stor insert --create -t people",
+                result: None,
+            },
             Example {
                 description: "Insert data in the in-memory sqlite database using a data-record of column-name and column-value pairs",
                 example: "stor insert --table-name nudb --data-record {bool1: true, int1: 5, float1: 1.1, str1: fdncred, datetime1: 2023-04-17}",
@@ -87,10 +98,16 @@ impl Command for StorInsert {
         let span = call.head;
         let table_name: Option<String> = call.get_flag(engine_state, stack, "table-name")?;
         let data_record: Option<Record> = call.get_flag(engine_state, stack, "data-record")?;
+        let create = call.has_flag(engine_state, stack, "create")?;
 
-        let records = handle(span, data_record, input)?;
+        let mut records = handle(span, data_record, input)?;
 
+        let original = prepare_stor_rows(engine_state, &mut records, span);
+        let first = original.as_ref().or_else(|| records.first());
         let conn = get_shared_mem_conn()?;
+        if create && let (Some(name), Some(first)) = (table_name.as_deref(), first) {
+            create_table_if_missing(engine_state, &conn, name, first, span)?;
+        }
         for record in records {
             process(engine_state, table_name.clone(), span, &conn, record)?;
         }
