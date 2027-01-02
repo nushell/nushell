@@ -209,6 +209,11 @@ fn insert_nested_path_into_empty_list_creates_containers() -> Result {
     "[[c, a, b]; [10, 1, 2], [30, 3, 4]]"
 )]
 #[case("[[a, b]; [1, 2]] | insert 0.c 3 --first", "[[c, a, b]; [3, 1, 2]]")]
+#[case("{x: 1} | insert c.d 3 --first", "{x: 1, c: {d: 3}}")]
+#[case(
+    "[{x: 1, c: {y: 2}}, {x: 1}] | insert c.d 3 --first",
+    "[[x, c]; [1, {d: 3, y: 2}], [1, {d: 3}]]"
+)]
 fn insert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Result {
     test()
         .run(format!("{code} | to nuon"))
@@ -229,6 +234,7 @@ fn insert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Res
     "nu::shell::incompatible_parameters"
 )]
 #[case("{a: 1, b: 2} | insert c 3 --before z", "nu::shell::column_not_found")]
+#[case("{x: 1} | insert c.d 3 --before x", "nu::shell::column_not_found")]
 #[case(
     "[[a, b]; [1, 2]] | every 1 | insert c 3 --after z",
     "nu::shell::column_not_found"
@@ -242,6 +248,7 @@ fn insert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Res
     "{a: [1, 2]} | insert a.0 9 --first",
     "nu::shell::incompatible_parameters"
 )]
+#[case("{x: 1} | insert c.0 3 --first", "nu::shell::incompatible_parameters")]
 fn insert_position_flags_errors(#[case] code: &str, #[case] expected_code: &str) -> Result {
     test().run(code).expect_error_code_eq(expected_code)
 }

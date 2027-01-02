@@ -380,6 +380,7 @@ fn upsert_list_item_leaves_copies_alone() -> Result {
     "[[a, c, b]; [1, 3, 2], [3, 7, 4]]"
 )]
 #[case("[[a, b]; [1, 2]] | upsert 0.b 20 --first", "[[b, a]; [20, 1]]")]
+#[case("{a: 1} | upsert c.d 3 --first", "{a: 1, c: {d: 3}}")]
 fn upsert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Result {
     test()
         .run(format!("{code} | to nuon"))

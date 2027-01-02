@@ -1599,44 +1599,40 @@ impl Value {
         src_span: Span,
         existing_idx: Option<usize>,
     ) -> Result<usize, ShellError> {
-        match position {
-            InsertPosition::First => Ok(0),
-            InsertPosition::Before(pivot) | InsertPosition::After(pivot) => {
-                let Some(pivot_idx) = record.index_of(&pivot.item) else {
-                    return Err(ShellError::CantFindColumn {
-                        col_name: pivot.item.clone(),
+        let (pivot, offset) = match position {
+            InsertPosition::First => return Ok(0),
+            InsertPosition::Before(pivot) => (pivot, 0),
+            InsertPosition::After(pivot) => (pivot, 1),
+        };
+        let Some(pivot_idx) = record.index_of(&pivot.item) else {
+            return Err(ShellError::CantFindColumn {
+                col_name: pivot.item.clone(),
+                span: pivot.span,
+                src_span,
+            });
+        };
+
+        let adjusted_pivot = match existing_idx {
+            Some(idx) if idx == pivot_idx => {
+                return if col_span == pivot.span {
+                    Err(ShellError::IncompatibleParametersSingle {
+                        msg: "Column cannot be moved relative to itself".to_string(),
                         span: pivot.span,
-                        src_span,
-                    });
+                    })
+                } else {
+                    Err(ShellError::IncompatibleParameters {
+                        left_message: "Column cannot be moved".to_string(),
+                        left_span: col_span,
+                        right_message: "relative to itself".to_string(),
+                        right_span: pivot.span,
+                    })
                 };
-
-                let adjusted_pivot = match existing_idx {
-                    Some(idx) if idx == pivot_idx => {
-                        return if col_span == pivot.span {
-                            Err(ShellError::IncompatibleParametersSingle {
-                                msg: "Column cannot be moved relative to itself".to_string(),
-                                span: pivot.span,
-                            })
-                        } else {
-                            Err(ShellError::IncompatibleParameters {
-                                left_message: "Column cannot be moved".to_string(),
-                                left_span: col_span,
-                                right_message: "relative to itself".to_string(),
-                                right_span: pivot.span,
-                            })
-                        };
-                    }
-                    Some(idx) if idx < pivot_idx => pivot_idx - 1,
-                    _ => pivot_idx,
-                };
-
-                Ok(match position {
-                    InsertPosition::Before(_) => adjusted_pivot,
-                    InsertPosition::After(_) => adjusted_pivot + 1,
-                    InsertPosition::First => 0,
-                })
             }
-        }
+            Some(idx) if idx < pivot_idx => pivot_idx - 1,
+            _ => pivot_idx,
+        };
+
+        Ok(adjusted_pivot + offset)
     }
 
     fn mutate_record_at_string_member(
@@ -1708,15 +1704,16 @@ impl Value {
                     Ok(())
                 }
                 _ => {
-                    let target_idx = action
-                        .position()
-                        .map(|position| {
-                            Self::resolve_record_insert_index(
+                    // Position flags apply to the leaf column, so only resolve here when `path` is empty.
+                    let target_idx = match action.position() {
+                        Some(position) if path.is_empty() => {
+                            Some(Self::resolve_record_insert_index(
                                 record, position, *span, src_span, None,
-                            )
-                        })
-                        .transpose()?;
-                    let new_col = Value::with_data_at_cell_path(path, new_val)?;
+                            )?)
+                        }
+                        _ => None,
+                    };
+                    let new_col = Value::new_data_at_cell_path(path, new_val, action)?;
                     match target_idx {
                         Some(idx) => record.push_at(idx, col_name, new_col),
                         None => record.push(col_name, new_col),
@@ -1876,19 +1873,8 @@ impl Value {
                                             span: *span,
                                         });
                                     }
-                                    let elem = if action.position().is_some() {
-                                        let mut elem = match path.first() {
-                                            Some(PathMember::String { .. }) => {
-                                                Value::record(Record::new(), v_span)
-                                            }
-                                            _ => Value::list(vec![], v_span),
-                                        };
-                                        elem.mutate_data_at_cell_path(path, new_val, action)?;
-                                        elem
-                                    } else {
-                                        Value::with_data_at_cell_path(path, new_val)?
-                                    };
-                                    vals.to_mut().push(elem);
+                                    vals.to_mut()
+                                        .push(Value::new_data_at_cell_path(path, new_val, action)?);
                                 }
                                 CellPathMutation::Update | CellPathMutation::Remove { .. } => {
                                     if !*optional {
@@ -1926,6 +1912,28 @@ impl Value {
             }
         }
         Ok(())
+    }
+
+    /// Like [`Value::with_data_at_cell_path`], but when a column position is set the containers
+    /// are built through [`Value::mutate_data_at_cell_path`] so the position applies to the leaf
+    /// column.
+    fn new_data_at_cell_path(
+        path: &[PathMember],
+        new_val: Value,
+        action: &CellPathMutation,
+    ) -> Result<Value, ShellError> {
+        let span = new_val.span();
+        let mut new = match path.first() {
+            Some(PathMember::String { .. }) if action.position().is_some() => {
+                Value::record(Record::new(), span)
+            }
+            Some(PathMember::Int { .. }) if action.position().is_some() => {
+                Value::list(vec![], span)
+            }
+            _ => return Value::with_data_at_cell_path(path, new_val),
+        };
+        new.mutate_data_at_cell_path(path, new_val, action)?;
+        Ok(new)
     }
 
     /// Creates a new [Value] with the specified member at the specified path.
