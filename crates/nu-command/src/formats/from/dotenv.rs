@@ -386,6 +386,9 @@ impl Parser<'_> {
         self.pos += 1;
         let mut parts = vec![];
         let mut text = String::new();
+        // All braced expansions share the same closing quote. Find it
+        // lazily so ordinary quoted strings still take a single pass.
+        let mut closing_quote = None;
         loop {
             let Some(c) = self.peek() else {
                 return Err(self.error(open, "missing closing `\"`"));
@@ -403,7 +406,7 @@ impl Parser<'_> {
                 // A file saved on Windows breaks lines with `\r\n`; the value gets `\n`.
                 '\r' if self.rest().starts_with('\n') => {}
                 '$' if self.rest().starts_with('{') => {
-                    let quote = self.closing_quote();
+                    let quote = *closing_quote.get_or_insert_with(|| self.closing_quote());
                     self.variable(quote, true, &mut parts, &mut text)?;
                 }
                 '$' => {
@@ -730,6 +733,15 @@ mod tests {
                 end: 7,
                 msg: "expected a variable name"
             })
+        );
+    }
+
+    #[test]
+    fn expansions_share_the_end_of_the_quoted_value() {
+        let text = "A=x\nB=\"${A}\\\"${A}${MISSING:-y}\"\nC=z";
+        assert_eq!(
+            values(text),
+            pairs(&[("A", "x"), ("B", "x\"xy"), ("C", "z")])
         );
     }
 
