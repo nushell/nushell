@@ -1,6 +1,6 @@
 use crate::math::{
     reducers::{Reduce, reducer_for},
-    utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
+    utils::{run_with_fold_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
 
@@ -51,7 +51,7 @@ impl Command for MathMax {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        run_with_function_with_cell_paths(engine_state, stack, call, input, maximum)
+        run_with_fold_with_cell_paths(engine_state, stack, call, input, maximum)
     }
 
     fn run_const(
@@ -111,7 +111,7 @@ impl Command for MathMax {
 
 pub fn maximum(values: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let max_func = reducer_for(Reduce::Maximum);
-    max_func(Value::nothing(head), values.to_vec(), span, head)
+    max_func(Value::nothing(head), values, span, head)
 }
 
 #[cfg(test)]

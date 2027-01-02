@@ -1,5 +1,6 @@
 use nu_protocol::test_record;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn all() -> Result {
@@ -283,4 +284,42 @@ fn sum_wide_table_repeated_columns_are_summed_once() -> Result {
         [$row $row] | math sum ...$cols c0 c39 | columns | length
     ";
     test().run(code).expect_value_eq(40)
+}
+
+/// A long stream is reduced in parts, which must not change the result.
+#[rstest]
+#[case::ints("$n * 3 mod 1009 - 500")]
+#[case::floats("$n / 7")]
+#[case::ints_and_floats("if $n mod 2 == 0 { $n } else { $n / 3 }")]
+#[case::filesizes("$n * 1kb")]
+#[case::durations("$n * -1sec")]
+fn stream_gives_the_same_as_a_list(
+    #[case] item: &str,
+    #[values("sum", "min", "max", "product")] command: &str,
+    #[values(1, 1024, 1025, 3000)] length: usize,
+) -> Result {
+    let code = format!(
+        "let list = 1..{length} | each {{|n| {item} }}
+        let run = {{|list| try {{ $list | math {command} }} catch {{|e| $e.msg }} }}
+        let stream = try {{ 1..{length} | each {{|n| {item} }} | math {command} }} catch {{|e| $e.msg }}
+        $stream == (do $run $list)"
+    );
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn sum_of_a_stream_stops_at_the_first_error() -> Result {
+    let code = "1..3000 | each {|n| if $n == 2000 { 'text' } else { $n } } | math sum";
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(err, ShellError::OnlySupportsThisInputType { .. }));
+    Ok(())
+}
+
+#[rstest]
+#[case("1..3000 | math sum", 4_501_500)]
+#[case("1..3000 | math max", 3000)]
+#[case("-5..3000 | math min", -5)]
+#[case("1..20 | math product", 2_432_902_008_176_640_000)]
+fn range_is_reduced(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
 }

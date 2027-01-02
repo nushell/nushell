@@ -1,6 +1,6 @@
 use crate::math::{
     reducers::{Reduce, reducer_for},
-    utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
+    utils::{run_with_fold_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
 
@@ -50,7 +50,7 @@ impl Command for MathSum {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        run_with_function_with_cell_paths(engine_state, stack, call, input, summation)
+        run_with_fold_with_cell_paths(engine_state, stack, call, input, summation)
     }
 
     fn run_const(
@@ -125,7 +125,7 @@ impl Command for MathSum {
 
 pub fn summation(values: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let sum_func = reducer_for(Reduce::Summation);
-    sum_func(Value::nothing(head), values.to_vec(), span, head)
+    sum_func(Value::nothing(head), values, span, head)
 }
 
 #[cfg(test)]
