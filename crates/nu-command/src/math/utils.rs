@@ -269,35 +269,13 @@ pub fn run_with_function_and_cell_paths(
     )
 }
 
-/// How many values of a stream [`fold_stream`] reduces at once.
+/// How many values of a stream [`run_with_fold_with_cell_paths`] reduces at once.
 const FOLD_SIZE: usize = 1024;
 
-/// Reduce a stream without collecting it, for an `mf` that goes through its values from the first to
+/// [`run_with_function_with_cell_paths`] for an `mf` that goes through its values from the first to
 /// the last and keeps one of them as the result so far. That result then stands for all values up to
-/// it. A table still has to be collected, because it is reduced per column.
-fn fold_stream(
-    mut stream: impl Iterator<Item = Value>,
-    span: Span,
-    name: Span,
-    mf: impl Fn(&[Value], Span, Span) -> Result<Value, ShellError>,
-) -> Result<Value, ShellError> {
-    let mut vals: Vec<Value> = stream.by_ref().take(FOLD_SIZE).collect();
-    if matches!(vals.first(), Some(Value::Record { .. })) {
-        vals.extend(stream);
-        return reduce_collected_values(&vals, span, name, mf);
-    }
-    loop {
-        let result = mf(&vals, span, name)?;
-        vals.clear();
-        vals.push(result);
-        vals.extend(stream.by_ref().take(FOLD_SIZE));
-        if let [_] = vals[..] {
-            return Ok(vals.remove(0));
-        }
-    }
-}
-
-/// [`run_with_function_with_cell_paths`] for an `mf` that [`fold_stream`] can use.
+/// it, so a stream or range is reduced in parts without collecting it. A table still has to be
+/// collected, because it is reduced per column.
 pub fn run_with_fold_with_cell_paths(
     engine_state: &EngineState,
     stack: &mut Stack,
@@ -306,26 +284,30 @@ pub fn run_with_fold_with_cell_paths(
     mf: impl Fn(&[Value], Span, Span) -> Result<Value, ShellError> + Send + Sync + 'static,
 ) -> Result<PipelineData, ShellError> {
     let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
-    match input {
-        PipelineData::ListStream(stream, ..) if cell_paths.is_empty() => {
-            let span = stream.span();
-            Ok(fold_stream(stream.into_iter(), span, call.head, mf)?.into_pipeline_data())
+    let (name, span) = (call.head, input.span().unwrap_or(call.head));
+    match &input {
+        PipelineData::ListStream(..) if cell_paths.is_empty() => {}
+        PipelineData::Value(Value::Range { val, .. }, ..) if cell_paths.is_empty() => {
+            ensure_bounded(val, span, name)?
         }
-        PipelineData::Value(
-            Value::Range {
-                val,
-                signals,
-                internal_span: span,
-                ..
-            },
-            ..,
-        ) if cell_paths.is_empty() => {
-            ensure_bounded(val.as_ref(), span, call.head)?;
-            let range = val.into_range_iter(span, signals.unwrap_or_else(Signals::empty));
-            Ok(fold_stream(range, span, call.head, mf)?.into_pipeline_data())
+        _ => {
+            let signals = engine_state.signals();
+            return run_with_function_and_cell_paths(call, input, cell_paths, signals, mf);
         }
-        input => {
-            run_with_function_and_cell_paths(call, input, cell_paths, engine_state.signals(), mf)
+    }
+    let mut stream = input.into_iter();
+    let mut vals: Vec<Value> = stream.by_ref().take(FOLD_SIZE).collect();
+    if matches!(vals.first(), Some(Value::Record { .. })) {
+        vals.extend(stream);
+        return Ok(reduce_collected_values(&vals, span, name, mf)?.into_pipeline_data());
+    }
+    loop {
+        let result = mf(&vals, span, name)?;
+        vals.clear();
+        vals.push(result);
+        vals.extend(stream.by_ref().take(FOLD_SIZE));
+        if let [_] = vals[..] {
+            return Ok(vals.remove(0).into_pipeline_data());
         }
     }
 }
