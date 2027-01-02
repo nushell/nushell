@@ -1,6 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::{FloatRange, Range};
-use rand::{distr::uniform::SampleRange, random_range};
+use rand::{RngExt, distr::uniform::SampleRange};
 use std::ops::Bound;
 
 #[derive(Clone)]
@@ -16,6 +16,12 @@ impl Command for RandomFloat {
             .input_output_types(vec![(Type::Nothing, Type::Float)])
             .allow_variants_without_examples(true)
             .optional("range", SyntaxShape::Range, "Range of values.")
+            .named(
+                "seed",
+                SyntaxShape::Int,
+                "Seeds the RNG to get reproducible results.",
+                None,
+            )
             .category(Category::Random)
     }
 
@@ -63,6 +69,11 @@ impl Command for RandomFloat {
                 example: "random float 1.0..1.1",
                 result: None,
             },
+            Example {
+                description: "Generate a reproducible random float with a seed.",
+                example: "random float --seed 42 0..1",
+                result: Some(Value::test_float(0.6818961923066713)),
+            },
         ]
     }
 }
@@ -74,6 +85,7 @@ fn float(
 ) -> Result<PipelineData, ShellError> {
     let span = call.head;
     let range: Option<Spanned<Range>> = call.opt(engine_state, stack, 0)?;
+    let mut rng = super::rng(engine_state, stack, call)?;
 
     match range {
         Some(range) => {
@@ -91,7 +103,6 @@ fn float(
                 span: range_span,
             };
 
-            let mut rng = rand::rng();
             // The range holds the floats between its ends, and an end below the start leaves
             // none, as in `2.0..1.0`.
             let value = match range.end() {
@@ -108,7 +119,7 @@ fn float(
             Ok(PipelineData::value(Value::float(value, span), None))
         }
         None => Ok(PipelineData::value(
-            Value::float(random_range(0.0..1.0), span),
+            Value::float(rng.random_range(0.0..1.0), span),
             None,
         )),
     }

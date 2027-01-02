@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn generates_an_integer() -> Result {
@@ -53,4 +54,16 @@ fn rejects_empty_range() -> Result {
     test()
         .run("random int 5..<5")
         .expect_error_code_eq("nu::shell::empty_range")
+}
+
+#[rstest]
+#[case::no_range("")]
+#[case::range(" 0..1000000")]
+fn seeded_int_is_deterministic(#[case] range: &str) -> Result {
+    let a: i64 = test().run(format!("random int --seed 42{range}"))?;
+    let b: i64 = test().run(format!("random int --seed 42{range}"))?;
+    let c: i64 = test().run(format!("random int --seed (-42){range}"))?;
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    Ok(())
 }

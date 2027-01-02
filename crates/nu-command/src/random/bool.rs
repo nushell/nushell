@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use rand::random_bool;
+use rand::RngExt;
 
 #[derive(Clone)]
 pub struct RandomBool;
@@ -18,6 +18,12 @@ impl Command for RandomBool {
                 SyntaxShape::Number,
                 "Adjusts the probability of a \"true\" outcome.",
                 Some('b'),
+            )
+            .named(
+                "seed",
+                SyntaxShape::Int,
+                "Seeds the RNG to get reproducible results.",
+                None,
             )
             .category(Category::Random)
     }
@@ -52,6 +58,11 @@ impl Command for RandomBool {
                 example: "random bool --bias 0.75",
                 result: None,
             },
+            Example {
+                description: "Generate a reproducible random boolean value with a seed.",
+                example: "random bool --seed 42",
+                result: Some(Value::test_bool(false)),
+            },
         ]
     }
 }
@@ -76,7 +87,8 @@ fn bool(
         }
     }
 
-    let bool_result: bool = random_bool(probability);
+    let mut rng = super::rng(engine_state, stack, call)?;
+    let bool_result: bool = rng.random_bool(probability);
 
     Ok(PipelineData::value(Value::bool(bool_result, span), None))
 }

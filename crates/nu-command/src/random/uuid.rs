@@ -1,6 +1,7 @@
 use md5::Digest;
 use nu_engine::command_prelude::*;
 use nu_protocol::FromValue;
+use rand::RngExt;
 use uuid::{Timestamp, Uuid};
 
 #[derive(Clone)]
@@ -46,6 +47,12 @@ impl Command for RandomUuid {
                 SyntaxShape::String,
                 "The MAC address (node ID) used to generate v1 UUIDs. Required for v1.",
                 Some('m'),
+            )
+            .named(
+                "seed",
+                SyntaxShape::Int,
+                "Seeds the RNG to get reproducible results (only for v4).",
+                None,
             )
             .allow_variants_without_examples(true)
     }
@@ -99,6 +106,11 @@ impl Command for RandomUuid {
                 result: None,
             },
             Example {
+                description: "Generate a reproducible uuid v4 string with a seed.",
+                example: "random uuid --seed 42",
+                result: Some(Value::test_string("a1b588c6-8c08-42f9-b0d8-9e5b1401840d")),
+            },
+            Example {
                 description: "Generate a uuid v5 string (namespace with SHA1).",
                 example: "random uuid -v 5 -n dns -s example.com",
                 result: None,
@@ -123,6 +135,13 @@ fn uuid(
     let version = version.unwrap_or(4);
 
     validate_flags(engine_state, stack, call, span, version)?;
+    let seed: Option<i64> = call.get_flag(engine_state, stack, "seed")?;
+    if version != 4 && seed.is_some() {
+        return Err(ShellError::IncompatibleParametersSingle {
+            msg: format!("version {version} uuid does not take seed as a parameter"),
+            span,
+        });
+    }
 
     let uuid_str = match version {
         1 => {
@@ -148,7 +167,12 @@ fn uuid(
             uuid.hyphenated().to_string()
         }
         4 => {
-            let uuid = Uuid::new_v4();
+            let uuid = match seed {
+                Some(seed) => {
+                    uuid::Builder::from_random_bytes(super::seeded_rng(seed).random()).into_uuid()
+                }
+                None => Uuid::new_v4(),
+            };
             uuid.hyphenated().to_string()
         }
         5 => {

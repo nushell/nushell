@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 use uuid::Uuid;
 
 #[test]
@@ -54,5 +55,33 @@ fn generates_valid_uuid7() -> Result {
     let outcome: String = test().run("random uuid -v 7")?;
     let uuid = Uuid::parse_str(outcome.as_str()).unwrap();
     assert_eq!(uuid.get_version_num(), 7);
+    Ok(())
+}
+
+#[test]
+fn seeded_uuid4_is_deterministic() -> Result {
+    let a: String = test().run("random uuid --seed 42")?;
+    let b: String = test().run("random uuid -v 4 --seed 42")?;
+    let c: String = test().run("random uuid --seed 43")?;
+    let uuid = Uuid::parse_str(&a).unwrap();
+    assert_eq!(uuid.get_version_num(), 4);
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    Ok(())
+}
+
+#[rstest]
+#[case::v1("-v 1 -m 00:11:22:33:44:55")]
+#[case::v3("-v 3 -n dns -s example.com")]
+#[case::v5("-v 5 -n dns -s example.com")]
+#[case::v7("-v 7")]
+fn rejects_seed_for_non_v4_uuid(#[case] flags: &str) -> Result {
+    let err = test()
+        .run(format!("random uuid {flags} --seed 42"))
+        .expect_shell_error()?;
+    assert!(matches!(
+        err,
+        ShellError::IncompatibleParametersSingle { .. }
+    ));
     Ok(())
 }
