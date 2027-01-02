@@ -109,3 +109,52 @@ fn chunk_size_filesize_list_error() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn chunks_clears_stale_metadata_for_collected_and_streamed_inputs(
+    playground: Playground,
+) -> Result {
+    std::fs::write(playground.path().join("data.json"), "[1, 2, 3, 4]")?;
+    std::fs::write(playground.path().join("stream.txt"), "a\nb\nc\n")?;
+    let raw = playground.path().join("raw.json");
+    std::fs::write(&raw, "[1,2]")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("open data.json | chunks 2 | save -f data.json")?;
+    tester
+        .run("open data.json")
+        .expect_value_eq([[1, 2], [3, 4]])?;
+
+    let err = tester
+        .run("open --raw stream.txt | lines | chunks 2 | flatten | to text | save -f stream.txt")
+        .expect_error()?;
+    assert_contains(
+        "pipeline input and output are the same file",
+        err.to_string(),
+    );
+
+    let meta: Value = tester.run("open --raw raw.json | chunks 2 | metadata")?;
+    let record = meta.as_record()?;
+    assert_eq!(
+        record.get("source").and_then(|v| v.as_str().ok()),
+        Some(raw.to_string_lossy().as_ref()),
+    );
+    assert!(record.get("content_type").is_none());
+
+    let meta: Value = tester.run(
+        r#"0x[01 02 03 04] | metadata set {|m| $m | merge {source: "raw.bin", content_type: "application/octet-stream"} } | chunks 2 | metadata"#,
+    )?;
+    let record = meta.as_record()?;
+    assert!(record.get("source").is_none());
+    assert!(record.get("content_type").is_none());
+    Ok(())
+}
+
+#[test]
+fn chunks_clears_kdl_metadata_so_to_kdl_accepts_reshaped_groups() -> Result {
+    let out: String = test().run(
+        r#""a 1\nb 2\n" | from kdl | chunks 2 | each {|g| {count: ($g | length)}} | to kdl"#,
+    )?;
+    assert_contains("count", out);
+    Ok(())
+}

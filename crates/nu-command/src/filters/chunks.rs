@@ -1,4 +1,4 @@
-use super::utils::list_or_error;
+use super::utils::{list_or_error, regrouped_metadata};
 use nu_engine::command_prelude::*;
 use nu_protocol::{
     ListStream,
@@ -108,7 +108,6 @@ impl Command for Chunks {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let input = input.into_stream_or_original(engine_state);
         let head = call.head;
         let chunk_size: Value = call.req(engine_state, stack, 0)?;
 
@@ -149,6 +148,8 @@ pub fn chunks(
     span: Span,
     is_filesize: bool,
 ) -> Result<PipelineData, ShellError> {
+    let collected = matches!(input, PipelineData::Value(..));
+    let input = input.into_stream_or_original(engine_state);
     let from_io_error = IoError::factory(span, None);
     match input {
         PipelineData::Value(Value::List { .. }, _) if is_filesize => {
@@ -166,11 +167,17 @@ pub fn chunks(
         PipelineData::Value(Value::List { vals, .. }, metadata) => {
             let chunks = ChunksIter::new(vals, chunk_size, span);
             let stream = ListStream::new(chunks, span, engine_state.signals().clone());
-            Ok(PipelineData::list_stream(stream, metadata))
+            Ok(PipelineData::list_stream(
+                stream,
+                regrouped_metadata(metadata, collected),
+            ))
         }
         PipelineData::ListStream(stream, metadata) => {
             let stream = stream.modify(|iter| ChunksIter::new(iter, chunk_size, span));
-            Ok(PipelineData::list_stream(stream, metadata))
+            Ok(PipelineData::list_stream(
+                stream,
+                regrouped_metadata(metadata, collected),
+            ))
         }
         PipelineData::Value(Value::Binary { val, .. }, metadata) => {
             let chunk_read = ChunkRead {
@@ -184,7 +191,7 @@ pub fn chunks(
             let pipeline_data_with_metadata = value_stream.into_pipeline_data_with_metadata(
                 span,
                 engine_state.signals().clone(),
-                metadata,
+                regrouped_metadata(metadata, collected),
             );
             Ok(pipeline_data_with_metadata)
         }
@@ -203,7 +210,7 @@ pub fn chunks(
                     value_stream.into_pipeline_data_with_metadata(
                         span,
                         engine_state.signals().clone(),
-                        metadata,
+                        regrouped_metadata(metadata, collected),
                     )
                 }
             };

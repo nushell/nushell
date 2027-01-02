@@ -1,4 +1,4 @@
-use super::utils::{list_or_error, take_error};
+use super::utils::{list_or_error, regrouped_metadata, take_error};
 use nu_engine::command_prelude::*;
 use nu_protocol::ListStream;
 use std::num::NonZeroUsize;
@@ -82,7 +82,6 @@ impl Command for Window {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let input = input.into_stream_or_original(engine_state);
         let head = call.head;
 
         let fix_call_span = |err: ShellError| match err {
@@ -103,33 +102,50 @@ impl Command for Window {
 
         if remainder && size == stride {
             super::chunks::chunks(engine_state, input, size, head, false)
-        } else if stride >= size {
-            match input {
-                PipelineData::Value(Value::List { vals, .. }, metadata) => {
-                    let chunks = WindowGapIter::new(vals, size, stride, remainder, head);
-                    let stream = ListStream::new(chunks, head, engine_state.signals().clone());
-                    Ok(PipelineData::list_stream(stream, metadata))
-                }
-                PipelineData::ListStream(stream, metadata) => {
-                    let stream = stream
-                        .modify(|iter| WindowGapIter::new(iter, size, stride, remainder, head));
-                    Ok(PipelineData::list_stream(stream, metadata))
-                }
-                input => Err(input.unsupported_input_error("list", head)),
-            }
         } else {
-            match input {
-                PipelineData::Value(Value::List { vals, .. }, metadata) => {
-                    let chunks = WindowOverlapIter::new(vals, size, stride, remainder, head);
-                    let stream = ListStream::new(chunks, head, engine_state.signals().clone());
-                    Ok(PipelineData::list_stream(stream, metadata))
+            let collected = matches!(input, PipelineData::Value(..));
+            let input = input.into_stream_or_original(engine_state);
+            if stride >= size {
+                match input {
+                    PipelineData::Value(Value::List { vals, .. }, metadata) => {
+                        let chunks = WindowGapIter::new(vals, size, stride, remainder, head);
+                        let stream = ListStream::new(chunks, head, engine_state.signals().clone());
+                        Ok(PipelineData::list_stream(
+                            stream,
+                            regrouped_metadata(metadata, collected),
+                        ))
+                    }
+                    PipelineData::ListStream(stream, metadata) => {
+                        let stream = stream
+                            .modify(|iter| WindowGapIter::new(iter, size, stride, remainder, head));
+                        Ok(PipelineData::list_stream(
+                            stream,
+                            regrouped_metadata(metadata, collected),
+                        ))
+                    }
+                    input => Err(input.unsupported_input_error("list", head)),
                 }
-                PipelineData::ListStream(stream, metadata) => {
-                    let stream = stream
-                        .modify(|iter| WindowOverlapIter::new(iter, size, stride, remainder, head));
-                    Ok(PipelineData::list_stream(stream, metadata))
+            } else {
+                match input {
+                    PipelineData::Value(Value::List { vals, .. }, metadata) => {
+                        let chunks = WindowOverlapIter::new(vals, size, stride, remainder, head);
+                        let stream = ListStream::new(chunks, head, engine_state.signals().clone());
+                        Ok(PipelineData::list_stream(
+                            stream,
+                            regrouped_metadata(metadata, collected),
+                        ))
+                    }
+                    PipelineData::ListStream(stream, metadata) => {
+                        let stream = stream.modify(|iter| {
+                            WindowOverlapIter::new(iter, size, stride, remainder, head)
+                        });
+                        Ok(PipelineData::list_stream(
+                            stream,
+                            regrouped_metadata(metadata, collected),
+                        ))
+                    }
+                    input => Err(input.unsupported_input_error("list", head)),
                 }
-                input => Err(input.unsupported_input_error("list", head)),
             }
         }
     }

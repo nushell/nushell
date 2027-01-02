@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn window_size_negative() -> Result {
@@ -175,4 +176,36 @@ fn stride_less_than_window_size_remainder() -> Result {
     test()
         .run("([0 1 2 3 4 5] | window 3 -s 2 -r | length) == 3")
         .expect_value_eq(true)
+}
+
+#[rstest]
+#[case::overlap("window 2")]
+#[case::gap("window 2 -s 2")]
+#[case::delegate_to_chunks("window 2 -s 2 -r")]
+#[nu_test_support::test]
+fn window_clears_stale_metadata_across_modes(
+    #[ignore] playground: Playground,
+    #[case] cmd: &str,
+) -> Result {
+    std::fs::write(playground.path().join("data.json"), "[1, 2, 3, 4]")?;
+    std::fs::write(playground.path().join("stream.txt"), "a\nb\nc\n")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run(format!("open data.json | {cmd} | save -f data.json"))?;
+
+    let err = tester
+        .run(format!(
+            "open --raw stream.txt | lines | {cmd} | flatten | to text | save -f stream.txt"
+        ))
+        .expect_error()?;
+    assert_contains(
+        "pipeline input and output are the same file",
+        err.to_string(),
+    );
+
+    let out: String = tester.run(format!(
+        r#""a 1\nb 2\n" | from kdl | {cmd} | each {{|g| {{count: ($g | length)}}}} | to kdl"#,
+    ))?;
+    assert_contains("count", out);
+    Ok(())
 }

@@ -1,4 +1,4 @@
-use super::utils::{closure_result, list_or_error, wrap_error_with_input};
+use super::utils::{closure_result, list_or_error, regrouped_metadata, wrap_error_with_input};
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::Signals;
 use nu_protocol::engine::Closure;
@@ -189,12 +189,13 @@ pub fn chunk_by(
     call: &Call,
     input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
+    let collected = matches!(input, PipelineData::Value(..));
     let mut input = input.into_stream_or_original(engine_state);
 
     let head = call.head;
     let closure: Closure = call.req(engine_state, stack, 0)?;
 
-    let metadata = input.take_metadata();
+    let metadata = regrouped_metadata(input.take_metadata(), collected);
 
     match input {
         PipelineData::Empty => Ok(PipelineData::empty()),
