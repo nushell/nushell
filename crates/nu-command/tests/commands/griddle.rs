@@ -74,12 +74,12 @@ fn grid_icons_and_light_icons(playground: Playground) -> Result {
     let dark_rs = "\x1b[38;2;222;165;132m\u{e68b}\x1b[0m";
     let light_rs = "\x1b[38;2;111;82;66m\u{e68b}\x1b[0m";
 
-    // `ls` produces a ListStream. `--light-icons` implies `--icons`.
+    // `ls` streams, and `sort-by` collects into a list. `--light-icons` implies `--icons`.
     let dark_out = run_grid("ls | grid --color --icons --width 100")?;
     let light_out = run_grid("ls | grid --color --light-icons --width 100")?;
-    let both_out = run_grid("ls | grid --color --icons --light-icons --width 100")?;
+    let list_out = run_grid("ls | sort-by name | grid --color --icons --light-icons --width 100")?;
 
-    assert_eq!(light_out, both_out);
+    assert_eq!(light_out, list_out);
 
     assert!(
         dark_out.contains(dark_md) && dark_out.contains(dark_rs),

@@ -409,15 +409,15 @@ fn table_icons_and_light_icons(playground: Playground) -> Result {
 
     let dark_out = run_table_ansi(cwd, false, "ls | table --icons --width 120")?;
     let light_out = run_table_ansi(cwd, false, "ls | table --light-icons --width 120")?;
-    let both_out = run_table_ansi(cwd, false, "ls | table --icons --light-icons --width 120")?;
+    let record_out = run_table_ansi(cwd, false, "ls README.md | first | table --light-icons")?;
     let uncached_light_out = run_table_ansi(
         cwd,
         false,
         "ls | metadata set --path-columns [name] | table --light-icons --width 120",
     )?;
 
-    assert_eq!(light_out, both_out);
     assert_eq!(light_out, uncached_light_out);
+    assert!(record_out.contains(light_md), "{record_out:?}");
 
     assert!(
         dark_out.contains(dark_md) && dark_out.contains(dark_rs),
