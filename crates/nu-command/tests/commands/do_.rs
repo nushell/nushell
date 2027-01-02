@@ -29,7 +29,54 @@ fn capture_errors_returns_external_stderr_on_failure() -> Result {
         .expect_shell_error()?;
     assert_matches!(
         err,
-        ShellError::ExternalCommand { help, .. } if help.contains("diagnostic-on-stderr")
+        ShellError::NonZeroExitCode {
+            exit_code,
+            help: Some(help),
+            ..
+        } if exit_code.get() == 1 && help.contains("diagnostic-on-stderr")
+    );
+
+    test()
+        .run("$env.FOO = 'diagnostic-on-stderr'; try { do -c { echo_env_stderr_fail FOO } | complete } catch {|e| $e.exit_code }")
+        .expect_value_eq(1)?;
+
+    test()
+        .run("$env.FOO = 'diagnostic-on-stderr'; try { do -c { echo_env_stderr_fail FOO } | complete } catch {}; $env.LAST_EXIT_CODE")
+        .expect_value_eq(1)?;
+
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_ECHO_ENV_STDERR_FAIL)]
+fn capture_errors_returns_external_stderr_on_err_pipe() -> Result {
+    let err = test()
+        .run("$env.FOO = 'diagnostic-on-stderr'; do -c { echo_env_stderr_fail FOO } e>| str length")
+        .expect_shell_error()?;
+    assert_matches!(
+        err,
+        ShellError::NonZeroExitCode {
+            exit_code,
+            help: Some(help),
+            ..
+        } if exit_code.get() == 1 && help.contains("diagnostic-on-stderr")
+    );
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_FAIL)]
+fn capture_errors_stdout_pipe_does_not_attach_stdout_as_stderr_help() -> Result {
+    let err = test()
+        .run("do -c { fail 42 } | str length")
+        .expect_shell_error()?;
+    assert_matches!(
+        err,
+        ShellError::NonZeroExitCode {
+            exit_code,
+            help: None,
+            ..
+        } if exit_code.get() == 42
     );
     Ok(())
 }

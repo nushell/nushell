@@ -284,19 +284,29 @@ impl Command for Do {
 
                         child.ignore_error(false);
                         if let Err(err) = child.wait() {
+                            // With `e>|`, `ChildProcess::new` swaps the pipes, so `stdout` holds the stderr.
+                            let stderr_msg = match stdout {
+                                Some(stdout)
+                                    if stderr_msg.is_empty()
+                                        && matches!(
+                                            caller_stack.pipe_stderr(),
+                                            Some(OutDest::Pipe)
+                                        )
+                                        && !is_piped_dest(caller_stack.pipe_stdout()) =>
+                                {
+                                    String::from_utf8_lossy(&stdout).into_owned()
+                                }
+                                _ => stderr_msg,
+                            };
                             // Return the intercepted stderr with the failure instead of dropping it.
                             return Err(match err {
-                                ShellError::NonZeroExitCode { exit_code, span }
-                                    if !stderr_msg.is_empty() =>
-                                {
-                                    ShellError::ExternalCommand {
-                                        label: format!(
-                                            "External command failed with exit code {exit_code}"
-                                        ),
-                                        help: stderr_msg,
-                                        span,
-                                    }
-                                }
+                                ShellError::NonZeroExitCode {
+                                    exit_code, span, ..
+                                } if !stderr_msg.is_empty() => ShellError::NonZeroExitCode {
+                                    exit_code,
+                                    span,
+                                    help: Some(stderr_msg),
+                                },
                                 err => err,
                             });
                         }

@@ -22,7 +22,7 @@ impl DisplayErrors {
     pub fn should_show(&self, error: &ShellError) -> bool {
         match error {
             _ if is_already_reported(error) => false,
-            ShellError::NonZeroExitCode { .. } => self.exit_code,
+            ShellError::NonZeroExitCode { help: None, .. } => self.exit_code,
             #[cfg(unix)]
             ShellError::TerminatedBySignal { .. } => self.termination_signal,
             _ => true,

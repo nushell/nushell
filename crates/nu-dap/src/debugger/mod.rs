@@ -897,6 +897,7 @@ mod tests {
         ShellError::NonZeroExitCode {
             exit_code: std::num::NonZeroI32::new(42).expect("nonzero"),
             span: Span::unknown(),
+            help: None,
         },
         "nu::shell::non_zero_exit_code"
     )]
