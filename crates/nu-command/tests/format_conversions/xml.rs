@@ -114,6 +114,25 @@ fn to_xml_partial_escape() -> Result {
         .expect_value_eq(r#"<a a="'a'\">"'"qwe\</a>"#)
 }
 
+#[rstest]
+#[case::empty("?")]
+#[case::reserved("?xml")]
+#[case::mixed_case("?XmL")]
+#[case::with_space("?two words")]
+fn to_xml_rejects_invalid_pi_targets(#[case] tag: &str) -> Result {
+    let code = format!("{{tag: root content: [{{tag: '{tag}'}}]}} | to xml");
+    let err = test().run(code).expect_shell_error()?;
+    assert!(matches!(err, ShellError::CantConvert { to_type, .. } if to_type == "XML"));
+    Ok(())
+}
+
+#[test]
+fn to_xml_accepts_xml_stylesheet_pi() -> Result {
+    test()
+        .run("{tag: root content: [{tag: '?xml-stylesheet'}]} | to xml")
+        .expect_value_eq("<root><?xml-stylesheet?></root>")
+}
+
 #[test]
 fn to_xml_pi_without_content_has_no_space() -> Result {
     test()

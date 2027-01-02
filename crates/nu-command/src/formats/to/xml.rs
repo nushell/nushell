@@ -557,6 +557,22 @@ impl Job {
             });
         }
 
+        // XML reserves the exact target "xml" in any case. Whitespace
+        // would move part of the target into the instruction's data.
+        if tag.is_empty()
+            || tag.eq_ignore_ascii_case("xml")
+            || tag.contains([' ', '\t', '\r', '\n'])
+        {
+            return Err(ShellError::CantConvert {
+                to_type: "XML".into(),
+                from_type: "string".into(),
+                span: entry_span,
+                help: Some(
+                    "A PI target must be nonempty, contain no whitespace and not be 'xml'".into(),
+                ),
+            });
+        }
+
         // Nothing in a PI can be escaped, and `?>` would end it early
         if tag.contains("?>") || content.contains("?>") {
             return Err(ShellError::CantConvert {
