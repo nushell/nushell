@@ -114,10 +114,10 @@ Note that history item IDs are ignored when importing from file."
                         reedline::SearchDirection::Forward,
                         None,
                     ))
-                    .map_err(error_from_reedline)?
+                    .map_err(|e| error_from_reedline(e, span))?
                     .into_iter()
                     .map(Ok);
-                import(dst.as_mut(), items)
+                import(dst.as_mut(), items, span)
             }
             _ => {
                 let input = input.into_iter().map(item_from_value);
@@ -130,6 +130,7 @@ Note that history item IDs are ignored when importing from file."
                     )?
                     .as_mut(),
                     input,
+                    span,
                 )
             }
         }?;
@@ -156,35 +157,33 @@ fn new_backend(
         }
     };
 
-    fn map(
-        result: Result<impl History + 'static, ReedlineError>,
-    ) -> Result<Box<dyn History>, ShellError> {
-        result
-            .map(|x| Box::new(x) as Box<dyn History>)
-            .map_err(error_from_reedline)
+    fn boxed(history: impl History + 'static) -> Box<dyn History> {
+        Box::new(history)
     }
     match format {
         // Use a reasonably large value for maximum capacity.
-        HistoryFileFormat::Plaintext => map(FileBackedHistory::with_file(0xfffffff, path)),
-        HistoryFileFormat::Sqlite => map(SqliteBackedHistory::with_file(path, None, None)),
+        HistoryFileFormat::Plaintext => FileBackedHistory::with_file(0xfffffff, path).map(boxed),
+        HistoryFileFormat::Sqlite => SqliteBackedHistory::with_file(path, None, None).map(boxed),
     }
+    .map_err(|e| error_from_reedline(e, span))
 }
 
 fn import(
     dst: &mut dyn History,
     src: impl Iterator<Item = Result<HistoryItem, ShellError>>,
+    span: Span,
 ) -> Result<(), ShellError> {
     for item in src {
         let mut item = item?;
         item.id = None;
-        dst.save(item).map_err(error_from_reedline)?;
+        dst.save(item).map_err(|e| error_from_reedline(e, span))?;
     }
     Ok(())
 }
 
-fn error_from_reedline(e: ReedlineError) -> ShellError {
+fn error_from_reedline(e: ReedlineError, span: Span) -> ShellError {
     // TODO: Should we add a new ShellError variant?
-    ShellError::Generic(GenericError::new_internal("Reedline error", e.to_string()))
+    ShellError::Generic(GenericError::new("Reedline error", e.to_string(), span))
 }
 
 fn item_from_value(v: Value) -> Result<HistoryItem, ShellError> {
@@ -306,12 +305,23 @@ fn backup(path: &Path, span: Span) -> Result<Option<PathBuf>, ShellError> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(IoError::new_internal(e, "Could not get metadata").into());
+            return Err(IoError::new_with_additional_context(
+                e,
+                span,
+                PathBuf::from(path),
+                "Could not get metadata",
+            )
+            .into());
         }
     }
     let bak_path = find_backup_path(path, span)?;
     std::fs::copy(path, &bak_path).map_err(|err| {
-        IoError::new_internal(err.not_found_as(NotFound::File), "Could not copy backup")
+        IoError::new_with_additional_context(
+            err.not_found_as(NotFound::File),
+            span,
+            None,
+            "Could not copy backup",
+        )
     })?;
     Ok(Some(bak_path))
 }
