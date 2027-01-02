@@ -1,4 +1,4 @@
-use crate::filters::utils::{closure_result, list_or_error};
+use crate::filters::utils::{closure_result, list_or_error, regrouped_metadata};
 use fancy_regex::Regex;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::{FromValue, Signals};
@@ -278,11 +278,16 @@ impl Matcher {
 fn split_list(
     engine_state: &EngineState,
     call: &Call,
-    input: PipelineData,
+    mut input: PipelineData,
     mut matcher: Matcher,
     split: Split,
 ) -> Result<PipelineData, ShellError> {
     let head = call.head;
+    let collected = !matches!(
+        input,
+        PipelineData::ListStream(..) | PipelineData::ByteStream(..)
+    );
+    let metadata = regrouped_metadata(input.take_metadata(), collected);
 
     // Decide up front, so that an error can stay in place and reach the group: a closure's failure
     // takes the item's place, and an item that holds an error is never a separator.
@@ -304,7 +309,7 @@ fn split_list(
         |(_, is_separator): &(Value, bool)| *is_separator,
     )
     .map(move |group| list_or_error(group.into_iter().map(|(value, _)| value).collect(), head))
-    .into_pipeline_data(head, engine_state.signals().clone()))
+    .into_pipeline_data_with_metadata(head, engine_state.signals().clone(), metadata))
 }
 
 struct SplitList<I, T, F> {

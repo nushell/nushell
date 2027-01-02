@@ -1,7 +1,7 @@
 use fancy_regex::{Captures, Regex, RegexBuilder};
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
-use nu_protocol::{DataSource, ListStream, PipelineMetadata, Signals, engine::StateWorkingSet};
+use nu_protocol::{ListStream, PipelineMetadata, Signals, engine::StateWorkingSet};
 use std::collections::VecDeque;
 
 #[derive(Clone)]
@@ -259,28 +259,14 @@ fn operate(
     }
 }
 
-/// Keep pipeline metadata across `parse`, dropping fields that no longer describe the parsed rows.
-///
-/// For lazy `ListStream` inputs (`collected == false`), `DataSource::FilePath` is preserved so
-/// downstream `save` can still detect writes back to the file being read. For inputs already read
-/// into memory (`collected == true`), `for_collect` clears `FilePath` so in-place saves succeed.
 fn parsed_metadata(
-    metadata: Option<PipelineMetadata>,
+    mut metadata: Option<PipelineMetadata>,
     collected: bool,
 ) -> Option<PipelineMetadata> {
-    let mut metadata = metadata?
-        .with_content_type(None)
-        .with_path_columns(Vec::new());
-    metadata.clear_search_highlight();
-    // Parsed rows aren't KDL node rows, so `to kdl` mustn't write them as such.
-    crate::formats::kdl::KdlMetadata::clear(&mut metadata);
-    if collected {
-        metadata.for_collect()
-    } else if matches!(metadata.data_source, DataSource::None) && metadata.custom.is_empty() {
-        None
-    } else {
-        Some(metadata)
+    if let Some(metadata) = &mut metadata {
+        metadata.clear_search_highlight();
     }
+    crate::filters::utils::regrouped_metadata(metadata, collected)
 }
 
 fn build_regex(input: &str, span: Span) -> Result<String, ShellError> {
