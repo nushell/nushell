@@ -54,7 +54,9 @@ This command is a parser keyword. For details, check:
         let reload = call.has_flag(engine_state, caller_stack, "reload")?;
 
         if reload {
-            let callee_stack = caller_stack.clone();
+            let mut callee_stack = caller_stack.clone();
+            // The new overlay gets the whole environment, not only what was written here.
+            callee_stack.caller_env_scopes = 0;
             caller_stack.add_overlay(name_arg.item);
             redirect_env(engine_state, caller_stack, &callee_stack);
         } else {

@@ -4,8 +4,8 @@ use crate::{
     ast::PathMember,
     engine::{
         ArgumentStack, DEFAULT_OVERLAY_NAME, EngineState, EnvName, ErrorHandlerStack, Redirection,
-        ScopeBindings, StackCollectValueGuard, StackIoGuard, StackOutDest, StackWithInvocation,
-        env_var_eq, merge_env_vars,
+        ScopeBindings, StackCollectValueGuard, StackIoGuard, StackOutDest, env_var_eq,
+        merge_env_vars,
     },
     ir::ScopeRegion,
     record, report_shell_error, report_shell_warning,
@@ -155,6 +155,9 @@ pub struct Stack {
     pub vars: Vec<(VarId, Value)>,
     /// Environment variables arranged as a stack to be able to recover values from parent scopes
     pub env_vars: Vec<Arc<EnvVars>>,
+    /// How many scopes at the start of [`Self::env_vars`] were only copied from the caller. What
+    /// this stack writes is in the scopes after them.
+    pub caller_env_scopes: usize,
     /// Tells which environment variables from engine state are hidden, per overlay.
     pub env_hidden: Arc<HashMap<String, HashSet<EnvName>>>,
     /// Tracks env vars hidden in this stack context to report repeated `hide-env` calls.
@@ -228,6 +231,7 @@ impl Stack {
         Self {
             vars: Vec::new(),
             env_vars: Vec::new(),
+            caller_env_scopes: 0,
             env_hidden: Arc::new(HashMap::new()),
             env_hide_history: Arc::new(HashMap::new()),
             active_overlays: Arc::new(vec![DEFAULT_OVERLAY_NAME.to_string()]),
@@ -257,6 +261,7 @@ impl Stack {
         Stack {
             // here we are still cloning environment variable-related information
             env_vars: parent.env_vars.clone(),
+            caller_env_scopes: 0,
             env_hidden: parent.env_hidden.clone(),
             env_hide_history: parent.env_hide_history.clone(),
             active_overlays: parent.active_overlays.clone(),
@@ -875,11 +880,12 @@ impl Stack {
     /// Every closure call builds its stack here, so this is where a closure call adds one to
     /// [`Self::recursion_count`].
     pub fn captures_to_stack_preserve_out_dest(&self, captures: Vec<(VarId, Value)>) -> Stack {
-        let env_vars = self.env_vars_for_callee();
+        let (env_vars, caller_env_scopes) = self.env_vars_for_callee();
 
         Stack {
             vars: captures,
             env_vars,
+            caller_env_scopes,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
             active_overlays: self.active_overlays.clone(),
@@ -907,18 +913,19 @@ impl Stack {
         }
     }
 
-    /// This stack's environment scopes plus a new, empty one for a callee to write into.
-    fn env_vars_for_callee(&self) -> Vec<Arc<EnvVars>> {
+    /// This stack's environment scopes with an empty one at the end for a callee to write into,
+    /// and how many come before that one.
+    fn env_vars_for_callee(&self) -> (Vec<Arc<EnvVars>>, usize) {
         // An empty scope is as good as a new one, since writing to it makes a copy first. Without
         // this, the scopes would grow with every nested call, and each call copies all of them.
         if self.env_vars.last().is_some_and(|scope| scope.is_empty()) {
-            return self.env_vars.clone();
+            return (self.env_vars.clone(), self.env_vars.len() - 1);
         }
         // Sized up front: cloning and then pushing would allocate twice on every call.
         let mut env_vars = Vec::with_capacity(self.env_vars.len() + 1);
         env_vars.extend_from_slice(&self.env_vars);
         env_vars.push(Arc::new(HashMap::new()));
-        env_vars
+        (env_vars, self.env_vars.len())
     }
 
     /// A copy of this stack to keep as a callee's [`Self::parent_stack`].
@@ -937,6 +944,7 @@ impl Stack {
         Arc::new(Stack {
             vars,
             env_vars: Vec::new(),
+            caller_env_scopes: 0,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
             active_overlays: self.active_overlays.clone(),
@@ -989,11 +997,12 @@ impl Stack {
             }
         }
 
-        let env_vars = self.env_vars_for_callee();
+        let (env_vars, caller_env_scopes) = self.env_vars_for_callee();
 
         Stack {
             vars,
             env_vars,
+            caller_env_scopes,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
             active_overlays: self.active_overlays.clone(),
@@ -1505,14 +1514,14 @@ impl Stack {
     /// intermediate expressions temporarily set [`OutDest::Value`] (e.g. `if (…)`), so callers
     /// can answer "where does *this command* go?" from anywhere in the body.
     ///
-    /// See also [`Self::is_stdout_redirected`] and [`StackWithInvocation`].
+    /// See also [`Self::is_stdout_redirected`].
     pub fn invocation_stdout(&self) -> Option<&OutDest> {
         self.out_dest.invocation_stdout.as_ref()
     }
 
     /// Whether the current custom command's return value is redirected away from display.
     ///
-    /// Uses the active [`Self::invocation_stdout`] frame when inside a custom command so the
+    /// Uses [`Self::invocation_stdout`] when inside a custom command so the
     /// answer is stable across nested `if` / `let` collection. Outside a custom command, falls
     /// back to [`Self::stdout`].
     ///
@@ -1525,24 +1534,9 @@ impl Stack {
             .is_redirected()
     }
 
-    /// Wrap this stack with an invocation-stdout frame for a custom command about to run.
-    ///
-    /// Push the destination of the call's *return value* (typically
-    /// `caller_stack.stdout().clone()` after redirections are applied). The frame is popped when
-    /// the returned [`StackWithInvocation`] is dropped.
-    ///
-    /// # Why a separate frame?
-    ///
-    /// Intermediate evaluation sets [`OutDest::Value`] via [`Self::start_collect_value`]. Without
-    /// an invocation frame, queries like `is-redirected` inside `if (…)` would always see
-    /// `Value` and report redirected—even when the enclosing custom command's result is printed.
+    /// Set what [`Self::invocation_stdout`] returns, on the stack of a custom command about to run.
     pub fn set_invocation_stdout(&mut self, dest: OutDest) {
         self.out_dest.invocation_stdout = Some(dest);
-    }
-
-    /// Like [`Self::set_invocation_stdout`], for a stack that isn't borrowed.
-    pub fn with_invocation_stdout(self, dest: OutDest) -> StackWithInvocation {
-        StackWithInvocation::new(self, dest)
     }
 
     /// Temporarily set the pipe stdout redirection to [`OutDest::Value`].

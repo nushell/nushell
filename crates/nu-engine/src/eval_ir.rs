@@ -2144,8 +2144,8 @@ fn eval_call_frame<D: DebugContext>(
 
         // Snapshot the call's return destination onto the callee stack. Intermediate
         // expressions in the body may temporarily set OutDest::Value (e.g. `if (…)`);
-        // Stack::is_stdout_redirected / `is-redirected` read this frame instead.
-        // See Stack::with_invocation_stdout for details.
+        // Stack::is_stdout_redirected / `is-redirected` read this one instead.
+        // See Stack::set_invocation_stdout.
         callee_stack.set_invocation_stdout(caller_stack.stdout().clone());
 
         // Add one to the recursion count, so we don't recurse too deep. Stack overflows are not

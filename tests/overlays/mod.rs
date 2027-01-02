@@ -1910,3 +1910,30 @@ fn multiple_export_env_overlay(playground: Playground) -> Result {
     tester.run("$env.FOO").expect_value_eq("foo")?;
     tester.run("$env.BAR").expect_value_eq("bar")
 }
+
+// Only what the module writes goes into its overlay, not what the command around it inherited.
+#[rstest]
+#[case::overlay("overlay new a; $env.AVAR = 1", "overlay hide a", "AVAR")]
+#[case::variable("$env.BAR = 'bar'", "hide-env BAR", "BAR")]
+fn overlay_use_in_a_command_takes_only_the_env_of_the_module(
+    #[case] setup: &str,
+    #[case] hide: &str,
+    #[case] name: &str,
+) -> Result {
+    let code = format!(
+        "module spam {{ export-env {{ $env.FOO = 'foo' }} }}
+        {setup}
+        def --env f [] {{ overlay use spam; {hide}; [('{name}' in $env) $env.FOO] }}
+        f"
+    );
+    test().run(code).expect_value_eq((false, "foo"))
+}
+
+#[test]
+fn overlay_new_reload_in_a_closure_keeps_the_inherited_env() -> Result {
+    let code = "
+        $env.BAR = 'bar'
+        do --env { overlay new --reload foo; hide-env BAR; 'BAR' in $env }
+    ";
+    test().run(code).expect_value_eq(true)
+}
