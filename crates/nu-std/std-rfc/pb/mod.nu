@@ -30,7 +30,7 @@ export def set-idx [
             label: {text: $"must be between 0 and ($total)", span: (metadata $index).span}
         }
     }
-    print -n $"(ansi osc)9;4;1;($index / $total * 100 | into int)(ansi st)"
+    print -n $"(ansi osc)9;4;1;($index * 100 // $total)(ansi st)"
 }
 
 # Set progress bar to indeterminate
