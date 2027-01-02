@@ -15,7 +15,7 @@ use crate::ExitStatus;
 use std::io::IsTerminal;
 
 #[cfg(unix)]
-pub use child_pgroup::stdin_fd;
+pub use child_pgroup::{exec_with_default_signals, stdin_fd};
 
 /// Tracks the active foreground process group for a pipeline.
 ///
@@ -576,7 +576,7 @@ mod before_fork {
 mod child_pgroup {
     use nix::{
         errno::Errno,
-        sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
+        sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, sigaction},
         unistd::{self, Pid},
     };
     use std::{
@@ -626,19 +626,57 @@ mod child_pgroup {
         // SAFETY: `sigaction` is async-signal-safe, see `prepare_command`.
         unsafe {
             command.pre_exec(|| {
-                reset_signals();
+                reset_signals(false);
                 Ok(())
             });
         }
     }
 
     /// `terminal.rs` makes the shell process ignore some signals, so we set them to their default
-    /// behavior for our child. Async-signal-safe.
-    fn reset_signals() {
+    /// behavior for our child. A child in the background ignores SIGTTIN and SIGTTOU, so that a
+    /// terminal access fails or goes through instead of freezing the child. The shell may have
+    /// them at their default itself, as in a script started from another shell, so they are set
+    /// here and not just inherited. Async-signal-safe.
+    fn reset_signals(background: bool) {
         let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
         for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
             let _ = unsafe { sigaction(signal, &default) };
         }
+        let terminal_access = if background {
+            SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty())
+        } else {
+            default
+        };
+        for signal in [Signal::SIGTTIN, Signal::SIGTTOU] {
+            let _ = unsafe { sigaction(signal, &terminal_access) };
+        }
+    }
+
+    /// Replace this process with `command`, restoring signal actions if the exec fails.
+    ///
+    /// The signal dispositions are process-wide, so other threads also see the defaults until
+    /// the exec succeeds or the original actions are restored.
+    pub fn exec_with_default_signals(command: &mut Command) -> io::Error {
+        // CommandExt::exec also resets SIGPIPE before it can fail, so restore that one too.
+        let signals = [
+            Signal::SIGQUIT,
+            Signal::SIGTSTP,
+            Signal::SIGTERM,
+            Signal::SIGTTIN,
+            Signal::SIGTTOU,
+            Signal::SIGPIPE,
+        ];
+        let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        // SAFETY: the default disposition installs no callback.
+        let previous = signals.map(|signal| unsafe { sigaction(signal, &default) });
+        let error = command.exec();
+        for (signal, action) in signals.into_iter().zip(previous) {
+            if let Ok(action) = action {
+                // SAFETY: restore the action that was installed before this call.
+                let _ = unsafe { sigaction(signal, &action) };
+            }
+        }
+        error
     }
 
     /// Returned from `pre_exec` if the group to join has no processes left. `exec` never fails with
@@ -669,16 +707,18 @@ mod child_pgroup {
                 // https://www.gnu.org/software/libc/manual/html_node/Launching-Jobs.html
                 // `Command::spawn` returns once this has run, so the parent doesn't have to set the
                 // group as well.
-                join_group(group.load(Ordering::Relaxed), background)?;
+                let foreground = join_group(group.load(Ordering::Relaxed), background)?;
 
-                reset_signals();
+                // A group without the terminal keeps them ignored, or a terminal access stops it.
+                reset_signals(!foreground);
 
                 Ok(())
             });
         }
     }
 
-    fn join_group(existing_pgrp: u32, background: bool) -> io::Result<()> {
+    /// Returns whether the group has the terminal.
+    fn join_group(existing_pgrp: u32, background: bool) -> io::Result<bool> {
         // Safety: needs to be async-signal-safe.
         // `getpid`, `setpgid` and `tcsetpgrp` are async-signal-safe, and an `io::Error` from an
         // error number doesn't allocate.
@@ -694,20 +734,26 @@ mod child_pgroup {
             return Err(GROUP_GONE.into());
         }
 
-        if !background {
-            set_foreground(pgrp);
-        }
-        Ok(())
+        // `ForegroundState::spawn` gives a new group the terminal under its lock, so count a
+        // child joining one as having it. A new group only gets it here if stdin is the
+        // terminal, else from the parent once `spawn` returns.
+        Ok(!background && (existing_pgrp != 0 || set_foreground(pgrp)))
     }
 
     /// Give the terminal to the process group, if stdin is a terminal. Async-signal-safe.
-    pub fn set_foreground(pgrp: Pid) {
-        let _ = unistd::tcsetpgrp(unsafe { stdin_fd() }, pgrp);
+    pub fn set_foreground(pgrp: Pid) -> bool {
+        unistd::tcsetpgrp(unsafe { stdin_fd() }, pgrp).is_ok()
     }
 
     /// Reset the foreground process group to the shell
     pub fn reset() {
-        if let Err(e) = unistd::tcsetpgrp(unsafe { stdin_fd() }, unistd::getpgrp()) {
+        // This shell may be in the background, where tcsetpgrp would send it SIGTTOU.
+        let old_mask = SigSet::from(Signal::SIGTTOU).thread_swap_mask(SigmaskHow::SIG_BLOCK);
+        let result = unistd::tcsetpgrp(unsafe { stdin_fd() }, unistd::getpgrp());
+        if let Ok(old_mask) = old_mask {
+            let _ = old_mask.thread_set_mask();
+        }
+        if let Err(e) = result {
             // Use write_all instead of eprintln! to avoid panicking (and
             // subsequently aborting due to a double-panic) when stderr is
             // unavailable — e.g. the terminal has already been torn down.

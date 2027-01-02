@@ -105,9 +105,14 @@ On Windows based systems, Nushell will wait for the command to finish and then e
         // depending on platform.
         #[cfg(unix)]
         {
-            use std::os::unix::process::CommandExt;
+            use std::{io::IsTerminal, os::unix::process::CommandExt};
 
-            let err = command.exec();
+            // Only an interactive shell on a terminal ignores these signals itself.
+            let err = if engine_state.is_interactive && std::io::stdin().is_terminal() {
+                nu_system::exec_with_default_signals(&mut command)
+            } else {
+                command.exec()
+            };
             Err(ShellError::ExternalCommand {
                 label: "Failed to exec into new process".into(),
                 help: err.to_string(),

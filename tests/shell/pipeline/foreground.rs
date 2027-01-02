@@ -243,6 +243,156 @@ fn job_frozen_in_the_background_does_not_get_the_modes_of_the_prompt() -> Result
 
 #[test]
 #[deps(NU)]
+fn externals_get_default_job_control_signals() -> Result {
+    // `sh` can't trap a signal that was ignored when it started.
+    let code = r#"
+        ^sh -c 'echo ready; for s in QUIT TSTP TTIN TTOU; do trap "echo $s" $s; kill -$s $$; done'
+    "#;
+    assert_eq!(run_pipeline(code, b"")?, ["QUIT", "TSTP", "TTIN", "TTOU"]);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn exec_gets_default_job_control_signals() -> Result {
+    let code = r#"
+        exec sh -c 'echo ready; for s in QUIT TSTP TTIN TTOU; do trap "echo $s" $s; kill -$s $$; done'
+    "#;
+    assert_eq!(run_pipeline(code, b"")?, ["QUIT", "TSTP", "TTIN", "TTOU"]);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn background_external_terminal_read_fails_without_freezing() -> Result {
+    let code = "
+        print ready
+        job spawn { ^cat | complete | get exit_code | job send 0 }
+        print (job recv --timeout 5sec)
+    ";
+    assert_eq!(run_pipeline(code, b"")?, ["1"]);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn background_external_terminal_read_fails_in_nested_script() -> Result {
+    // A script started by the REPL or by another shell has the default SIGTTIN and SIGTTOU, and
+    // its own externals keep them.
+    let code = r#"
+        print ready
+        let script = mktemp --tmpdir --suffix .nu
+        "
+            job spawn { ^cat | complete | get exit_code | job send 0 }
+            print (job recv --timeout 5sec)
+            ^sh -c 'for s in TTIN TTOU; do trap \"echo $s\" $s; kill -$s $$; done'
+        " | save --force $script
+        ^$nu.current-exe -n $script
+        ^sh -c '"$0" -n "$1"' $nu.current-exe $script
+        rm $script
+    "#;
+    assert_eq!(
+        run_pipeline(code, b"")?,
+        ["1", "TTIN", "TTOU", "1", "TTIN", "TTOU"]
+    );
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn piped_external_does_not_stop_before_it_has_the_terminal() -> Result {
+    // With piped stdin an external only gets the terminal once it has started.
+    let code = "
+        print ready
+        'x' | ^sh -c 'kill -TTIN $$; kill -TTOU $$; echo alive'
+    ";
+    assert_eq!(run_pipeline(code, b"")?, ["alive"]);
+    Ok(())
+}
+
+// Run in a separate process so changing signal dispositions cannot affect the test runner.
+#[test]
+fn foreground_guard_test_child() -> io::Result<()> {
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+    use nix::unistd::{self, getpgid, getppid};
+    use std::sync::Arc;
+
+    let Some(state_file) = std::env::var_os("NU_TEST_FOREGROUND_GUARD_STATE") else {
+        return Ok(());
+    };
+    std::fs::write(&state_file, std::process::id().to_string())?;
+    let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+    // SAFETY: the default disposition installs no callback in this isolated process.
+    unsafe { sigaction(Signal::SIGTTOU, &default) }?;
+    let was_blocked = SigSet::thread_get_mask()?.contains(Signal::SIGTTOU);
+    let parent_pgrp = getpgid(Some(getppid()))?;
+    assert_ne!(parent_pgrp, unistd::getpgrp());
+
+    let state = Arc::new(nu_system::ForegroundState::new());
+    let guard = nu_system::ForegroundGuard::new(parent_pgrp.as_raw() as u32, &state)?;
+    assert_eq!(
+        unistd::tcgetpgrp(unsafe { nu_system::stdin_fd() })?,
+        parent_pgrp
+    );
+    drop(guard);
+    assert_eq!(
+        unistd::tcgetpgrp(unsafe { nu_system::stdin_fd() })?,
+        unistd::getpgrp()
+    );
+    assert_eq!(
+        SigSet::thread_get_mask()?.contains(Signal::SIGTTOU),
+        was_blocked
+    );
+    std::fs::write(state_file, "restored")?;
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn foreground_guard_restores_terminal_from_background() -> Result {
+    let dir = tempfile::tempdir()?;
+    let state_file = dir.path().join("guard-state");
+    let test_binary = std::env::current_exe()?;
+    let code = format!(
+        "
+            print ready
+            $env.NU_TEST_FOREGROUND_GUARD_STATE = '{}'
+            $env.NU_TEST_FOREGROUND_GUARD_BINARY = '{}'
+            ^$env.NU_TEST_FOREGROUND_GUARD_BINARY --exact shell::pipeline::foreground::foreground_guard_test_child
+        ",
+        state_file.display(),
+        test_binary.display()
+    );
+    run_pipeline(&code, b"")?;
+    assert_eq!(std::fs::read_to_string(state_file)?, "restored");
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn failed_exec_keeps_ignoring_signals() -> Result {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let executable = dir.path().join("broken-executable");
+    // Lookup finds this executable, but exec fails because the interpreter does not exist.
+    std::fs::write(&executable, "#!/nonexistent-nushell-test-interpreter\n")?;
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
+    let code = format!(
+        "
+            print ready
+            try {{ exec '{}' }}
+            for s in [QUIT TSTP TTIN TTOU PIPE] {{ ^kill $'-($s)' $nu.pid }}
+            print alive
+        ",
+        executable.display()
+    );
+    assert_eq!(run_pipeline(&code, b"")?, ["alive"]);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
 fn ctrl_c_interrupts_both_external_commands() -> Result {
     // Forward readiness through the pipe so both INT traps are installed before Ctrl+C.
     let code = r#"
