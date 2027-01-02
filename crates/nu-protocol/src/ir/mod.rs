@@ -4,7 +4,11 @@ use crate::{
     engine::{EngineState, ScopeBindings},
 };
 use serde::{Deserialize, Serialize};
-use std::{fmt, sync::Arc};
+use std::{
+    any::Any,
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 mod call;
 mod display;
@@ -55,6 +59,10 @@ pub struct IrBlock {
     /// Not serialized — only meaningful in the process that compiled the block.
     #[serde(skip)]
     pub scope_regions: Vec<ScopeRegion>,
+    /// What the evaluator prepared at the first run of the block, a type of `nu-engine`.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub lane: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
 impl fmt::Debug for IrBlock {

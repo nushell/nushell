@@ -95,7 +95,8 @@ pub fn request_termination(signal: i32, interrupt: impl FnOnce()) -> bool {
 
 /// Whether the script still has to be ended by the current thread.
 #[inline]
-pub(crate) fn termination_requested() -> bool {
+#[doc(hidden)]
+pub fn termination_requested() -> bool {
     #[cold]
     fn on_script_thread() -> bool {
         SCRIPT_THREAD.get() == Some(&std::thread::current().id())

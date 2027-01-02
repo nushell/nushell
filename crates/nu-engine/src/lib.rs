@@ -12,6 +12,7 @@ mod eval_ir;
 pub mod exit;
 mod glob_from;
 mod named_flags;
+mod scalar_lane;
 pub mod scope;
 
 #[cfg(test)]

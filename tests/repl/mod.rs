@@ -21,6 +21,7 @@ mod test_modules;
 mod test_parser;
 mod test_ranges;
 mod test_regex;
+mod test_scalar_lane;
 mod test_signatures;
 mod test_spread;
 mod test_stdlib;

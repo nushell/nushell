@@ -1,5 +1,6 @@
 use std::{fs::File, sync::Arc};
 
+use crate::scalar_lane;
 use nu_path::{dots::expand_ndots_safe, expand_path, expand_path_with, expand_tilde};
 #[cfg(feature = "os")]
 use nu_protocol::{ByteStreamSource, process::check_exit_status_future};
@@ -351,7 +352,32 @@ fn eval_ir_block_impl<D: DebugContext>(
     // Program counter, starts at zero.
     let mut pc = 0;
 
+    // A debugger has to see every instruction and the registers it leaves.
+    let program = (scalar_lane::can_run(ctx.registers) && !ctx.engine_state.is_debugging())
+        .then(|| scalar_lane::program(ctx.engine_state, ir_block));
+    let mut lane = scalar_lane::Lane::new();
+    // The instructions that the lane couldn't do.
+    let mut not_for_lane = 0..0;
+
     while pc < ir_block.instructions.len() {
+        if let Some(program) = program
+            && program.can_start(pc)
+            && !not_for_lane.contains(&pc)
+        {
+            let (resume, last) = scalar_lane::run(
+                &mut lane,
+                program,
+                ctx.engine_state,
+                ctx.stack,
+                ctx.registers,
+                pc,
+            );
+            pc = resume;
+            not_for_lane = resume..last + 1;
+            if pc >= ir_block.instructions.len() {
+                break;
+            }
+        }
         let instruction = &ir_block.instructions[pc];
         let span = &ir_block.spans[pc];
 
@@ -3037,6 +3063,26 @@ fn eval_iterate(
         if let Some(val) = list_stream.next_value() {
             ctx.put_reg(dst, PipelineExecutionData::from(val.into_pipeline_data()));
             ctx.put_reg(stream, data); // put the stream back so it can be iterated on again
+            Ok(InstructionResult::Continue)
+        } else {
+            ctx.put_reg(dst, PipelineExecutionData::empty());
+            Ok(InstructionResult::Branch(end_index))
+        }
+    } else if let PipelineData::Value(
+        Value::Range {
+            val: range,
+            internal_span,
+            ..
+        },
+        _,
+    ) = &mut data.body
+        && let Range::IntRange(range) = &mut **range
+    {
+        // The `jump` at the end of the loop stops it on Ctrl-C.
+        if let Some(val) = range.next_item() {
+            let val = Value::int(val, *internal_span);
+            ctx.put_reg(dst, PipelineExecutionData::from(val.into_pipeline_data()));
+            ctx.put_reg(stream, data);
             Ok(InstructionResult::Continue)
         } else {
             ctx.put_reg(dst, PipelineExecutionData::empty());

@@ -700,6 +700,7 @@ impl BlockBuilder {
                 .expect("register count overflowed in finish() despite previous checks"),
             file_count: self.file_count,
             scope_regions: self.scope_regions,
+            lane: Default::default(),
         })
     }
 

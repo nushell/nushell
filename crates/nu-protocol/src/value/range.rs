@@ -193,6 +193,27 @@ mod int_range {
             }
         }
 
+        /// Take the first item off the range.
+        #[inline]
+        pub fn next_item(&mut self) -> Option<i64> {
+            let is_item = self.step > 0
+                && match self.end {
+                    Bound::Included(end) => self.start <= end,
+                    Bound::Excluded(end) => self.start < end,
+                    Bound::Unbounded => true,
+                };
+            if !is_item {
+                return None;
+            }
+            let item = self.start;
+            match item.checked_add(self.step) {
+                Some(next) => self.start = next,
+                // That was the last item that fits an `i64`.
+                None => self.end = Bound::Excluded(i64::MIN),
+            }
+            Some(item)
+        }
+
         /// Iterate the items, as [`IntRange::item_count`] counts them.
         pub fn into_range_iter(self, signals: Signals) -> Iter {
             Iter {
@@ -1346,6 +1367,29 @@ mod parse {
 mod tests {
     use super::*;
     use crate::Signals;
+
+    #[test]
+    fn next_item_takes_what_the_iterator_gives() {
+        let ends = [
+            Bound::Unbounded,
+            Bound::Included(7),
+            Bound::Excluded(7),
+            Bound::Included(i64::MAX),
+            Bound::Excluded(i64::MAX),
+            Bound::Excluded(i64::MIN),
+        ];
+        for start in [i64::MIN, -3, 0, 7, 8, i64::MAX - 1, i64::MAX] {
+            for step in [-1, 1, 2, i64::MAX] {
+                for end in ends {
+                    let mut range = IntRange { start, step, end };
+                    let expected: Vec<_> =
+                        range.into_range_iter(Signals::empty()).take(5).collect();
+                    let items: Vec<_> = std::iter::from_fn(|| range.next_item()).take(5).collect();
+                    assert_eq!(items, expected, "{start} {step} {end:?}");
+                }
+            }
+        }
+    }
 
     fn collect_float_range(start: f64, step: f64, end: f64, inclusive: bool) -> Vec<f64> {
         let end = if inclusive {
