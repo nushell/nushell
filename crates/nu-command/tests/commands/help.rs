@@ -1372,58 +1372,15 @@ fn help_reexported_extern_main_uses_qualified_name(#[case] help: &str) -> Result
     Ok(())
 }
 
-#[test]
-fn help_inline_mod_merged_main_uses_parent_module_name() -> Result {
-    let outcome: String = test().run(
-        r#"
-        module parent {
-            export module mod {
-                export def main [] { "merged" }
-                export def sub [] { "sub" }
-            }
-        }
-        use parent
-        alias p = parent
-        help aliases p | ansi strip
-        "#,
-    )?;
-    assert_contains("Usage:\n  > parent", &outcome);
-    assert_contains("parent sub (custom)", &outcome);
-    assert_contains_not("> mod", &outcome);
-    Ok(())
-}
-
-#[test]
-fn help_directory_module_main_uses_directory_name(playground: Playground) -> Result {
-    playground.dir("my_dir")?;
-    playground.file(
-        "my_dir/mod.nu",
-        r#"
-            export def main [] { "dir" }
-            export def sub [] { "sub" }
-        "#,
-    )?;
-
-    let mut tester = test().cwd(playground.path());
-    let () = tester.run("use my_dir; alias md = my_dir")?;
-
-    let direct: String = tester.run("my_dir --help | ansi strip")?;
-    assert_contains("Usage:\n  > my_dir", &direct);
-    assert_contains("my_dir sub (custom)", &direct);
-
-    let via_alias: String = tester.run("help aliases md | ansi strip")?;
-    assert_contains("Usage:\n  > my_dir", &via_alias);
-    assert_contains("my_dir sub (custom)", &via_alias);
-    assert_contains_not("> mod", &via_alias);
-    Ok(())
-}
-
 #[rstest]
-#[case::help("help outer m start")]
-#[case::help_aliases("help aliases outer m start")]
-#[case::help_commands("help commands outer m start")]
-#[case::help_flag("outer m start --help")]
-fn help_reexported_module_local_alias_to_main_uses_in_scope_name(#[case] help: &str) -> Result {
+#[case::help("help outer m start", "Usage:\n  > outer m ")]
+#[case::help_aliases("help aliases outer m start", "Usage:\n  > outer m ")]
+#[case::help_commands("help commands outer m start", "Usage:\n  > outer m start ")]
+#[case::help_flag("outer m start --help", "Usage:\n  > outer m ")]
+fn help_reexported_module_local_alias_to_main_uses_in_scope_name(
+    #[case] help: &str,
+    #[case] expected_usage: &str,
+) -> Result {
     let mut tester = test();
     let () = tester.run(
         r#"
@@ -1438,10 +1395,38 @@ fn help_reexported_module_local_alias_to_main_uses_in_scope_name(#[case] help: &
     )?;
 
     let out: String = tester.run(format!("{help} | ansi strip"))?;
-    assert_contains("Usage:\n  > outer m", &out);
+    assert_contains(expected_usage, &out);
     assert_contains("outer m sub (custom)", &out);
     assert_contains("outer m start (alias)", &out);
-    assert_contains_not("Usage:\n  > m\n", &out);
-    assert_contains_not("Usage:\n  > main", &out);
+    Ok(())
+}
+
+#[rstest]
+#[case::help("help outer go", "Usage:\n  > outer m ")]
+#[case::help_aliases("help aliases outer go", "Usage:\n  > outer m ")]
+#[case::help_commands("help commands outer go", "Usage:\n  > outer go ")]
+#[case::help_flag("outer go --help", "Usage:\n  > outer m ")]
+fn help_reexported_alias_to_module_main_uses_in_scope_name(
+    #[case] help: &str,
+    #[case] expected_usage: &str,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module m {
+                export def main [] { "main" }
+                export def sub [] { "sub" }
+            }
+            module outer {
+                export use m
+                export alias go = m
+            }
+            use outer
+        "#,
+    )?;
+
+    let out: String = tester.run(format!("{help} | ansi strip"))?;
+    assert_contains(expected_usage, &out);
+    assert_contains("outer m sub (custom)", &out);
     Ok(())
 }

@@ -107,7 +107,7 @@ pub(super) fn help_text_for_name(
 ) -> String {
     let cmd = engine_state.get_decl(decl_id);
     let sig = engine_state.get_signature(cmd);
-    let help_text = get_full_help_for_name(cmd, name, engine_state, stack, head);
+    let help_text = get_full_help_for_name(cmd, Some(name), engine_state, stack, head);
 
     if !cmd.is_alias()
         && (name == sig.name || module_main_display_name(cmd, Some(name), engine_state).is_some())
@@ -127,7 +127,7 @@ pub(super) fn help_text_for_name(
         let resolved_name = String::from_utf8_lossy(&alias.resolved_name);
         if let Some(display_name) = module_main_display_name(
             engine_state.get_decl(call.decl_id),
-            Some(resolved_name.as_ref()),
+            Some(&resolved_name),
             engine_state,
         ) {
             sig.name = display_name;
