@@ -12,6 +12,7 @@ mod product;
 mod round;
 mod sqrt;
 mod stddev;
+mod stream;
 mod sum;
 mod variance;
 
