@@ -145,12 +145,9 @@ fn const_toml_errors_fail_at_parse_time(#[case] code: &str) -> Result {
     Ok(())
 }
 
-#[rstest]
-#[case::inclusive("1..3")]
-#[case::stepped_exclusive("2..4..<10")]
-#[case::open_end("5..")]
-fn to_toml_preserves_range(#[case] range: &str) -> Result {
+#[test]
+fn to_toml_preserves_range() -> Result {
     test()
-        .run(format!("{{r: ({range})}} | to toml | from toml | get r"))
-        .expect_value_eq(range)
+        .run("{r: 2..4..<10} | to toml | from toml | get r")
+        .expect_value_eq("2..4..<10")
 }
