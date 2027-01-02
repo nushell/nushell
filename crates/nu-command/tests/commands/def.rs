@@ -508,6 +508,12 @@ fn def_body_error_make_branches_parse(#[case] code: &str) -> Result {
     "string",
     r#""a""#
 )]
+#[case::in_try_block(
+    r#"def f []: nothing -> int { try { return "a" }; 1 }"#,
+    "int",
+    "string",
+    r#""a""#
+)]
 #[case::multi_output(
     "def f []: [nothing -> int, nothing -> string] { return true }",
     "int or string",

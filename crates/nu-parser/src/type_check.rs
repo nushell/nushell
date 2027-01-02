@@ -822,6 +822,8 @@ pub fn check_pipeline_type(
     }
 }
 
+/// Returns a `ParseError::OutputMismatch` (or `InternalError` if `actual` has no displayable type)
+/// when `actual` is assignable to none of the types in `expected`.
 fn check_output_type<'a>(
     actual: &Type,
     expected: impl Iterator<Item = &'a Type> + Clone,
@@ -869,6 +871,7 @@ fn check_block_returns(
     check_returns_in_block(working_set, block, items, &errors);
 }
 
+/// Traverses `block` and pushes output-type mismatch errors for every `return` that exits it.
 fn check_returns_in_block(
     working_set: &StateWorkingSet,
     block: &Block,
@@ -880,6 +883,9 @@ fn check_returns_in_block(
     });
 }
 
+/// Visitor for [`check_returns_in_block`]. Pushes an error for a `return` whose value fits
+/// none of the outputs in `items`, and returns `Break(None)` for expressions whose nested
+/// `return`s exit another block so `find_map` does not descend into them.
 fn check_return_expr(
     working_set: &StateWorkingSet,
     expr: &Expression,
