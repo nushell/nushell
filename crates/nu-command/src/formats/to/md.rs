@@ -498,11 +498,7 @@ fn fragment(
                 // Keep internal breaks in the heading, but avoid adding a
                 // trailing <br> for the final newline of a file.
                 let text = escaped.trim_end_matches(['\r', '\n']);
-                if text.contains(['\n', '\r']) {
-                    out.push_str(&text.replace("\r\n", "<br>").replace(['\r', '\n'], "<br>"));
-                } else {
-                    out.push_str(text);
-                }
+                out.push_str(&text.replace("\r\n", "<br>").replace(['\r', '\n'], "<br>"));
             }
             _ => {
                 out = table(

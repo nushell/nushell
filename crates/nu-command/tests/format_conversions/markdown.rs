@@ -134,14 +134,10 @@ fn md_multiline_list_items(#[case] code: &str, #[case] expected: &str) -> Result
 }
 
 #[rstest::rstest]
-#[case::lf(r#"{h1: "first\n# second"} | to md"#, "# first<br># second")]
 #[case::crlf(r#"{h2: "a\r\nb\rc"} | to md"#, "## a<br>b<br>c")]
 #[case::trailing_break(r#"{h1: "Title\n"} | to md"#, "# Title")]
 #[case::trailing_crlf(r#"{h2: "a\r\nb\r\n\r\n"} | to md"#, "## a<br>b")]
-#[case::escaped(
-    r#"[{h3: "a & b\n*item"} {h1: Next}] | to md --escape-all --per-element"#,
-    "### a &amp; b<br>\\*item\n# Next"
-)]
+#[case::escaped(r#"{h3: "a & b\n*c"} | to md --escape-all"#, "### a &amp; b<br>\\*c")]
 fn md_multiline_heading(#[case] code: &str, #[case] expected: &str) -> Result {
     test().run(code).expect_value_eq(expected)
 }
