@@ -77,6 +77,17 @@ where
         matches!(ch, b'{' | b'}' | b'[' | b']' | b',' | b':')
     }
 
+    /// Borrows `str_buf` as text, or returns `Error::FromUtf8` when the input bytes aren't UTF-8.
+    fn str_buf_as_str(&self) -> Result<&str> {
+        match str::from_utf8(&self.str_buf) {
+            Ok(s) => Ok(s),
+            Err(utf8_err) => match String::from_utf8(self.str_buf.clone()) {
+                Err(err) => Err(err.into()),
+                Ok(_) => Err(Error::Syntax(ErrorCode::Custom(utf8_err.to_string()), 0, 0)),
+            },
+        }
+    }
+
     fn parse_keyname<'de, V>(&mut self, visitor: V) -> Result<V::Value>
     where
         V: de::Visitor<'de>,
@@ -104,7 +115,7 @@ where
                     )));
                 }
                 self.rdr.uneat_char(ch);
-                let s = str::from_utf8(&self.str_buf).expect("Internal error: json parsing");
+                let s = self.str_buf_as_str()?;
                 return visitor.visit_str(s);
             } else if ch <= b' ' {
                 if ch == 0 {
@@ -155,7 +166,7 @@ where
             b'"' => {
                 self.rdr.eat_char();
                 self.parse_string()?;
-                let s = str::from_utf8(&self.str_buf).expect("Internal error: json parsing");
+                let s = self.str_buf_as_str()?;
                 visitor.visit_str(s)
             }
             b'[' => self.nested(|de| {
@@ -254,31 +265,19 @@ where
                 let chf = self.str_buf[0];
                 match chf {
                     b'f' => {
-                        if str::from_utf8(&self.str_buf)
-                            .expect("Internal error: json parsing")
-                            .trim()
-                            == "false"
-                        {
+                        if self.str_buf_as_str()?.trim() == "false" {
                             self.rdr.uneat_char(ch);
                             return visitor.visit_bool(false);
                         }
                     }
                     b'n' => {
-                        if str::from_utf8(&self.str_buf)
-                            .expect("Internal error: json parsing")
-                            .trim()
-                            == "null"
-                        {
+                        if self.str_buf_as_str()?.trim() == "null" {
                             self.rdr.uneat_char(ch);
                             return visitor.visit_unit();
                         }
                     }
                     b't' => {
-                        if str::from_utf8(&self.str_buf)
-                            .expect("Internal error: json parsing")
-                            .trim()
-                            == "true"
-                        {
+                        if self.str_buf_as_str()?.trim() == "true" {
                             self.rdr.uneat_char(ch);
                             return visitor.visit_bool(true);
                         }
@@ -314,11 +313,7 @@ where
                 }
                 if is_eol {
                     // remove any whitespace at the end (ignored in quoteless strings)
-                    return visitor.visit_str(
-                        str::from_utf8(&self.str_buf)
-                            .expect("Internal error: json parsing")
-                            .trim(),
-                    );
+                    return visitor.visit_str(self.str_buf_as_str()?.trim());
                 }
             }
             self.str_buf.push(ch);
@@ -411,7 +406,7 @@ where
                     if self.str_buf.last() == Some(&b'\n') {
                         self.str_buf.pop();
                     }
-                    let res = str::from_utf8(&self.str_buf).expect("Internal error: json parsing");
+                    let res = self.str_buf_as_str()?;
                     //todo if (self.str_buf.slice(-1) === '\n') self.str_buf=self.str_buf.slice(0, -1); // remove last EOL
                     return visitor.visit_str(res);
                 } else {
@@ -882,6 +877,7 @@ where
 mod tests {
     use super::*;
     use crate::Value;
+    use rstest::rstest;
 
     #[test]
     fn leading_slash_in_unquoted_paths_is_preserved() {
@@ -962,5 +958,18 @@ mod tests {
             .expect("test thread starts")
             .join()
             .expect("test thread does not panic");
+    }
+
+    #[rstest]
+    #[case::quoted_string(b"\"\xff\"")]
+    #[case::unquoted_key(b"{\xff: 1}")]
+    #[case::quoteless_string(b"\xff")]
+    #[case::true_prefix(b"t\xff")]
+    #[case::false_prefix(b"f\xff")]
+    #[case::null_prefix(b"n\xff")]
+    #[case::multiline_string(b"'''\n\xff\n'''")]
+    fn invalid_utf8_returns_error_instead_of_panicking(#[case] input: &[u8]) {
+        let err = from_slice::<Value>(input).expect_err("invalid UTF-8 must error");
+        assert!(matches!(err, Error::FromUtf8(_)), "{err:?}");
     }
 }
