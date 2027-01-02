@@ -209,9 +209,10 @@ fn from_csv(
                         call_span: call.head,
                     })?,
                 _ => {
-                    return Err(ShellError::NonUtf8Custom {
-                        msg: "separator should be a single char or a 4-byte unicode".into(),
-                        span,
+                    return Err(ShellError::IncorrectValue {
+                        msg: "separator should be a single char or a 4-digit hex code".into(),
+                        val_span: span,
+                        call_span: call.head,
                     });
                 }
             };
@@ -362,20 +363,16 @@ mod test {
         Ok(())
     }
 
-    #[test]
-    fn test_invalid_hex_separator_is_rejected() -> nu_test_support::Result {
-        // A 4-character separator that isn't a hex codepoint must not silently
-        // fall back to U+001F (or the default ',') and parse with the wrong
-        // delimiter.
-        for code in [
-            r#""a:b\n1:2" | from csv --separator "zzzz""#,
-            r#""a:b\n1:2" | from csv --separator "D800""#,
-        ] {
-            nu_test_support::test()
-                .run(code)
-                .expect_error_code_eq("nu::shell::incorrect_value")?;
-        }
-        Ok(())
+    // A 4-character separator that isn't a hex codepoint must not silently
+    // fall back to U+001F (or the default ',') and parse with the wrong
+    // delimiter.
+    #[rstest::rstest]
+    #[case::not_hex(r#""a:b\n1:2" | from csv --separator "zzzz""#)]
+    #[case::surrogate(r#""a:b\n1:2" | from csv --separator "D800""#)]
+    fn test_invalid_hex_separator_is_rejected(#[case] code: &str) -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(code)
+            .expect_error_code_eq("nu::shell::incorrect_value")
     }
 
     #[test]
