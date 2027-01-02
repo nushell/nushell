@@ -59,6 +59,8 @@ pub enum ListMerge {
     Overwrite,
 
     /// Lists of records are merged element-wise, other lists are overwritten by `rhs`.
+    ///
+    /// If one list is longer, its remaining records are kept.
     Elementwise,
 
     /// All lists are concatenated together, `lhs ++ rhs`.
@@ -118,8 +120,9 @@ impl Merge for Table {
         let lhs = self;
         let mut table_iter = rhs.into_iter();
 
-        lhs.into_iter()
-            .map(move |inp| match (inp.into_record(), table_iter.next()) {
+        let mut merged = lhs
+            .into_iter()
+            .map(|inp| match (inp.into_record(), table_iter.next()) {
                 (Ok(rec), Some(to_merge)) => match to_merge.into_record() {
                     Ok(to_merge) => Ok(Value::record(rec.merge(to_merge, strategy, span)?, span)),
                     Err(error) => Ok(Value::error(error, span)),
@@ -127,7 +130,15 @@ impl Merge for Table {
                 (Ok(rec), None) => Ok(Value::record(rec, span)),
                 (Err(error), _) => Ok(Value::error(error, span)),
             })
-            .collect()
+            .collect::<Result<Table, ShellError>>()?;
+
+        // A shallow merge keeps the length of `lhs`. A deep merge combines both sides, so the rows
+        // that only `rhs` has are kept too.
+        if matches!(strategy, MergeStrategy::Deep(_)) {
+            merged.extend(table_iter);
+        }
+
+        Ok(merged)
     }
 }
 
@@ -485,6 +496,55 @@ mod tests {
                 ],
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn shallow_table_merge_ignores_extra_rhs_rows() -> Result<(), ShellError> {
+        let lhs = test_table![["a"]; [1]].into_list()?;
+        let rhs = test_table![["b"]; [2], [3]].into_list()?;
+
+        let merged = lhs.merge(rhs, MergeStrategy::Shallow, Span::test_data())?;
+
+        assert_eq!(merged, vec![test_record! { "a" => 1, "b" => 2 }]);
+        Ok(())
+    }
+
+    #[test]
+    fn deep_elementwise_keeps_extra_rhs_rows() -> Result<(), ShellError> {
+        let lhs = test_record! { "inner" => test_table![["a"]; [1]] };
+        let rhs = test_record! { "inner" => test_table![["b"]; [2], [3]] };
+
+        let merged = lhs.merge(
+            rhs,
+            MergeStrategy::Deep(ListMerge::Elementwise),
+            Span::test_data(),
+        )?;
+
+        assert_eq!(
+            merged,
+            test_record! {
+                "inner" => Value::test_list(vec![
+                    test_record! { "a" => 1, "b" => 2 },
+                    test_record! { "b" => 3 },
+                ]),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deep_elementwise_keeps_rhs_rows_when_lhs_is_empty() -> Result<(), ShellError> {
+        let lhs = test_record! { "inner" => Value::test_list(vec![]) };
+        let rhs = test_record! { "inner" => test_table![["a"]; [1], [2]] };
+
+        let merged = lhs.merge(
+            rhs.clone(),
+            MergeStrategy::Deep(ListMerge::Elementwise),
+            Span::test_data(),
+        )?;
+
+        assert_eq!(merged, rhs);
         Ok(())
     }
 

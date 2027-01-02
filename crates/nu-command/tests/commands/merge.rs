@@ -93,3 +93,10 @@ fn multi_row_table_overwrite() -> Result {
             [9, 9],
         ])
 }
+
+#[test]
+fn argument_table_longer_than_input() -> Result {
+    test()
+        .run("[[a]; [1]] | merge [[b]; [2] [3]]")
+        .expect_value_eq(test_table![["a", "b"]; [1, 2]])
+}
