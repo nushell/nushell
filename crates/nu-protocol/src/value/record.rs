@@ -99,7 +99,7 @@ impl<Sensitivity: CaseSensitivity> CasedRecord<Sensitivity> {
     /// Remove single value by key and return it
     pub fn remove(&mut self, col: impl AsRef<str>) -> Option<Value> {
         let index = self.index_of(col.as_ref())?;
-        Some(self.0.remove_index(index))
+        Some(self.0.remove_index(index).1)
     }
 
     /// Insert into the record, replacing preexisting value if found.
@@ -396,9 +396,8 @@ impl Record {
         self.inner.push((col.into(), val));
     }
 
-    /// Insert a column and value at `index`, clamping to the end if `index` is out of bounds.
+    /// Insert a column and value at `index`.
     pub(crate) fn push_at(&mut self, index: usize, col: impl Into<String>, val: Value) {
-        let index = index.min(self.inner.len());
         self.inner.insert(index, (col.into(), val));
     }
 
@@ -410,14 +409,9 @@ impl Record {
         self.inner.get_mut(idx).map(|(col, val)| (col, val))
     }
 
-    /// Remove single value by index
-    fn remove_index(&mut self, index: usize) -> Value {
-        self.inner.remove(index).1
-    }
-
-    /// Remove and return the `(column, value)` pair at `index`, if in bounds.
-    pub(crate) fn remove_entry_at(&mut self, index: usize) -> Option<(String, Value)> {
-        (index < self.inner.len()).then(|| self.inner.remove(index))
+    /// Remove single column and value by index
+    pub(crate) fn remove_index(&mut self, index: usize) -> (String, Value) {
+        self.inner.remove(index)
     }
 
     /// Remove elements in-place that do not satisfy `keep`

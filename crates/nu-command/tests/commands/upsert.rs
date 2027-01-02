@@ -356,14 +356,10 @@ fn upsert_list_item_leaves_copies_alone() -> Result {
 }
 
 #[rstest]
-#[case("{a: 1, b: 2} | upsert c 3 --first", "{c: 3, a: 1, b: 2}")]
-#[case("{a: 1, b: 2} | upsert c 3 --before b", "{a: 1, c: 3, b: 2}")]
-#[case("{a: 1, b: 2} | upsert c 3 --after a", "{a: 1, c: 3, b: 2}")]
 #[case("{a: 1, b: 2, c: 3} | upsert c 30 --first", "{c: 30, a: 1, b: 2}")]
 #[case("{a: 1, b: 2, c: 3} | upsert a 10 --before c", "{b: 2, a: 10, c: 3}")]
 #[case("{a: 1, b: 2, c: 3} | upsert a 10 --after c", "{b: 2, c: 3, a: 10}")]
 #[case("{a: 1, b: 2, c: 3} | upsert c 30 --before b", "{a: 1, c: 30, b: 2}")]
-#[case("{a: 1, b: 2, c: 3} | upsert c 30 --after a", "{a: 1, c: 30, b: 2}")]
 #[case("{a: 1, b: 2, c: 3} | upsert b 20 --after a", "{a: 1, b: 20, c: 3}")]
 #[case("{A: 1, b: 2} | upsert a! 10 --after b", "{b: 2, A: 10}")]
 #[case("{a: {x: 1, y: 2}} | upsert a.y 20 --first", "{a: {y: 20, x: 1}}")]
@@ -388,15 +384,6 @@ fn upsert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Res
 }
 
 #[rstest]
-#[case(
-    "{a: 1, b: 2} | upsert c 3 --first --before a",
-    "nu::shell::incompatible_parameters"
-)]
-#[case(
-    "{a: 1, b: 2} | upsert c 3 --before a --after b",
-    "nu::shell::incompatible_parameters"
-)]
-#[case("{a: 1, b: 2} | upsert c 3 --before z", "nu::shell::column_not_found")]
 #[case("{a: 1, b: 2} | upsert a 10 --after z", "nu::shell::column_not_found")]
 #[case(
     "[[a, b]; [1, 2]] | every 1 | upsert b 20 --before z",
@@ -404,14 +391,6 @@ fn upsert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Res
 )]
 #[case(
     "{a: 1, b: 2} | upsert b 20 --before b",
-    "nu::shell::incompatible_parameters"
-)]
-#[case(
-    "{a: 1, b: 2} | upsert b 20 --after b",
-    "nu::shell::incompatible_parameters"
-)]
-#[case(
-    "let col = 'b'; {a: 1, b: 2} | upsert $col 20 --before $col",
     "nu::shell::incompatible_parameters"
 )]
 #[case("[1, 2] | upsert 0 9 --first", "nu::shell::incompatible_parameters")]

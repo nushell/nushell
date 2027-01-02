@@ -247,10 +247,6 @@ fn upsert_recursive(
                 path,
             )) = cell_paths.split_first()
             {
-                if path.is_empty() && action.position().is_some() {
-                    return Err(InsertPosition::reject_list_index(path_span));
-                }
-
                 let mut stream = stream.into_iter();
                 let mut pre_elems = vec![];
 
@@ -376,24 +372,21 @@ fn upsert(
     let cell_path: CellPath = call.req(engine_state, stack, 0)?;
     let replacement: Value = call.req(engine_state, stack, 1)?;
     let position = parse_column_position(engine_state, stack, call)?;
+    // Neither the list item shortcut below nor the stream reaches `mutate_data_at_cell_path` for a
+    // lone list index.
+    if position.is_some()
+        && let [PathMember::Int { span, .. }] = cell_path.members[..]
+    {
+        return Err(InsertPosition::reject_list_index(span));
+    }
     let action = CellPathMutation::Upsert { position };
 
     // Change one item of a list where it is instead of going through all of them. The stream below
     // adds new items and reports the error for an item that holds one.
     if let PipelineData::Value(Value::List { vals, .. }, ..) = &mut input
-        && let Some((
-            &PathMember::Int {
-                val: index,
-                span: path_span,
-                ..
-            },
-            path,
-        )) = cell_path.members.split_first()
+        && let Some((&PathMember::Int { val: index, .. }, path)) = cell_path.members.split_first()
         && vals.get(index).is_some_and(|item| !item.is_error())
     {
-        if path.is_empty() && action.position().is_some() {
-            return Err(InsertPosition::reject_list_index(path_span));
-        }
         let item = &mut vals.to_mut()[index];
         if let Value::Closure { val, .. } = replacement {
             let closure = ClosureEvalOnce::try_new(engine_state, stack, *val, head)?;

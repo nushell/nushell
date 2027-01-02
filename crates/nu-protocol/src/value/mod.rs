@@ -1589,15 +1589,10 @@ impl Value {
     }
 
     /// Resolve the target column index in `record` for `position`.
-    ///
-    /// When `existing_idx` is `Some`, rejects positioning a column relative to itself and adjusts
-    /// the returned index for removing `existing_idx` prior to re-insertion.
     fn resolve_record_insert_index(
         record: &Record,
         position: &InsertPosition,
-        col_span: Span,
         src_span: Span,
-        existing_idx: Option<usize>,
     ) -> Result<usize, ShellError> {
         let (pivot, offset) = match position {
             InsertPosition::First => return Ok(0),
@@ -1612,27 +1607,7 @@ impl Value {
             });
         };
 
-        let adjusted_pivot = match existing_idx {
-            Some(idx) if idx == pivot_idx => {
-                return if col_span == pivot.span {
-                    Err(ShellError::IncompatibleParametersSingle {
-                        msg: "Column cannot be moved relative to itself".to_string(),
-                        span: pivot.span,
-                    })
-                } else {
-                    Err(ShellError::IncompatibleParameters {
-                        left_message: "Column cannot be moved".to_string(),
-                        left_span: col_span,
-                        right_message: "relative to itself".to_string(),
-                        right_span: pivot.span,
-                    })
-                };
-            }
-            Some(idx) if idx < pivot_idx => pivot_idx - 1,
-            _ => pivot_idx,
-        };
-
-        Ok(adjusted_pivot + offset)
+        Ok(pivot_idx + offset)
     }
 
     fn mutate_record_at_string_member(
@@ -1654,43 +1629,34 @@ impl Value {
                 msg: "mutate_record_at_string_member called with non-String PathMember".into(),
             });
         };
-        if let Some(existing_idx) = record.cased(*casing).index_of(col_name) {
-            if path.is_empty() {
-                match action {
-                    CellPathMutation::Insert { .. } => {
-                        return Err(ShellError::ColumnAlreadyExists {
-                            col_name: col_name.to_owned(),
-                            span: *span,
-                            src_span,
-                        });
-                    }
-                    CellPathMutation::Upsert {
-                        position: Some(position),
-                    } => {
-                        let target_idx = Self::resolve_record_insert_index(
-                            record,
-                            position,
-                            *span,
-                            src_span,
-                            Some(existing_idx),
-                        )?;
-                        if target_idx == existing_idx {
-                            if let Some((_, val)) = record.get_index_mut(existing_idx) {
-                                *val = new_val;
-                            }
-                        } else if let Some((key, _)) = record.remove_entry_at(existing_idx) {
-                            record.push_at(target_idx, key, new_val);
-                        }
-                        return Ok(());
-                    }
-                    _ => {}
-                }
+        if path.is_empty()
+            && let CellPathMutation::Upsert {
+                position: Some(position),
+            } = action
+            && let Some(existing_idx) = record.cased(*casing).index_of(col_name)
+        {
+            if let InsertPosition::Before(pivot) | InsertPosition::After(pivot) = position
+                && record.index_of(&pivot.item) == Some(existing_idx)
+            {
+                return Err(ShellError::IncompatibleParametersSingle {
+                    msg: "Column cannot be moved relative to itself".to_string(),
+                    span: pivot.span,
+                });
             }
-            if let Some((_, val)) = record.get_index_mut(existing_idx) {
-                val.mutate_data_at_cell_path(path, new_val, action)
-            } else {
-                Ok(())
+            let (key, _) = record.remove_index(existing_idx);
+            let target_idx = Self::resolve_record_insert_index(record, position, src_span)?;
+            record.push_at(target_idx, key, new_val);
+            return Ok(());
+        }
+        if let Some(val) = record.cased_mut(*casing).get_mut(col_name) {
+            if path.is_empty() && matches!(action, CellPathMutation::Insert { .. }) {
+                return Err(ShellError::ColumnAlreadyExists {
+                    col_name: col_name.to_owned(),
+                    span: *span,
+                    src_span,
+                });
             }
+            val.mutate_data_at_cell_path(path, new_val, action)
         } else {
             match action {
                 CellPathMutation::Update | CellPathMutation::Remove { .. } => {
@@ -1706,11 +1672,9 @@ impl Value {
                 _ => {
                     // Position flags apply to the leaf column, so only resolve here when `path` is empty.
                     let target_idx = match action.position() {
-                        Some(position) if path.is_empty() => {
-                            Some(Self::resolve_record_insert_index(
-                                record, position, *span, src_span, None,
-                            )?)
-                        }
+                        Some(position) if path.is_empty() => Some(
+                            Self::resolve_record_insert_index(record, position, src_span)?,
+                        ),
                         _ => None,
                     };
                     let new_col = Value::new_data_at_cell_path(path, new_val, action)?;

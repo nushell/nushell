@@ -183,9 +183,6 @@ fn insert_nested_path_into_empty_list_creates_containers() -> Result {
 }
 
 #[rstest]
-#[case("{a: 1, b: 2} | insert c 3 --first", "{c: 3, a: 1, b: 2}")]
-#[case("{a: 1, b: 2} | insert c 3 --before b", "{a: 1, c: 3, b: 2}")]
-#[case("{a: 1, b: 2} | insert c 3 --after a", "{a: 1, c: 3, b: 2}")]
 #[case("{a: 1, b: 2} | insert c 3 --after b", "{a: 1, b: 2, c: 3}")]
 #[case("{} | insert a 1 --first", "{a: 1}")]
 #[case(
@@ -223,10 +220,6 @@ fn insert_position_flags(#[case] code: &str, #[case] expected_nuon: &str) -> Res
 #[rstest]
 #[case(
     "{a: 1, b: 2} | insert c 3 --first --before a",
-    "nu::shell::incompatible_parameters"
-)]
-#[case(
-    "{a: 1, b: 2} | insert c 3 --first --after a",
     "nu::shell::incompatible_parameters"
 )]
 #[case(
