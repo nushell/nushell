@@ -3,6 +3,18 @@
 # > These commands require your terminal to support OSC 52
 # > Terminal multiplexers such as screen, tmux, zellij etc may interfere with this command
 
+# Turn input into the text that is shown for it
+def render-input []: any -> any {
+  let input = $in | collect
+  match ($input | describe -d | get type) {
+    $type if $type in [ table, record, list ] => {
+      $input | table -e
+    }
+    $type if $type in [ string, binary, nothing ] => $input
+    _ => { $input | to text --no-newline }
+  }
+}
+
 # Copy input to system clipboard using OSC 52 request
 @example "Copy a string to the clipboard" {
   "Hello" | copy52
@@ -14,12 +26,7 @@ export def copy52 [
   if not $ansi {
     $env.config.use_ansi_coloring = false
   }
-  let text = match ($input | describe -d | get type) {
-    $type if $type in [ table, record, list ] => {
-      $input | table -e
-    }
-    _ => {$input}
-  }
+  let text = $input | render-input
 
   print -n $'(ansi osc)52;c;($text | encode base64)(ansi st)'
 }
@@ -55,12 +62,6 @@ export def paste52 []: [nothing -> string] {
   ls | prefix '# => ' | copy52
 }
 export def "prefix" [prefix: string]: any -> string {
-  let input = $in | collect
-  match ($input | describe -d | get type) {
-    $type if $type in [ table, record, list ] => {
-      $input | table -e
-    }
-    _ => {$input}
-  }
-  | str replace -r --all '(?m)(.*)' $'($prefix)$1'
+  render-input
+  | str replace --regex --all --no-expand '(?m)^' $prefix
 }
