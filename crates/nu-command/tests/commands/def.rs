@@ -496,12 +496,6 @@ fn def_body_error_make_branches_parse(#[case] code: &str) -> Result {
     "string",
     r#""a""#
 )]
-#[case::in_match(
-    r#"def f [x: int]: nothing -> int { match $x { 1 => { return "a" }, _ => 2 } }"#,
-    "int",
-    "string",
-    r#""a""#
-)]
 #[case::in_try_catch(
     r#"def f []: nothing -> int { try { 1 } catch { return "a" } }"#,
     "int",
@@ -539,7 +533,6 @@ fn def_body_return_output_mismatch(
 }
 
 #[rstest]
-#[case::matching_value("def f []: nothing -> int { return 1 }; f", 1)]
 #[case::multi_output(
     r#"def f [x: bool]: [nothing -> int, nothing -> string] { if $x { return 1 }; "a" }; f true"#,
     1

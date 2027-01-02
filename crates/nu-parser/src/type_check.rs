@@ -855,37 +855,9 @@ fn check_output_type<'a>(
     ))
 }
 
-/// Check explicit `return` calls in `block` against its declared output types,
-/// without crossing into nested closures, row conditions, or inner definitions.
-fn check_block_returns(
-    working_set: &StateWorkingSet,
-    block: &Block,
-    items: &[(Type, Type)],
-    errors: &mut Vec<ParseError>,
-) {
-    if items.iter().any(|(_, output)| *output == Type::Any) {
-        return;
-    }
-
-    let errors = RefCell::new(errors);
-    check_returns_in_block(working_set, block, items, &errors);
-}
-
-/// Traverses `block` and pushes output-type mismatch errors for every `return` that exits it.
-fn check_returns_in_block(
-    working_set: &StateWorkingSet,
-    block: &Block,
-    items: &[(Type, Type)],
-    errors: &RefCell<&mut Vec<ParseError>>,
-) {
-    block.find_map(working_set, &|expr| {
-        check_return_expr(working_set, expr, items, errors)
-    });
-}
-
-/// Visitor for [`check_returns_in_block`]. Pushes an error for a `return` whose value fits
-/// none of the outputs in `items`, and returns `Break(None)` for expressions whose nested
-/// `return`s exit another block so `find_map` does not descend into them.
+/// Visitor that pushes an error for each `return` whose value fits none of the outputs in
+/// `items`. It returns `Break(None)` for expressions whose nested `return`s exit another block,
+/// so `find_map` does not descend into them.
 fn check_return_expr(
     working_set: &StateWorkingSet,
     expr: &Expression,
@@ -893,11 +865,18 @@ fn check_return_expr(
     errors: &RefCell<&mut Vec<ParseError>>,
 ) -> ControlFlow<Option<()>> {
     match &expr.expr {
-        // `return` inside a closure or row condition exits that closure, not this block.
-        Expr::Closure(_) | Expr::RowCondition(_) => ControlFlow::Break(None),
-        // Attributes are metadata; only the decorated item runs in this block.
-        Expr::AttributeBlock(ab) => {
-            ab.item.find_map(working_set, &|e| {
+        // `return` inside a closure or row condition exits that closure, not this block, and
+        // attributes only decorate definitions.
+        Expr::Closure(_) | Expr::RowCondition(_) | Expr::AttributeBlock(_) => {
+            ControlFlow::Break(None)
+        }
+        // Inline `catch` and `finally` clauses parse as `Expr::Closure` but compile
+        // inline into the enclosing block, so `return` inside them exits this block.
+        Expr::Keyword(kw) if matches!(kw.keyword.as_ref(), b"catch" | b"finally") => {
+            let Expr::Closure(block_id) = kw.expr.expr else {
+                return ControlFlow::Continue(());
+            };
+            working_set.get_block(block_id).find_map(working_set, &|e| {
                 check_return_expr(working_set, e, items, errors)
             });
             ControlFlow::Break(None)
@@ -906,11 +885,8 @@ fn check_return_expr(
             if call.named_iter().any(|(flag, _, _)| flag.item == "help") {
                 return ControlFlow::Break(None);
             }
-            let decl = working_set.get_decl(call.decl_id);
-            if !decl.is_keyword() {
-                return ControlFlow::Continue(());
-            }
-            match decl.name() {
+            // These names are parser keywords, which no other command can take.
+            match working_set.get_decl(call.decl_id).name() {
                 "return" => {
                     let (ty, span) = match call.positional_iter().next() {
                         Some(arg) => (&arg.ty, arg.span),
@@ -924,34 +900,7 @@ fn check_return_expr(
                     }
                     ControlFlow::Continue(())
                 }
-                // Inline `catch` and `finally` clauses parse as `Expr::Closure` but compile
-                // inline into the enclosing block, so `return` inside them exits this block.
-                "try" => {
-                    for arg in &call.arguments {
-                        let Some(arg_expr) = arg.expr() else {
-                            continue;
-                        };
-                        if let Expr::Keyword(kw) = &arg_expr.expr
-                            && matches!(kw.keyword.as_ref(), b"catch" | b"finally")
-                            && let Expr::Closure(block_id) = kw.expr.expr
-                        {
-                            check_returns_in_block(
-                                working_set,
-                                working_set.get_block(block_id),
-                                items,
-                                errors,
-                            );
-                        } else {
-                            arg_expr.find_map(working_set, &|e| {
-                                check_return_expr(working_set, e, items, errors)
-                            });
-                        }
-                    }
-                    ControlFlow::Break(None)
-                }
-                "def" | "export def" | "module" | "export module" | "export-env" => {
-                    ControlFlow::Break(None)
-                }
+                "module" | "export module" | "export-env" => ControlFlow::Break(None),
                 _ => ControlFlow::Continue(()),
             }
         }
@@ -1009,7 +958,13 @@ pub fn check_block_input_output(working_set: &StateWorkingSet, block: &Block) ->
         }
     }
 
-    check_block_returns(working_set, block, items, &mut output_errors);
+    // Check the `return`s that exit this block, unless an `any` output accepts all of them.
+    if !items.iter().any(|(_, output)| *output == Type::Any) {
+        let errors = RefCell::new(&mut output_errors);
+        block.find_map(working_set, &|expr| {
+            check_return_expr(working_set, expr, items, &errors)
+        });
+    }
 
     output_errors
 }
