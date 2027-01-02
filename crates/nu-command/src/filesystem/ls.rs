@@ -285,22 +285,21 @@ impl Command for Ls {
         let paths_resolvable_from_cwd = !short_names || (input_pattern_arg.is_none() && !directory);
         let path_metadata_cache =
             PathMetadataCache::new(cwd.clone(), !use_mime_type, paths_resolvable_from_cwd);
-        let metadata = ls_pipeline_metadata(call_span, long, path_metadata_cache.clone());
+        let mut metadata = ls_pipeline_metadata(call_span, long, path_metadata_cache.clone());
         let local_tz = jiff::tz::TimeZone::system();
 
-        match input_pattern_arg {
-            None => Ok(ls_for_one_pattern(
+        let entries = match input_pattern_arg {
+            None => ls_for_one_pattern(
                 None,
                 args,
                 engine_state.signals().clone(),
                 cwd,
                 local_tz,
                 path_metadata_cache,
-            )?
-            .set_metadata(Some(metadata))),
+            )?,
             Some(mut patterns) if patterns.len() == 1 => {
                 let pat = patterns.remove(0);
-                Ok(ls_for_one_pattern(
+                ls_for_one_pattern(
                     Some(pat),
                     args,
                     engine_state.signals().clone(),
@@ -308,7 +307,6 @@ impl Command for Ls {
                     local_tz,
                     path_metadata_cache,
                 )?
-                .set_metadata(Some(metadata)))
             }
             Some(pattern) => {
                 let signals = engine_state.signals().clone();
@@ -335,9 +333,23 @@ impl Command for Ls {
                     .unwrap_or_else(|err| PipelineData::value(Value::error(err, call_span), None))
                 });
 
-                Ok(entries.into_pipeline_data_with_metadata(call_span, stream_signals, metadata))
+                entries.into_pipeline_data(call_span, stream_signals)
             }
-        }
+        };
+
+        // Record only names actually yielded, including threaded and multi-pattern listings.
+        let track = metadata.track_filenames();
+        entries.set_metadata(Some(metadata)).map(
+            move |row| {
+                if let Value::Record { val, .. } = &row
+                    && let Some(Value::String { val: name, .. }) = val.get("name")
+                {
+                    track(name);
+                }
+                row
+            },
+            engine_state.signals(),
+        )
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -1041,27 +1053,6 @@ pub fn get_file_type(md: &std::fs::Metadata, display_name: &str, use_mime_type: 
     }
 }
 
-/// Escape control characters in filenames so they are displayed visibly
-/// rather than being interpreted by the terminal.
-///
-/// Returns `Cow::Borrowed` when no control characters are present so callers can
-/// avoid allocating a copy of the filename.
-fn escape_filename_control_chars(name: &str) -> Cow<'_, str> {
-    if !name.chars().any(|c| c.is_control()) {
-        return Cow::Borrowed(name);
-    }
-
-    let mut buf = String::with_capacity(name.len());
-    for c in name.chars() {
-        if c.is_control() {
-            buf.extend(c.escape_unicode());
-        } else {
-            buf.push(c);
-        }
-    }
-    Cow::Owned(buf)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn dir_entry_dict(
     filename: &std::path::Path, // absolute path
@@ -1089,15 +1080,7 @@ fn dir_entry_dict(
         ));
     }
 
-    let (escaped_owned, display_name_escaped) = match escape_filename_control_chars(&display_name) {
-        Cow::Borrowed(_) => (None, false),
-        Cow::Owned(escaped) => (Some(escaped), true),
-    };
-
-    if !display_name_escaped
-        && is_valid_utf8_path
-        && let Some(md) = metadata
-    {
+    if is_valid_utf8_path && let Some(md) = metadata {
         path_metadata_cache.insert(&display_name, packed_meta_from_metadata(md), filename);
     }
 
@@ -1113,10 +1096,7 @@ fn dir_entry_dict(
     };
     let mut record = Record::with_capacity(capacity);
 
-    record.push(
-        "name",
-        Value::string(escaped_owned.unwrap_or(display_name), span),
-    );
+    record.push("name", Value::string(display_name, span));
     record.push("type", type_val);
 
     if long && let Some(md) = metadata {
@@ -1293,11 +1273,7 @@ mod windows_helper {
     ) -> Value {
         let mut record = Record::with_capacity(if long { 8 } else { 4 });
 
-        let name = match escape_filename_control_chars(&display_name) {
-            Cow::Borrowed(_) => display_name,
-            Cow::Owned(escaped) => escaped,
-        };
-        record.push("name", Value::string(name, span));
+        record.push("name", Value::string(display_name, span));
 
         let find_data = match find_first_file(filename, span) {
             Ok(fd) => fd,
@@ -1513,27 +1489,6 @@ fn read_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn escape_filename_control_chars_renders_control_chars_visibly() {
-        // Normal filenames pass through unchanged (zero-copy borrow)
-        assert!(matches!(
-            escape_filename_control_chars("hello.txt"),
-            Cow::Borrowed("hello.txt")
-        ));
-        // ESC (0x1b) is escaped to its unicode representation
-        assert_eq!(escape_filename_control_chars("hooks\x1bE"), "hooks\\u{1b}E");
-        // NUL byte
-        assert_eq!(
-            escape_filename_control_chars("file\x00name"),
-            "file\\u{0}name"
-        );
-        // Multiple control characters
-        assert_eq!(
-            escape_filename_control_chars("\x01a\x02b"),
-            "\\u{1}a\\u{2}b"
-        );
-    }
 
     #[test]
     fn display_name_returns_dot_when_path_equals_cwd_prefix() {

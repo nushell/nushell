@@ -56,7 +56,7 @@ fn kv_table(record: Record, opts: TableOpts<'_>) -> StringResult {
 
         let value = nu_value_to_string_colored(&value, opts.config, &opts.style_computer);
 
-        table.insert((i, 0), key);
+        table.insert((i, 0), opts.header(key));
         table.insert((i, 1), value);
     }
 
@@ -77,8 +77,7 @@ fn create_table(input: Vec<Value>, opts: &TableOpts<'_>) -> TableResult {
     let with_header = !headers.is_empty();
 
     let table = match (with_header, with_index) {
-        (true, true) => create_table_with_header_and_index(input, headers, opts)?,
-        (true, false) => create_table_with_header(input, headers, opts)?,
+        (true, _) => create_table_with_header(input, headers, with_index, opts)?,
         (false, true) => create_table_with_no_header_and_index(input, opts)?,
         (false, false) => create_table_with_no_header(input, opts)?,
     };
@@ -92,78 +91,50 @@ fn create_table(input: Vec<Value>, opts: &TableOpts<'_>) -> TableResult {
 
 fn create_table_with_header(
     input: Vec<Value>,
-    headers: Vec<String>,
+    mut headers: Vec<String>,
+    with_index: bool,
     opts: &TableOpts<'_>,
 ) -> Result<Option<NuTable>, ShellError> {
+    let priority_columns =
+        resolve_priority_columns(&headers, &opts.width_priority_columns, with_index);
+    if with_index {
+        headers.retain(|key| key != INDEX_COLUMN_NAME);
+    }
+
     let first_row = usize::from(!opts.header_remove);
     let count_rows = input.len() + first_row;
-    let count_columns = headers.len();
+    let count_columns = headers.len() + usize::from(with_index);
+
     let mut table = NuTable::new(count_rows, count_columns);
     table.set_header_style(get_header_style(&opts.style_computer));
     table.set_index_style(get_index_style(&opts.style_computer));
     table.set_indent(opts.config.table.padding);
-    let priority_columns = resolve_priority_columns(&headers, &opts.width_priority_columns, false);
     table.set_width_priority_columns(&priority_columns);
 
     for (row, item) in input.into_iter().enumerate() {
         opts.signals.check(&opts.span)?;
         check_value(&item)?;
 
+        if with_index {
+            let text = get_table_row_index(&item, row, opts);
+            table.insert((row + first_row, 0), text);
+        }
+
         insert_row_cells(
             &mut table,
             &item,
             row + first_row,
-            0,
+            usize::from(with_index),
             headers.iter().map(String::as_str),
             opts,
         );
     }
 
     if !opts.header_remove {
-        let headers = collect_headers(headers, false);
-        table.set_row(0, headers);
-    }
-
-    Ok(Some(table))
-}
-
-fn create_table_with_header_and_index(
-    input: Vec<Value>,
-    headers: Vec<String>,
-    opts: &TableOpts<'_>,
-) -> Result<Option<NuTable>, ShellError> {
-    let priority_columns = resolve_priority_columns(&headers, &opts.width_priority_columns, true);
-    let head = collect_headers(headers, true);
-
-    let first_row = usize::from(!opts.header_remove);
-    let count_rows = input.len() + first_row;
-    let count_columns = head.len();
-
-    let mut table = NuTable::new(count_rows, count_columns);
-    table.set_header_style(get_header_style(&opts.style_computer));
-    table.set_index_style(get_index_style(&opts.style_computer));
-    table.set_indent(opts.config.table.padding);
-    table.set_width_priority_columns(&priority_columns);
-
-    if !opts.header_remove {
-        table.set_row(0, head.clone());
-    }
-
-    for (row, item) in input.into_iter().enumerate() {
-        opts.signals.check(&opts.span)?;
-        check_value(&item)?;
-
-        let text = get_table_row_index(&item, row, opts);
-        table.insert((row + first_row, 0), text);
-
-        insert_row_cells(
-            &mut table,
-            &item,
-            row + first_row,
-            1,
-            head.iter().skip(1).map(AsRef::as_ref),
-            opts,
-        );
+        let index = with_index.then(|| "#".to_string());
+        let labels = headers.into_iter().map(|key| opts.header(key));
+        let row = index.into_iter().chain(labels).map(NuRecordsValue::new);
+        table.set_row(0, row.collect());
     }
 
     Ok(Some(table))
@@ -287,33 +258,6 @@ fn get_string_value(item: &Value, opts: &TableOpts) -> NuText {
     }
 
     (text, style)
-}
-
-fn collect_headers(headers: Vec<String>, index: bool) -> Vec<NuRecordsValue> {
-    // The header with the INDEX is removed from the table headers since
-    // it is added to the natural table index
-    let length = if index {
-        headers.len() + 1
-    } else {
-        headers.len()
-    };
-
-    let mut v = Vec::with_capacity(length);
-
-    if index {
-        v.insert(0, NuRecordsValue::new("#".into()));
-    }
-
-    for text in headers {
-        // Only filter out the INDEX column when we're adding our own index column
-        if index && text == INDEX_COLUMN_NAME {
-            continue;
-        }
-
-        v.push(NuRecordsValue::new(text));
-    }
-
-    v
 }
 
 #[cfg(test)]

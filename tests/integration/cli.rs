@@ -157,6 +157,46 @@ fn scalar_colors_only_affect_final_display(
     Ok(())
 }
 
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::null("null", "ls | get name.0")]
+#[case::whitespace("'   '", "ls | get name.0")]
+#[case::listing("''", "ls")]
+#[case::groups("{|| }", "ls | get name | group-by")]
+#[case::typed_stream("''", "ls | get name | metadata set --content-type text/plain")]
+#[case::typed_list(
+    "{|| }",
+    "ls | get name | collect | metadata set --content-type text/plain"
+)]
+#[case::typed_scalar("''", "ls | get name.0 | metadata set --content-type text/plain")]
+fn filename_display_with_reset_hook(
+    #[case] hook: &str,
+    #[case] pipeline: &str,
+    #[ignore] playground: Playground,
+) -> TestResult {
+    playground.empty_file("a\tb")?;
+    let output = Command::new(cargo_bin!())
+        .current_dir(playground.path())
+        .args([
+            "-n",
+            "-c",
+            &format!("$env.config.use_ansi_coloring = true; $env.config.hooks.display_output = {hook}; {pipeline}"),
+        ])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let shown = String::from_utf8(output.stdout)?;
+    match pipeline {
+        "ls" => {
+            assert!(shown.contains(r"name: a\u{9}b"), "{shown:?}");
+            assert!(!shown.contains('\t'), "{shown:?}");
+        }
+        "ls | get name | group-by" => assert_eq!(shown, "{a\\u{9}b: [a\\u{9}b]}\n"),
+        "ls | get name.0 | metadata set --content-type text/plain" => assert_eq!(shown, "a\tb\n"),
+        _ => assert_eq!(shown, "a\\u{9}b\n"),
+    }
+    Ok(())
+}
+
 #[test]
 fn hidden_force_color_does_not_color_a_scalar() -> TestResult {
     let output = Command::new(cargo_bin!())

@@ -5,17 +5,71 @@ use crate::{
 use nu_ansi_term::{Color, Style};
 use nu_color_config::{Alignment, StyleComputer, TextStyle, lookup_ansi_color_style};
 use nu_protocol::{
-    Config, FooterMode, ShellError, Span, TableMode, TrimStrategy, UseAnsiColoring, Value,
-    shell_error::generic::GenericError,
+    Config, FilenameSet, FooterMode, ShellError, Span, TableMode, TrimStrategy, UseAnsiColoring,
+    Value, shell_error::generic::GenericError,
 };
 use nu_utils::terminal_size;
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 pub type NuText = (String, TextStyle);
 pub type TableResult = Result<Option<TableOutput>, ShellError>;
 pub type StringResult = Result<Option<String>, ShellError>;
 
 pub const INDEX_COLUMN_NAME: &str = "index";
+
+/// Display control characters visibly, borrowing ordinary names unchanged.
+pub fn escape_filename_control_chars(name: &str) -> Cow<'_, str> {
+    let Some(first) = name.find(char::is_control) else {
+        return Cow::Borrowed(name);
+    };
+
+    let mut buf = String::with_capacity(name.len() + 5);
+    buf.push_str(&name[..first]);
+    for c in name[first..].chars() {
+        if c.is_control() {
+            buf.extend(c.escape_unicode());
+        } else {
+            buf.push(c);
+        }
+    }
+    Cow::Owned(buf)
+}
+
+/// Only whole strings observed in the listing get a display label.
+pub fn filename_label<'a>(text: &'a str, names: &FilenameSet) -> Cow<'a, str> {
+    if names.contains(text) {
+        escape_filename_control_chars(text)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Like `Value::to_expanded_string` for viewers that display whole records as
+/// text (grid, explicit indexes and reset hooks). Format keys without ever
+/// turning the labels into record fields, even when two labels coincide.
+pub fn expanded_with_filenames(
+    value: &Value,
+    separator: &str,
+    config: &Config,
+    names: &FilenameSet,
+) -> String {
+    let nested = |value| expanded_with_filenames(value, ", ", config, names);
+    match value {
+        Value::String { val, .. } => filename_label(val, names).into_owned(),
+        Value::Record { val, .. } => format!(
+            "{{{}}}",
+            val.iter()
+                .map(|(key, value)| format!("{}: {}", filename_label(key, names), nested(value)))
+                .collect::<Vec<_>>()
+                .join(separator)
+        ),
+        Value::List { vals, .. } => format!(
+            "[{}]",
+            vals.iter().map(nested).collect::<Vec<_>>().join(separator)
+        ),
+        _ => value.to_expanded_string(separator, config),
+    }
+}
 
 pub fn configure_table(
     out: &mut TableOutput,
@@ -339,6 +393,27 @@ pub fn check_value(value: &Value) -> Result<(), ShellError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_filename_control_chars_renders_control_chars_visibly() {
+        // Normal filenames pass through unchanged (zero-copy borrow)
+        assert!(matches!(
+            escape_filename_control_chars("hello.txt"),
+            Cow::Borrowed("hello.txt")
+        ));
+        // ESC (0x1b) is escaped to its unicode representation
+        assert_eq!(escape_filename_control_chars("hooks\x1bE"), "hooks\\u{1b}E");
+        // NUL byte
+        assert_eq!(
+            escape_filename_control_chars("file\x00name"),
+            "file\\u{0}name"
+        );
+        // Multiple control characters
+        assert_eq!(
+            escape_filename_control_chars("\x01a\x02b"),
+            "\\u{1}a\\u{2}b"
+        );
+    }
 
     #[test]
     fn stripe_is_lighter_on_dark_and_darker_on_light() {

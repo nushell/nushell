@@ -1342,13 +1342,18 @@ fn ls_metadata_exposes_no_internal_cache_keys(playground: Playground) -> Result 
         .run("ls | metadata | columns | sort")?;
     assert_eq!(
         cols,
-        vec!["path_columns", "span", "table_width_priority_columns"]
+        vec![
+            "escape_filenames",
+            "path_columns",
+            "span",
+            "table_width_priority_columns"
+        ]
     );
 
     let long_cols: Vec<String> = test()
         .cwd(playground.path())
         .run("ls -l | metadata | columns | sort")?;
-    assert_eq!(long_cols, vec!["path_columns", "span"]);
+    assert_eq!(long_cols, vec!["escape_filenames", "path_columns", "span"]);
 
     Ok(())
 }

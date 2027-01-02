@@ -4,7 +4,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt::Write as _,
     io::Read,
     ops::Range,
@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use super::SearchHighlighter;
+use super::{SearchHighlighter, escape_filename, escape_record_filenames};
 use devicons::icon_for_file;
 use lscolors::{Indicator, LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
@@ -27,9 +27,9 @@ use nu_engine::{command_prelude::*, env_to_string, eval_ir_call};
 use nu_path::form::Absolute;
 use nu_pretty_hex::{HexConfig, HexStyles};
 use nu_protocol::{
-    ByteStream, Config, DataSource, ListStream, PackedPathMeta, PathFileType, PathMetadataCache,
-    PipelineMetadata, Signals, TABLE_WIDTH_PRIORITY_COLUMNS_METADATA_KEY, TableMode, ValueIterator,
-    ir,
+    ByteStream, Config, DataSource, FilenameSet, ListStream, PackedPathMeta, PathFileType,
+    PathMetadataCache, PipelineMetadata, Signals, TABLE_WIDTH_PRIORITY_COLUMNS_METADATA_KEY,
+    TableMode, ValueIterator, ir,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
 use nu_table::{
@@ -277,6 +277,7 @@ struct TableConfig {
     use_ansi_coloring: bool,
     icons: bool,
     width_priority_columns: Vec<String>,
+    filenames: Option<Arc<FilenameSet>>,
 }
 
 #[derive(Debug, Clone)]
@@ -336,6 +337,7 @@ fn parse_table_config(
         use_ansi_coloring,
         icons,
         width_priority_columns: vec![],
+        filenames: None,
     };
 
     Ok(cfg)
@@ -575,6 +577,9 @@ fn handle_table_command(mut input: CmdInput<'_>) -> ShellResult<PipelineData> {
             if metadata.as_ref().is_some_and(|m| m.content_type.is_none()) =>
         {
             input.data = PipelineData::empty();
+            if let Some(names) = metadata.as_ref().and_then(|m| m.filenames.as_deref()) {
+                escape_filename(&mut value, names);
+            }
             let Some(highlighter) = input.search_highlighter(metadata.as_ref()) else {
                 return Ok(PipelineData::value(value, metadata));
             };
@@ -693,7 +698,15 @@ fn handle_record(
     }
 
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
+    input.cfg.filenames = metadata.as_ref().and_then(|m| m.filenames.clone());
 
+    let originals = input
+        .cfg
+        .filenames
+        .as_deref()
+        .filter(|names| !names.is_empty())
+        .map(|names| escape_record_filenames(&mut record, names))
+        .unwrap_or_default();
     if let Some(highlighter) = input.search_highlighter(metadata.as_ref()) {
         highlighter.highlight_record(&mut record);
     }
@@ -716,7 +729,7 @@ fn handle_record(
             input.cfg.icons,
         )?
     {
-        renderer.render_record(&mut record);
+        renderer.render_record(&mut record, &originals);
     }
     let opts = create_table_opts(
         input.engine_state,
@@ -833,64 +846,23 @@ fn handle_row_stream(
     may_block: bool,
 ) -> ShellResult<PipelineData> {
     input.cfg.width_priority_columns = get_width_priority_columns(metadata.as_ref());
+    input.cfg.filenames = metadata.as_ref().and_then(|m| m.filenames.clone());
 
     let cfg = input.get_config();
 
-    let stream = match input.search_highlighter(metadata.as_ref()) {
-        Some(highlighter) => stream.map(move |mut value| {
-            highlighter.highlight(&mut value);
-            value
-        }),
-        None => stream,
-    };
+    let highlighter = input.search_highlighter(metadata.as_ref());
 
     let stream = if let Some(metadata) = metadata {
-        let stream = if let PipelineMetadata {
-            data_source: DataSource::HtmlThemes,
-            ..
-        } = &metadata
-        {
-            stream.map(|mut value| {
-                if let Value::Record { val: record, .. } = &mut value {
-                    for (rec_col, rec_val) in record.to_mut().iter_mut() {
-                        // Every column in the HTML theme table except 'name' is colored
-                        if rec_col == "name" {
-                            continue;
-                        }
-                        // Simple routine to grab the hex code, convert to a style,
-                        // then place it in a new Value::String.
-
-                        let span = rec_val.span();
-                        if let Value::String { val, .. } = rec_val {
-                            let s = match color_from_hex(val) {
-                                Ok(c) => match c {
-                                    // .normal() just sets the text foreground color.
-                                    Some(c) => c.normal(),
-                                    None => nu_ansi_term::Style::default(),
-                                },
-                                Err(_) => nu_ansi_term::Style::default(),
-                            };
-                            *rec_val = Value::string(
-                                // Apply the style (ANSI codes) to the string
-                                s.paint(&*val).to_string(),
-                                span,
-                            );
-                        }
-                    }
-                }
-                value
-            })
-        } else {
-            stream
-        };
+        let html_themes = metadata.data_source == DataSource::HtmlThemes;
 
         let PipelineMetadata {
             path_columns,
             path_metadata_cache,
+            filenames,
             ..
         } = metadata;
 
-        if let Some(mut renderer) = PathColumnRenderer::new(
+        let mut renderer = PathColumnRenderer::new(
             path_columns,
             path_metadata_cache,
             &cfg,
@@ -899,16 +871,30 @@ fn handle_row_stream(
             input.cwd.clone(),
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
-        )? {
-            stream.map(move |mut value| {
-                if let Value::Record { val: record, .. } = &mut value {
-                    renderer.render_record_cow(record);
+        )?;
+        stream.map(move |mut value| {
+            // Match original names and save paths before any styling changes the text.
+            let mut originals = BTreeMap::new();
+            if let Some(names) = filenames.as_deref().filter(|names| !names.is_empty()) {
+                if let Value::Record { val, .. } = &mut value {
+                    originals = escape_record_filenames(val.to_mut(), names);
+                } else {
+                    escape_filename(&mut value, names);
                 }
-                value
-            })
-        } else {
-            stream
-        }
+            }
+            if let Some(highlighter) = &highlighter {
+                highlighter.highlight(&mut value);
+            }
+            if let Value::Record { val: record, .. } = &mut value {
+                if html_themes {
+                    colorize_html_theme(record.to_mut());
+                }
+                if let Some(renderer) = &mut renderer {
+                    renderer.render_record_cow(record, &originals);
+                }
+            }
+            value
+        })
     } else {
         stream
     };
@@ -940,6 +926,18 @@ fn handle_row_stream(
         ByteStreamType::String,
     );
     Ok(PipelineData::byte_stream(stream, None))
+}
+
+/// Apply theme colors after search highlighting, skipping the theme name.
+fn colorize_html_theme(record: &mut Record) {
+    for (column, value) in record.iter_mut() {
+        if column != "name"
+            && let Value::String { val, .. } = value
+            && let Ok(Some(color)) = color_from_hex(val)
+        {
+            *val = color.normal().paint(&*val).to_string();
+        }
+    }
 }
 
 struct PagingTableCreator {
@@ -1377,13 +1375,13 @@ impl AnsiPathState {
 ))]
 mod clickable_links {
     use std::borrow::Cow;
-    use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
 
     use nu_protocol::Config;
     use url::Url;
 
     use super::{NuPath, join_with_cwd};
+    use nu_table::common::escape_filename_control_chars;
 
     /// Formats `file://` URLs for OSC 8 clickable links with a 0-alloc fast path for
     /// plain filenames under a clean `cwd` and a 1-entry parent-directory URL cache.
@@ -1474,7 +1472,7 @@ mod clickable_links {
             match Url::from_file_path(&*full_path) {
                 Ok(url) => out.push_str(url.as_str()),
                 Err(()) => {
-                    let _ = write!(out, "{}", full_path.display());
+                    out.push_str(&escape_filename_control_chars(&full_path.to_string_lossy()))
                 }
             }
         }
@@ -1808,39 +1806,28 @@ impl PathColumnRenderer {
 
     /// Renders path columns inside a `SharedCow<Record>`, checking that at least one
     /// target column holds a `Value::String` before calling `to_mut()`.
-    fn render_record_cow(&mut self, record: &mut SharedCow<Record>) {
+    fn render_record_cow(
+        &mut self,
+        record: &mut SharedCow<Record>,
+        originals: &BTreeMap<String, String>,
+    ) {
         let has_string_col = self
             .path_columns
             .iter()
             .any(|column| matches!(record.get(column), Some(Value::String { .. })));
         if has_string_col {
-            self.render_record(record.to_mut());
+            self.render_record(record.to_mut(), originals);
         }
     }
 
-    fn render_record(&mut self, record: &mut Record) {
-        if self.use_cache {
-            let rendered = match record.get("name") {
-                Some(name_val @ Value::String { val, .. }) => {
-                    let span = name_val.span();
-                    let type_col = record.get("type");
-                    Some(Value::string(self.render_path(val, type_col), span))
-                }
-                _ => None,
-            };
-            if let Some(new_val) = rendered
-                && let Some(slot) = record.get_mut("name")
-            {
-                *slot = new_val;
-            }
-            return;
-        }
-
+    fn render_record(&mut self, record: &mut Record, originals: &BTreeMap<String, String>) {
         for i in 0..self.path_columns.len() {
-            let rendered = match record.get(&self.path_columns[i]) {
+            let column = &self.path_columns[i];
+            let rendered = match record.get(column) {
                 Some(path_val @ Value::String { val, .. }) => {
                     let span = path_val.span();
-                    Some(Value::string(self.render_path(val, None), span))
+                    let raw = originals.get(column).map(String::as_str);
+                    Some(Value::string(self.render_path(val, raw, record), span))
                 }
                 _ => None,
             };
@@ -1852,18 +1839,14 @@ impl PathColumnRenderer {
         }
     }
 
-    fn lookup_cached(
-        &self,
-        stripped_path: &str,
-        type_col: Option<&Value>,
-    ) -> Option<PackedPathMeta> {
-        if !self.use_cache || stripped_path.contains("\\u{") || stripped_path.contains('\u{FFFD}') {
+    fn lookup_cached(&self, stripped_path: &str, record: &Record) -> Option<PackedPathMeta> {
+        if !self.use_cache || stripped_path.contains('\u{FFFD}') {
             return None;
         }
 
         let packed = self.path_metadata_cache.get(stripped_path)?;
         if self.path_metadata_cache.check_type_column() {
-            let type_ok = match type_col {
+            let type_ok = match record.get("type") {
                 None => true,
                 Some(Value::String { val, .. }) => {
                     packed.expected_type_str() == Some(nu_utils::strip_ansi_unlikely(val).as_ref())
@@ -1878,9 +1861,11 @@ impl PathColumnRenderer {
         Some(packed)
     }
 
-    fn render_path(&mut self, path: &str, type_col: Option<&Value>) -> String {
-        let stripped_path = nu_utils::strip_ansi_unlikely(path);
-        let cached = self.lookup_cached(stripped_path.as_ref(), type_col);
+    fn render_path(&mut self, path: &str, raw_name: Option<&str>, record: &Record) -> String {
+        let stripped_path = raw_name
+            .map(Cow::Borrowed)
+            .unwrap_or_else(|| nu_utils::strip_ansi_unlikely(path));
+        let cached = self.lookup_cached(stripped_path.as_ref(), record);
         // Short-name listings of other directories keep the full entry paths in the
         // cache so styling, icons, and clickable links use the real entries.
         let cached_fullpath = self
@@ -2211,6 +2196,7 @@ fn create_table_opts<'a>(
         table_cfg.width_priority_columns.clone(),
     );
     opts.header_remove = table_cfg.no_headers;
+    opts.filenames = table_cfg.filenames.as_deref();
     opts
 }
 
@@ -2319,7 +2305,6 @@ mod tests {
         cache.insert("subdir", dir_meta, Path::new("subdir"));
         cache.insert("code.rs", file_meta, Path::new("code.rs"));
         cache.insert("mystery", other_meta, Path::new("mystery"));
-        cache.insert(r"hooks\u{1b}E", file_meta, Path::new("hooks"));
         cache.insert("bad\u{FFFD}name", file_meta, Path::new("bad"));
 
         let renderer = PathColumnRenderer {
@@ -2332,41 +2317,36 @@ mod tests {
             icon_dir_buf: String::new(),
         };
 
+        let typed = |kind: &str| record! { "type" => Value::test_string(kind) };
+
         // Matching string type hits cache.
         assert_eq!(
-            renderer.lookup_cached("subdir", Some(&Value::test_string("dir"))),
+            renderer.lookup_cached("subdir", &typed("dir")),
             Some(dir_meta)
         );
         // ANSI-highlighted matching type (`ls | find dir | table`) still hits cache.
         assert_eq!(
-            renderer.lookup_cached("subdir", Some(&Value::test_string("\x1b[31mdir\x1b[0m"))),
+            renderer.lookup_cached("subdir", &typed("\x1b[31mdir\x1b[0m")),
             Some(dir_meta)
         );
         // Missing type column (`ls | select name | table`) still hits cache.
-        assert_eq!(renderer.lookup_cached("subdir", None), Some(dir_meta));
+        assert_eq!(
+            renderer.lookup_cached("subdir", &Record::new()),
+            Some(dir_meta)
+        );
 
         // Mismatched string type (`type: "file"` on cached `Dir`) returns None -> disk fallback.
-        assert_eq!(
-            renderer.lookup_cached("subdir", Some(&Value::test_string("file"))),
-            None
-        );
+        assert_eq!(renderer.lookup_cached("subdir", &typed("file")), None);
         // Non-string type (`upsert type 123`) returns None -> disk fallback.
         assert_eq!(
-            renderer.lookup_cached("subdir", Some(&Value::test_int(123))),
+            renderer.lookup_cached("subdir", &record! { "type" => Value::test_int(123) }),
             None
         );
         // `PathFileType::Other` has no expected type string -> returns None -> disk fallback.
+        assert_eq!(renderer.lookup_cached("mystery", &typed("unknown")), None);
+        // Lossy UTF-8 names are still bypassed.
         assert_eq!(
-            renderer.lookup_cached("mystery", Some(&Value::test_string("unknown"))),
-            None
-        );
-        // Escaped control-char and lossy UTF-8 names are bypassed even if present.
-        assert_eq!(
-            renderer.lookup_cached(r"hooks\u{1b}E", Some(&Value::test_string("file"))),
-            None
-        );
-        assert_eq!(
-            renderer.lookup_cached("bad\u{FFFD}name", Some(&Value::test_string("file"))),
+            renderer.lookup_cached("bad\u{FFFD}name", &typed("file")),
             None
         );
 
@@ -2383,7 +2363,7 @@ mod tests {
             icon_dir_buf: String::new(),
         };
         assert_eq!(
-            mime_renderer.lookup_cached("code.rs", Some(&Value::test_string("text/x-rust"))),
+            mime_renderer.lookup_cached("code.rs", &typed("text/x-rust")),
             Some(file_meta)
         );
 
@@ -2393,7 +2373,7 @@ mod tests {
             ..mime_renderer
         };
         assert_eq!(
-            disabled_renderer.lookup_cached("code.rs", Some(&Value::test_string("file"))),
+            disabled_renderer.lookup_cached("code.rs", &typed("file")),
             None
         );
     }
@@ -2436,7 +2416,10 @@ mod tests {
         .unwrap()
         .expect("matching cwd should build renderer");
         assert!(matching.use_cache);
-        assert_eq!(matching.lookup_cached("item.rs", None), Some(dir_meta));
+        assert_eq!(
+            matching.lookup_cached("item.rs", &Record::new()),
+            Some(dir_meta)
+        );
 
         let mismatched = PathColumnRenderer::new(
             vec!["name".into()],
@@ -2451,7 +2434,7 @@ mod tests {
         .unwrap()
         .expect("mismatched cwd should build renderer");
         assert!(!mismatched.use_cache);
-        assert_eq!(mismatched.lookup_cached("item.rs", None), None);
+        assert_eq!(mismatched.lookup_cached("item.rs", &Record::new()), None);
 
         let no_cwd = PathColumnRenderer::new(
             vec!["name".into()],
@@ -2466,6 +2449,6 @@ mod tests {
         .unwrap()
         .expect("missing cwd should build renderer");
         assert!(!no_cwd.use_cache);
-        assert_eq!(no_cwd.lookup_cached("item.rs", None), None);
+        assert_eq!(no_cwd.lookup_cached("item.rs", &Record::new()), None);
     }
 }

@@ -42,7 +42,15 @@ enum Node {
 
 impl UnstructuredTable {
     pub fn new(value: Value, config: &Config) -> Self {
-        let value = convert_nu_value_to_table_value(value, config);
+        Self::with_headers(value, config, &std::convert::identity)
+    }
+
+    pub(crate) fn with_headers(
+        value: Value,
+        config: &Config,
+        header: &dyn Fn(String) -> String,
+    ) -> Self {
+        let value = convert_nu_value_to_table_value(value, config, header);
         Self {
             value,
             indent: config.table.padding,
@@ -325,15 +333,19 @@ fn build_table(
     table.to_string()
 }
 
-fn convert_nu_value_to_table_value(value: Value, config: &Config) -> Node {
+fn convert_nu_value_to_table_value(
+    value: Value,
+    config: &Config,
+    header: &dyn Fn(String) -> String,
+) -> Node {
     match value {
-        Value::Record { val, .. } => build_vertical_map(val.into_owned(), config),
+        Value::Record { val, .. } => build_vertical_map(val.into_owned(), config, header),
         Value::List { vals, .. } => {
             let rebuild_array_as_map = is_valid_record(&vals) && count_columns_in_record(&vals) > 0;
             if rebuild_array_as_map {
-                build_map_from_record(vals.into_owned(), config)
+                build_map_from_record(vals.into_owned(), config, header)
             } else {
-                build_vertical_array(vals.into_owned(), config)
+                build_vertical_array(vals.into_owned(), config, header)
             }
         }
         value => build_string_value(value, config),
@@ -352,21 +364,21 @@ fn build_string_value(value: Value, config: &Config) -> Node {
     Node::Cell(text)
 }
 
-fn build_vertical_map(record: Record, config: &Config) -> Node {
-    let max_key_width = record
-        .iter()
-        .map(|(k, _)| string_width(k))
-        .max()
-        .unwrap_or(0);
-
+fn build_vertical_map(record: Record, config: &Config, header: &dyn Fn(String) -> String) -> Node {
     let mut rows = Vec::with_capacity(record.len());
-    for (mut key, value) in record {
-        string_append_to_width(&mut key, max_key_width);
-
-        let value = convert_nu_value_to_table_value(value, config);
-
-        let row = Node::Row(vec![Node::Cell(key), value]);
-        rows.push(row);
+    let mut max_key_width = 0;
+    for (key, value) in record {
+        let label = header(key);
+        max_key_width = max_key_width.max(string_width(&label));
+        let value = convert_nu_value_to_table_value(value, config, header);
+        rows.push(Node::Row(vec![Node::Cell(label), value]));
+    }
+    for row in &mut rows {
+        if let Node::Row(cells) = row
+            && let Some(Node::Cell(label)) = cells.first_mut()
+        {
+            string_append_to_width(label, max_key_width);
+        }
     }
 
     Node::Column(rows)
@@ -382,10 +394,14 @@ fn string_append_to_width(text: &mut String, width: usize) {
     text.extend(std::iter::repeat_n(' ', rest));
 }
 
-fn build_vertical_array(vals: Vec<Value>, config: &Config) -> Node {
+fn build_vertical_array(
+    vals: Vec<Value>,
+    config: &Config,
+    header: &dyn Fn(String) -> String,
+) -> Node {
     let map = vals
         .into_iter()
-        .map(|val| convert_nu_value_to_table_value(val, config))
+        .map(|val| convert_nu_value_to_table_value(val, config, header))
         .collect();
 
     Node::Column(map)
@@ -423,18 +439,22 @@ fn count_columns_in_record(vals: &[Value]) -> usize {
     }
 }
 
-fn build_map_from_record(vals: Vec<Value>, config: &Config) -> Node {
+fn build_map_from_record(
+    vals: Vec<Value>,
+    config: &Config,
+    header: &dyn Fn(String) -> String,
+) -> Node {
     // assumes that we have a valid record structure (checked by is_valid_record)
 
     let mut columns: Vec<Vec<Node>> = get_columns_in_record(&vals)
         .into_iter()
-        .map(|col| vec![Node::Cell(col)])
+        .map(|col| vec![Node::Cell(header(col))])
         .collect();
 
     for val in vals {
         let val = get_as_record(val);
         for (column, (_, val)) in columns.iter_mut().zip(val.into_owned()) {
-            column.push(convert_nu_value_to_table_value(val, config));
+            column.push(convert_nu_value_to_table_value(val, config, header));
         }
     }
 

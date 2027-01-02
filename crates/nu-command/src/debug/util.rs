@@ -1,6 +1,7 @@
 use nu_protocol::{
-    DataSource, IntoValue, PipelineData, PipelineMetadata, Record, ShellError, Span, Value,
-    debugger::Debugger, engine::EngineState, shell_error::generic::GenericError,
+    DataSource, ESCAPE_FILENAMES_METADATA_KEY, IntoValue, PipelineData, PipelineMetadata, Record,
+    ShellError, Span, Value, debugger::Debugger, engine::EngineState,
+    shell_error::generic::GenericError,
 };
 use std::path::PathBuf;
 
@@ -14,6 +15,7 @@ pub fn extend_record_with_metadata(
         path_columns,
         content_type,
         custom,
+        filenames,
         ..
     }) = metadata
     {
@@ -37,6 +39,11 @@ pub fn extend_record_with_metadata(
         if let Some(content_type) = content_type {
             record.push("content_type", Value::string(content_type, head));
         }
+        // Expose the hint only while the live set is available. Neither the
+        // names nor a stale flag should travel through serialized metadata.
+        if filenames.is_some() {
+            record.push(ESCAPE_FILENAMES_METADATA_KEY, Value::bool(true, head));
+        }
         for (key, value) in custom {
             record.push(key, value.clone());
         }
@@ -45,7 +52,10 @@ pub fn extend_record_with_metadata(
     record
 }
 
-pub fn parse_metadata_from_record(record: &Record) -> PipelineMetadata {
+pub fn parse_metadata_from_record(
+    record: &Record,
+    original: &PipelineMetadata,
+) -> PipelineMetadata {
     let mut metadata = PipelineMetadata::default();
     let mut custom = Record::new();
 
@@ -75,6 +85,9 @@ pub fn parse_metadata_from_record(record: &Record) -> PipelineMetadata {
                 {
                     metadata.content_type = Some(s.to_string());
                 }
+            }
+            ESCAPE_FILENAMES_METADATA_KEY if value.is_true() => {
+                metadata.filenames = original.filenames.clone();
             }
             "span" => {
                 // Skip span field - it's metadata about the value, not pipeline metadata

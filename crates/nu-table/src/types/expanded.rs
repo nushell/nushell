@@ -356,7 +356,7 @@ fn list_layout<'v>(
         if let Some(header) = header
             && with_header
         {
-            table.insert((0, column), header.clone());
+            table.insert((0, column), cfg.opts.header(header.clone()));
         }
 
         // The columns before this one are filled in: at their floors, they
@@ -399,7 +399,7 @@ fn record_layout<'v>(
 
     // The keys come first: they bound the width left for the values.
     for (row, key) in record.columns().enumerate() {
-        table.insert((row, 0), key.clone());
+        table.insert((row, 0), cfg.opts.header(key.clone()));
     }
     let cell_width = table.cell_width_bound(1, width);
 
@@ -411,7 +411,8 @@ fn record_layout<'v>(
         cfg.opts.signals.check(&cfg.opts.span)?;
 
         let cell = build_cell(value, cfg, CellKind::RecordValue, cell_width);
-        let moved_key = (key_beside_first_row && !key.is_empty()).then(|| key.clone());
+        let moved_key =
+            (key_beside_first_row && !key.is_empty()).then(|| cfg.opts.header(key.clone()));
         insert_cell(table, &mut nested, (row, 1), cell, moved_key);
     }
 
