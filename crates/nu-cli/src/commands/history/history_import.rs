@@ -157,19 +157,15 @@ fn new_backend(
         }
     };
 
-    fn map(
-        result: Result<impl History + 'static, ReedlineError>,
-        span: Span,
-    ) -> Result<Box<dyn History>, ShellError> {
-        result
-            .map(|x| Box::new(x) as Box<dyn History>)
-            .map_err(|e| error_from_reedline(e, span))
+    fn boxed(history: impl History + 'static) -> Box<dyn History> {
+        Box::new(history)
     }
     match format {
         // Use a reasonably large value for maximum capacity.
-        HistoryFileFormat::Plaintext => map(FileBackedHistory::with_file(0xfffffff, path), span),
-        HistoryFileFormat::Sqlite => map(SqliteBackedHistory::with_file(path, None, None), span),
+        HistoryFileFormat::Plaintext => FileBackedHistory::with_file(0xfffffff, path).map(boxed),
+        HistoryFileFormat::Sqlite => SqliteBackedHistory::with_file(path, None, None).map(boxed),
     }
+    .map_err(|e| error_from_reedline(e, span))
 }
 
 fn import(
