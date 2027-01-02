@@ -293,6 +293,35 @@ fn in_at_head_keeps_the_span_of_in() -> Result {
         .expect_value_eq("$in")
 }
 
+#[rstest]
+#[case::streamed("ls | do { $in } | metadata | get path_columns")]
+#[case::collected_after_inspect(
+    "ls | do { let n = ($in | length); $in } | metadata | get path_columns"
+)]
+fn in_preserves_ls_metadata(#[case] code: &str) -> Result {
+    test()
+        .cwd("tests/fixtures/eval")
+        .run(code)
+        .expect_value_eq(["name"])
+}
+
+#[test]
+fn in_preserves_content_type_metadata_when_collected() -> Result {
+    test()
+        .run(
+            "'abc' | metadata set --content-type text/x-foo | do { let n = ($in | str length); $in } | metadata | get content_type",
+        )
+        .expect_value_eq("text/x-foo")
+}
+
+#[test]
+fn replacing_in_does_not_leak_ls_metadata() -> Result {
+    test()
+        .cwd("tests/fixtures/eval")
+        .run("ls | do { let n = ($in | length); [[name]; [House.MD]] } | metadata | get path_columns?")
+        .expect_value_eq(())
+}
+
 #[test]
 fn binary_op_rhs_collects_in_variable() -> Result {
     // Regression test for #18323: a binary op whose RHS collects `$in` (e.g. through `not`,

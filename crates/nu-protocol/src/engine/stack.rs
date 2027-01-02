@@ -153,6 +153,9 @@ pub type EnvVars = HashMap<String, HashMap<EnvName, Value>>;
 pub struct Stack {
     /// Variables
     pub vars: Vec<(VarId, Value)>,
+    /// Pipeline metadata attached to variables (used for collected `$in`) so reads preserve
+    /// `for_collect()` metadata without holding a second copy of the value.
+    var_metadata: Vec<(VarId, PipelineMetadata)>,
     /// Environment variables arranged as a stack to be able to recover values from parent scopes
     pub env_vars: Vec<Arc<EnvVars>>,
     /// Tells which environment variables from engine state are hidden, per overlay.
@@ -227,6 +230,7 @@ impl Stack {
     pub fn new() -> Self {
         Self {
             vars: Vec::new(),
+            var_metadata: Vec::new(),
             env_vars: Vec::new(),
             env_hidden: Arc::new(HashMap::new()),
             env_hide_history: Arc::new(HashMap::new()),
@@ -264,6 +268,7 @@ impl Stack {
             error_handlers: ErrorHandlerStack::new(),
             recursion_count: parent.recursion_count,
             vars: vec![],
+            var_metadata: vec![],
             parent_deletions: vec![],
             deletions: vec![],
             config: parent.config.clone(),
@@ -681,6 +686,7 @@ impl Stack {
     }
 
     pub fn add_var(&mut self, var_id: VarId, value: Value) {
+        self.var_metadata.retain(|(id, _)| *id != var_id);
         //self.vars.insert(var_id, value);
         for (id, val) in &mut self.vars {
             if *id == var_id {
@@ -689,6 +695,28 @@ impl Stack {
             }
         }
         self.vars.push((var_id, value));
+    }
+
+    /// Store `value` for `var_id`, keeping optional `for_collect()` pipeline metadata alongside
+    /// it without duplicating the value (used for collected `$in`).
+    pub fn add_var_with_metadata(
+        &mut self,
+        var_id: VarId,
+        value: Value,
+        metadata: Option<PipelineMetadata>,
+    ) {
+        self.add_var(var_id, value);
+        if let Some(metadata) = metadata {
+            self.var_metadata.push((var_id, metadata));
+        }
+    }
+
+    /// Return the pipeline metadata stored alongside `var_id`, if any.
+    pub fn get_var_metadata(&self, var_id: VarId) -> Option<PipelineMetadata> {
+        self.var_metadata
+            .iter()
+            .find(|(id, _)| *id == var_id)
+            .map(|(_, metadata)| metadata.clone())
     }
 
     /// Return a mutable reference to a variable's value for in-place mutation.
@@ -731,6 +759,7 @@ impl Stack {
     }
 
     pub fn remove_var(&mut self, var_id: VarId) {
+        self.var_metadata.retain(|(id, _)| *id != var_id);
         for (idx, (id, _)) in self.vars.iter().enumerate() {
             if *id == var_id {
                 self.vars.remove(idx);
@@ -877,6 +906,7 @@ impl Stack {
 
         Stack {
             vars: captures,
+            var_metadata: vec![],
             env_vars,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
@@ -929,6 +959,7 @@ impl Stack {
     fn parent_with_vars(&self, vars: Vec<(VarId, Value)>) -> Arc<Stack> {
         Arc::new(Stack {
             vars,
+            var_metadata: vec![],
             env_vars: Vec::new(),
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),
@@ -986,6 +1017,7 @@ impl Stack {
 
         Stack {
             vars,
+            var_metadata: vec![],
             env_vars,
             env_hidden: self.env_hidden.clone(),
             env_hide_history: self.env_hide_history.clone(),

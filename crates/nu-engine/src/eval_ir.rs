@@ -846,7 +846,13 @@ fn eval_instruction<D: DebugContext>(
                 ctx.put_value(*dst, value);
             } else {
                 let value = get_var(ctx, *var_id, *span)?;
-                ctx.put_value(*dst, value);
+                match ctx.stack.get_var_metadata(*var_id) {
+                    Some(metadata) => ctx.put_reg(
+                        *dst,
+                        PipelineExecutionData::from(PipelineData::value(value, Some(metadata))),
+                    ),
+                    None => ctx.put_value(*dst, value),
+                }
             }
             Ok(Continue)
         }
@@ -866,16 +872,26 @@ fn eval_instruction<D: DebugContext>(
             ctx.put_value(*dst, value);
             Ok(Continue)
         }
-        Instruction::StoreVariable { var_id, src } => {
+        Instruction::StoreVariable {
+            var_id,
+            src,
+            preserve_metadata,
+        } => {
+            // `Collect` already ran the metadata through `for_collect()`.
+            let metadata = if *preserve_metadata {
+                ctx.borrow_reg(*src).metadata_ref().cloned()
+            } else {
+                None
+            };
             let value = ctx.collect_reg(*src, *span)?;
             // Perform runtime type checking and conversion for variable assignment
-            if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
+            let value = if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
                 let variable = ctx.engine_state.get_var(*var_id);
-                let converted_value = check_assignment_type(value, &variable.ty, *span)?;
-                ctx.stack.add_var(*var_id, converted_value);
+                check_assignment_type(value, &variable.ty, *span)?
             } else {
-                ctx.stack.add_var(*var_id, value);
-            }
+                value
+            };
+            ctx.stack.add_var_with_metadata(*var_id, value, metadata);
             Ok(Continue)
         }
         Instruction::DropVariable { var_id } => {

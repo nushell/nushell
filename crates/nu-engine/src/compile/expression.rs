@@ -163,6 +163,7 @@ fn compile_expression_inner(
                     Instruction::StoreVariable {
                         var_id: IN_VARIABLE_ID,
                         src: cloned_reg,
+                        preserve_metadata: false,
                     }
                     .into_spanned(expr.span),
                 )?;
@@ -302,6 +303,7 @@ fn compile_expression_inner(
                 Instruction::StoreVariable {
                     var_id: *var_id,
                     src: store_reg,
+                    preserve_metadata: in_reg.is_some(),
                 }
                 .into_spanned(expr.span),
             )?;
