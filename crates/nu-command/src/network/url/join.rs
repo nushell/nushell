@@ -53,7 +53,9 @@ impl Command for UrlJoin {
         "A leading '#' in `fragment` is the delimiter. Both 'intro' and '#intro' produce '#intro'.
 Use '##intro' for a fragment whose data starts with '#'.
 
-`url parse` removes the delimiter, so `url parse | url join` drops one '#' when the fragment data starts with '#'."
+`url parse` removes the delimiter, so `url parse | url join` drops one '#' when the fragment data starts with '#'.
+
+`path` is percent-encoded, so '?' and '#' in it stay part of the path. Put a query in `query` or `params` and a fragment in `fragment`."
     }
 
     fn search_terms(&self) -> Vec<&str> {
