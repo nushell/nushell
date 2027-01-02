@@ -17,8 +17,16 @@ def replace-timezone [tz: string]: datetime -> datetime {
 	into record | upsert timezone $tz | into datetime
 }
 
-def extract-offset []: datetime -> duration {
-	($in | replace-timezone "+00:00") - $in
+# Read the clock time of a UTC date in the time zone of `date`.
+# If the clock shows that time twice, periods under a day keep the offset of `date`,
+# and longer ones take the first, where the day starts.
+def in-timezone-of [date: datetime period: duration]: datetime -> datetime {
+    let clock = $in | into record | reject timezone
+    $date
+    | into record
+    | if $period < 1day { $in } else { reject --optional offset }
+    | merge $clock
+    | into datetime
 }
 
 # Round to the nearest specified datetime boundary at or before the input date.
@@ -32,15 +40,12 @@ export def "date floor" [
     let input
     let $period = assert-duration-positive $period (metadata $period)
 
-    let input_nanos = $input | into int
-    let timezone: string = ($input | into record).timezone
-    let offset_nanos = $input | extract-offset | into int
+    # Round the clock time, since the boundary can have a different UTC offset than the input.
+    let clock_nanos = $input | replace-timezone "+00:00" | into int
 
-    let period_nanos = $period | into int
-
-    $input_nanos - (($input_nanos + $offset_nanos) mod $period_nanos)
+    $clock_nanos - ($clock_nanos mod ($period | into int))
     | into datetime
-    | date to-timezone $timezone
+    | in-timezone-of $input $period
 }
 
 # Round to the nearest specified datetime boundary at or after the input date.
@@ -55,8 +60,15 @@ export def "date ceil" [
     let period = assert-duration-positive $period (metadata $period)
     let floored = $input | date floor $period
     if $floored == $input {
-        $input
+        return $input
+    }
+
+    let next = $floored + $period
+    if ($next | date floor $period) == $next {
+        $next
     } else {
-        $floored + $period
+        # A clock change in between moved `next` off the boundary.
+        ($input | replace-timezone "+00:00" | date floor $period) + $period
+        | in-timezone-of $input $period
     }
 }
