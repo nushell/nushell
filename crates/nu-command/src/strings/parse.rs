@@ -295,6 +295,8 @@ fn parsed_metadata(
         .with_content_type(None)
         .with_path_columns(Vec::new());
     metadata.clear_search_highlight();
+    // Parsed rows aren't KDL node rows, so `to kdl` mustn't write them as such.
+    crate::formats::kdl::KdlMetadata::clear(&mut metadata);
     if collected {
         metadata.for_collect()
     } else if matches!(metadata.data_source, DataSource::None) && metadata.custom.is_empty() {

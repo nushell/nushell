@@ -383,4 +383,22 @@ mod regex {
         );
         Ok(())
     }
+
+    #[test]
+    fn parse_clears_kdl_metadata_so_to_kdl_accepts_parsed_rows() -> Result {
+        let out: String =
+            test().run(r#""node \"a_b\"" | from kdl | get 0.args.0 | parse "{x}_{y}" | to kdl"#)?;
+        assert_contains("x=a y=b", out);
+
+        let meta: Value = test().run(
+            r#""node \"a_b\"" | from kdl | metadata set {|m| $m | merge {custom_tag: "ok"} } | get 0.args.0 | parse "{x}_{y}" | metadata"#,
+        )?;
+        let record = meta.as_record()?;
+        assert!(record.get("nu_kdl").is_none());
+        assert_eq!(
+            record.get("custom_tag").and_then(|v| v.as_str().ok()),
+            Some("ok"),
+        );
+        Ok(())
+    }
 }
