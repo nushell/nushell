@@ -155,6 +155,30 @@ fn background_external_terminal_read_fails_without_freezing() -> Result {
 
 #[test]
 #[deps(NU)]
+fn background_external_terminal_read_fails_in_nested_script() -> Result {
+    // A script started by the REPL or by another shell has the default SIGTTIN and SIGTTOU, and
+    // its own externals keep them.
+    let code = r#"
+        print ready
+        let script = mktemp --tmpdir --suffix .nu
+        "
+            job spawn { ^cat | complete | get exit_code | job send 0 }
+            print (job recv --timeout 5sec)
+            ^sh -c 'for s in TTIN TTOU; do trap \"echo $s\" $s; kill -$s $$; done'
+        " | save --force $script
+        ^$nu.current-exe -n $script
+        ^sh -c '"$0" -n "$1"' $nu.current-exe $script
+        rm $script
+    "#;
+    assert_eq!(
+        run_pipeline(code, b"")?,
+        ["1", "TTIN", "TTOU", "1", "TTIN", "TTOU"]
+    );
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
 fn piped_external_does_not_stop_before_it_has_the_terminal() -> Result {
     // With piped stdin an external only gets the terminal once it has started.
     let code = "

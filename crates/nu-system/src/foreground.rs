@@ -598,18 +598,22 @@ mod child_pgroup {
     }
 
     /// `terminal.rs` makes the shell process ignore some signals, so we set them to their default
-    /// behavior for our child. A child in the background keeps SIGTTIN and SIGTTOU as inherited,
-    /// so that an ignored one still lets a terminal access fail or go through instead of freezing
-    /// the child. Async-signal-safe.
+    /// behavior for our child. A child in the background ignores SIGTTIN and SIGTTOU, so that a
+    /// terminal access fails or goes through instead of freezing the child. The shell may have
+    /// them at their default itself, as in a script started from another shell, so they are set
+    /// here and not just inherited. Async-signal-safe.
     fn reset_signals(background: bool) {
         let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
         for signal in [Signal::SIGQUIT, Signal::SIGTSTP, Signal::SIGTERM] {
             let _ = unsafe { sigaction(signal, &default) };
         }
-        if !background {
-            for signal in [Signal::SIGTTIN, Signal::SIGTTOU] {
-                let _ = unsafe { sigaction(signal, &default) };
-            }
+        let terminal_access = if background {
+            SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty())
+        } else {
+            default
+        };
+        for signal in [Signal::SIGTTIN, Signal::SIGTTOU] {
+            let _ = unsafe { sigaction(signal, &terminal_access) };
         }
     }
 
