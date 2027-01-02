@@ -123,7 +123,11 @@ impl Command for Table {
                 Some('a'),
             )
             .switch("list", "List available table modes/themes.", Some('l'))
-            .switch("icons", "Add icons to file paths in tables.", Some('o'),
+            .switch("icons", "Add icons to file paths in tables.", Some('o'))
+            .switch(
+                "light-icons",
+                "Add file path icons colored for a light terminal background (implies --icons).",
+                None,
             )
             .category(Category::Viewers)
     }
@@ -238,6 +242,11 @@ impl Command for Table {
                 example: "[[a b]; [1 2] [3 4]] | table --no-headers",
                 result: None,
             },
+            Example {
+                description: "Render a table with file icons colored for a light terminal background",
+                example: "ls | table --light-icons",
+                result: None,
+            },
         ]
     }
 }
@@ -276,6 +285,7 @@ struct TableConfig {
     no_headers: bool,
     use_ansi_coloring: bool,
     icons: bool,
+    light_icons: bool,
     width_priority_columns: Vec<String>,
 }
 
@@ -304,6 +314,7 @@ struct CLIArgs {
     no_headers: bool,
     use_ansi_coloring: bool,
     icons: bool,
+    light_icons: bool,
 }
 
 fn parse_table_config(
@@ -319,6 +330,7 @@ fn parse_table_config(
         no_headers,
         use_ansi_coloring,
         icons,
+        light_icons,
         ..
     } = get_cli_args(call, state, stack)?;
 
@@ -335,6 +347,7 @@ fn parse_table_config(
         no_headers,
         use_ansi_coloring,
         icons,
+        light_icons,
         width_priority_columns: vec![],
     };
 
@@ -368,7 +381,8 @@ fn get_cli_args(call: &Call, state: &EngineState, stack: &mut Stack) -> ShellRes
     let theme =
         get_theme_flag(call, state, stack)?.unwrap_or_else(|| stack.get_config(state).table.mode);
     let index = get_index_flag(call, state, stack)?;
-    let icons = call.has_flag(state, stack, "icons")?;
+    let light_icons = call.has_flag(state, stack, "light-icons")?;
+    let icons = call.has_flag(state, stack, "icons")? || light_icons;
     let index_explicit = call
         .get_flag::<Value>(state, stack, "index")?
         .is_some_and(|v| !matches!(v, Value::Nothing { .. }));
@@ -389,6 +403,7 @@ fn get_cli_args(call: &Call, state: &EngineState, stack: &mut Stack) -> ShellRes
         no_headers,
         use_ansi_coloring,
         icons,
+        light_icons,
     })
 }
 
@@ -714,6 +729,7 @@ fn handle_record(
             input.cwd.clone(),
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
+            input.cfg.light_icons,
         )?
     {
         renderer.render_record(&mut record);
@@ -899,6 +915,7 @@ fn handle_row_stream(
             input.cwd.clone(),
             input.cfg.use_ansi_coloring,
             input.cfg.icons,
+            input.cfg.light_icons,
         )? {
             stream.map(move |mut value| {
                 if let Value::Record { val: record, .. } = &mut value {
@@ -1265,6 +1282,7 @@ struct PathColumnRenderer {
     use_cache: bool,
     cwd: Option<NuPathBuf>,
     icons: bool,
+    light_icons: bool,
     /// `None` in the lightweight icons-only path (`!use_ansi_coloring && icons`).
     ansi: Option<AnsiPathState>,
     icon_dir_buf: String,
@@ -1727,6 +1745,7 @@ impl PathColumnRenderer {
         cwd: Option<NuPathBuf>,
         use_ansi_coloring: bool,
         icons: bool,
+        light_icons: bool,
     ) -> ShellResult<Option<Self>> {
         if path_columns.is_empty() || !config.ls.use_ls_colors || (!use_ansi_coloring && !icons) {
             return Ok(None);
@@ -1801,6 +1820,7 @@ impl PathColumnRenderer {
             use_cache,
             cwd,
             icons,
+            light_icons,
             ansi,
             icon_dir_buf: String::new(),
         }))
@@ -1894,6 +1914,7 @@ impl PathColumnRenderer {
         let Self {
             cwd,
             icons,
+            light_icons,
             ansi,
             icon_dir_buf,
             ..
@@ -1909,6 +1930,7 @@ impl PathColumnRenderer {
                 None,
                 cwd.as_deref(),
                 is_known_dir,
+                false,
             );
             let mut out = String::with_capacity(file_icon.icon.len_utf8() + 2 + path.len());
             out.push(file_icon.icon);
@@ -1985,6 +2007,7 @@ impl PathColumnRenderer {
                 resolved_fullpath.as_deref(),
                 cwd.as_deref(),
                 is_known_dir,
+                *light_icons,
             );
             let icon_style = *ansi
                 .icon_style_cache
@@ -2032,23 +2055,29 @@ fn icon_for_entry(
     fullpath: Option<&Path>,
     cwd: Option<&NuPath>,
     is_known_dir: bool,
+    light_icons: bool,
 ) -> devicons::FileIcon {
+    let theme = Some(if light_icons {
+        devicons::Theme::Light
+    } else {
+        devicons::Theme::Dark
+    });
     if is_known_dir {
         if stripped_path.ends_with('/') {
-            icon_for_file(stripped_path, &None)
+            icon_for_file(stripped_path, &theme)
         } else {
             // Trailing `'/'` lets `devicons` short-circuit `is_dir()` (0 syscalls)
             // while preserving exact dir name matching (e.g. `.git`) via `Path::file_name()`.
             icon_dir_buf.clear();
             icon_dir_buf.push_str(stripped_path);
             icon_dir_buf.push('/');
-            icon_for_file(icon_dir_buf.as_str(), &None)
+            icon_for_file(icon_dir_buf.as_str(), &theme)
         }
     } else if let Some(fullpath) = fullpath {
-        icon_for_file(fullpath, &None)
+        icon_for_file(fullpath, &theme)
     } else {
         let joined = join_with_cwd(Path::new(stripped_path), cwd);
-        icon_for_file(&*joined, &None)
+        icon_for_file(&*joined, &theme)
     }
 }
 
@@ -2328,6 +2357,7 @@ mod tests {
             use_cache: true,
             cwd: None,
             icons: false,
+            light_icons: false,
             ansi: None,
             icon_dir_buf: String::new(),
         };
@@ -2379,6 +2409,7 @@ mod tests {
             use_cache: true,
             cwd: None,
             icons: false,
+            light_icons: false,
             ansi: None,
             icon_dir_buf: String::new(),
         };
@@ -2432,6 +2463,7 @@ mod tests {
             Some(dir_a),
             true,
             false,
+            false,
         )
         .unwrap()
         .expect("matching cwd should build renderer");
@@ -2447,6 +2479,7 @@ mod tests {
             Some(dir_b),
             true,
             false,
+            false,
         )
         .unwrap()
         .expect("mismatched cwd should build renderer");
@@ -2461,6 +2494,7 @@ mod tests {
             &mut stack,
             None,
             true,
+            false,
             false,
         )
         .unwrap()

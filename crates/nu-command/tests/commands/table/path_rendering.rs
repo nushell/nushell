@@ -391,3 +391,30 @@ fn table_icons_with_and_without_ansi_coloring_respects_nu_cwd(playground: Playgr
 
     Ok(())
 }
+
+#[test]
+fn table_icons_and_light_icons(playground: Playground) -> Result {
+    playground.empty_file("README.md")?;
+
+    let cwd = playground.path();
+
+    // devicons light color for README.md (.md): #4a4a4a, icon \u{f48a}
+    let light_md = "\x1b[38;2;74;74;74m\u{f48a}\x1b[0m";
+
+    let light_out = run_table_ansi(cwd, false, "ls | table --light-icons --width 120")?;
+    let record_out = run_table_ansi(cwd, false, "ls README.md | first | table --light-icons")?;
+    let uncached_light_out = run_table_ansi(
+        cwd,
+        false,
+        "ls | metadata set --path-columns [name] | table --light-icons --width 120",
+    )?;
+
+    assert_eq!(light_out, uncached_light_out);
+    assert!(record_out.contains(light_md), "{record_out:?}");
+    assert!(
+        light_out.contains(light_md),
+        "expected light devicon ANSI colors, got: {light_out:?}"
+    );
+
+    Ok(())
+}
