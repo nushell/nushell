@@ -495,7 +495,13 @@ fn fragment(
                     return out;
                 }
                 out.push_str(markup);
-                out.push_str(&escaped);
+                // A physical line break ends an ATX heading. Insert the same
+                // break as in table cells after escaping the user's text.
+                if escaped.contains(['\n', '\r']) {
+                    out.push_str(&escaped.replace("\r\n", "\n").replace(['\r', '\n'], "<br>"));
+                } else {
+                    out.push_str(&escaped);
+                }
             }
             _ => {
                 out = table(

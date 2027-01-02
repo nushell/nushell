@@ -186,6 +186,17 @@ fn from_md_ast_preserves_interline_text_value() -> Result {
     test().run(code).expect_value_eq(1)
 }
 
+#[rstest::rstest]
+#[case::lf(r#"{h1: "first\n# second"} | to md"#, "# first<br># second")]
+#[case::crlf(r#"{h2: "a\r\nb\rc"} | to md"#, "## a<br>b<br>c")]
+#[case::escaped(
+    r#"[{h3: "a & b\n*item"} {h1: Next}] | to md --escape-all --per-element"#,
+    "### a &amp; b<br>\\*item\n# Next"
+)]
+fn to_md_multiline_heading(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn from_md_reduced_promotes_heading_text_node() -> Result {
     let code = "'# Title' | from md | get 0.element";
