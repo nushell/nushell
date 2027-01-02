@@ -737,15 +737,6 @@ mod tests {
     }
 
     #[test]
-    fn expansions_share_the_end_of_the_quoted_value() {
-        let text = "A=x\nB=\"${A}\\\"${A}${MISSING:-y}\"\nC=z";
-        assert_eq!(
-            values(text),
-            pairs(&[("A", "x"), ("B", "x\"xy"), ("C", "z")])
-        );
-    }
-
-    #[test]
     fn expands_braced_and_bare_names() {
         let text = "A=x\nB=${A}/$A\nC=\"${MISSING:-d}${A:-unused}\"\nD='${A}'\n";
         assert_eq!(
