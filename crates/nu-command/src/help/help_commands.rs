@@ -1,5 +1,5 @@
 use crate::filters::find_internal;
-use nu_engine::{command_prelude::*, get_full_help};
+use nu_engine::{command_prelude::*, get_full_help_for_name, module_main_display_name};
 use nu_protocol::DeclId;
 use std::collections::HashSet;
 
@@ -107,9 +107,11 @@ pub(super) fn help_text_for_name(
 ) -> String {
     let cmd = engine_state.get_decl(decl_id);
     let sig = engine_state.get_signature(cmd);
-    let help_text = get_full_help(cmd, engine_state, stack, head);
+    let help_text = get_full_help_for_name(cmd, Some(name), engine_state, stack, head);
 
-    if name == sig.name && !cmd.is_alias() {
+    if !cmd.is_alias()
+        && (name == sig.name || module_main_display_name(cmd, Some(name), engine_state).is_some())
+    {
         return help_text;
     }
     // Alias help includes the target's help. Match its keyword formatting and
@@ -118,7 +120,19 @@ pub(super) fn help_text_for_name(
     let target = alias
         .and_then(|alias| alias.command.as_deref())
         .unwrap_or(cmd);
-    let sig = sig.for_help(target.command_type());
+    let mut sig = sig.for_help(target.command_type());
+    if let Some(alias) = alias
+        && let nu_protocol::ast::Expr::Call(call) = &alias.wrapped_call.expr
+    {
+        let resolved_name = String::from_utf8_lossy(&alias.resolved_name);
+        if let Some(display_name) = module_main_display_name(
+            engine_state.get_decl(call.decl_id),
+            Some(&resolved_name),
+            engine_state,
+        ) {
+            sig.name = display_name;
+        }
+    }
     let mut scoped = engine_state
         .get_signature_in_scope(name.to_owned(), decl_id)
         .for_help(target.command_type());

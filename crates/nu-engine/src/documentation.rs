@@ -54,6 +54,57 @@ pub fn get_full_help(
     stack: &mut Stack,
     head: Span,
 ) -> String {
+    get_full_help_for_name(command, None, engine_state, stack, head)
+}
+
+/// Returns the display/prefix name if `command` is a module's `export def main`.
+///
+/// Prefers `scope_name` when it is not `"main"` (such as `"outer inner"` for a re-exported
+/// module). Otherwise looks up the name that the module's `main` currently has in scope, and
+/// finally falls back to the exporting module's name. Treating `"main"` as absent handles
+/// module-local aliases (`export alias go = main`) and hidden/shadowed `--help` fallbacks that
+/// resolve to the bare declaration name.
+pub fn module_main_display_name(
+    command: &dyn Command,
+    scope_name: Option<&str>,
+    engine_state: &EngineState,
+) -> Option<String> {
+    // Search in reverse so a parent module that merged `export module mod { export def main ... }`
+    // wins over its inner `mod`. Match by declaration identity rather than `command.name() == "main"`
+    // so `export extern main` (whose signature is renamed to the module name) is covered too.
+    let module = (0..engine_state.num_modules())
+        .rev()
+        .map(|i| engine_state.get_module(ModuleId::new(i)))
+        .find(|module| {
+            module.main.is_some_and(|id| {
+                let decl = engine_state.get_decl(id);
+                std::ptr::addr_eq(decl, command) && decl.name() == command.name()
+            })
+        })?;
+    let main_id = module.main?;
+    let in_scope_name = || engine_state.find_decl_name(main_id, &[]);
+    Some(match scope_name {
+        Some(name)
+            if name != "main"
+                && (engine_state.find_decl(name.as_bytes(), &[]) == Some(main_id)
+                    || in_scope_name().is_none()) =>
+        {
+            name.to_owned()
+        }
+        _ => String::from_utf8_lossy(in_scope_name().unwrap_or(&module.name)).into_owned(),
+    })
+}
+
+/// Like [`get_full_help`], but uses `scope_name`, if given, as the display and subcommand-prefix
+/// name when `command` is a module's `export def main` (which is defined as `main` but invoked
+/// under a module-qualified name in scope).
+pub fn get_full_help_for_name(
+    command: &dyn Command,
+    scope_name: Option<&str>,
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    head: Span,
+) -> String {
     // Precautionary step to capture any command output generated during this operation. We
     // internally call several commands (`table`, `ansi`, `nu-highlight`) and get their
     // `PipelineData` using this `Stack`, any other output should not be redirected like the main
@@ -62,10 +113,14 @@ pub fn get_full_help(
 
     let nu_config = stack.get_config(engine_state);
 
-    let sig = engine_state
+    let mut sig = engine_state
         .get_signature(command)
         .update_from_command(command)
         .for_help(command.command_type());
+
+    if let Some(name) = module_main_display_name(command, scope_name, engine_state) {
+        sig.name = name;
+    }
 
     // Create ansi colors
     let mut help_style = HelpStyle::default();
@@ -118,7 +173,9 @@ pub fn get_full_help(
         && let Expr::Call(call) = &alias.wrapped_call.expr
     {
         let target = engine_state.get_decl(call.decl_id);
-        let nested_help = get_full_help(target, engine_state, stack, head);
+        let resolved_name = String::from_utf8_lossy(&alias.resolved_name);
+        let nested_help =
+            get_full_help_for_name(target, Some(&resolved_name), engine_state, stack, head);
         if !nested_help.is_empty() {
             final_help.push_str("\n\n");
             final_help.push_str(&nested_help);
@@ -338,12 +395,21 @@ fn get_command_documentation(
     };
     let modules =
         || (0..engine_state.num_modules()).map(|i| engine_state.get_module(ModuleId::new(i)));
+    let is_module_main = modules().any(|module| module.main.is_some_and(is_parent));
     let exports_parent = |module: &Module| {
-        module
-            .decls
-            .get(cmd_name.as_bytes())
-            .copied()
-            .is_some_and(is_parent)
+        module.main.is_some_and(is_parent)
+            || module
+                .decls
+                .get(cmd_name.as_bytes())
+                .copied()
+                .is_some_and(is_parent)
+    };
+    let module_exports_decl = |module: &Module, export_name: &[u8], decl_id| {
+        module.decls.get(export_name) == Some(&decl_id)
+            || (module.main.is_some_and(is_parent)
+                && export_name
+                    .strip_prefix(subcommand_prefix.as_bytes())
+                    .is_some_and(|stripped| module.decls.get(stripped) == Some(&decl_id)))
     };
     let names_parent = |id, parent: &str| {
         if is_parent(id) {
@@ -383,7 +449,7 @@ fn get_command_documentation(
         };
         direct
             || modules().any(|module| {
-                module.decls.get(export_name) == Some(&child_id) && exports_parent(module)
+                exports_parent(module) && module_exports_decl(module, export_name, child_id)
             })
             || engine_state.active_overlays(&[]).rev().any(|layer| {
                 layer.get_decl(name) == Some(child_id)
@@ -419,11 +485,23 @@ fn get_command_documentation(
         let mut module_scoped = false;
         for module in modules() {
             let exports_alias = module.decls.get(alias.name.as_bytes()) == Some(&alias_id);
-            if exports_alias || module.decls.get(name.as_bytes()) == Some(&id) {
+            // Match any module with a `main` (not only `is_parent`) so a saved subcommand alias
+            // pointing into an older redefined module does not leak into the replacement's help.
+            let qualified_module_main_decl = module.main.is_some()
+                && name
+                    .as_bytes()
+                    .strip_prefix(subcommand_prefix.as_bytes())
+                    .is_some_and(|stripped| module.decls.get(stripped) == Some(&id));
+            if exports_alias
+                || module.decls.get(name.as_bytes()) == Some(&id)
+                || qualified_module_main_decl
+            {
                 if exports_parent(module) {
                     return true;
                 }
-                module_scoped |= !bare_call || (exports_alias && local_to_module(module));
+                module_scoped |= !bare_call
+                    || qualified_module_main_decl
+                    || (exports_alias && local_to_module(module));
             }
         }
         bare_parent && !module_scoped
@@ -450,12 +528,13 @@ fn get_command_documentation(
                 && owns_child(cmd_name, &overlay_name, decl_id)
             {
                 (name.into_owned(), None)
-            } else if decl
-                .name()
-                .strip_prefix(&subcommand_prefix)
-                .and_then(|suffix| name.strip_suffix(suffix))
-                .and_then(|prefix| prefix.strip_suffix(' '))
-                .is_some_and(|parent| owns_child(parent, &overlay_name, decl_id))
+            } else if !is_module_main
+                && decl
+                    .name()
+                    .strip_prefix(&subcommand_prefix)
+                    .and_then(|suffix| name.strip_suffix(suffix))
+                    .and_then(|prefix| prefix.strip_suffix(' '))
+                    .is_some_and(|parent| owns_child(parent, &overlay_name, decl_id))
             {
                 (decl.name().to_owned(), None)
             } else {
@@ -463,9 +542,17 @@ fn get_command_documentation(
                 let Expr::Call(call) = &alias.wrapped_call.expr else {
                     return None;
                 };
-                let wrapped = engine_state
-                    .get_signature(engine_state.get_decl(call.decl_id))
-                    .name;
+                // For a module's `main`, sibling commands have bare signature names (`two`),
+                // whereas aliases targeting them via the module (`alias mt = my_command two`)
+                // record the module-qualified `resolved_name`.
+                let resolved_name = String::from_utf8_lossy(&alias.resolved_name);
+                let wrapped = if is_module_main && resolved_name.starts_with(&subcommand_prefix) {
+                    resolved_name.into_owned()
+                } else {
+                    engine_state
+                        .get_signature(engine_state.get_decl(call.decl_id))
+                        .name
+                };
                 if !wrapped.starts_with(&subcommand_prefix)
                     || !owns_target(&wrapped, call, alias, decl_id)
                 {

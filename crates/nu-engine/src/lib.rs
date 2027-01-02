@@ -25,7 +25,9 @@ pub use call_ext::CallExt;
 pub use closure_eval::*;
 pub use column::get_columns;
 pub use compile::compile;
-pub use documentation::{get_full_help, nu_highlight_string};
+pub use documentation::{
+    get_full_help, get_full_help_for_name, module_main_display_name, nu_highlight_string,
+};
 pub use env::*;
 pub use eval::{CallEval, eval_block, eval_block_with_early_return, eval_variable, redirect_env};
 pub use eval_helpers::*;

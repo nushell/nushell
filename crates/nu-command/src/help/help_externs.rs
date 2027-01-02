@@ -1,5 +1,5 @@
 use crate::filters::find_internal;
-use nu_engine::{command_prelude::*, get_full_help, scope::ScopeData};
+use nu_engine::{command_prelude::*, get_full_help_for_name, scope::ScopeData};
 
 #[derive(Clone)]
 pub struct HelpExterns;
@@ -100,7 +100,8 @@ pub fn help_externs(
 
         if let Some(decl) = engine_state.find_decl(name.as_bytes(), &[]) {
             let cmd = engine_state.get_decl(decl);
-            let help_text = get_full_help(cmd, engine_state, stack, call.head);
+            let help_text =
+                get_full_help_for_name(cmd, Some(&name), engine_state, stack, call.head);
             Ok(Value::string(help_text, call.head).into_pipeline_data())
         } else {
             Err(ShellError::CommandNotFound {
