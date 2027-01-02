@@ -77,6 +77,7 @@ where
         matches!(ch, b'{' | b'}' | b'[' | b']' | b',' | b':')
     }
 
+    /// Borrows `str_buf` as text, or returns `Error::FromUtf8` when the input bytes aren't UTF-8.
     fn str_buf_as_str(&self) -> Result<&str> {
         match str::from_utf8(&self.str_buf) {
             Ok(s) => Ok(s),
@@ -876,6 +877,7 @@ where
 mod tests {
     use super::*;
     use crate::Value;
+    use rstest::rstest;
 
     #[test]
     fn leading_slash_in_unquoted_paths_is_preserved() {
@@ -958,39 +960,26 @@ mod tests {
             .expect("test thread does not panic");
     }
 
+    #[rstest]
+    #[case::quoted_string(b"\"\xff\"")]
+    #[case::quoted_key(b"{\"\xff\": 1}")]
+    #[case::unquoted_key(b"{\xff: 1}")]
+    #[case::root_key(b"\xff: 1")]
+    #[case::quoteless_string(b"\xff")]
+    #[case::true_prefix(b"t\xff")]
+    #[case::false_prefix(b"f\xff")]
+    #[case::null_prefix(b"n\xff")]
+    #[case::true_prefix_in_list(b"[t\xff, 1]")]
+    #[case::multiline_string(b"'''\n\xff\n'''")]
+    fn invalid_utf8_returns_error_instead_of_panicking(#[case] input: &[u8]) {
+        let err = from_slice::<Value>(input).expect_err("invalid UTF-8 must error");
+        assert!(matches!(err, Error::FromUtf8(_)), "from_slice: {err:?}");
+        let err = from_reader::<_, Value>(input).expect_err("invalid UTF-8 must error");
+        assert!(matches!(err, Error::FromUtf8(_)), "from_reader: {err:?}");
+    }
+
     #[test]
-    fn invalid_utf8_returns_error_instead_of_panicking() {
-        let cases: &[&[u8]] = &[
-            // Quoted string
-            b"\"\xff\"",
-            // Quoted object key
-            b"{\"\xff\": 1}",
-            // Unquoted object key
-            b"{\xff: 1}",
-            b"\xff: 1",
-            // Quoteless strings (including t/f/n prefixes checked for bool/null)
-            b"\xff",
-            b"t\xff",
-            b"f\xff",
-            b"n\xff",
-            b"[t\xff, 1]",
-            // Multiline string
-            b"'''\n\xff\n'''",
-        ];
-
-        for input in cases {
-            let err = from_slice::<Value>(input).expect_err("invalid UTF-8 must error");
-            assert!(
-                matches!(err, Error::FromUtf8(_)),
-                "expected FromUtf8 for {input:?}, got {err:?}"
-            );
-            let err = from_reader::<_, Value>(&input[..]).expect_err("invalid UTF-8 must error");
-            assert!(
-                matches!(err, Error::FromUtf8(_)),
-                "expected FromUtf8 from reader for {input:?}, got {err:?}"
-            );
-        }
-
+    fn invalid_utf8_in_stream_returns_error() {
         let err = StreamDeserializer::<Value, _>::new(b"\"\xff\"".iter().copied())
             .next()
             .expect("yields one result")
