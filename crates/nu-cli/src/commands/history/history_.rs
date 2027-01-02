@@ -24,6 +24,26 @@ impl Command for History {
         Signature::build("history")
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
+            // A history kept as plain text has only `command`, and an `index`.
+            .columns(
+                None,
+                [
+                    (fields::START_TIMESTAMP, Type::Date),
+                    (fields::COMMAND_LINE, Type::String),
+                    (fields::CWD, Type::String),
+                    (fields::DURATION, Type::Duration),
+                    (fields::EXIT_STATUS, Type::Int),
+                ],
+            )
+            .columns(
+                Some("long"),
+                [
+                    ("item_id", Type::Int),
+                    (fields::SESSION_ID, Type::Int),
+                    (fields::HOSTNAME, Type::String),
+                    ("idx", Type::Int),
+                ],
+            )
             .switch("clear", "Clears out the history entries.", Some('c'))
             .switch(
                 "long",

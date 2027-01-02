@@ -11,6 +11,7 @@ impl Command for Take {
 
     fn signature(&self) -> Signature {
         Signature::build("take")
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (
